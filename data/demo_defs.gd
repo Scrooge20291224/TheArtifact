@@ -149,6 +149,20 @@ static func wheeled() -> ModuleDef:
 	return d
 
 
+## 测试用散件：无动力，但可被推动（符合 Artifact"可以被移动"的判据）。
+## 带核心的可作为对接目标并独立存活；不带核心的用来验证"无核侧析构"。
+static func debris(with_core: bool) -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"debris_core" if with_core else &"debris_nocore"
+	d.polygon = ModuleDef.make_rect(40.0, 40.0)
+	d.mass = 1.0
+	d.grip = 120.0
+	d.hp = 20.0
+	d.is_core = with_core
+	d.color = Color(0.42, 0.72, 0.52) if with_core else Color(0.55, 0.55, 0.60)
+	return d
+
+
 ## 敌人：牛头人（单模块，逃跑 AI）。
 static func minotaur() -> ModuleDef:
 	var d := ModuleDef.new()

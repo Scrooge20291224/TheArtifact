@@ -32,6 +32,10 @@ var _fire_cd := 0.0
 var _rng := RandomNumberGenerator.new()
 var _wall_centers: Array = []
 var _label: Label
+## 场景里可对接的散件（测试 bake 用）
+var debris: Array = []
+var destroyed_count := 0
+var _hint := ""
 
 
 func _ready() -> void:
@@ -43,6 +47,7 @@ func _ready() -> void:
 	_spawn_nature()
 	_spawn_player()
 	_spawn_minotaurs()
+	_spawn_debris()
 	_build_hud()
 	bus.assembly_destroyed.connect(_on_assembly_destroyed)
 
@@ -152,6 +157,14 @@ func _unhandled_input(event: InputEvent) -> void:
 			_swap_player_model(4)
 		KEY_6:
 			_swap_player_model(5)
+		KEY_F:
+			_try_dock()
+		KEY_G:
+			_try_undock()
+		KEY_H:
+			_hurt_first_module()
+		KEY_Y:
+			_repair_first_module()
 
 
 func _swap_player_model(index: int) -> void:
@@ -201,6 +214,98 @@ func _spawn_minotaurs() -> void:
 		assemblies.append(asm)
 
 
+func _spawn_debris() -> void:
+	var base: Vector2 = player_assembly.global_position if is_instance_valid(player_assembly) else Vector2.ZERO
+	for i in 2:
+		var asm := bake.spawn_component([{
+			"def": DemoDefs.debris(true),
+			"xform": Transform2D.IDENTITY,
+			"faction": Types.Faction.NEUTRAL,
+		}])
+		asm.position = base + Vector2(120.0 + i * 90.0, 20.0 * i)
+		debris.append(asm)
+		assemblies.append(asm)
+	var nc := bake.spawn_component([{
+		"def": DemoDefs.debris(false),
+		"xform": Transform2D.IDENTITY,
+		"faction": Types.Faction.NEUTRAL,
+	}])
+	nc.position = base + Vector2(0.0, -130.0)
+	debris.append(nc)
+	assemblies.append(nc)
+
+
+## 对接最近的散件。吸附位置固定为载具局部 (+46, 0)，便于用例复现。
+func _try_dock() -> void:
+	if not is_instance_valid(player_assembly):
+		return
+	var best = null
+	var best_d := 110.0
+	for d in debris:
+		if not is_instance_valid(d) or d.modules.is_empty():
+			continue
+		var dist: float = d.global_position.distance_to(player_assembly.global_position)
+		if dist < best_d:
+			best_d = dist
+			best = d
+	if best == null:
+		_hint = "附近没有可对接的散件"
+		return
+	var m = best.modules[0]
+	debris.erase(best)
+	if bake.dock(player_assembly, m):
+		_hint = "已对接 %s" % m.def.id
+	else:
+		_hint = "对接被拒绝（发起方无活跃核心）"
+	bake.check_survival(player_assembly)
+
+
+## 解除最后接入的模块（uid 最大的非本体模块）。
+func _try_undock() -> void:
+	if not is_instance_valid(player_assembly):
+		return
+	if player_assembly.modules.size() <= 1:
+		_hint = "没有可解除的模块"
+		return
+	var target = null
+	for m in player_assembly.modules:
+		if m == player_assembly.modules[0]:
+			continue
+		if target == null or m.uid > target.uid:
+			target = m
+	if target == null:
+		return
+	var nb = bake.undock(player_assembly, target)
+	if nb != null:
+		debris.append(nb)
+		assemblies.append(nb)
+		_hint = "已解除 %s" % target.def.id
+	bake.check_survival(player_assembly)
+	if nb != null:
+		bake.check_survival(nb)
+
+
+## 对载具第一个模块造成致命伤，用来验证 disabled / 析构。
+func _hurt_first_module() -> void:
+	if not is_instance_valid(player_assembly) or player_assembly.modules.is_empty():
+		return
+	lifecycle.damage(player_assembly, player_assembly.modules[0], 9999.0)
+	_hint = "已造成致命伤"
+
+
+func _repair_first_module() -> void:
+	if not is_instance_valid(player_assembly):
+		return
+	for m in player_assembly.modules:
+		if m.state == Types.State.DISABLED:
+			m.state = Types.State.ACTIVE
+			m.hp = m.def.hp
+			player_assembly.refresh_after_damage()
+			_hint = "已修复 %s" % m.def.id
+			return
+	_hint = "没有需要修复的模块"
+
+
 func _build_hud() -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
@@ -248,9 +353,19 @@ func _update_hud() -> void:
 	var drift_txt := ""
 	if is_instance_valid(player_assembly) and player_assembly.drifting:
 		drift_txt = "    · 漂移"
-	_label.text = "%s    击杀 %d / %d    [1-6 换型号 · Q/E 横移]%s" % [
-		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT, drift_txt
+	var bake_txt := ""
+	if is_instance_valid(player_assembly):
+		var asm = player_assembly
+		var com: Vector2 = asm.center_of_mass
+		bake_txt = "\n模块 %d   形状 %d   质量 %.2f   质心 (%.1f, %.1f)   惯量 %.0f   ω %.2f" % [
+			asm.modules.size(), asm._shape_to_module.size(), asm.mass,
+			com.x, com.y, asm.inertia, asm.angular_velocity
+		]
+	_label.text = "%s    击杀 %d / %d    析构 %d    [1-6 换型号 · Q/E 横移 · F 对接 · G 解除 · H 致命伤 · Y 修复]%s%s" % [
+		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT, destroyed_count, drift_txt, bake_txt
 	]
+	if _hint != "":
+		_label.text += "\n> " + _hint
 
 
 func _on_assembly_destroyed(assembly) -> void:
@@ -258,6 +373,7 @@ func _on_assembly_destroyed(assembly) -> void:
 		player_assembly = null
 		_label.text = "载具损毁 · %s · 击杀 %d" % [DemoDefs.model_name(_current_model), score]
 		return
+	destroyed_count += 1
 	score += 1
 	_update_hud()
 

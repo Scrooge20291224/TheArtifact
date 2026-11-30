@@ -109,6 +109,24 @@ func bake(p_modules: Array) -> void:
 		bus.assembly_baked.emit(self)
 
 
+## 接入一个新模块并整体重烘。动量守恒由调用方（BakeService.dock）先算好写回速度。
+func add_module(m, local_xform: Transform2D) -> void:
+	m.local_xform = local_xform
+	modules.append(m)
+	m.assembly = self
+	bake(modules)
+
+
+## 拆出一个模块并整体重烘。模块对象本身不析构，只解除归属。
+func remove_module(m) -> void:
+	if not modules.has(m):
+		return
+	modules.erase(m)
+	m.assembly = null
+	if not modules.is_empty():
+		bake(modules)
+
+
 func _clear_baked_nodes() -> void:
 	for n in _baked_nodes:
 		if is_instance_valid(n):
