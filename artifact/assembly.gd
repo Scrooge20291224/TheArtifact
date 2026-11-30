@@ -201,6 +201,10 @@ func _update_drift() -> void:
 	if drift_trigger <= 0.0:
 		drifting = false
 		return
+	# 倒车不漂移：倒车是低速精确机动，不该甩尾
+	if _reversing:
+		drifting = false
+		return
 	var speed := linear_velocity.length()
 	var angle := _slip_angle()
 	var enter_angle := deg_to_rad(drift_angle_trigger)
@@ -225,12 +229,27 @@ func step_physics(delta: float) -> void:
 		steer = input_frame.steer
 		strafe = input_frame.strafe
 	var sides := ThrusterMixer.mix(throttle, steer)
+	_reversing = throttle < -0.01
 	_thrusting = false
 	_apply_thrust(sides, steer, throttle, strafe)
 	var terrain := 1.0
 	if nature != null:
 		terrain = nature.friction_multiplier_at(global_position)
 	_apply_friction(delta, terrain, steer)
+	_limit_reverse_speed(delta)
+
+
+## 倒车限速：倒车推力比前进大，但不允许倒出更高速度。
+## 只施加与速度反向的力，不直接写速度。
+func _limit_reverse_speed(delta: float) -> void:
+	if max_reverse_speed <= 0.0 or mass < MASS_EPS:
+		return
+	var fwd := get_control_forward()
+	var rev := -linear_velocity.dot(fwd)
+	if rev <= max_reverse_speed:
+		return
+	var accel := minf((rev - max_reverse_speed) / delta, 5000.0)
+	apply_central_force(fwd * mass * accel)
 
 
 func _apply_thrust(sides: Vector2, steer: float, throttle: float, strafe: float) -> void:

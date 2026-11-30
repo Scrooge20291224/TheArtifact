@@ -141,9 +141,11 @@ static func wheeled() -> ModuleDef:
 	d.drift_restable = 300.0
 	d.drift_angle_trigger = 15.0
 	d.drift_angle_restable = 8.0
+	d.max_reverse_speed = 260.0
+	# 前进矢量喷口
 	d.add_tvc(Vector2(-24, 0), Vector2.RIGHT, 1400.0, 15.0)
-	# 倒车喷口：朝车尾推，负油门时启用。倒车期间矢量喷口停摆，所以倒车不能转向。
-	d.add_channel_thruster(Vector2(24, 0), Vector2.LEFT, 1200.0, ModuleDef.CH_FORWARD, true)
+	# 倒车矢量喷口：推力更大但限速，同样可偏转，转向符号由对齐关系自动反转
+	d.add_tvc(Vector2(24, 0), Vector2.LEFT, 1500.0, 15.0)
 	return d
 
 

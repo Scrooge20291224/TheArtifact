@@ -57,6 +57,8 @@ var drift_trigger := 0.0
 var drift_restable := 0.0
 var drift_angle_trigger := 25.0
 var drift_angle_restable := 12.0
+## 倒车速度上限：> 0 时生效。倒车推力可以比前进大，但速度不允许超过这个值。
+var max_reverse_speed := 0.0
 
 
 static func make_rect(w: float, h: float) -> PackedVector2Array:
