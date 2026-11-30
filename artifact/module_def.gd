@@ -59,6 +59,19 @@ var drift_trigger := 0.0
 var drift_restable := 0.0
 var drift_angle_trigger := 25.0
 var drift_angle_restable := 12.0
+## 抓地力乘数（物理属性，不是 ability）。多个模块连乘，烘焙时直接聚合。
+## 物理量（质量、摩擦、惯量）一律走定义字段，不注册为 ability。
+var grip_scale := 1.0
+## 模块能力列表（ModuleAbility 子类实例）。一个模块可以有多个能力，例如
+## 轮式底盘同时带"推进器"和"手刹漂移"。烘焙时被装配体统一收集。
+var abilities: Array = []
+## 推进器能力的缓存实例：推进器也走 ability 通道，同一个定义共享一个实例。
+var _thruster_ability = null
+## 输入组标识，空字符串 = 不接入任何输入源（野外散件的初始状态）。
+## 注意：这只决定"接不接输入"，不决定"读哪些键"。
+## 每个模块读哪些输入轴由推进器（或武器）的 channel 决定，全部写死在本定义里，
+## 模块初始化时就定好；未来才开放给玩家自定义键位。
+var input_group := &""
 ## 倒车速度上限：> 0 时生效。倒车推力可以比前进大，但速度不允许超过这个值。
 var max_reverse_speed := 0.0
 ## 视觉朝向偏移（度）。统一约定：贴图的"上方"就是前进方向（+X），

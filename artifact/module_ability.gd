@@ -1,0 +1,27 @@
+class_name ModuleAbility
+extends RefCounted
+
+## 模块能力基类。
+## 每个能力对象挂在 ModuleDef 上，模块被烘焙进装配体时由 AssemblyBody 收集。
+## 装配体不复制能力，只持有"能力对象 + 对应模块"的配对，
+## 调用时把整车状态和该模块一起传进来，所以能力里始终能读到模块自身的位置/速度。
+
+## 每帧调用（已按模块活跃状态过滤）。
+func tick(_body, _module, _delta: float) -> void:
+	pass
+
+
+## 按键触发。key 是本次按下的键，能力自己决定是否响应。返回 true 表示生效。
+func trigger(_body, _module, _key: int) -> bool:
+	return false
+
+
+## 该能力当前对整车抓地力的乘数。只有"会被玩家触发"的能力才需要实现它，
+## 例如悬浮模式开启时把抓地降到 0.3。模块固有的物理属性不走这里。
+func grip_multiplier(_body, _module) -> float:
+	return 1.0
+
+
+## 向装配体登记推进器规格。推进器本身也是一种能力，走同一条收集通道。
+func collect_thrusters(_body, _module) -> Array:
+	return []

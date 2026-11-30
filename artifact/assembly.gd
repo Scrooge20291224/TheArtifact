@@ -97,8 +97,8 @@ func bake(p_modules: Array) -> void:
 	center_of_mass = com
 	inertia = maxf(inertia_sum, 0.001)
 
+	_rebuild_abilities(com)
 	_rebuild_friction()
-	_rebuild_thrusters(com)
 	_rebuild_drift()
 
 	# 例外：烘焙/分裂继承动量。形状变了但运动状态不该变。
@@ -109,11 +109,26 @@ func bake(p_modules: Array) -> void:
 		bus.assembly_baked.emit(self)
 
 
+## 接入顺序栈（后进先出）。解除对接必须用它，不能用 uid：
+## uid 是模块的创建顺序，与"什么时候接上来的"无关。
+## 例如场景里最后生成的散件 uid 最大，但它可能最先被接上，
+## 按 uid 挑就会先拆掉最早接入的那块。
+var dock_order: Array = []
+## 载具级能力登记表：[{ability, module}]。推进器、被动、主动技能全部走这一条通道，
+## 每次烘焙时按当前活跃模块重建，所以模块解除或打瘫后能力自动失效。
+var abilities: Array = []
+## 模块固有属性汇总出的基准抓地，能力乘数在此基础上叠加
+var _base_friction := 0.0
+## 手刹强制漂移标志，由 Handbrake 能力每帧写入
+var force_drift := false
+
+
 ## 接入一个新模块并整体重烘。动量守恒由调用方（BakeService.dock）先算好写回速度。
 func add_module(m, local_xform: Transform2D) -> void:
 	m.local_xform = local_xform
 	modules.append(m)
 	m.assembly = self
+	dock_order.append(m)
 	bake(modules)
 
 
@@ -122,6 +137,7 @@ func remove_module(m) -> void:
 	if not modules.has(m):
 		return
 	modules.erase(m)
+	dock_order.erase(m)
 	m.assembly = null
 	if not modules.is_empty():
 		bake(modules)
@@ -162,13 +178,28 @@ func _rebuild_friction() -> void:
 	for m in modules:
 		if m.is_active() and m.def.grip > 0.0:
 			auth = maxf(auth, m.def.grip)
-	friction_authority = auth if auth > 0.0 else BASE_GRIP
+	# 模块固有属性先汇总成基准值
+	_base_friction = auth if auth > 0.0 else BASE_GRIP
+	for m in modules:
+		if m.is_active():
+			_base_friction *= m.def.grip_scale
+	_apply_ability_friction()
+
+
+## 能力对抓地的乘数每帧刷新：悬浮这类"按一下就变"的能力切换后要立刻生效。
+func _apply_ability_friction() -> void:
+	var scale := 1.0
+	for e in abilities:
+		scale *= e["ability"].grip_multiplier(self, e["module"])
+	friction_authority = _base_friction * scale
 	# 角摩擦同样由摩擦权威提供：转矩 = 力 × 回转半径
 	var gyration := sqrt(maxf(inertia, 0.001) / maxf(mass, MASS_EPS))
 	angular_authority = friction_authority * gyration * ANGULAR_GRIP_K
 
 
-func _rebuild_thrusters(com: Vector2) -> void:
+## 统一收集能力：推进器规格也作为一种能力登记，和被动/主动技能走同一条通道。
+func _rebuild_abilities(com: Vector2) -> void:
+	abilities.clear()
 	_thrusters.clear()
 	_torque_capacity = 0.0
 	if controller_module == null and modules.size() > 0:
@@ -176,12 +207,33 @@ func _rebuild_thrusters(com: Vector2) -> void:
 	for m in modules:
 		if not m.is_active():
 			continue
-		for spec in m.def.thrusters:
+		# 推进器：模块带 specs 就登记一个 Thruster 能力（缓存在 def 上，避免每次重烘新建）
+		if not m.def.thrusters.is_empty():
+			if m.def._thruster_ability == null:
+				var ta := Abilities.Thruster.new()
+				ta.specs = m.def.thrusters
+				m.def._thruster_ability = ta
+			abilities.append({"ability": m.def._thruster_ability, "module": m})
+		for a in m.def.abilities:
+			abilities.append({"ability": a, "module": m})
+
+	for e in abilities:
+		for spec in e["ability"].collect_thrusters(self, e["module"]):
+			var m = e["module"]
 			var point: Vector2 = m.local_xform * spec.offset
 			var dir: Vector2 = m.local_xform.basis_xform(spec.direction).normalized()
 			_thrusters.append({"module": m, "spec": spec, "point": point, "dir": dir})
 			_torque_capacity += absf((point - com).cross(dir * spec.max_force))
 	_torque_capacity *= 0.5
+
+
+## 触发所有能力中监听该按键的那些，返回生效数量。
+func try_abilities(key: int) -> int:
+	var n := 0
+	for e in abilities:
+		if e["ability"].trigger(self, e["module"], key):
+			n += 1
+	return n
 
 
 func refresh_after_damage() -> void:
@@ -219,6 +271,15 @@ func _slip_angle() -> float:
 	return acos(clampf(dir_world.dot(v.normalized()), -1.0, 1.0))
 
 
+## 是否已经满足"恢复稳定"的两个条件（速度够低且滑移角够小）。
+## 手刹用它来判定"现在按空格还有没有意义"。
+func drift_can_recover() -> bool:
+	if drift_trigger <= 0.0:
+		return true
+	return linear_velocity.length() < drift_restable \
+		and _slip_angle() < deg_to_rad(drift_angle_restable)
+
+
 func _update_drift() -> void:
 	if drift_trigger <= 0.0:
 		drifting = false
@@ -231,6 +292,11 @@ func _update_drift() -> void:
 	var angle := _slip_angle()
 	var enter_angle := deg_to_rad(drift_angle_trigger)
 	var exit_angle := deg_to_rad(drift_angle_restable)
+	# 手刹：只要还没进入"可恢复"状态，按住就强制漂移，不看进入阈值。
+	# 已经满足恢复条件时按手刹无效，否则就变成"原地无限甩尾"了。
+	if force_drift and not (speed < drift_restable and angle < exit_angle):
+		drifting = true
+		return
 	if drifting:
 		if speed < drift_restable and angle < exit_angle:
 			drifting = false
@@ -243,6 +309,10 @@ func _update_drift() -> void:
 func step_physics(delta: float) -> void:
 	if modules.is_empty():
 		return
+	# 能力按帧推进（冷却等），并刷新能力带来的抓地乘数
+	for e in abilities:
+		e["ability"].tick(self, e["module"], delta)
+	_apply_ability_friction()
 	var throttle := 0.0
 	var steer := 0.0
 	var strafe := 0.0
@@ -280,6 +350,10 @@ func _apply_thrust(sides: Vector2, steer: float, throttle: float, strafe: float)
 	_net_thrust_dir = Vector2.ZERO
 	for t in _thrusters:
 		var spec: ModuleDef.ThrusterSpec = t.spec
+		# 没有接入输入组的模块不受任何输入驱动。
+		# 野外散件初始就是这种状态；模块读哪些键由它自己的 channel 定义，与这里无关。
+		if t.module.def.input_group == &"":
+			continue
 		var dir: Vector2 = t.dir
 		var demand := 0.0
 		match spec.channel:

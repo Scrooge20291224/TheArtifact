@@ -7,6 +7,8 @@ var throttle := 0.0
 var steer := 0.0
 var strafe := 0.0
 var fire := false
+## 手刹：按住时强制进入漂移（前提是尚未回到稳定状态）
+var handbrake := false
 
 
 func is_idle() -> bool:
@@ -15,4 +17,5 @@ func is_idle() -> bool:
 		and absf(steer) < 0.001
 		and absf(strafe) < 0.001
 		and not fire
+		and not handbrake
 	)

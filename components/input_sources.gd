@@ -3,7 +3,7 @@ extends RefCounted
 
 ## 内置输入来源。
 
-## 人类：W/S 前进后退，A/D 转向，Q/E 横移，左键开火。
+## 人类：W/S 前进后退，A/D 转向，Q/E 横移，左键开火，空格手刹。
 class Human extends InputSource:
 	func poll(_delta: float) -> InputFrame:
 		var f := InputFrame.new()
@@ -11,6 +11,7 @@ class Human extends InputSource:
 		f.steer = Input.get_axis("left", "right")
 		f.strafe = Input.get_axis("strafe_left", "strafe_right")
 		f.fire = Input.is_action_pressed("shoot")
+		f.handbrake = Input.is_key_pressed(KEY_SPACE)
 		return f
 
 

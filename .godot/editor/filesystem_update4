@@ -8,3 +8,5 @@ res://data/demo_defs.gd
 res://players/input_frame.gd
 res://components/input_sources.gd
 res://arena.tscn
+res://artifact/abilities.gd
+res://artifact/module_ability.gd

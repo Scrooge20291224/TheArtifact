@@ -40,9 +40,6 @@ var _hint := ""
 
 func _ready() -> void:
 	_rng.randomize()
-	# 强制关闭碰撞形状调试叠加层：它会把刚体形状填成半透明红色，
-	# 并在两个碰撞体接触处画出红色接触区域，极易被误认成游戏里的对象。
-	get_tree().debug_collisions_hint = false
 	_build_services()
 	_spawn_nature()
 	_spawn_player()
@@ -124,6 +121,7 @@ func _spawn_player() -> void:
 
 func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float) -> AssemblyBody:
 	def.sprite_path = "res://mech.png"
+	def.input_group = &"player"
 	var asm := bake.spawn_component([{
 		"def": def,
 		"xform": Transform2D.IDENTITY,
@@ -165,6 +163,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			_hurt_first_module()
 		KEY_Y:
 			_repair_first_module()
+		KEY_R:
+			_use_ability(KEY_R)
+		KEY_T:
+			_use_ability(KEY_T)
 
 
 func _swap_player_model(index: int) -> void:
@@ -235,16 +237,34 @@ func _spawn_debris() -> void:
 	assemblies.append(nc)
 
 
-## 对接最近的散件。吸附位置固定为载具局部 (+46, 0)，便于用例复现。
+## 两个装配体表面的最近距离（顶点对顶点近似）。
+## 不能用刚体原点算距离：对接后形状会向外延伸，车头可能离原点很远，
+## 用原点判断会变成"只有屁股附近才能对接"。
+func _surface_gap(a, b) -> float:
+	var best := INF
+	for ma in a.modules:
+		var xa: Transform2D = a.global_transform * ma.local_xform
+		var pa: PackedVector2Array = ma.def.polygon
+		for mb in b.modules:
+			var xb: Transform2D = b.global_transform * mb.local_xform
+			var pb: PackedVector2Array = mb.def.polygon
+			for i in pa.size():
+				var va: Vector2 = xa * pa[i]
+				for j in pb.size():
+					best = minf(best, va.distance_to(xb * pb[j]))
+	return best
+
+
+## 对接最近的散件。吸附位置由 BakeService 按最近边几何自动对齐。
 func _try_dock() -> void:
 	if not is_instance_valid(player_assembly):
 		return
 	var best = null
-	var best_d := 110.0
+	var best_d := 60.0
 	for d in debris:
 		if not is_instance_valid(d) or d.modules.is_empty():
 			continue
-		var dist: float = d.global_position.distance_to(player_assembly.global_position)
+		var dist: float = _surface_gap(player_assembly, d)
 		if dist < best_d:
 			best_d = dist
 			best = d
@@ -260,19 +280,14 @@ func _try_dock() -> void:
 	bake.check_survival(player_assembly)
 
 
-## 解除最后接入的模块（uid 最大的非本体模块）。
+## 解除最近接入的模块（严格后进先出）。
 func _try_undock() -> void:
 	if not is_instance_valid(player_assembly):
 		return
-	if player_assembly.modules.size() <= 1:
+	if player_assembly.dock_order.is_empty():
 		_hint = "没有可解除的模块"
 		return
-	var target = null
-	for m in player_assembly.modules:
-		if m == player_assembly.modules[0]:
-			continue
-		if target == null or m.uid > target.uid:
-			target = m
+	var target = player_assembly.dock_order.back()
 	if target == null:
 		return
 	var nb = bake.undock(player_assembly, target)
@@ -304,6 +319,17 @@ func _repair_first_module() -> void:
 			_hint = "已修复 %s" % m.def.id
 			return
 	_hint = "没有需要修复的模块"
+
+
+## 触发监听该按键的载具能力。
+func _use_ability(key: int) -> void:
+	if not is_instance_valid(player_assembly):
+		return
+	var n: int = player_assembly.try_abilities(key)
+	if n > 0:
+		_hint = "能力触发 ×%d" % n
+	else:
+		_hint = "该键没有对应能力"
 
 
 func _build_hud() -> void:
@@ -361,7 +387,7 @@ func _update_hud() -> void:
 			asm.modules.size(), asm._shape_to_module.size(), asm.mass,
 			com.x, com.y, asm.inertia, asm.angular_velocity
 		]
-	_label.text = "%s    击杀 %d / %d    析构 %d    [1-6 换型号 · Q/E 横移 · F 对接 · G 解除 · H 致命伤 · Y 修复]%s%s" % [
+	_label.text = "%s    击杀 %d / %d    析构 %d    [1-6 换型号 · Q/E 横移 · F 对接 · G 解除 · H 致命伤 · Y 修复 · R 助推 · T 悬浮]%s%s" % [
 		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT, destroyed_count, drift_txt, bake_txt
 	]
 	if _hint != "":

@@ -142,6 +142,8 @@ static func wheeled() -> ModuleDef:
 	d.drift_angle_trigger = 15.0
 	d.drift_angle_restable = 8.0
 	d.max_reverse_speed = 260.0
+	# 手刹漂移能力：空格强制甩尾（前提是还没回到稳定状态）
+	d.abilities.append(Abilities.Handbrake.new())
 	# 前进矢量喷口
 	d.add_tvc(Vector2(-24, 0), Vector2.RIGHT, 1400.0, 15.0)
 	# 倒车矢量喷口：独立通道，跟随负油门，偏转方向自动反向
@@ -160,6 +162,11 @@ static func debris(with_core: bool) -> ModuleDef:
 	d.hp = 20.0
 	d.is_core = with_core
 	d.color = Color(0.42, 0.72, 0.52) if with_core else Color(0.55, 0.55, 0.60)
+	# 带核心的散件是助推器（R），灰色的是悬浮模块（T 切换低摩擦）
+	if with_core:
+		d.abilities.append(Abilities.Boost.new())
+	else:
+		d.abilities.append(Abilities.Hover.new())
 	return d
 
 
@@ -174,6 +181,7 @@ static func minotaur() -> ModuleDef:
 	d.is_core = true
 	d.color = Color(0.75, 0.28, 0.24)
 	d.sprite_path = "res://tank.png"
+	d.input_group = &"ai"
 	_add_four_thrusters(d, MINOTAUR_THRUST, 12.0)
 	return d
 
