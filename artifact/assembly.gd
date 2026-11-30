@@ -40,7 +40,9 @@ var drift_trigger := 0.0
 var drift_restable := 0.0
 var drift_angle_trigger := 0.0
 var drift_angle_restable := 0.0
+var max_reverse_speed := 0.0
 var _net_thrust_dir := Vector2.ZERO
+var _reversing := false
 
 
 func _ready() -> void:
@@ -169,10 +171,12 @@ func _rebuild_drift() -> void:
 	drift_restable = 0.0
 	drift_angle_trigger = 0.0
 	drift_angle_restable = 0.0
+	max_reverse_speed = 0.0
 	drifting = false
 	for m in modules:
 		if not m.is_active():
 			continue
+		max_reverse_speed = maxf(max_reverse_speed, m.def.max_reverse_speed)
 		if m.def.drift_trigger > drift_trigger:
 			drift_trigger = m.def.drift_trigger
 			drift_restable = m.def.drift_restable
@@ -239,10 +243,13 @@ func _apply_thrust(sides: Vector2, steer: float, throttle: float, strafe: float)
 		var demand := 0.0
 		match spec.channel:
 			ModuleDef.CH_TVC:
-				# 矢量喷口：推力大小跟随前进轴，喷口按转向输入偏转。
-				# 取负号是为了让 steer > 0 产生正角速度（顺时针，与差速型的 A/D 一致）。
-				demand = maxf(throttle, 0.0)
-				dir = dir.rotated(-steer * deg_to_rad(spec.gimbal_deg))
+				# 矢量喷口按"自身推力方向与车头的对齐关系"决定用正向还是反向油门，
+				# 于是同一个通道既能表达前进矢量、也能表达倒车矢量。
+				# 偏转符号乘以 align：倒车时同样按 D 车头左转，与前进时的阿克曼反向一致。
+				var fwd := get_control_forward()
+				var align := signf(dir.dot(fwd))
+				demand = maxf(throttle * align, 0.0)
+				dir = dir.rotated(-steer * deg_to_rad(spec.gimbal_deg) * align)
 			ModuleDef.CH_FORWARD:
 				# 线性推进组：成对同开，不参与左右舷差速
 				demand = throttle
