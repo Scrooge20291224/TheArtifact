@@ -144,8 +144,8 @@ static func wheeled() -> ModuleDef:
 	d.max_reverse_speed = 260.0
 	# 前进矢量喷口
 	d.add_tvc(Vector2(-24, 0), Vector2.RIGHT, 1400.0, 15.0)
-	# 倒车矢量喷口：推力更大但限速，同样可偏转，转向符号由对齐关系自动反转
-	d.add_tvc(Vector2(24, 0), Vector2.LEFT, 1500.0, 15.0)
+	# 倒车矢量喷口：独立通道，跟随负油门，偏转方向自动反向
+	d.add_tvc_rev(Vector2(24, 0), Vector2.LEFT, 1500.0, 15.0)
 	return d
 
 
@@ -160,6 +160,8 @@ static func minotaur() -> ModuleDef:
 	d.is_core = true
 	d.color = Color(0.75, 0.28, 0.24)
 	d.sprite_path = "res://minotaur-svgrepo-com.svg"
+	# 贴图是站立姿势（头朝 -Y），车头朝 +X，转 90° 让头看向车头方向
+	d.visual_rotation_deg = 90.0
 	_add_four_thrusters(d, MINOTAUR_THRUST, 12.0)
 	return d
 

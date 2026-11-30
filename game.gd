@@ -170,6 +170,10 @@ func _swap_player_model(index: int) -> void:
 	player_assembly = _make_player_assembly(DemoDefs.model_def(index), pos, rot)
 	controllers[0].assemblies = [player_assembly]
 	assemblies.append(player_assembly)
+	# 换型号会销毁旧载具，逃跑 AI 的目标必须重新指向新载具，否则它们会一直对着已释放对象
+	for c in controllers:
+		if c.source is InputSources.Flee:
+			c.source.target = player_assembly
 	_update_hud()
 
 func _spawn_minotaurs() -> void:

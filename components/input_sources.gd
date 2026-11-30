@@ -14,11 +14,13 @@ class Human extends InputSource:
 		return f
 
 
-## 逃跑 AI：把"背离目标"折算成朝向误差，再交给混控。
+## 逃跑 AI：把"背离目标"折算成朝向误差，再交给差速混控。
+## 未对齐时纯转向（throttle = 0），靠左右舷一正一反原地掉头；
+## 对齐后才给满油门冲。不要用"未对齐时给一点油门"，
+## 因为那点推力可能还不够克服抓地力，会卡在原地。
 class Flee extends InputSource:
 	var self_assembly = null
 	var target = null
-	var detect_range := 420.0
 	var steer_gain := 1.6
 	var align_tolerance := 0.8
 
@@ -28,11 +30,11 @@ class Flee extends InputSource:
 			return f
 		var to_target: Vector2 = target.global_position - self_assembly.global_position
 		var dist := to_target.length()
-		if dist > detect_range or dist < 0.001:
+		if dist < 0.001:
 			return f
 		var away := -to_target / dist
 		var facing: Vector2 = self_assembly.get_control_forward()
 		var err := angle_difference(facing.angle(), away.angle())
 		f.steer = clampf(err * steer_gain, -1.0, 1.0)
-		f.throttle = 1.0 if absf(err) < align_tolerance else 0.1
+		f.throttle = 1.0 if absf(err) < align_tolerance else 0.0
 		return f

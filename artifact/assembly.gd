@@ -130,7 +130,7 @@ func _add_visual(m) -> void:
 	if tex_w > 0.0:
 		s.scale = Vector2.ONE * (_poly_width(m.def.polygon) / tex_w)
 	s.position = m.local_xform.origin
-	s.rotation = m.local_xform.get_rotation()
+	s.rotation = m.local_xform.get_rotation() + deg_to_rad(m.def.visual_rotation_deg)
 	add_child(s)
 	_baked_nodes.append(s)
 
@@ -262,13 +262,14 @@ func _apply_thrust(sides: Vector2, steer: float, throttle: float, strafe: float)
 		var demand := 0.0
 		match spec.channel:
 			ModuleDef.CH_TVC:
-				# 矢量喷口按"自身推力方向与车头的对齐关系"决定用正向还是反向油门，
-				# 于是同一个通道既能表达前进矢量、也能表达倒车矢量。
-				# 偏转符号乘以 align：倒车时同样按 D 车头左转，与前进时的阿克曼反向一致。
-				var fwd := get_control_forward()
-				var align := signf(dir.dot(fwd))
-				demand = maxf(throttle * align, 0.0)
-				dir = dir.rotated(-steer * deg_to_rad(spec.gimbal_deg) * align)
+				# 前进矢量：正油门给推力，转向轴给偏转
+				demand = maxf(throttle, 0.0)
+				dir = dir.rotated(-steer * deg_to_rad(spec.gimbal_deg))
+			ModuleDef.CH_TVC_REV:
+				# 倒车矢量：负油门给推力。偏转取正号，因为推力本身朝车尾，
+				# 反号后正好得到与前进相反的阿克曼转向（按 D 车头左转）。
+				demand = maxf(-throttle, 0.0)
+				dir = dir.rotated(steer * deg_to_rad(spec.gimbal_deg))
 			ModuleDef.CH_FORWARD:
 				# 线性推进组：成对同开，不参与左右舷差速
 				demand = throttle

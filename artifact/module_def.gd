@@ -12,6 +12,8 @@ const CH_TANK := &"tank"
 const CH_FORWARD := &"fwd"
 const CH_STRAFE := &"strafe"
 const CH_TVC := &"tvc"
+## 倒车矢量喷口：独立通道，跟随负油门，偏转符号与前进喷口相反
+const CH_TVC_REV := &"tvc_rev"
 
 class ThrusterSpec:
 	## direction 是**实际推力朝向**（不是喷气方向）。
@@ -59,6 +61,9 @@ var drift_angle_trigger := 25.0
 var drift_angle_restable := 12.0
 ## 倒车速度上限：> 0 时生效。倒车推力可以比前进大，但速度不允许超过这个值。
 var max_reverse_speed := 0.0
+## 视觉朝向偏移（度）。贴图默认朝向与机制前向（+X）不一致时用它对齐，
+## 例如站立的角色贴图头朝 -Y，需要 +90 才能看向车头方向。
+var visual_rotation_deg := 0.0
 
 
 static func make_rect(w: float, h: float) -> PackedVector2Array:
@@ -107,6 +112,19 @@ func add_tvc(
 ) -> ModuleDef:
 	thrusters.append(
 		ThrusterSpec.new(offset, direction, force, Types.Side.LEFT, false, CH_TVC, gimbal_deg)
+	)
+	return self
+
+
+## 倒车矢量喷口：跟随负油门，偏转方向自动与前向喷口相反（阿克曼反向）。
+func add_tvc_rev(
+	offset: Vector2,
+	direction: Vector2,
+	force: float,
+	gimbal_deg: float
+) -> ModuleDef:
+	thrusters.append(
+		ThrusterSpec.new(offset, direction, force, Types.Side.LEFT, false, CH_TVC_REV, gimbal_deg)
 	)
 	return self
 
