@@ -157,24 +157,39 @@ func step_physics(delta: float) -> void:
 		return
 	var throttle := 0.0
 	var steer := 0.0
+	var strafe := 0.0
 	if input_frame != null:
 		throttle = input_frame.throttle
 		steer = input_frame.steer
+		strafe = input_frame.strafe
 	var sides := ThrusterMixer.mix(throttle, steer)
 	_thrusting = false
-	_apply_thrust(sides, steer)
+	_apply_thrust(sides, steer, throttle, strafe)
 	var terrain := 1.0
 	if nature != null:
 		terrain = nature.friction_multiplier_at(global_position)
 	_apply_friction(delta, terrain, steer)
 
 
-func _apply_thrust(sides: Vector2, steer: float) -> void:
+func _apply_thrust(sides: Vector2, steer: float, throttle: float, strafe: float) -> void:
 	var applied: Array = []
 	var net_torque := 0.0
 	for t in _thrusters:
 		var spec: ModuleDef.ThrusterSpec = t.spec
-		var demand: float = sides.x if spec.side == Types.Side.LEFT else sides.y
+		var dir: Vector2 = t.dir
+		var demand := 0.0
+		match spec.channel:
+			ModuleDef.CH_TVC:
+				# 矢量喷口：推力大小跟随前进轴，喷口按转向输入偏转
+				demand = maxf(throttle, 0.0)
+				dir = dir.rotated(steer * deg_to_rad(spec.gimbal_deg))
+			ModuleDef.CH_FORWARD:
+				# 线性推进组：成对同开，不参与左右舷差速
+				demand = throttle
+			ModuleDef.CH_STRAFE:
+				demand = strafe
+			_:
+				demand = sides.x if spec.side == Types.Side.LEFT else sides.y
 		var amount := 0.0
 		if spec.reverse:
 			if demand < 0.0:
@@ -183,7 +198,7 @@ func _apply_thrust(sides: Vector2, steer: float) -> void:
 			amount = demand
 		if amount <= 0.0:
 			continue
-		var f_local: Vector2 = t.dir * (amount * spec.max_force)
+		var f_local: Vector2 = dir * (amount * spec.max_force)
 		net_torque += (t.point - center_of_mass).cross(f_local)
 		applied.append({"f": f_local, "p": t.point})
 	if applied.is_empty():

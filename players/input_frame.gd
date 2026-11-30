@@ -5,8 +5,14 @@ extends RefCounted
 
 var throttle := 0.0
 var steer := 0.0
+var strafe := 0.0
 var fire := false
 
 
 func is_idle() -> bool:
-	return absf(throttle) < 0.001 and absf(steer) < 0.001 and not fire
+	return (
+		absf(throttle) < 0.001
+		and absf(steer) < 0.001
+		and absf(strafe) < 0.001
+		and not fire
+	)

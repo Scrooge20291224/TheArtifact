@@ -36,6 +36,11 @@ func spawn_component(specs: Array) -> AssemblyBody:
 		var m := make_module(def, spec.get("faction", Types.Faction.NEUTRAL))
 		m.local_xform = spec.get("xform", Transform2D.IDENTITY)
 		mods.append(m)
+	# 建造约束：单模块必须关于前向轴对称，发力点强制在质心
+	if mods.size() == 1:
+		var err: String = mods[0].def.layout_error()
+		if err != "":
+			push_error("单模块布局不合法 [%s]：%s" % [mods[0].def.id, err])
 	host.add_child(body)
 	body.bake(mods)
 	for m in mods:

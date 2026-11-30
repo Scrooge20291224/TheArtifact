@@ -3,25 +3,43 @@ extends RefCounted
 
 ## 模块定义（数据层）。只描述"是什么"，不持有任何运行时状态。
 
+## 控制通道：决定"这个喷口跟随哪一路输入"以及"和谁同时开启"。
+## - TANK：差速型，跟随本舷油门（左右舷差动产生力矩）
+## - FORWARD：线性型，跟随前进轴原值（不受差速影响，成对同开）
+## - STRAFE：侧移型，跟随横移轴，符号决定方向
+## - TVC：矢量喷口，前进轴给推力大小，转向轴给偏转角
+const CH_TANK := &"tank"
+const CH_FORWARD := &"fwd"
+const CH_STRAFE := &"strafe"
+const CH_TVC := &"tvc"
+
 class ThrusterSpec:
+	## direction 是**推力朝向**（不是喷气方向）。
+	## reverse 为 true 时，该喷口在负输入下启用，且实际推力方向取 -direction。
 	var offset := Vector2.ZERO
 	var direction := Vector2.RIGHT
 	var max_force := 0.0
 	var side := Types.Side.LEFT
 	var reverse := false
+	var channel: StringName = CH_TANK
+	var gimbal_deg := 0.0
 
 	func _init(
 		p_offset: Vector2,
 		p_direction: Vector2,
 		p_force: float,
 		p_side: int,
-		p_reverse := false
+		p_reverse := false,
+		p_channel: StringName = CH_TANK,
+		p_gimbal := 0.0
 	) -> void:
 		offset = p_offset
 		direction = p_direction.normalized()
 		max_force = p_force
 		side = p_side
 		reverse = p_reverse
+		channel = p_channel
+		gimbal_deg = p_gimbal
 
 var id: StringName = &""
 var polygon := PackedVector2Array()
@@ -45,6 +63,7 @@ static func make_rect(w: float, h: float) -> PackedVector2Array:
 	])
 
 
+## 差速型喷口（左右舷差动转向）。
 func add_thruster(
 	offset: Vector2,
 	direction: Vector2,
@@ -54,3 +73,50 @@ func add_thruster(
 ) -> ModuleDef:
 	thrusters.append(ThrusterSpec.new(offset, direction, force, side, reverse))
 	return self
+
+
+## 线性喷口：跟随指定通道，不受左右舷差速影响（RCS 前进组 / 侧移组）。
+func add_channel_thruster(
+	offset: Vector2,
+	direction: Vector2,
+	force: float,
+	channel: StringName,
+	reverse := false
+) -> ModuleDef:
+	thrusters.append(
+		ThrusterSpec.new(offset, direction, force, Types.Side.LEFT, reverse, channel)
+	)
+	return self
+
+
+## 矢量喷口：前进轴给推力，转向轴给喷口偏转（±gimbal_deg）。
+func add_tvc(
+	offset: Vector2,
+	direction: Vector2,
+	force: float,
+	gimbal_deg: float
+) -> ModuleDef:
+	thrusters.append(
+		ThrusterSpec.new(offset, direction, force, Types.Side.LEFT, false, CH_TVC, gimbal_deg)
+	)
+	return self
+
+
+## 布局合法性：**按控制通道分组**，每组满推力时净力矩必须为 0。
+## 只校验物理判据（合力线过质心），不校验几何镜像——
+## 镜像只是充分条件，会误杀"力臂不等但力矩配平"这种合法设计。
+## TVC 只校验零偏；偏转产生的力矩是功能，不在此拦。
+func layout_error() -> String:
+	const EPS := 0.01
+	var com := AssemblyBody.polygon_centroid(polygon)
+	var torques := {}
+	for t in thrusters:
+		# 反推喷口的实际推力方向与标称朝向相反
+		var f_dir: Vector2 = -t.direction if t.reverse else t.direction
+		var tau: float = (t.offset - com).cross(f_dir * t.max_force)
+		var key := "%s/%s" % [t.channel, "rev" if t.reverse else "fwd"]
+		torques[key] = torques.get(key, 0.0) + tau
+	for key in torques:
+		if absf(torques[key]) > EPS:
+			return "控制组 %s 满推力净力矩 %.2f ≠ 0，合力线不过质心" % [key, torques[key]]
+	return ""

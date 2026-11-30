@@ -25,6 +25,7 @@ var controllers: Array = []
 var assemblies: Array = []
 var player_assembly = null
 var player_slot := -1
+var _current_model := 0
 
 var score := 0
 var _fire_cd := 0.0
@@ -98,19 +99,11 @@ func _spawn_nature() -> void:
 
 
 func _spawn_player() -> void:
-	player_assembly = bake.spawn_component([{
-		"def": DemoDefs.player_hull(),
-		"xform": Transform2D.IDENTITY,
-		"faction": Types.Faction.PLAYER,
-	}])
-	player_assembly.position = _random_safe_position()
-	player_assembly.controller_module = player_assembly.modules[0]
-	player_assembly.rotation = _rng.randf_range(-PI, PI)
-
-	var cam := Camera2D.new()
-	cam.position_smoothing_enabled = true
-	cam.position_smoothing_speed = 8.0
-	player_assembly.add_child(cam)
+	player_assembly = _make_player_assembly(
+		DemoDefs.model_def(_current_model),
+		_random_safe_position(),
+		_rng.randf_range(-PI, PI)
+	)
 
 	var slot := players.claim_slot()
 	var ctrl := Controller.new()
@@ -122,6 +115,60 @@ func _spawn_player() -> void:
 
 	player_slot = slot
 	assemblies.append(player_assembly)
+
+
+func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float) -> AssemblyBody:
+	var asm := bake.spawn_component([{
+		"def": def,
+		"xform": Transform2D.IDENTITY,
+		"faction": Types.Faction.PLAYER,
+	}])
+	asm.position = pos
+	asm.rotation = rot
+	asm.controller_module = asm.modules[0]
+
+	var cam := Camera2D.new()
+	cam.position_smoothing_enabled = true
+	cam.position_smoothing_speed = 8.0
+	asm.add_child(cam)
+	return asm
+
+
+## 数字键 1/2/3 原地换型号，保留位置与朝向，方便直接对比手感。
+func _unhandled_input(event: InputEvent) -> void:
+	if not (event is InputEventKey) or not event.pressed or event.echo:
+		return
+	match event.physical_keycode:
+		KEY_1:
+			_swap_player_model(0)
+		KEY_2:
+			_swap_player_model(1)
+		KEY_3:
+			_swap_player_model(2)
+		KEY_4:
+			_swap_player_model(3)
+		KEY_5:
+			_swap_player_model(4)
+
+
+func _swap_player_model(index: int) -> void:
+	if index == _current_model or index < 0 or index >= DemoDefs.model_count():
+		return
+	var pos := _random_safe_position()
+	var rot := 0.0
+	if is_instance_valid(player_assembly):
+		pos = player_assembly.global_position
+		rot = player_assembly.rotation
+		assemblies.erase(player_assembly)
+		controllers[0].assemblies = []
+		var old = player_assembly
+		player_assembly = null
+		old.queue_free()
+	_current_model = index
+	player_assembly = _make_player_assembly(DemoDefs.model_def(index), pos, rot)
+	controllers[0].assemblies = [player_assembly]
+	assemblies.append(player_assembly)
+	_update_hud()
 
 func _spawn_minotaurs() -> void:
 	for i in MINOTAUR_COUNT:
@@ -188,13 +235,15 @@ func _update_fire(delta: float) -> void:
 
 
 func _update_hud() -> void:
-	_label.text = "击杀 %d / %d" % [score, MINOTAUR_COUNT]
+	_label.text = "%s    击杀 %d / %d    [1-5 换型号 · Q/E 横移]" % [
+		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT
+	]
 
 
 func _on_assembly_destroyed(assembly) -> void:
 	if assembly == player_assembly:
 		player_assembly = null
-		_label.text = "载具损毁 · 击杀 %d" % score
+		_label.text = "载具损毁 · %s · 击杀 %d" % [DemoDefs.model_name(_current_model), score]
 		return
 	score += 1
 	_update_hud()

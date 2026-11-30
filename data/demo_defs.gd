@@ -1,16 +1,51 @@
 class_name DemoDefs
 extends RefCounted
 
-## 重制版 demo 用的模块定义。对称四推进器布局：
-## 左/右舷各一组主推(+X)与反推(-X)，故意不对称就会偏航。
+## 重制版 demo 的载具型号库。
+## 约束：单模块 Artifact 的推进器布局必须关于前向轴（y = 0）成镜像，
+## 满油门直行的合力作用线必然穿过质心，不允许自发偏航。
+## 不对称型号要等多模块烘焙（配重）可用之后再做。
+
+const MODEL_NAMES := [
+	"T-001 坦克履带",
+	"T-002 单推进器直飞",
+	"T-004 无抓地滑行",
+	"T-005 RCS 横移",
+	"T-006 TVC 矢量",
+]
 
 const PLAYER_THRUST := 620.0
 const MINOTAUR_THRUST := 260.0
 
 
-static func player_hull() -> ModuleDef:
+static func model_count() -> int:
+	return MODEL_NAMES.size()
+
+
+static func model_name(index: int) -> String:
+	if index < 0 or index >= MODEL_NAMES.size():
+		return "未知型号"
+	return MODEL_NAMES[index]
+
+
+static func model_def(index: int) -> ModuleDef:
+	match index:
+		1:
+			return single_thruster()
+		2:
+			return slipper()
+		3:
+			return rcs()
+		4:
+			return tvc()
+		_:
+			return tank_tread()
+
+
+## T-001 坦克履带：左右舷各一组主推/反推，差速转向，可原地掉头。
+static func tank_tread() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"player_hull"
+	d.id = &"t001_tank"
 	d.polygon = ModuleDef.make_rect(52.0, 34.0)
 	d.mass = 2.0
 	d.grip = 800.0
@@ -21,6 +56,73 @@ static func player_hull() -> ModuleDef:
 	return d
 
 
+## T-002 单推进器直飞：推力线穿过质心，能直冲，没有任何转向能力。
+static func single_thruster() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"t002_single"
+	d.polygon = ModuleDef.make_rect(52.0, 34.0)
+	d.mass = 2.0
+	d.grip = 260.0
+	d.hp = 80.0
+	d.is_core = true
+	d.color = Color(0.35, 0.72, 0.45)
+	d.add_thruster(Vector2.ZERO, Vector2.RIGHT, 900.0, Types.Side.LEFT)
+	return d
+
+
+## T-004 无抓地滑行：抓地力为 0，制动回落到本体的兜底摩擦，惯性极大。
+static func slipper() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"t004_slip"
+	d.polygon = ModuleDef.make_rect(52.0, 34.0)
+	d.mass = 2.0
+	d.grip = 0.0
+	d.hp = 80.0
+	d.is_core = true
+	d.color = Color(0.62, 0.55, 0.85)
+	_add_four_thrusters(d, 520.0, 15.0)
+	return d
+
+
+## T-005 RCS：前进组 + 侧移组，无后退喷口（尾部留给对接点）。
+## 两组各自成对同开，所以两条平移轴完全解耦，但没有任何原地转向能力。
+static func rcs() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"t005_rcs"
+	d.polygon = ModuleDef.make_rect(52.0, 34.0)
+	d.mass = 2.0
+	d.grip = 500.0
+	d.hp = 80.0
+	d.is_core = true
+	d.color = Color(0.25, 0.72, 0.78)
+	# 前进组：成对同开，不受左右舷差速影响
+	d.add_channel_thruster(Vector2(0, -8), Vector2.RIGHT, 420.0, ModuleDef.CH_FORWARD)
+	d.add_channel_thruster(Vector2(0, 8), Vector2.RIGHT, 420.0, ModuleDef.CH_FORWARD)
+	# 右移组：推力朝 +Y（direction 表示推力朝向，不是喷气方向）
+	d.add_channel_thruster(Vector2(-20, -6), Vector2.DOWN, 300.0, ModuleDef.CH_STRAFE)
+	d.add_channel_thruster(Vector2(20, -6), Vector2.DOWN, 300.0, ModuleDef.CH_STRAFE)
+	# 左移组：同朝向喷口反向使用，推力朝 -Y
+	d.add_channel_thruster(Vector2(-20, 6), Vector2.DOWN, 300.0, ModuleDef.CH_STRAFE, true)
+	d.add_channel_thruster(Vector2(20, 6), Vector2.DOWN, 300.0, ModuleDef.CH_STRAFE, true)
+	return d
+
+
+## T-006 TVC：单个矢量喷口，挂点在车尾、零偏时推力线穿过质心。
+## 转向靠喷口偏转 ±15°，代价是同时产生横向分力（转向必带侧滑）。
+static func tvc() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"t006_tvc"
+	d.polygon = ModuleDef.make_rect(52.0, 34.0)
+	d.mass = 2.0
+	d.grip = 800.0
+	d.hp = 80.0
+	d.is_core = true
+	d.color = Color(0.95, 0.62, 0.20)
+	d.add_tvc(Vector2(-24, 0), Vector2.RIGHT, 1200.0, 15.0)
+	return d
+
+
+## 敌人：牛头人（单模块，逃跑 AI）。
 static func minotaur() -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"minotaur"
