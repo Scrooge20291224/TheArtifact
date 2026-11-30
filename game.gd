@@ -1,0 +1,218 @@
+extends Node2D
+
+## 「猎杀牛头人」重制版：用新架构的最小可跑组装。
+## 玩家 = 单模块载具（核心 + 控制器 + 四推进器），牛头人 = 单模块逃跑 AI，
+## 墙是 Nature 的实体阻挡层，子弹走形状归因 → 生命周期 → 析构。
+
+const MAP_RANGE := 1200.0
+const WALL_COUNT := 60
+const MINOTAUR_COUNT := 60
+const WALL_MIN := 40.0
+const WALL_MAX := 100.0
+const SAFE_RADIUS := 120.0
+const BULLET_SPEED := 950.0
+const BULLET_DAMAGE := 14.0
+const FIRE_COOLDOWN := 0.14
+
+var bus: EventBus
+var nature: NatureStack
+var players: Players
+var bake: BakeService
+var lifecycle: LifecycleService
+var combat: CombatService
+
+var controllers: Array = []
+var assemblies: Array = []
+var player_assembly = null
+var player_slot := -1
+
+var score := 0
+var _fire_cd := 0.0
+var _rng := RandomNumberGenerator.new()
+var _wall_centers: Array = []
+var _label: Label
+
+
+func _ready() -> void:
+	_rng.randomize()
+	# 强制关闭碰撞形状调试叠加层：它会把刚体形状填成半透明红色，
+	# 并在两个碰撞体接触处画出红色接触区域，极易被误认成游戏里的对象。
+	get_tree().debug_collisions_hint = false
+	_build_services()
+	_spawn_nature()
+	_spawn_player()
+	_spawn_minotaurs()
+	_build_hud()
+	bus.assembly_destroyed.connect(_on_assembly_destroyed)
+
+
+func _build_services() -> void:
+	bus = EventBus.new()
+	nature = NatureStack.new()
+	players = Players.new()
+
+	lifecycle = LifecycleService.new()
+	lifecycle.bus = bus
+
+	combat = CombatService.new()
+	combat.host = self
+	combat.lifecycle = lifecycle
+	combat.bus = bus
+
+	bake = BakeService.new(self)
+	bake.bus = bus
+	bake.nature = nature
+	bake.lifecycle = lifecycle
+
+
+func _spawn_nature() -> void:
+	var plain := NatureStack.Layer.new()
+	plain.id = &"plain"
+	plain.priority = 0
+	plain.friction_multiplier = 1.0
+	nature.add_layer(plain)
+
+	for i in WALL_COUNT:
+		var size := Vector2(
+			_rng.randf_range(WALL_MIN, WALL_MAX),
+			_rng.randf_range(WALL_MIN, WALL_MAX)
+		)
+		var center := Vector2(
+			_rng.randf_range(-MAP_RANGE, MAP_RANGE),
+			_rng.randf_range(-MAP_RANGE, MAP_RANGE)
+		)
+		var blocker := NatureBlocker.new()
+		blocker.setup(Rect2(center - size * 0.5, size))
+		add_child(blocker)
+		_wall_centers.append(center)
+
+		var wall_layer := NatureStack.Layer.new()
+		wall_layer.id = &"wall"
+		wall_layer.priority = 10
+		wall_layer.blocking = true
+		var poly := PackedVector2Array()
+		for p in blocker.polygon():
+			poly.append(p + center)
+		wall_layer.area = poly
+		nature.add_layer(wall_layer)
+
+
+func _spawn_player() -> void:
+	player_assembly = bake.spawn_component([{
+		"def": DemoDefs.player_hull(),
+		"xform": Transform2D.IDENTITY,
+		"faction": Types.Faction.PLAYER,
+	}])
+	player_assembly.position = _random_safe_position()
+	player_assembly.controller_module = player_assembly.modules[0]
+	player_assembly.rotation = _rng.randf_range(-PI, PI)
+
+	var cam := Camera2D.new()
+	cam.position_smoothing_enabled = true
+	cam.position_smoothing_speed = 8.0
+	player_assembly.add_child(cam)
+
+	var slot := players.claim_slot()
+	var ctrl := Controller.new()
+	ctrl.slot = slot
+	ctrl.players = players
+	ctrl.source = InputSources.Human.new()
+	ctrl.assemblies = [player_assembly]
+	controllers.append(ctrl)
+
+	player_slot = slot
+	assemblies.append(player_assembly)
+
+func _spawn_minotaurs() -> void:
+	for i in MINOTAUR_COUNT:
+		var asm := bake.spawn_component([{
+			"def": DemoDefs.minotaur(),
+			"xform": Transform2D.IDENTITY,
+			"faction": Types.Faction.HOSTILE,
+		}])
+		asm.position = _random_safe_position()
+		asm.rotation = _rng.randf_range(-PI, PI)
+		asm.controller_module = asm.modules[0]
+
+		var src := InputSources.Flee.new()
+		src.self_assembly = asm
+		src.target = player_assembly
+
+		var ctrl := Controller.new()
+		ctrl.slot = players.claim_slot()
+		ctrl.players = players
+		ctrl.source = src
+		ctrl.assemblies = [asm]
+		controllers.append(ctrl)
+		assemblies.append(asm)
+
+
+func _build_hud() -> void:
+	var layer := CanvasLayer.new()
+	add_child(layer)
+	_label = Label.new()
+	_label.position = Vector2(16, 12)
+	_label.add_theme_font_size_override("font_size", 18)
+	layer.add_child(_label)
+	_update_hud()
+
+
+func _physics_process(delta: float) -> void:
+	for c in controllers:
+		c.tick(delta)
+
+	assemblies = assemblies.filter(func(a): return is_instance_valid(a))
+	for a in assemblies:
+		a.step_physics(delta)
+
+	_update_fire(delta)
+
+
+func _update_fire(delta: float) -> void:
+	_fire_cd = maxf(_fire_cd - delta, 0.0)
+	if not is_instance_valid(player_assembly) or player_slot < 0:
+		return
+	# 必须每帧从槽位取：Controller 每帧都会换成新的 InputFrame，持有旧引用会永远读到空输入
+	var f := players.frame(player_slot)
+	if not f.fire or _fire_cd > 0.0:
+		return
+	_fire_cd = FIRE_COOLDOWN
+	combat.spawn_bullet(
+		player_assembly.get_muzzle_position(),
+		player_assembly.get_control_forward(),
+		BULLET_SPEED,
+		BULLET_DAMAGE,
+		Types.Faction.PLAYER,
+		player_assembly
+	)
+
+
+func _update_hud() -> void:
+	_label.text = "击杀 %d / %d" % [score, MINOTAUR_COUNT]
+
+
+func _on_assembly_destroyed(assembly) -> void:
+	if assembly == player_assembly:
+		player_assembly = null
+		_label.text = "载具损毁 · 击杀 %d" % score
+		return
+	score += 1
+	_update_hud()
+
+
+func _random_safe_position() -> Vector2:
+	var fallback := Vector2.ZERO
+	for _i in 120:
+		var pos := Vector2(
+			_rng.randf_range(-MAP_RANGE, MAP_RANGE),
+			_rng.randf_range(-MAP_RANGE, MAP_RANGE)
+		)
+		fallback = pos
+		var ok := true
+		for center in _wall_centers:
+			if pos.distance_to(center) < SAFE_RADIUS:
+				ok = false
+				break
+		if ok:
+			return pos
+	return fallback

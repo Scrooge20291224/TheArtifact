@@ -1,5 +1,4 @@
-res://world.tscn
-res://enemy_flee.gd
-res://world.gd
-res://player.gd
-res://bullet.gd
+res://tools/shot.gd
+res://artifact/assembly.gd
+res://tools/dbgshot.gd
+res://game.gd

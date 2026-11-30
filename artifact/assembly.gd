@@ -1,0 +1,334 @@
+class_name AssemblyBody
+extends RigidBody2D
+
+## 一个连通分量的烘焙产物：单个 RigidBody2D + N 个模块形状。
+## 不做多边形并集，同一刚体的多个形状之间不互相碰撞。
+## 节点被复用：重烘焙只换形状与质量参数，不新建节点。
+
+const MASS_EPS := 0.0001
+const BASE_GRIP := 150.0
+const LINEAR_DRAG_K := 0.7
+const ANGULAR_GRIP_K := 0.3
+const TORQUE_DEADZONE_RATIO := 0.12
+const STEER_INPUT_EPS := 0.05
+const LOW_SPEED_DEADZONE := 1.5
+const LOW_SPIN_DEADZONE := 0.02
+
+var modules: Array = []
+var controller_module = null
+var input_frame = null
+var friction_authority := 0.0
+var angular_authority := 0.0
+var nature = null
+var lifecycle = null
+var bus = null
+
+var _baked_nodes: Array = []
+var _shape_to_module := {}
+var _thrusters: Array = []
+var _torque_capacity := 0.0
+var _thrusting := false
+
+
+func _ready() -> void:
+	gravity_scale = 0.0
+	can_sleep = false
+	collision_layer = Types.LAYER_ARTIFACT
+	collision_mask = Types.LAYER_NATURE | Types.LAYER_ARTIFACT
+	var mat := PhysicsMaterial.new()
+	mat.friction = 0.2
+	physics_material_override = mat
+
+
+# ---------------------------------------------------------------- 烘焙
+
+func bake(p_modules: Array) -> void:
+	var v := linear_velocity
+	var w := angular_velocity
+
+	modules = p_modules.duplicate()
+	modules.sort_custom(func(a, b): return a.uid < b.uid)
+	_clear_baked_nodes()
+
+	var total_mass := 0.0
+	var com := Vector2.ZERO
+	var inertia_sum := 0.0
+	for m in modules:
+		total_mass += m.def.mass
+		com += m.centroid_local() * m.def.mass
+	total_mass = maxf(total_mass, MASS_EPS)
+	com /= total_mass
+	for m in modules:
+		inertia_sum += polygon_inertia(m.def.mass, m.def.polygon)
+		var d: float = (m.centroid_local() - com).length()
+		inertia_sum += m.def.mass * d * d
+
+	# 形状先建，再写自定义质量属性，否则引擎会按形状重算覆盖。
+	for m in modules:
+		var cs := CollisionShape2D.new()
+		var shape := ConvexPolygonShape2D.new()
+		# 显式拷贝：形状点必须是模块局部坐标，且不能与 ModuleDef 共用同一份数据
+		shape.points = m.def.polygon.duplicate()
+		cs.shape = shape
+		cs.transform = m.local_xform
+		add_child(cs)
+		_baked_nodes.append(cs)
+		_shape_to_module[cs] = m
+		m.assembly = self
+		_add_visual(m)
+
+	mass = total_mass
+	center_of_mass_mode = RigidBody2D.CENTER_OF_MASS_MODE_CUSTOM
+	center_of_mass = com
+	inertia = maxf(inertia_sum, 0.001)
+
+	_rebuild_friction()
+	_rebuild_thrusters(com)
+
+	# 例外：烘焙/分裂继承动量。形状变了但运动状态不该变。
+	linear_velocity = v
+	angular_velocity = w
+	queue_redraw()
+	if bus != null:
+		bus.assembly_baked.emit(self)
+
+
+func _clear_baked_nodes() -> void:
+	for n in _baked_nodes:
+		if is_instance_valid(n):
+			remove_child(n)
+			n.free()
+	_baked_nodes.clear()
+	_shape_to_module.clear()
+
+
+func _add_visual(m) -> void:
+	if m.def.sprite_path == "":
+		return
+	var tex := load(m.def.sprite_path)
+	if tex == null:
+		return
+	var s := Sprite2D.new()
+	s.texture = tex
+	var tex_w := float(tex.get_width())
+	if tex_w > 0.0:
+		s.scale = Vector2.ONE * (_poly_width(m.def.polygon) / tex_w)
+	s.position = m.local_xform.origin
+	s.rotation = m.local_xform.get_rotation()
+	add_child(s)
+	_baked_nodes.append(s)
+
+
+func _rebuild_friction() -> void:
+	var auth := 0.0
+	for m in modules:
+		if m.is_active() and m.def.grip > 0.0:
+			auth = maxf(auth, m.def.grip)
+	friction_authority = auth if auth > 0.0 else BASE_GRIP
+	# 角摩擦同样由摩擦权威提供：转矩 = 力 × 回转半径
+	var gyration := sqrt(maxf(inertia, 0.001) / maxf(mass, MASS_EPS))
+	angular_authority = friction_authority * gyration * ANGULAR_GRIP_K
+
+
+func _rebuild_thrusters(com: Vector2) -> void:
+	_thrusters.clear()
+	_torque_capacity = 0.0
+	if controller_module == null and modules.size() > 0:
+		controller_module = modules[0]
+	for m in modules:
+		if not m.is_active():
+			continue
+		for spec in m.def.thrusters:
+			var point: Vector2 = m.local_xform * spec.offset
+			var dir: Vector2 = m.local_xform.basis_xform(spec.direction).normalized()
+			_thrusters.append({"module": m, "spec": spec, "point": point, "dir": dir})
+			_torque_capacity += absf((point - com).cross(dir * spec.max_force))
+	_torque_capacity *= 0.5
+
+
+func refresh_after_damage() -> void:
+	bake(modules)
+
+
+# ---------------------------------------------------------------- 每帧驱动
+
+func step_physics(delta: float) -> void:
+	if modules.is_empty():
+		return
+	var throttle := 0.0
+	var steer := 0.0
+	if input_frame != null:
+		throttle = input_frame.throttle
+		steer = input_frame.steer
+	var sides := ThrusterMixer.mix(throttle, steer)
+	_thrusting = false
+	_apply_thrust(sides, steer)
+	var terrain := 1.0
+	if nature != null:
+		terrain = nature.friction_multiplier_at(global_position)
+	_apply_friction(delta, terrain, steer)
+
+
+func _apply_thrust(sides: Vector2, steer: float) -> void:
+	var applied: Array = []
+	var net_torque := 0.0
+	for t in _thrusters:
+		var spec: ModuleDef.ThrusterSpec = t.spec
+		var demand: float = sides.x if spec.side == Types.Side.LEFT else sides.y
+		var amount := 0.0
+		if spec.reverse:
+			if demand < 0.0:
+				amount = -demand
+		elif demand > 0.0:
+			amount = demand
+		if amount <= 0.0:
+			continue
+		var f_local: Vector2 = t.dir * (amount * spec.max_force)
+		net_torque += (t.point - center_of_mass).cross(f_local)
+		applied.append({"f": f_local, "p": t.point})
+	if applied.is_empty():
+		return
+	_thrusting = true
+
+	# 力矩死区：只在无转向输入、且净力矩小于"最大可用转向力矩 × 比例"时掐断
+	var cancel := 0.0
+	if absf(steer) < STEER_INPUT_EPS and _torque_capacity > 0.0:
+		if absf(net_torque) < _torque_capacity * TORQUE_DEADZONE_RATIO:
+			cancel = net_torque
+
+	for e in applied:
+		apply_force(global_transform.basis_xform(e.f), global_transform.basis_xform(e.p))
+	if absf(cancel) > 0.0:
+		apply_torque(-cancel)
+
+
+func _apply_friction(delta: float, terrain: float, steer: float) -> void:
+	var mu := friction_authority * terrain
+	var v := linear_velocity
+	var speed := v.length()
+	if speed > 0.0001:
+		# 库仑型恒定阻力 + 少量粘性；钳到"本帧最多把速度刹到 0"，不允许反向。
+		var mag := mu + mass * LINEAR_DRAG_K * speed
+		mag = minf(mag, mass * speed / delta)
+		apply_central_force(-v / speed * mag)
+	# 例外：低速死区归零。库仑摩擦只会无限逼近 0，不写速度就永远停不下来。
+	if not _thrusting and speed < LOW_SPEED_DEADZONE:
+		linear_velocity = Vector2.ZERO
+
+	var w := angular_velocity
+	if absf(w) > 0.0001:
+		var mag_a := angular_authority * terrain + angular_authority * 0.6 * absf(w)
+		mag_a = minf(mag_a, inertia * absf(w) / delta)
+		apply_torque(-signf(w) * mag_a)
+	if absf(steer) < STEER_INPUT_EPS and absf(w) < LOW_SPIN_DEADZONE:
+		angular_velocity = 0.0
+
+
+# ---------------------------------------------------------------- 查询
+
+func get_reference_module():
+	if controller_module != null and controller_module.state == Types.State.ACTIVE:
+		return controller_module
+	for m in modules:
+		if m.is_active():
+			return m
+	return null
+
+
+func get_control_forward() -> Vector2:
+	var m = get_reference_module()
+	if m == null:
+		return Vector2.RIGHT
+	var xf: Transform2D = global_transform * m.local_xform
+	return xf.basis_xform(Vector2.RIGHT).normalized()
+
+
+func get_muzzle_position() -> Vector2:
+	var m = get_reference_module()
+	if m == null:
+		return global_position
+	var xf: Transform2D = global_transform * m.local_xform
+	return xf.origin + get_control_forward() * (_poly_width(m.def.polygon) * 0.5 + 8.0)
+
+
+func find_module_by_shape_node(node: Node):
+	return _shape_to_module.get(node)
+
+
+func active_core_count() -> int:
+	var n := 0
+	for m in modules:
+		if m.has_active_core():
+			n += 1
+	return n
+
+
+# ---------------------------------------------------------------- 绘制
+
+func _draw() -> void:
+	for m in modules:
+		if m.def.sprite_path != "":
+			continue
+		var poly := PackedVector2Array()
+		for p in m.def.polygon:
+			poly.append(m.local_xform * p)
+		var col: Color = m.def.color
+		if not m.is_active():
+			col = Color(0.30, 0.30, 0.33)
+		draw_colored_polygon(poly, col)
+		var outline := poly.duplicate()
+		outline.append(poly[0])
+		draw_polyline(outline, Color(0, 0, 0, 0.55), 1.5)
+		if m.def.is_core:
+			draw_circle(m.local_xform * Vector2.ZERO, 3.0, Color(1.0, 0.85, 0.2))
+
+
+# ---------------------------------------------------------------- 几何工具
+
+static func polygon_centroid(poly: PackedVector2Array) -> Vector2:
+	if poly.size() < 3:
+		return Vector2.ZERO
+	var area2 := 0.0
+	var acc := Vector2.ZERO
+	var n := poly.size()
+	for i in n:
+		var a := poly[i]
+		var b := poly[(i + 1) % n]
+		var cr := a.cross(b)
+		area2 += cr
+		acc += (a + b) * cr
+	if absf(area2) < 1e-9:
+		return Vector2.ZERO
+	return acc / (3.0 * area2)
+
+
+## 均匀密度多边形绕自身质心的转动惯量（标量，二维）。
+static func polygon_inertia(m: float, poly: PackedVector2Array) -> float:
+	if poly.size() < 3:
+		return 0.0
+	var area2 := 0.0
+	var j_origin := 0.0
+	var n := poly.size()
+	for i in n:
+		var a := poly[i]
+		var b := poly[(i + 1) % n]
+		var cr := a.cross(b)
+		area2 += cr
+		j_origin += cr * (a.dot(a) + a.dot(b) + b.dot(b))
+	var area := absf(area2) * 0.5
+	if area < 1e-9:
+		return 0.0
+	j_origin /= 12.0
+	var rho := m / area
+	var i_origin := rho * j_origin
+	var centroid := polygon_centroid(poly)
+	return maxf(i_origin - m * centroid.length_squared(), 0.0)
+
+
+static func _poly_width(poly: PackedVector2Array) -> float:
+	var min_x := INF
+	var max_x := -INF
+	for p in poly:
+		min_x = minf(min_x, p.x)
+		max_x = maxf(max_x, p.x)
+	return max_x - min_x

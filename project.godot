@@ -11,8 +11,8 @@ config_version=5
 [application]
 
 config/name="Artifact"
-run/main_scene="uid://dw225ostn1if"
-config/features=PackedStringArray("4.6", "Forward Plus")
+run/main_scene="res://arena.tscn"
+config/features=PackedStringArray("4.7", "Forward Plus")
 config/icon="res://icon.svg"
 
 [input]
