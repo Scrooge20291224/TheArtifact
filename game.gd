@@ -11,7 +11,6 @@ const WALL_MIN := 40.0
 const WALL_MAX := 100.0
 const SAFE_RADIUS := 120.0
 const BULLET_SPEED := 950.0
-const BULLET_DAMAGE := 14.0
 const FIRE_COOLDOWN := 0.14
 
 var bus: EventBus
@@ -122,6 +121,8 @@ func _spawn_player() -> void:
 func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float) -> AssemblyBody:
 	def.sprite_path = "res://mech.png"
 	def.input_group = &"player"
+	# 玩家载具的装甲：比默认散件硬，用来观察"打不同部位伤害不同"
+	def.armor = 20.0
 	var asm := bake.spawn_component([{
 		"def": def,
 		"xform": Transform2D.IDENTITY,
@@ -369,7 +370,7 @@ func _update_fire(delta: float) -> void:
 		player_assembly.get_muzzle_position(),
 		player_assembly.get_control_forward(),
 		BULLET_SPEED,
-		BULLET_DAMAGE,
+		DemoDefs.bullet(),
 		Types.Faction.PLAYER,
 		player_assembly
 	)

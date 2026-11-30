@@ -53,6 +53,11 @@ func _ready() -> void:
 	var mat := PhysicsMaterial.new()
 	mat.friction = 0.2
 	physics_material_override = mat
+	# 撞击伤害需要知道"谁撞了谁、撞在哪个形状上"
+	contact_monitor = true
+	max_contacts_reported = 8
+	body_shape_entered.connect(_on_body_shape_entered)
+	body_shape_exited.connect(_on_body_shape_exited)
 
 
 # ---------------------------------------------------------------- 烘焙
@@ -64,6 +69,8 @@ func bake(p_modules: Array) -> void:
 	modules = p_modules.duplicate()
 	modules.sort_custom(func(a, b): return a.uid < b.uid)
 	_clear_baked_nodes()
+	# 形状被重建，旧的接触登记（形状索引）全部作废；仍在接触的会重新触发 entered
+	_crush_contacts.clear()
 
 	var total_mass := 0.0
 	var com := Vector2.ZERO
@@ -121,6 +128,20 @@ var abilities: Array = []
 var _base_friction := 0.0
 ## 手刹强制漂移标志，由 Handbrake 能力每帧写入
 var force_drift := false
+## 撞击式：相对速度低于这个值算"蹭"，只让物理弹开。真正的公式在 ImpactRules。
+const IMPACT_COOLDOWN_MS := 200
+## 撞击时用于取"碰撞前速度"，物理引擎解算完速度就变了
+var _prev_velocity := Vector2.ZERO
+## 同一对刚体的撞击冷却，防止弹开再撞被连续结算
+var _impact_cooldown := {}
+## 待结算的撞击。接触回调在物理步内触发，此时不能改拓扑/重烘焙，
+## 所以只登记，等下一帧 step_physics 开头统一结算。
+var _pending_impacts: Array = []
+## 碾压接触：{key: {other, other_module, module}}，由形状接触的进/出回调维护。
+## 只登记"本模块边缘压住外部 Artifact"的那些，用于 Crush 能力持续结算。
+var _crush_contacts := {}
+## 碾压结算冷却，按 (对方, 本模块) 计时：退出重入不会立刻再吃一次
+var crush_cooldown := {}
 
 
 ## 接入一个新模块并整体重烘。动量守恒由调用方（BakeService.dock）先算好写回速度。
@@ -240,6 +261,140 @@ func refresh_after_damage() -> void:
 	bake(modules)
 
 
+# ---------------------------------------------------------------- 撞击伤害
+
+## 形状索引 → 模块。物理回调只给索引，不能直接给节点，
+## 所以走 shape owner 拿到对应的 CollisionShape2D，再查烘焙账本。
+func module_for_shape(shape_index: int):
+	var owner_id := shape_find_owner(shape_index)
+	if owner_id < 0:
+		return null
+	return find_module_by_shape_node(shape_owner_get_owner(owner_id))
+
+
+## 接触回调：只记录，不结算。这里的相对速度取的是"碰撞前"的上一帧末速度，
+## 等物理解算完两个刚体已经被弹开了，读当前速度会明显偏小。
+func _on_body_shape_entered(_rid: RID, other: Node, other_shape: int, local_shape: int) -> void:
+	if not (other is AssemblyBody):
+		# 撞墙/撞静态体不结算：撞击伤害只发生在两个 Artifact 之间
+		return
+	var o := other as AssemblyBody
+	if o == self:
+		return
+	_register_crush(o, other_shape, local_shape)
+	_record_impact(o, other_shape, local_shape)
+
+
+func _on_body_shape_exited(_rid: RID, other: Node, _other_shape: int, local_shape: int) -> void:
+	if not (other is AssemblyBody):
+		return
+	var module = module_for_shape(local_shape)
+	if module == null:
+		return
+	_crush_contacts.erase(crush_key(other, module))
+
+
+## 进入接触时判断"这条边能不能碾"：只有本模块带 Crush 能力才登记。
+## 方向和速度留到结算时再判，因为这里拿不到稳定的接触法线。
+func _register_crush(other: AssemblyBody, other_shape: int, local_shape: int) -> void:
+	var module = module_for_shape(local_shape)
+	if module == null or crush_ability(module) == null:
+		return
+	_crush_contacts[crush_key(other, module)] = {
+		"other": other,
+		"other_module": other.module_for_shape(other_shape),
+		"module": module,
+	}
+
+
+## 某个模块当前压住的目标（供 Crush 能力每帧结算）
+func crush_targets(module) -> Array:
+	var out: Array = []
+	for k in _crush_contacts:
+		var c = _crush_contacts[k]
+		if c["module"] == module:
+			out.append(c)
+	return out
+
+
+## 这个模块上有没有碾压能力（没有就完全不必登记接触）
+func crush_ability(module):
+	for e in abilities:
+		if e["module"] == module and e["ability"] is Abilities.Crush:
+			return e["ability"]
+	return null
+
+
+## 碾压冷却的键：同一块带碾压的模块对同一个目标共用一条计时
+func crush_key(other, module) -> String:
+	return "%d:%d" % [other.get_instance_id(), module.uid]
+
+
+## 是否满足"正在碾"：速度够快，且速度方向指向被压住的那个物体。
+## 侧蹭、被顶住、原地转向都不算，不然停着贴上去也能白嫖伤害。
+func is_crushing(other, module, min_speed: float, aim_dot: float) -> bool:
+	var v := linear_velocity
+	if v.length() < min_speed:
+		return false
+	var my_pos: Vector2 = global_transform * module.local_xform.origin
+	var to_other: Vector2 = other.global_position - my_pos
+	if to_other.length_squared() < 1.0:
+		return false
+	return v.normalized().dot(to_other.normalized()) > aim_dot
+
+
+## 撞击伤害的登记部分。一次接触两侧都会收到回调，只让 instance_id 小的一方记账，
+## 避免同一碰撞被结算两次。
+func _record_impact(o: AssemblyBody, other_shape: int, local_shape: int) -> void:
+	if modules.is_empty() or o.modules.is_empty():
+		return
+	if get_instance_id() > o.get_instance_id():
+		return
+	var now := Time.get_ticks_msec()
+	var key := o.get_instance_id()
+	if now - int(_impact_cooldown.get(key, -1000000)) < IMPACT_COOLDOWN_MS:
+		return
+	var my_module = module_for_shape(local_shape)
+	var other_module = o.module_for_shape(other_shape)
+	if my_module == null or other_module == null:
+		return
+	var v_rel := (_prev_velocity - o._prev_velocity).length()
+	if v_rel < ImpactRules.MIN_SPEED:
+		return
+	_impact_cooldown[key] = now
+
+	# 与子弹共用同一套撞击规则：总伤害按动能算，再按装甲反比分摊。
+	# 所以高装甲撞角高速冲撞时自己那一份接近 0，对方吃满。
+	var r := ImpactRules.split(
+		mass, my_module.def.armor, o.mass, other_module.def.armor, v_rel
+	)
+	_pending_impacts.append({
+		"other": o,
+		"my_module": my_module,
+		"other_module": other_module,
+		"my_damage": r["a"],
+		"other_damage": r["b"],
+	})
+
+
+## 帧首结算撞击：伤害可能把模块打成 disabled 并触发重烘焙，
+## 必须在物理步之外做，不能在接触回调里做。
+func _resolve_impacts() -> void:
+	if _pending_impacts.is_empty():
+		return
+	var pending := _pending_impacts
+	_pending_impacts = []
+	for e in pending:
+		var o = e["other"]
+		if not is_instance_valid(o):
+			continue
+		if e["my_damage"] > 0.0 and lifecycle != null:
+			lifecycle.damage(self, e["my_module"], e["my_damage"])
+		# 上面可能已经把本体重烘焙（甚至析构），对方仍要独立结算
+		if is_instance_valid(o) and e["other_damage"] > 0.0 and o.lifecycle != null:
+			o.lifecycle.damage(o, e["other_module"], e["other_damage"])
+
+
 func _rebuild_drift() -> void:
 	drift_trigger = 0.0
 	drift_restable = 0.0
@@ -309,6 +464,8 @@ func _update_drift() -> void:
 func step_physics(delta: float) -> void:
 	if modules.is_empty():
 		return
+	_resolve_impacts()
+	_prev_velocity = linear_velocity
 	# 能力按帧推进（冷却等），并刷新能力带来的抓地乘数
 	for e in abilities:
 		e["ability"].tick(self, e["module"], delta)

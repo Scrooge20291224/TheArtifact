@@ -1,12 +1,17 @@
 class_name Bullet
 extends Area2D
 
-## 触发器式子弹：命中时把形状索引翻译成模块 id，交给 LifecycleService 归因。
-## 同一帧多个触发器竞争时，析构必须幂等（LifecycleService 用状态判断）。
+## 子弹不是"弹药威力"，而是一小块硬芯 Artifact：命中时与目标按撞击规则分摊总伤害，
+## 自己承担的那一份通常直接把它打爆，所以它是一次性的。
+## 命中检测仍用触发器（避免高速隧穿），但伤害结算和装配体互撞完全同一条路。
+
+## 撞击参与参数：质量极小、装甲偏高（硬芯）、血量极低。
+var mass := 0.02
+var armor := 30.0
+var hp := 0.6
 
 var direction := Vector2.RIGHT
 var speed := 950.0
-var damage := 14.0
 var lifetime := 1.8
 var faction := Types.Faction.NEUTRAL
 var ignored_assembly = null
@@ -47,11 +52,20 @@ func _on_body_shape_entered(
 		var owner_id := asm.shape_find_owner(body_shape_index)
 		var shape_node := asm.shape_owner_get_owner(owner_id)
 		var module = asm.find_module_by_shape_node(shape_node)
-		if module != null and lifecycle != null:
-			lifecycle.damage(asm, module, damage)
-		queue_free()
+		if module == null or lifecycle == null:
+			queue_free()
+			return
+		# 相对速度取"子弹速度 − 目标速度"，与装配体互撞的口径一致
+		var v_rel := (direction * speed - asm.linear_velocity).length()
+		var r := ImpactRules.split(mass, armor, asm.mass, module.def.armor, v_rel)
+		lifecycle.damage(asm, module, r["b"])
+		# 子弹自己承担的那一份：撞得越硬、装甲比例越吃亏，碎得越彻底
+		hp -= r["a"]
+		if hp <= 0.0:
+			queue_free()
 		return
 	if body is NatureBlocker:
+		# 撞在不会动的硬东西上：子弹直接变形，不产生伤害
 		queue_free()
 
 

@@ -60,3 +60,46 @@ class Handbrake extends ModuleAbility:
 		var f = body.input_frame
 		var held: bool = f != null and f.handbrake
 		body.force_drift = held and not body.drift_can_recover()
+
+
+## 碾压：只有带这个能力的模块（履带之类）才有。
+## 当"本模块的边缘"压住外部 Artifact，且整车速度方向正指向被压住的那一个，
+## 就按间隔持续对它造成伤害。
+## 与撞击伤害是两回事：碾压是**单方面**的，攻击方不承担任何伤害，也没有反作用力。
+class Crush extends ModuleAbility:
+	## 碾压威力：结算时按对方装甲折扣，与子弹同一口径
+	var power := 10.0
+	## 结算间隔：不是每帧掉血，避免一接触就秒杀，也方便读数值
+	var interval := 0.15
+	## 速度下限：停着或原地转不算碾
+	var min_speed := 30.0
+	## 速度方向与"指向目标"的点乘阈值，必须是往对方身上开
+	var aim_dot := 0.3
+
+	func _init(p_power := 10.0, p_interval := 0.15) -> void:
+		power = p_power
+		interval = p_interval
+
+	func tick(body, module, delta: float) -> void:
+		if body.lifecycle == null:
+			return
+		for c in body.crush_targets(module):
+			var other = c["other"]
+			var target = c["other_module"]
+			if not is_instance_valid(other) or target == null:
+				continue
+			# 目标模块可能已解除对接：伤害跟着模块走，不跟着当初那块刚体走
+			var target_asm = target.assembly
+			if not is_instance_valid(target_asm):
+				continue
+			# 直行才有碾压，侧蹭、被顶着倒退都不算
+			if not body.is_crushing(other, module, min_speed, aim_dot):
+				continue
+			var key: String = body.crush_key(other, module)
+			var left: float = float(body.crush_cooldown.get(key, 0.0)) - delta
+			if left > 0.0:
+				body.crush_cooldown[key] = left
+				continue
+			body.crush_cooldown[key] = interval
+			var effective: float = maxf(1.0, power - target.def.armor)
+			body.lifecycle.damage(target_asm, target, effective)

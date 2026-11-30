@@ -12,14 +12,17 @@ func spawn_bullet(
 	pos: Vector2,
 	dir: Vector2,
 	speed: float,
-	damage: float,
+	def: ModuleDef,
 	faction: int,
 	ignored_assembly = null
 ) -> void:
 	var b := Bullet.new()
 	b.direction = dir.normalized()
 	b.speed = speed
-	b.damage = damage
+	# 子弹的撞击参数直接来自它的模块定义：没有单独的"弹药威力"
+	b.mass = def.mass
+	b.armor = def.armor
+	b.hp = def.hp
 	b.faction = faction
 	b.ignored_assembly = ignored_assembly
 	b.lifecycle = lifecycle

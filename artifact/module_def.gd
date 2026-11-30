@@ -59,6 +59,10 @@ var drift_trigger := 0.0
 var drift_restable := 0.0
 var drift_angle_trigger := 25.0
 var drift_angle_restable := 12.0
+## 装甲值（硬度），与血量是两回事：它只削减每次命中的穿透威力，不参与存亡判定。
+## 烘焙后每个模块仍保留自己的多边形，命中哪个形状就查哪个模块的装甲，
+## 所以同一辆车不同部位抗性不同。
+var armor := 0.0
 ## 抓地力乘数（物理属性，不是 ability）。多个模块连乘，烘焙时直接聚合。
 ## 物理量（质量、摩擦、惯量）一律走定义字段，不注册为 ability。
 var grip_scale := 1.0

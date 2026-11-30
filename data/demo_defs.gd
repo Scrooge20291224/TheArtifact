@@ -45,6 +45,25 @@ static func model_def(index: int) -> ModuleDef:
 			return tank_tread()
 
 
+## 子弹：不是"弹药威力"，而是一小块硬芯 Artifact——质量极小、装甲偏高、血量极低。
+## 命中时按撞击规则与目标分摊总伤害，自己承担的那一份通常直接把它打爆，因此是一次性的。
+static var _bullet_def: ModuleDef = null
+
+static func bullet() -> ModuleDef:
+	if _bullet_def != null:
+		return _bullet_def
+	var d := ModuleDef.new()
+	d.id = &"bullet"
+	d.polygon = ModuleDef.make_rect(8.0, 8.0)
+	d.mass = 0.02
+	d.armor = 30.0
+	d.hp = 0.6
+	d.grip_scale = 0.0
+	d.color = Color(1.0, 0.72, 0.25)
+	_bullet_def = d
+	return d
+
+
 ## T-001 坦克履带：左右舷各一组主推/反推，差速转向，可原地掉头。
 static func tank_tread() -> ModuleDef:
 	var d := ModuleDef.new()
@@ -56,6 +75,8 @@ static func tank_tread() -> ModuleDef:
 	d.is_core = true
 	d.color = Color(0.30, 0.58, 0.95)
 	_add_four_thrusters(d, PLAYER_THRUST, 15.0)
+	# 履带边缘碾压：只有履带模块有，单方面伤害，自身不吃反馈
+	d.abilities.append(Abilities.Crush.new(10.0))
 	return d
 
 
@@ -162,6 +183,8 @@ static func debris(with_core: bool) -> ModuleDef:
 	d.hp = 20.0
 	d.is_core = with_core
 	d.color = Color(0.42, 0.72, 0.52) if with_core else Color(0.55, 0.55, 0.60)
+	# 两块散件装甲差很多，用来直观验证"打不同模块伤害不同"
+	d.armor = 15.0 if with_core else 2.0
 	# 带核心的散件是助推器（R），灰色的是悬浮模块（T 切换低摩擦）
 	if with_core:
 		d.abilities.append(Abilities.Boost.new())
@@ -182,6 +205,7 @@ static func minotaur() -> ModuleDef:
 	d.color = Color(0.75, 0.28, 0.24)
 	d.sprite_path = "res://tank.png"
 	d.input_group = &"ai"
+	d.armor = 5.0
 	_add_four_thrusters(d, MINOTAUR_THRUST, 12.0)
 	return d
 
