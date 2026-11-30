@@ -153,15 +153,13 @@ static func wheeled() -> ModuleDef:
 static func minotaur() -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"minotaur"
-	d.polygon = ModuleDef.make_rect(30.0, 30.0)
+	d.polygon = ModuleDef.make_rect(60.0, 60.0)
 	d.mass = 1.2
 	d.grip = 180.0
 	d.hp = 12.0
 	d.is_core = true
 	d.color = Color(0.75, 0.28, 0.24)
-	d.sprite_path = "res://minotaur-svgrepo-com.svg"
-	# 贴图是站立姿势（头朝 -Y），车头朝 +X，转 90° 让头看向车头方向
-	d.visual_rotation_deg = 90.0
+	d.sprite_path = "res://tank.png"
 	_add_four_thrusters(d, MINOTAUR_THRUST, 12.0)
 	return d
 

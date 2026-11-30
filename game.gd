@@ -118,6 +118,7 @@ func _spawn_player() -> void:
 
 
 func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float) -> AssemblyBody:
+	def.sprite_path = "res://mech.png"
 	var asm := bake.spawn_component([{
 		"def": def,
 		"xform": Transform2D.IDENTITY,

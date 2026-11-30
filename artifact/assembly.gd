@@ -126,11 +126,15 @@ func _add_visual(m) -> void:
 		return
 	var s := Sprite2D.new()
 	s.texture = tex
-	var tex_w := float(tex.get_width())
-	if tex_w > 0.0:
-		s.scale = Vector2.ONE * (_poly_width(m.def.polygon) / tex_w)
+	var rot := deg_to_rad(m.def.visual_rotation_deg)
+	var tex_size := Vector2(float(tex.get_width()), float(tex.get_height()))
+	# 贴图旋转后占据的横向宽度不是原宽：90° 旋转时等于原高。
+	# 不做这一步换算，贴图会按错误的基准缩放，明显偏大或偏小。
+	var eff_w := absf(tex_size.x * cos(rot)) + absf(tex_size.y * sin(rot))
+	if eff_w > 0.0:
+		s.scale = Vector2.ONE * (_poly_width(m.def.polygon) / eff_w)
 	s.position = m.local_xform.origin
-	s.rotation = m.local_xform.get_rotation() + deg_to_rad(m.def.visual_rotation_deg)
+	s.rotation = m.local_xform.get_rotation() + rot
 	add_child(s)
 	_baked_nodes.append(s)
 

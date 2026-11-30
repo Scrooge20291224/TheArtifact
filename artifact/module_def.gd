@@ -61,9 +61,9 @@ var drift_angle_trigger := 25.0
 var drift_angle_restable := 12.0
 ## 倒车速度上限：> 0 时生效。倒车推力可以比前进大，但速度不允许超过这个值。
 var max_reverse_speed := 0.0
-## 视觉朝向偏移（度）。贴图默认朝向与机制前向（+X）不一致时用它对齐，
-## 例如站立的角色贴图头朝 -Y，需要 +90 才能看向车头方向。
-var visual_rotation_deg := 0.0
+## 视觉朝向偏移（度）。统一约定：贴图的"上方"就是前进方向（+X），
+## 因此默认 +90° 把贴图的 -Y 转到 +X。贴图本身已朝 +X 时才需要改回 0。
+var visual_rotation_deg := 90.0
 
 
 static func make_rect(w: float, h: float) -> PackedVector2Array:
