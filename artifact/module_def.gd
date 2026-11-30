@@ -14,8 +14,8 @@ const CH_STRAFE := &"strafe"
 const CH_TVC := &"tvc"
 
 class ThrusterSpec:
-	## direction 是**推力朝向**（不是喷气方向）。
-	## reverse 为 true 时，该喷口在负输入下启用，且实际推力方向取 -direction。
+	## direction 是**实际推力朝向**（不是喷气方向）。
+	## reverse 只表示"负输入时启用"，不翻转推力方向；要反向推就另写一个朝反向的喷口。
 	var offset := Vector2.ZERO
 	var direction := Vector2.RIGHT
 	var max_force := 0.0
@@ -50,6 +50,13 @@ var is_core := false
 var color := Color(0.62, 0.62, 0.68)
 var sprite_path := ""
 var thrusters: Array[ThrusterSpec] = []
+
+## 漂移：> 0 时启用。进入需**同时**满足"速度够快"与"推力方向与速度方向夹角够大"；
+## 退出需同时满足"速度够低"与"夹角够小"。两组阈值各自迟滞（trigger > restable）。
+var drift_trigger := 0.0
+var drift_restable := 0.0
+var drift_angle_trigger := 25.0
+var drift_angle_restable := 12.0
 
 
 static func make_rect(w: float, h: float) -> PackedVector2Array:
@@ -111,9 +118,8 @@ func layout_error() -> String:
 	var com := AssemblyBody.polygon_centroid(polygon)
 	var torques := {}
 	for t in thrusters:
-		# 反推喷口的实际推力方向与标称朝向相反
-		var f_dir: Vector2 = -t.direction if t.reverse else t.direction
-		var tau: float = (t.offset - com).cross(f_dir * t.max_force)
+		# direction 就是实际推力朝向，reverse 只是"负输入时启用"的开关
+		var tau: float = (t.offset - com).cross(t.direction * t.max_force)
 		var key := "%s/%s" % [t.channel, "rev" if t.reverse else "fwd"]
 		torques[key] = torques.get(key, 0.0) + tau
 	for key in torques:

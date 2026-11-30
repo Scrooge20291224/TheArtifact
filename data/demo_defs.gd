@@ -12,6 +12,7 @@ const MODEL_NAMES := [
 	"T-004 无抓地滑行",
 	"T-005 RCS 横移",
 	"T-006 TVC 矢量",
+	"T-007 轮式漂移",
 ]
 
 const PLAYER_THRUST := 620.0
@@ -38,6 +39,8 @@ static func model_def(index: int) -> ModuleDef:
 			return rcs()
 		4:
 			return tvc()
+		5:
+			return wheeled()
 		_:
 			return tank_tread()
 
@@ -98,12 +101,12 @@ static func rcs() -> ModuleDef:
 	# 前进组：成对同开，不受左右舷差速影响
 	d.add_channel_thruster(Vector2(0, -8), Vector2.RIGHT, 420.0, ModuleDef.CH_FORWARD)
 	d.add_channel_thruster(Vector2(0, 8), Vector2.RIGHT, 420.0, ModuleDef.CH_FORWARD)
-	# 右移组：推力朝 +Y（direction 表示推力朝向，不是喷气方向）
+	# 右移组：推力朝 +Y
 	d.add_channel_thruster(Vector2(-20, -6), Vector2.DOWN, 300.0, ModuleDef.CH_STRAFE)
 	d.add_channel_thruster(Vector2(20, -6), Vector2.DOWN, 300.0, ModuleDef.CH_STRAFE)
-	# 左移组：同朝向喷口反向使用，推力朝 -Y
-	d.add_channel_thruster(Vector2(-20, 6), Vector2.DOWN, 300.0, ModuleDef.CH_STRAFE, true)
-	d.add_channel_thruster(Vector2(20, 6), Vector2.DOWN, 300.0, ModuleDef.CH_STRAFE, true)
+	# 左移组：推力朝 -Y，负输入时启用
+	d.add_channel_thruster(Vector2(-20, 6), Vector2.UP, 300.0, ModuleDef.CH_STRAFE, true)
+	d.add_channel_thruster(Vector2(20, 6), Vector2.UP, 300.0, ModuleDef.CH_STRAFE, true)
 	return d
 
 
@@ -119,6 +122,28 @@ static func tvc() -> ModuleDef:
 	d.is_core = true
 	d.color = Color(0.95, 0.62, 0.20)
 	d.add_tvc(Vector2(-24, 0), Vector2.RIGHT, 1200.0, 15.0)
+	return d
+
+
+## T-007 轮式漂移：驱动逻辑直接复用 TVC（后轮推力沿车头，转向靠偏转），
+## 所以推力为 0 时没有力矩，不能原地转向。
+## 差别只在多了漂移：速度与滑移角同时突破阈值后甩尾，摩擦与角阻尼减半。
+static func wheeled() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"t007_wheel"
+	d.polygon = ModuleDef.make_rect(52.0, 34.0)
+	d.mass = 2.0
+	d.grip = 700.0
+	d.hp = 80.0
+	d.is_core = true
+	d.color = Color(0.85, 0.42, 0.55)
+	d.drift_trigger = 380.0
+	d.drift_restable = 300.0
+	d.drift_angle_trigger = 15.0
+	d.drift_angle_restable = 8.0
+	d.add_tvc(Vector2(-24, 0), Vector2.RIGHT, 1400.0, 15.0)
+	# 倒车喷口：朝车尾推，负油门时启用。倒车期间矢量喷口停摆，所以倒车不能转向。
+	d.add_channel_thruster(Vector2(24, 0), Vector2.LEFT, 1200.0, ModuleDef.CH_FORWARD, true)
 	return d
 
 

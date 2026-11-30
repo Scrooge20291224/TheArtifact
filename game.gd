@@ -149,6 +149,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			_swap_player_model(3)
 		KEY_5:
 			_swap_player_model(4)
+		KEY_6:
+			_swap_player_model(5)
 
 
 func _swap_player_model(index: int) -> void:
@@ -214,6 +216,9 @@ func _physics_process(delta: float) -> void:
 
 	_update_fire(delta)
 
+	if is_instance_valid(player_assembly):
+		_update_hud()
+
 
 func _update_fire(delta: float) -> void:
 	_fire_cd = maxf(_fire_cd - delta, 0.0)
@@ -235,8 +240,11 @@ func _update_fire(delta: float) -> void:
 
 
 func _update_hud() -> void:
-	_label.text = "%s    击杀 %d / %d    [1-5 换型号 · Q/E 横移]" % [
-		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT
+	var drift_txt := ""
+	if is_instance_valid(player_assembly) and player_assembly.drifting:
+		drift_txt = "    · 漂移"
+	_label.text = "%s    击杀 %d / %d    [1-6 换型号 · Q/E 横移]%s" % [
+		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT, drift_txt
 	]
 
 

@@ -13,6 +13,8 @@ const TORQUE_DEADZONE_RATIO := 0.12
 const STEER_INPUT_EPS := 0.05
 const LOW_SPEED_DEADZONE := 1.5
 const LOW_SPIN_DEADZONE := 0.02
+## 漂移时线性摩擦与角阻尼同时减半：车会滑出去，且转向更松、更容易甩尾
+const DRIFT_FRICTION_SCALE := 0.5
 
 var modules: Array = []
 var controller_module = null
@@ -28,6 +30,17 @@ var _shape_to_module := {}
 var _thrusters: Array = []
 var _torque_capacity := 0.0
 var _thrusting := false
+
+## 漂移状态：双重阈值 + 各自迟滞。
+## 进入：速度 > trigger 且 滑移角 > angle_trigger
+## 退出：速度 < restable 且 滑移角 < angle_restable
+## 只看速度会让"直线高速"也误判成漂移；加上滑移角后，只有真正甩出去才进。
+var drifting := false
+var drift_trigger := 0.0
+var drift_restable := 0.0
+var drift_angle_trigger := 0.0
+var drift_angle_restable := 0.0
+var _net_thrust_dir := Vector2.ZERO
 
 
 func _ready() -> void:
@@ -84,6 +97,7 @@ func bake(p_modules: Array) -> void:
 
 	_rebuild_friction()
 	_rebuild_thrusters(com)
+	_rebuild_drift()
 
 	# 例外：烘焙/分裂继承动量。形状变了但运动状态不该变。
 	linear_velocity = v
@@ -150,6 +164,50 @@ func refresh_after_damage() -> void:
 	bake(modules)
 
 
+func _rebuild_drift() -> void:
+	drift_trigger = 0.0
+	drift_restable = 0.0
+	drift_angle_trigger = 0.0
+	drift_angle_restable = 0.0
+	drifting = false
+	for m in modules:
+		if not m.is_active():
+			continue
+		if m.def.drift_trigger > drift_trigger:
+			drift_trigger = m.def.drift_trigger
+			drift_restable = m.def.drift_restable
+			drift_angle_trigger = m.def.drift_angle_trigger
+			drift_angle_restable = m.def.drift_angle_restable
+
+
+## 推力方向与速度方向的夹角（滑移角）。没有推力时用控制器前向代替。
+func _slip_angle() -> float:
+	var v := linear_velocity
+	if v.length() < 1.0:
+		return 0.0
+	var dir_world: Vector2
+	if _net_thrust_dir.length_squared() > 1e-6:
+		dir_world = global_transform.basis_xform(_net_thrust_dir).normalized()
+	else:
+		dir_world = get_control_forward()
+	return acos(clampf(dir_world.dot(v.normalized()), -1.0, 1.0))
+
+
+func _update_drift() -> void:
+	if drift_trigger <= 0.0:
+		drifting = false
+		return
+	var speed := linear_velocity.length()
+	var angle := _slip_angle()
+	var enter_angle := deg_to_rad(drift_angle_trigger)
+	var exit_angle := deg_to_rad(drift_angle_restable)
+	if drifting:
+		if speed < drift_restable and angle < exit_angle:
+			drifting = false
+	elif speed > drift_trigger and angle > enter_angle:
+		drifting = true
+
+
 # ---------------------------------------------------------------- 每帧驱动
 
 func step_physics(delta: float) -> void:
@@ -174,15 +232,17 @@ func step_physics(delta: float) -> void:
 func _apply_thrust(sides: Vector2, steer: float, throttle: float, strafe: float) -> void:
 	var applied: Array = []
 	var net_torque := 0.0
+	_net_thrust_dir = Vector2.ZERO
 	for t in _thrusters:
 		var spec: ModuleDef.ThrusterSpec = t.spec
 		var dir: Vector2 = t.dir
 		var demand := 0.0
 		match spec.channel:
 			ModuleDef.CH_TVC:
-				# 矢量喷口：推力大小跟随前进轴，喷口按转向输入偏转
+				# 矢量喷口：推力大小跟随前进轴，喷口按转向输入偏转。
+				# 取负号是为了让 steer > 0 产生正角速度（顺时针，与差速型的 A/D 一致）。
 				demand = maxf(throttle, 0.0)
-				dir = dir.rotated(steer * deg_to_rad(spec.gimbal_deg))
+				dir = dir.rotated(-steer * deg_to_rad(spec.gimbal_deg))
 			ModuleDef.CH_FORWARD:
 				# 线性推进组：成对同开，不参与左右舷差速
 				demand = throttle
@@ -199,6 +259,7 @@ func _apply_thrust(sides: Vector2, steer: float, throttle: float, strafe: float)
 		if amount <= 0.0:
 			continue
 		var f_local: Vector2 = dir * (amount * spec.max_force)
+		_net_thrust_dir += f_local
 		net_torque += (t.point - center_of_mass).cross(f_local)
 		applied.append({"f": f_local, "p": t.point})
 	if applied.is_empty():
@@ -218,7 +279,9 @@ func _apply_thrust(sides: Vector2, steer: float, throttle: float, strafe: float)
 
 
 func _apply_friction(delta: float, terrain: float, steer: float) -> void:
-	var mu := friction_authority * terrain
+	_update_drift()
+	var scale := DRIFT_FRICTION_SCALE if drifting else 1.0
+	var mu := friction_authority * terrain * scale
 	var v := linear_velocity
 	var speed := v.length()
 	if speed > 0.0001:
@@ -232,7 +295,7 @@ func _apply_friction(delta: float, terrain: float, steer: float) -> void:
 
 	var w := angular_velocity
 	if absf(w) > 0.0001:
-		var mag_a := angular_authority * terrain + angular_authority * 0.6 * absf(w)
+		var mag_a := (angular_authority * terrain + angular_authority * 0.6 * absf(w)) * scale
 		mag_a = minf(mag_a, inertia * absf(w) / delta)
 		apply_torque(-signf(w) * mag_a)
 	if absf(steer) < STEER_INPUT_EPS and absf(w) < LOW_SPIN_DEADZONE:
