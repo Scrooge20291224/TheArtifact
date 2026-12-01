@@ -656,6 +656,13 @@ func step_physics(delta: float) -> void:
 		throttle = input_frame.throttle
 		steer = input_frame.steer
 		strafe = input_frame.strafe
+	# 平移是两路独立输入，直接叠加会让斜向比直线快 √2 倍。
+	# 按输入向量的模归一：斜向时每路各退到 1/√2，合力大小与单路相同。
+	# 只削超过 1 的部分，摇杆类推一半的输入保持原样。
+	var mag := sqrt(throttle * throttle + strafe * strafe)
+	if mag > 1.0:
+		throttle /= mag
+		strafe /= mag
 	var sides := ThrusterMixer.mix(throttle, steer)
 	_reversing = throttle < -0.01
 	_thrusting = false
@@ -695,6 +702,14 @@ func _limit_reverse_speed(delta: float) -> void:
 	apply_central_force(fwd * mass * accel)
 
 
+## 能力对该推进器的推力乘数（步态的锯齿脉冲走这里，默认恒为 1）。
+func _thrust_scale(spec: ModuleDef.ThrusterSpec) -> float:
+	var s := 1.0
+	for e in abilities:
+		s *= e["ability"].thrust_multiplier(self, e["module"], spec)
+	return maxf(s, 0.0)
+
+
 func _apply_thrust(sides: Vector2, steer: float, throttle: float, strafe: float) -> void:
 	var applied: Array = []
 	var net_torque := 0.0
@@ -722,6 +737,10 @@ func _apply_thrust(sides: Vector2, steer: float, throttle: float, strafe: float)
 				demand = throttle
 			ModuleDef.CH_STRAFE:
 				demand = strafe
+			ModuleDef.CH_TURN:
+				# 纯转向：左舷吃转向轴、右舷吃反号，油门完全不参与。
+				# 这样"脉冲前进"和"平滑转向"用的是两组独立喷口，互不污染。
+				demand = steer if spec.side == Types.Side.LEFT else -steer
 			_:
 				demand = sides.x if spec.side == Types.Side.LEFT else sides.y
 		var amount := 0.0
@@ -730,6 +749,7 @@ func _apply_thrust(sides: Vector2, steer: float, throttle: float, strafe: float)
 				amount = -demand
 		elif demand > 0.0:
 			amount = demand
+		amount *= _thrust_scale(spec)
 		if amount <= 0.0:
 			continue
 		var f_local: Vector2 = dir * (amount * spec.max_force)

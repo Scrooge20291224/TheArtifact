@@ -25,3 +25,10 @@ func grip_multiplier(_body, _module) -> float:
 ## 向装配体登记推进器规格。推进器本身也是一种能力，走同一条收集通道。
 func collect_thrusters(_body, _module) -> Array:
 	return []
+
+
+## 对某个推进器输出的推力乘数。步态的"锯齿脉冲"走这里：
+## 能力按自己的相位返回 0..N 的倍数，装配体直接把该规格的推力乘上它。
+## spec 传进来是为了让能力能挑通道——例如只脉冲平移、不脉冲转向。
+func thrust_multiplier(_body, _module, _spec) -> float:
+	return 1.0

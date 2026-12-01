@@ -14,6 +14,38 @@ class Thruster extends ModuleAbility:
 		return specs
 
 
+## 步态：行走式机动的"锯齿脉冲"发力。
+## 平移通道的推力不再恒定，而是每 period 秒一次蹬地：瞬间到 peak，
+## 然后线性回落到 trough，再瞬间跳回 peak。转向通道不脉冲，仍是平滑匀加速。
+## 相位在"没有平移输入"时冻结，所以松开再按下是从上次的相位继续，而不是从 0 重来。
+class Gait extends ModuleAbility:
+	## 一个"蹬地—回落"周期的时长
+	var period := 0.5
+	## 脉冲峰值倍数（相位 0 时的推力放大）
+	var peak := 2.4
+	## 回落谷值倍数（相位接近 1 时的推力）
+	var trough := 0.35
+	## 只脉冲这些通道；转向用的差速通道保持平滑
+	var pulsed_channels: Array = [ModuleDef.CH_FORWARD, ModuleDef.CH_STRAFE]
+	## 0..1 的步态相位。松开按键时冻结在这里，下次按下接着走。
+	var phase := 0.0
+
+	func tick(body, _module, delta: float) -> void:
+		if body == null or not body.controlled:
+			return
+		var f = body.input_frame
+		if f == null:
+			return
+		# 只有真的在平移时才推进相位：停住时相位不动，等于"记住蹬到哪一步了"
+		if absf(f.throttle) > 0.05 or absf(f.strafe) > 0.05:
+			phase = fposmod(phase + delta / maxf(period, 0.01), 1.0)
+
+	func thrust_multiplier(_body, _module, spec) -> float:
+		if not pulsed_channels.has(spec.channel):
+			return 1.0
+		return lerpf(peak, trough, phase)
+
+
 ## 助推：按 R 沿车头方向给整车一个冲量。
 class Boost extends ModuleAbility:
 	var impulse := 1400.0

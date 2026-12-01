@@ -15,6 +15,20 @@ class Human extends InputSource:
 		return f
 
 
+## 步行机甲：WASD 全是移动键（W/S 前后、A/D 侧向平移），Q/E 才是转向。
+## 与坦克的差别只在按键翻译——坦克是 A/D 转向、Q/E 横移。
+## 转向照旧走差速混控，所以仍是平滑匀速；脉冲只加在平移通道上（由 Gait 能力负责）。
+class HumanMech extends InputSource:
+	func poll(_delta: float) -> InputFrame:
+		var f := InputFrame.new()
+		f.throttle = Input.get_axis("down", "up")
+		f.strafe = Input.get_axis("left", "right")
+		f.steer = Input.get_axis("strafe_left", "strafe_right")
+		f.fire = Input.is_action_pressed("shoot")
+		f.handbrake = Input.is_key_pressed(KEY_SPACE)
+		return f
+
+
 ## 原地打转：只给转向、不给油门。左右两端反向喷口的差动会形成力偶，
 ## 净力为零，所以整块只转不平移。用于多模块靶子。
 class Spin extends InputSource:

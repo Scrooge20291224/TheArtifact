@@ -11,6 +11,9 @@ const WALL_COUNT := 0
 const MINOTAUR_COUNT := 0
 const WALL_MIN := 40.0
 const WALL_MAX := 100.0
+## 世界网格：给空旷场地一个视觉参照（纯绘制，不参与碰撞）
+const GRID_STEP := 200.0
+const GRID_RANGE := 1600.0
 const SAFE_RADIUS := 120.0
 
 var bus: EventBus
@@ -24,7 +27,7 @@ var controllers: Array = []
 var assemblies: Array = []
 var player_assembly = null
 var player_slot := -1
-var _current_model := 0
+var _current_model := 6
 
 var score := 0
 var _rng := RandomNumberGenerator.new()
@@ -41,9 +44,12 @@ func _ready() -> void:
 	_build_services()
 	_spawn_nature()
 	_spawn_player()
+	_spawn_reference()
 	_spawn_minotaurs()
-	_spawn_dummy()
-	_spawn_debris()
+	# 当前只测"行走式机动"：靶子与试验台都先不生成，场上只留玩家自己。
+	# 需要时把下面两行加回来即可（_spawn_dummy / _spawn_debris 的定义都还在）。
+	# _spawn_dummy()
+	# _spawn_debris()
 	_build_hud()
 	bus.assembly_destroyed.connect(_on_assembly_destroyed)
 	bus.assembly_disassembled.connect(_on_assembly_disassembled)
@@ -97,39 +103,78 @@ func _spawn_nature() -> void:
 			_rng.randf_range(-MAP_RANGE, MAP_RANGE),
 			_rng.randf_range(-MAP_RANGE, MAP_RANGE)
 		)
-		var blocker := NatureBlocker.new()
-		blocker.setup(Rect2(center - size * 0.5, size))
-		add_child(blocker)
-		_wall_centers.append(center)
+		_add_wall(center, size)
 
-		var wall_layer := NatureStack.Layer.new()
-		wall_layer.id = &"wall"
-		wall_layer.priority = 10
-		wall_layer.blocking = true
-		var poly := PackedVector2Array()
-		for p in blocker.polygon():
-			poly.append(p + center)
-		wall_layer.area = poly
-		nature.add_layer(wall_layer)
+
+## 加一道墙：静态碰撞体 + Nature 阻挡层。阻挡靠碰撞体，效果靠层描述。
+func _add_wall(center: Vector2, size: Vector2) -> void:
+	var blocker := NatureBlocker.new()
+	blocker.setup(Rect2(center - size * 0.5, size))
+	add_child(blocker)
+	_wall_centers.append(center)
+
+	var wall_layer := NatureStack.Layer.new()
+	wall_layer.id = &"wall"
+	wall_layer.priority = 10
+	wall_layer.blocking = true
+	var poly := PackedVector2Array()
+	for p in blocker.polygon():
+		poly.append(p + center)
+	wall_layer.area = poly
+	nature.add_layer(wall_layer)
+
+
+## 测试场参照物：一排距离标柱 + 四角参照墙。
+## 标柱沿 +X 每 200px 一根、偏在轴线一侧，不挡前进路线，用来读"跑出去多远"；
+## 四角墙给出边界感，撞上去也有实体反馈。
+func _spawn_reference() -> void:
+	for i in 5:
+		_add_wall(Vector2(200.0 * float(i + 1), -220.0), Vector2(28.0, 64.0))
+	for sx in [-1.0, 1.0]:
+		for sy in [-1.0, 1.0]:
+			_add_wall(Vector2(sx * 820.0, sy * 820.0), Vector2(160.0, 160.0))
+
+
+## 世界网格：纯视觉参照，不参与碰撞。
+## 没有它，空旷场地里判断不了"转向有没有转正、横移是不是真的垂直、走直线会不会歪"。
+func _draw() -> void:
+	var minor := Color(1.0, 1.0, 1.0, 0.06)
+	var major := Color(0.45, 0.75, 1.0, 0.18)
+	var x := -GRID_RANGE
+	while x <= GRID_RANGE + 0.1:
+		draw_line(Vector2(x, -GRID_RANGE), Vector2(x, GRID_RANGE),
+			major if absf(x) < 0.1 else minor, 1.0)
+		x += GRID_STEP
+	var y := -GRID_RANGE
+	while y <= GRID_RANGE + 0.1:
+		draw_line(Vector2(-GRID_RANGE, y), Vector2(GRID_RANGE, y),
+			major if absf(y) < 0.1 else minor, 1.0)
+		y += GRID_STEP
 
 
 func _spawn_player() -> void:
+	# 测试场固定出生在网格原点、朝向 +X，这样参照物与坐标读数才对得上
 	player_assembly = _make_player_assembly(
 		DemoDefs.model_def(_current_model),
-		_random_safe_position(),
-		_rng.randf_range(-PI, PI)
+		Vector2.ZERO,
+		0.0
 	)
 
 	var slot := players.claim_slot()
 	var ctrl := Controller.new()
 	ctrl.slot = slot
 	ctrl.players = players
-	ctrl.source = InputSources.Human.new()
+	ctrl.source = _player_source(_current_model)
 	ctrl.assemblies = [player_assembly]
 	controllers.append(ctrl)
 
 	player_slot = slot
 	assemblies.append(player_assembly)
+
+
+## 行走式机动用另一套按键（WASD 全移动、Q/E 转向），其余型号沿用坦克式的 A/D 转向。
+func _player_source(index: int):
+	return InputSources.HumanMech.new() if DemoDefs.is_walker(index) else InputSources.Human.new()
 
 
 func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float) -> AssemblyBody:
@@ -170,6 +215,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			_swap_player_model(4)
 		KEY_6:
 			_swap_player_model(5)
+		KEY_7:
+			_swap_player_model(6)
 		KEY_F:
 			_try_dock()
 		KEY_G:
@@ -198,6 +245,7 @@ func _swap_player_model(index: int) -> void:
 		player_assembly = null
 		old.queue_free()
 	_current_model = index
+	controllers[0].source = _player_source(index)
 	player_assembly = _make_player_assembly(DemoDefs.model_def(index), pos, rot)
 	controllers[0].assemblies = [player_assembly]
 	assemblies.append(player_assembly)
@@ -421,11 +469,12 @@ func _update_hud() -> void:
 	if is_instance_valid(player_assembly):
 		var asm = player_assembly
 		var com: Vector2 = asm.center_of_mass
-		bake_txt = "\n模块 %d   形状 %d   质量 %.2f   质心 (%.1f, %.1f)   惯量 %.0f   ω %.2f" % [
+		bake_txt = "\n速度 %.0f px/s   模块 %d   形状 %d   质量 %.2f   质心 (%.1f, %.1f)   惯量 %.0f   ω %.2f" % [
+			asm.linear_velocity.length(),
 			asm.modules.size(), asm._shape_to_module.size(), asm.mass,
 			com.x, com.y, asm.inertia, asm.angular_velocity
 		]
-	_label.text = "%s    击杀 %d / %d    析构 %d    [1-6 换型号 · F 对接 · G 解除 · 左键开火（需对接武器） · Q/E 横移 · H 打残骸 · Y 修复 · R 助推 · T 悬浮]%s%s" % [
+	_label.text = "%s    击杀 %d / %d    析构 %d    [1-7 换型号 · F 对接 · G 解除 · 左键开火（需对接武器） · H 打残骸 · Y 修复 · R 助推 · T 悬浮 · 机甲用 WASD 移动 / QE 转向]%s%s" % [
 		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT, destroyed_count, drift_txt, bake_txt
 	]
 	if _hint != "":

@@ -8,10 +8,12 @@ extends RefCounted
 ## - FORWARD：线性型，跟随前进轴原值（不受差速影响，成对同开）
 ## - STRAFE：侧移型，跟随横移轴，符号决定方向
 ## - TVC：矢量喷口，前进轴给推力大小，转向轴给偏转角
+## - TURN：纯转向喷口，只跟随转向轴（左右舷反号），**不受油门影响**
 const CH_TANK := &"tank"
 const CH_FORWARD := &"fwd"
 const CH_STRAFE := &"strafe"
 const CH_TVC := &"tvc"
+const CH_TURN := &"turn"
 ## 倒车矢量喷口：独立通道，跟随负油门，偏转符号与前进喷口相反
 const CH_TVC_REV := &"tvc_rev"
 
@@ -170,15 +172,31 @@ func add_tvc_rev(
 	return self
 
 
+## 纯转向喷口：只跟随转向轴，左舷吃 steer、右舷吃 -steer，油门不影响它。
+## 步行机甲用这条通道，这样"前进脉冲"与"平滑转向"可以彻底分开。
+func add_turn_thruster(
+	offset: Vector2,
+	direction: Vector2,
+	force: float,
+	side: int,
+	reverse := false
+) -> ModuleDef:
+	thrusters.append(ThrusterSpec.new(offset, direction, force, side, reverse, CH_TURN))
+	return self
+
+
 ## 布局合法性：**按控制通道分组**，每组满推力时净力矩必须为 0。
 ## 只校验物理判据（合力线过质心），不校验几何镜像——
 ## 镜像只是充分条件，会误杀"力臂不等但力矩配平"这种合法设计。
 ## TVC 只校验零偏；偏转产生的力矩是功能，不在此拦。
+## TURN 是纯转向通道，净力矩就是它的功能，整组跳过校验。
 func layout_error() -> String:
 	const EPS := 0.01
 	var com := AssemblyBody.polygon_centroid(polygon)
 	var torques := {}
 	for t in thrusters:
+		if t.channel == CH_TURN:
+			continue
 		# direction 就是实际推力朝向，reverse 只是"负输入时启用"的开关
 		var tau: float = (t.offset - com).cross(t.direction * t.max_force)
 		var key := "%s/%s" % [t.channel, "rev" if t.reverse else "fwd"]

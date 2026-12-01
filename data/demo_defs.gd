@@ -13,6 +13,7 @@ const MODEL_NAMES := [
 	"T-005 RCS 横移",
 	"T-006 TVC 矢量",
 	"T-007 轮式漂移",
+	"T-008 步行机甲",
 ]
 
 const PLAYER_THRUST := 620.0
@@ -41,8 +42,15 @@ static func model_def(index: int) -> ModuleDef:
 			return tvc()
 		5:
 			return wheeled()
+		6:
+			return walker()
 		_:
 			return tank_tread()
+
+
+## 行走式机动用的是另一套按键（WASD 全移动、Q/E 转向），主循环按型号挑输入源。
+static func is_walker(index: int) -> bool:
+	return index == 6
 
 
 ## 子弹：不是"弹药威力"，而是一小块硬芯 Artifact——质量极小、装甲偏高、血量极低。
@@ -172,6 +180,44 @@ static func wheeled() -> ModuleDef:
 	d.add_tvc(Vector2(-24, 0), Vector2.RIGHT, 1400.0, 15.0)
 	# 倒车矢量喷口：独立通道，跟随负油门，偏转方向自动反向
 	d.add_tvc_rev(Vector2(24, 0), Vector2.LEFT, 1500.0, 15.0)
+	return d
+
+
+## T-008 步行机甲：WASD 全移动（W/S 前后、A/D 侧向平移），Q/E 原地转向。
+## 三个特征：
+## 1. 平移推力不恒定，走 Gait 的锯齿脉冲（一次蹬地猛推、随后线性回落，再猛推）；
+##    相位在松开按键时冻结，再按下从上次的相位继续，不从 0 重来。
+## 2. 转向不脉冲，和履带同一套平滑差速，可原地转。
+## 3. 抓地拉到很高，几乎没有惯性：松键后靠摩擦立刻停住，不滑行。
+static func walker() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"t008_walker"
+	d.polygon = ModuleDef.make_rect(52.0, 34.0)
+	d.mass = 2.0
+	# 抓地是"没有惯性"的来源；代价是推力必须明显压过抓地才推得动
+	d.grip = 3200.0
+	d.hp = 80.0
+	d.is_core = true
+	d.color = Color(0.78, 0.80, 0.55)
+	# 步态脉冲：只作用于前进/后退与侧移，转向通道不受影响
+	d.abilities.append(Abilities.Gait.new())
+	# 前进组
+	d.add_channel_thruster(Vector2(0, -8), Vector2.RIGHT, 1350.0, ModuleDef.CH_FORWARD)
+	d.add_channel_thruster(Vector2(0, 8), Vector2.RIGHT, 1350.0, ModuleDef.CH_FORWARD)
+	# 后退组：负油门时启用，推力朝车尾
+	d.add_channel_thruster(Vector2(0, -8), Vector2.LEFT, 1250.0, ModuleDef.CH_FORWARD, true)
+	d.add_channel_thruster(Vector2(0, 8), Vector2.LEFT, 1250.0, ModuleDef.CH_FORWARD, true)
+	# 右移组（推力朝 +Y）与左移组（推力朝 -Y，负输入启用）
+	d.add_channel_thruster(Vector2(-20, -6), Vector2.DOWN, 1350.0, ModuleDef.CH_STRAFE)
+	d.add_channel_thruster(Vector2(20, -6), Vector2.DOWN, 1350.0, ModuleDef.CH_STRAFE)
+	d.add_channel_thruster(Vector2(-20, 6), Vector2.UP, 1350.0, ModuleDef.CH_STRAFE, true)
+	d.add_channel_thruster(Vector2(20, 6), Vector2.UP, 1350.0, ModuleDef.CH_STRAFE, true)
+	# 转向组：纯转向通道，只吃转向轴、不吃油门（否则前进也会被转向喷口推，
+	# 锯齿脉冲就被恒力稀释掉了）。左右对称，两个方向力矩相同。
+	d.add_turn_thruster(Vector2(0, -16), Vector2.RIGHT, 1900.0, Types.Side.LEFT)
+	d.add_turn_thruster(Vector2(0, -16), Vector2.LEFT, 1900.0, Types.Side.LEFT, true)
+	d.add_turn_thruster(Vector2(0, 16), Vector2.RIGHT, 1900.0, Types.Side.RIGHT)
+	d.add_turn_thruster(Vector2(0, 16), Vector2.LEFT, 1900.0, Types.Side.RIGHT, true)
 	return d
 
 
