@@ -189,6 +189,10 @@ func dock(host_body, module, local_xform = null) -> bool:
 	host_body.linear_velocity = v_new
 	host_body.angular_velocity = w_new
 	host_body.add_module(module, local_xform)
+	# 记一条连接边：接到离它最近的 host 模块上，割点判定依赖这张图
+	var anchor = _nearest_module(host_body, module)
+	if anchor != null:
+		link(anchor, module)
 	# 接入后继承载具的输入组：野外散件初始是"不接输入"，接上控制 hub 才开始读键。
 	# 这只决定"接不接输入"，读哪些键仍由模块自己的通道定义写死，对接不改绑定。
 	if module.def.input_group == &"":
@@ -196,6 +200,21 @@ func dock(host_body, module, local_xform = null) -> bool:
 		if ref != null:
 			module.def.input_group = ref.def.input_group
 	return true
+
+
+## 接到 host 上之后，找离它最近的那块（按质心），作为连接边的另一端
+func _nearest_module(host_body, module):
+	var best = null
+	var best_d := INF
+	var c: Vector2 = module.centroid_local()
+	for m in host_body.modules:
+		if m == module:
+			continue
+		var d: float = m.centroid_local().distance_to(c)
+		if d < best_d:
+			best_d = d
+			best = m
+	return best
 
 
 ## 解除对接：把一个模块拆成独立刚体，速度 = v_C + ω × r。
@@ -225,11 +244,169 @@ func undock(body, module) -> AssemblyBody:
 	return nb
 
 
-## 生存检查：分量内没有活跃核心就整块析构。只在拓扑变化后调用。
-func check_survival(body) -> void:
+## 记录一条连接边。连的是"模块与模块"，不是"刚体与刚体"：
+## 打掉枢纽模块后要靠这张图判断分量会裂成几块。
+## 用弱引用存：模块之间互相强引用会形成引用环，RefCounted 永远不释放。
+func link(a, b) -> void:
+	if a == null or b == null or a == b:
+		return
+	a.links.append(weakref(b))
+	b.links.append(weakref(a))
+
+
+func _unlink(a) -> void:
+	for w in a.links:
+		var other = w.get_ref()
+		if other != null:
+			other.links = other.links.filter(func(x): return x.get_ref() != a)
+	a.links.clear()
+
+
+## 连接图上的连通分量（只在给定模块集合内计算）
+func _components(mods: Array) -> Array:
+	var alive := {}
+	for m in mods:
+		alive[m] = true
+	var seen := {}
+	var comps: Array = []
+	for m in mods:
+		if seen.has(m):
+			continue
+		var comp: Array = []
+		var stack: Array = [m]
+		seen[m] = true
+		while not stack.is_empty():
+			var cur = stack.pop_back()
+			comp.append(cur)
+			for w in cur.links:
+				var n = w.get_ref()
+				if n != null and alive.has(n) and not seen.has(n):
+					seen[n] = true
+					stack.append(n)
+		comps.append(comp)
+	return comps
+
+
+## 模块被彻底打没：断边、按连接图重算分量。
+## 只断成一块就常规重烘；断成多块就各自成为独立刚体（这就是"打割点"）。
+func handle_module_destroyed(body, module) -> void:
+	if not is_instance_valid(body) or not body.modules.has(module):
+		return
+	_unlink(module)
+	module.assembly = null
+	var rest: Array = []
+	for m in body.modules:
+		if m != module:
+			rest.append(m)
+	if rest.is_empty():
+		body.modules.clear()
+		if bus != null:
+			bus.assembly_destroyed.emit(body)
+		body.queue_free()
+		return
+	var comps: Array = _components(rest)
+	if comps.size() <= 1:
+		body.remove_module(module)
+		return
+	body.modules.erase(module)
+	_split_components(body, comps)
+
+
+## 把原刚体按分量拆开：原节点留给含控制器的那一块，其余新建。
+## 每块继承 v = v_C + ω × r，角速度沿用，动量守恒。
+func _split_components(body, comps: Array) -> void:
+	var w: float = body.angular_velocity
+	var com_world: Vector2 = body.global_transform * body.center_of_mass
+	var base_v: Vector2 = body.linear_velocity
+	var world_xfs := {}
+	for m in body.modules:
+		world_xfs[m] = body.global_transform * m.local_xform
+
+	var infos: Array = []
+	for comp in comps:
+		var mass := 0.0
+		var c := Vector2.ZERO
+		for m in comp:
+			mass += m.def.mass
+			c += world_xfs[m].origin * m.def.mass
+		c /= maxf(mass, 0.0001)
+		var r: Vector2 = c - com_world
+		infos.append({"mods": comp, "pos": c, "v": base_v + w * Vector2(-r.y, r.x)})
+
+	var keep := 0
+	for i in infos.size():
+		if infos[i]["mods"].has(body.controller_module):
+			keep = i
+			break
+
+	for i in infos.size():
+		var info = infos[i]
+		if i == keep:
+			body.modules.clear()
+			body.global_position = info["pos"]
+			body.linear_velocity = info["v"]
+			body.angular_velocity = w
+			for m in info["mods"]:
+				m.local_xform = body.global_transform.affine_inverse() * world_xfs[m]
+				body.modules.append(m)
+			body.bake(body.modules)
+		else:
+			var nb := AssemblyBody.new()
+			nb.nature = nature
+			nb.bus = bus
+			nb.lifecycle = lifecycle
+			host.add_child(nb)
+			nb.global_position = info["pos"]
+			nb.linear_velocity = info["v"]
+			nb.angular_velocity = w
+			for m in info["mods"]:
+				m.local_xform = nb.global_transform.affine_inverse() * world_xfs[m]
+			nb.bake(info["mods"])
+			if bus != null:
+				bus.assembly_spawned.emit(nb)
+
+
+## 控制权检查：分量里没有活跃核心就解体成散件。
+## 注意是"解体"不是"析构"——模块对象、血量、归属全部保留，只是不再连在一起。
+func check_control(body) -> void:
 	if not is_instance_valid(body):
 		return
-	if _has_active_core(body):
+	if body.has_active_core():
 		return
-	if lifecycle != null:
-		lifecycle.destroy(body)
+	disassemble(body)
+
+
+## 解体：把一个失控分量拆成若干单模块刚体。
+## 每块继承 v = v_C + ω × r，角速度沿用原值，动量守恒。
+func disassemble(body) -> void:
+	if not is_instance_valid(body) or body.modules.size() <= 1:
+		return
+	var mods: Array = body.modules.duplicate()
+	var com_world: Vector2 = body.global_transform * body.center_of_mass
+	var entries: Array = []
+	for m in mods:
+		var world_xf: Transform2D = body.global_transform * m.local_xform
+		var r: Vector2 = world_xf.origin - com_world
+		var v: Vector2 = body.linear_velocity + body.angular_velocity * Vector2(-r.y, r.x)
+		entries.append({"m": m, "xf": world_xf, "v": v})
+	var w: float = body.angular_velocity
+
+	# 先算完所有世界变换与速度，再拆原刚体，否则读不到原位置
+	body.modules.clear()
+	if bus != null:
+		bus.assembly_disassembled.emit(body)
+	body.queue_free()
+
+	for e in entries:
+		var nb := AssemblyBody.new()
+		nb.nature = nature
+		nb.bus = bus
+		nb.lifecycle = lifecycle
+		host.add_child(nb)
+		nb.global_transform = e["xf"]
+		e["m"].local_xform = Transform2D.IDENTITY
+		nb.linear_velocity = e["v"]
+		nb.angular_velocity = w
+		nb.bake([e["m"]])
+		if bus != null:
+			bus.assembly_spawned.emit(nb)

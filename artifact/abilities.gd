@@ -81,7 +81,7 @@ class Crush extends ModuleAbility:
 		interval = p_interval
 
 	func tick(body, module, delta: float) -> void:
-		if body.lifecycle == null:
+		if body.lifecycle == null or not body.controlled:
 			return
 		for c in body.crush_targets(module):
 			var other = c["other"]
@@ -133,7 +133,7 @@ class Weapon extends ModuleAbility:
 		if bullet_def == null or body.bus == null:
 			return
 		# 与推进器同一条规则：没有接入输入组的模块不受任何输入驱动
-		if module.def.input_group == &"" or body.input_frame == null:
+		if not body.controlled or module.def.input_group == &"" or body.input_frame == null:
 			return
 		if not body.input_frame.fire or _cd_left > 0.0:
 			return
@@ -189,7 +189,7 @@ class Laser extends ModuleAbility:
 
 	func tick(body, module, _delta: float) -> void:
 		var f = body.input_frame
-		var firing: bool = f != null and f.fire \
+		var firing: bool = f != null and f.fire and body.controlled \
 			and module.def.input_group != &"" and body.get_parent() != null
 		if not firing:
 			_clear()

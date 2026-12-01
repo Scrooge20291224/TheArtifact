@@ -5,8 +5,10 @@ extends Node2D
 ## 墙是 Nature 的实体阻挡层，子弹走形状归因 → 生命周期 → 析构。
 
 const MAP_RANGE := 1200.0
-const WALL_COUNT := 60
-const MINOTAUR_COUNT := 60
+## 当前是"靶子测试场"：不生成墙与敌人，把中间场地空出来，让自转靶子能自由旋转。
+## 需要恢复原样时把这两个数改回 60。
+const WALL_COUNT := 0
+const MINOTAUR_COUNT := 0
 const WALL_MIN := 40.0
 const WALL_MAX := 100.0
 const SAFE_RADIUS := 120.0
@@ -40,9 +42,11 @@ func _ready() -> void:
 	_spawn_nature()
 	_spawn_player()
 	_spawn_minotaurs()
+	_spawn_dummy()
 	_spawn_debris()
 	_build_hud()
 	bus.assembly_destroyed.connect(_on_assembly_destroyed)
+	bus.assembly_disassembled.connect(_on_assembly_disassembled)
 
 
 func _build_services() -> void:
@@ -64,6 +68,8 @@ func _build_services() -> void:
 	bake.bus = bus
 	bake.nature = nature
 	bake.lifecycle = lifecycle
+	# 解体要新建刚体，生命周期只做判定，建节点交给烘焙服务（弱引用避免引用环）
+	lifecycle.bake_ref = weakref(bake)
 	# 子弹也是装配体：由战斗系统烘焙生成，主循环要把它纳入逐帧驱动
 	combat.bake = bake
 	bus.assembly_spawned.connect(_on_assembly_spawned)
@@ -225,6 +231,36 @@ func _spawn_minotaurs() -> void:
 		assemblies.append(asm)
 
 
+## 多模块靶子（哑铃形，5 个模块）：
+##   核心 — 左喷口 — 长杆 — 右喷口 — 配重
+## 两个喷口各自独立、方向相反，同时点火成力偶 → 原地缓慢自转。
+## 打核心 → 失去控制权，整块解体；打杆 → 杆断，核心端直飞、配重端失控且喷口作废。
+func _spawn_dummy() -> void:
+	var asm := bake.spawn_component([
+		{"def": DemoDefs.spar_core(), "xform": Transform2D(0.0, Vector2(-163, 0)), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.spar_jet(true), "xform": Transform2D(0.0, Vector2(-133, 0)), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.spar_rod(), "xform": Transform2D.IDENTITY, "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.spar_jet(false), "xform": Transform2D(0.0, Vector2(133, 0)), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.spar_weight(), "xform": Transform2D(0.0, Vector2(163, 0)), "faction": Types.Faction.HOSTILE},
+	])
+	# 放在出生点右侧，和左侧的试验台一起构成"一进场就能看到"的测试场
+	var base: Vector2 = player_assembly.global_position if is_instance_valid(player_assembly) else Vector2.ZERO
+	asm.position = base + Vector2(420.0, 0.0)
+	asm.controller_module = asm.modules[0]
+	# 连接图：核 — 左喷口 — 杆 — 右喷口 — 配重。
+	# 打掉杆就等于把这条链从中间剪断，两端各成一个分量。
+	for i in asm.modules.size() - 1:
+		bake.link(asm.modules[i], asm.modules[i + 1])
+
+	var ctrl := Controller.new()
+	ctrl.slot = players.claim_slot()
+	ctrl.players = players
+	ctrl.source = InputSources.Spin.new()
+	ctrl.assemblies = [asm]
+	controllers.append(ctrl)
+	assemblies.append(asm)
+
+
 func _spawn_debris() -> void:
 	var base: Vector2 = player_assembly.global_position if is_instance_valid(player_assembly) else Vector2.ZERO
 	# 测试散件统一摆在出生点旁边的一块"试验台"区域，按编号左右排开，
@@ -297,7 +333,7 @@ func _try_dock() -> void:
 		_hint = "已对接 %s" % m.def.id
 	else:
 		_hint = "对接被拒绝（发起方无活跃核心）"
-	bake.check_survival(player_assembly)
+	bake.check_control(player_assembly)
 
 
 ## 解除最近接入的模块（严格后进先出）。
@@ -315,29 +351,32 @@ func _try_undock() -> void:
 		debris.append(nb)
 		assemblies.append(nb)
 		_hint = "已解除 %s" % target.def.id
-	bake.check_survival(player_assembly)
+	bake.check_control(player_assembly)
 	if nb != null:
-		bake.check_survival(nb)
+		bake.check_control(nb)
 
 
-## 对载具第一个模块造成致命伤，用来验证 disabled / 析构。
+## H 打一下：先打成残骸，再打才彻底消失。两段血量分别验证。
 func _hurt_first_module() -> void:
 	if not is_instance_valid(player_assembly) or player_assembly.modules.is_empty():
 		return
-	lifecycle.damage(player_assembly, player_assembly.modules[0], 9999.0)
-	_hint = "已造成致命伤"
+	var m = player_assembly.modules[0]
+	if m.state == Types.State.ACTIVE:
+		lifecycle.damage(player_assembly, m, m.hp + 1.0)
+		_hint = "%s 被打成残骸（可修）" % m.def.id
+	else:
+		lifecycle.damage(player_assembly, m, m.wreck_hp + 1.0)
+		_hint = "%s 彻底消失" % m.def.id
 
 
 func _repair_first_module() -> void:
 	if not is_instance_valid(player_assembly):
 		return
 	for m in player_assembly.modules:
-		if m.state == Types.State.DISABLED:
-			m.state = Types.State.ACTIVE
-			m.hp = m.def.hp
-			player_assembly.refresh_after_damage()
-			_hint = "已修复 %s" % m.def.id
-			return
+		if m.state == Types.State.WRECK:
+			if lifecycle.repair(player_assembly, m):
+				_hint = "已修复 %s" % m.def.id
+				return
 	_hint = "没有需要修复的模块"
 
 
@@ -386,7 +425,7 @@ func _update_hud() -> void:
 			asm.modules.size(), asm._shape_to_module.size(), asm.mass,
 			com.x, com.y, asm.inertia, asm.angular_velocity
 		]
-	_label.text = "%s    击杀 %d / %d    析构 %d    [1-6 换型号 · F 对接 · G 解除 · 左键开火（需对接武器） · Q/E 横移 · H 致命伤 · Y 修复 · R 助推 · T 悬浮]%s%s" % [
+	_label.text = "%s    击杀 %d / %d    析构 %d    [1-6 换型号 · F 对接 · G 解除 · 左键开火（需对接武器） · Q/E 横移 · H 打残骸 · Y 修复 · R 助推 · T 悬浮]%s%s" % [
 		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT, destroyed_count, drift_txt, bake_txt
 	]
 	if _hint != "":
@@ -401,6 +440,14 @@ func _on_assembly_destroyed(assembly) -> void:
 	destroyed_count += 1
 	score += 1
 	_update_hud()
+
+
+## 失控解体：模块没有消失，只是各自散开，所以不记击杀。
+func _on_assembly_disassembled(assembly) -> void:
+	assemblies.erase(assembly)
+	if assembly == player_assembly:
+		player_assembly = null
+		_hint = "核心被打瘫，载具解体 · 模块还在场上"
 
 
 func _random_safe_position() -> Vector2:

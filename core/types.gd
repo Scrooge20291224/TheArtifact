@@ -5,7 +5,9 @@ extends RefCounted
 
 enum State {
 	ACTIVE,
-	DISABLED,
+	## 残骸：功能血量归零，机制全关，但仍是实体、仍保持连接，可修复
+	WRECK,
+	## 彻底消失：残骸耐久也归零，模块对象消失，这时才断开连接边
 	DESTROYED,
 }
 

@@ -48,6 +48,9 @@ var polygon := PackedVector2Array()
 var mass := 1.0
 var grip := 0.0
 var hp := 10.0
+## 残骸耐久：功能血量归零后还有第二段血量，归零才彻底消失。
+## 0 表示按自动值（2× 功能血量）；显著大于 hp 是为了"打瘫容易、彻底消灭难"。
+var hp_wreck := 0.0
 var is_core := false
 var color := Color(0.62, 0.62, 0.68)
 var sprite_path := ""

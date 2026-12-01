@@ -365,6 +365,72 @@ static func _recoil_test_bullet(bullet_mass: float) -> ModuleDef:
 	return d
 
 
+# ---------------------------------------------------------------- 多模块靶子
+
+## 旋转靶子：一根很脆的长杆，两端各一个等质量模块（一端核心、一端配重）。
+## 自转靶子（哑铃/杠铃形，5 个模块串成一条链）：
+##   核心 — 左喷口 — 长杆 — 右喷口 — 配重
+## 两个喷口各自是一个独立模块，方向相反（左朝上、右朝下）、同属左侧通道，
+## 转向输入同时点火 → 净力为零、力偶不为零 → 整块原地打转，不平移。
+## 长杆没有任何功能、血量极低，被打没 → 连接图断开成两段：
+## 核心端（核+左喷口）受控、喷口照常工作；配重端（右喷口+配重）没有核心 → 失控，喷口作废。
+static func spar_core() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"spar_core"
+	d.polygon = ModuleDef.make_rect(34.0, 34.0)
+	d.mass = 2.0
+	d.grip = 200.0
+	d.hp = 30.0
+	d.armor = 12.0
+	d.is_core = true
+	d.color = Color(0.35, 0.85, 0.55)
+	return d
+
+
+static func spar_weight() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"spar_weight"
+	d.polygon = ModuleDef.make_rect(34.0, 34.0)
+	d.mass = 2.0
+	d.grip = 200.0
+	d.hp = 30.0
+	d.armor = 12.0
+	d.color = Color(0.60, 0.60, 0.68)
+	return d
+
+
+## 哑铃两端的"喷口砝码"：自己是一个模块，只有一个位于自身中心的侧向喷口。
+## 放在中心是为了满推力净力矩为零（单模块校验要求合力线过质心）。
+## up = true 朝上推，false 朝下推；两者方向相反才能力偶不为零。
+static func spar_jet(up: bool) -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"spar_jet_up" if up else &"spar_jet_down"
+	d.polygon = ModuleDef.make_rect(26.0, 26.0)
+	d.mass = 0.4
+	d.grip = 200.0
+	d.hp = 20.0
+	d.armor = 8.0
+	d.color = Color(0.42, 0.62, 0.95) if up else Color(0.95, 0.55, 0.42)
+	d.input_group = &"dummy"
+	d.add_thruster(Vector2.ZERO, Vector2.UP if up else Vector2.DOWN, 500.0, Types.Side.LEFT)
+	return d
+
+
+## 纯结构长杆：没有任何功能、没有喷口，只负责把两端串起来。
+## hp 4 / 残骸 4：一发打空功能血量进残骸，额外伤害不下溢，所以至少两发才能打没。
+static func spar_rod() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"spar_rod"
+	d.polygon = ModuleDef.make_rect(240.0, 14.0)
+	d.mass = 0.5
+	d.grip = 120.0
+	d.hp = 4.0
+	d.hp_wreck = 4.0
+	d.armor = 2.0
+	d.color = Color(0.88, 0.78, 0.36)
+	return d
+
+
 # ---------------------------------------------------------------- 结构模块
 
 ## M-1 撞角：极高装甲，专门用来高速撞人（撞击时自己只分摊极小一份）。

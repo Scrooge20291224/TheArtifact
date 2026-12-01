@@ -15,6 +15,14 @@ class Human extends InputSource:
 		return f
 
 
+## 原地打转：只给转向、不给油门。左右两端反向喷口的差动会形成力偶，
+## 净力为零，所以整块只转不平移。用于多模块靶子。
+class Spin extends InputSource:
+	func poll(_delta: float) -> InputFrame:
+		var f := InputFrame.new()
+		f.steer = 1.0
+		return f
+
 ## 逃跑 AI：把"背离目标"折算成朝向误差，再交给差速混控。
 ## 未对齐时纯转向（throttle = 0），靠左右舷一正一反原地掉头；
 ## 对齐后才给满油门冲。不要用"未对齐时给一点油门"，

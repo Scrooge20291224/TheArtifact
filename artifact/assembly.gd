@@ -17,6 +17,9 @@ const LOW_SPIN_DEADZONE := 0.02
 const DRIFT_FRICTION_SCALE := 0.5
 
 var modules: Array = []
+## 控制权：分量内有活跃核心才受控。失控的分量仍然存在（残骸/散件），
+## 只是不响应输入、不能主动对接，AI 也不把它当威胁。
+var controlled := true
 var controller_module = null
 var input_frame = null
 var friction_authority := 0.0
@@ -105,6 +108,7 @@ func bake(p_modules: Array) -> void:
 	inertia = maxf(inertia_sum, 0.001)
 
 	_rebuild_abilities(com)
+	controlled = has_active_core()
 	_rebuild_friction()
 	_rebuild_drift()
 	_rebuild_projectile()
@@ -274,6 +278,14 @@ func try_abilities(key: int) -> int:
 
 func refresh_after_damage() -> void:
 	bake(modules)
+
+
+## 分量内是否还有活跃核心（控制权的判据）。
+func has_active_core() -> bool:
+	for m in modules:
+		if m.has_active_core():
+			return true
+	return false
 
 
 # ---------------------------------------------------------------- 撞击伤害
@@ -639,7 +651,8 @@ func step_physics(delta: float) -> void:
 	var throttle := 0.0
 	var steer := 0.0
 	var strafe := 0.0
-	if input_frame != null:
+	# 失控分量不读输入：核心被打瘫/打没之后，剩下的散件只能被推、不能自己动。
+	if controlled and input_frame != null:
 		throttle = input_frame.throttle
 		steer = input_frame.steer
 		strafe = input_frame.strafe
