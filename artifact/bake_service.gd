@@ -189,6 +189,12 @@ func dock(host_body, module, local_xform = null) -> bool:
 	host_body.linear_velocity = v_new
 	host_body.angular_velocity = w_new
 	host_body.add_module(module, local_xform)
+	# 接入后继承载具的输入组：野外散件初始是"不接输入"，接上控制 hub 才开始读键。
+	# 这只决定"接不接输入"，读哪些键仍由模块自己的通道定义写死，对接不改绑定。
+	if module.def.input_group == &"":
+		var ref = host_body.get_reference_module()
+		if ref != null:
+			module.def.input_group = ref.def.input_group
 	return true
 
 

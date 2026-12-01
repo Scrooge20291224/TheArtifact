@@ -107,6 +107,7 @@ func bake(p_modules: Array) -> void:
 	_rebuild_abilities(com)
 	_rebuild_friction()
 	_rebuild_drift()
+	_rebuild_projectile()
 
 	# 例外：烘焙/分裂继承动量。形状变了但运动状态不该变。
 	linear_velocity = v
@@ -134,6 +135,8 @@ const IMPACT_COOLDOWN_MS := 200
 var _prev_velocity := Vector2.ZERO
 ## 同一对刚体的撞击冷却，防止弹开再撞被连续结算
 var _impact_cooldown := {}
+## 待施加的外部冲量（后坐力等），本帧末尾统一 flush
+var _pending_impulses: Array = []
 ## 待结算的撞击。接触回调在物理步内触发，此时不能改拓扑/重烘焙，
 ## 所以只登记，等下一帧 step_physics 开头统一结算。
 var _pending_impacts: Array = []
@@ -142,6 +145,18 @@ var _pending_impacts: Array = []
 var _crush_contacts := {}
 ## 碾压结算冷却，按 (对方, 本模块) 计时：退出重入不会立刻再吃一次
 var crush_cooldown := {}
+
+## 抛射体：整块由"靠初速飞行的模块"构成（子弹、炮弹）。
+## 它同样是 Artifact，只是不吃抓地摩擦，并多了跳弹/穿透/寿命这些飞行规则。
+var is_ballistic := false
+var projectile_lifetime := 0.0
+var min_speed := 0.0
+var ricochet_limit_deg := 0.0
+var ricochet_speed_keep := 0.98
+var ricochet_damage_scale := 0.5
+var pierce_ratio := 0.0
+var pierce_speed_keep := 0.97
+var _age := 0.0
 
 
 ## 接入一个新模块并整体重烘。动量守恒由调用方（BakeService.dock）先算好写回速度。
@@ -276,13 +291,38 @@ func module_for_shape(shape_index: int):
 ## 等物理解算完两个刚体已经被弹开了，读当前速度会明显偏小。
 func _on_body_shape_entered(_rid: RID, other: Node, other_shape: int, local_shape: int) -> void:
 	if not (other is AssemblyBody):
-		# 撞墙/撞静态体不结算：撞击伤害只发生在两个 Artifact 之间
+		# 撞墙：普通 Artifact 不结算；抛射体要判跳弹/穿透/撞碎
+		if is_ballistic and other is CollisionObject2D:
+			_register_wall_hit(other as CollisionObject2D, other_shape)
 		return
 	var o := other as AssemblyBody
 	if o == self:
 		return
 	_register_crush(o, other_shape, local_shape)
 	_record_impact(o, other_shape, local_shape)
+
+
+## 抛射体撞静态体：墙不会受伤，只决定子弹的结局。
+func _register_wall_hit(wall: CollisionObject2D, wall_shape: int) -> void:
+	var normal := _face_normal_at(wall, wall_shape, global_position)
+	if normal == Vector2.ZERO:
+		return
+	var v_pre := _prev_velocity
+	var kind := "destroy"
+	if ricochet_limit_deg > 0.0 and _grazing_angle(v_pre, normal) <= ricochet_limit_deg:
+		kind = "ricochet"
+	elif pierce_ratio > 0.0:
+		var wall_armor := 20.0
+		if wall is NatureBlocker:
+			wall_armor = (wall as NatureBlocker).armor
+		var module = modules[0] if not modules.is_empty() else null
+		if module != null and module.def.armor >= wall_armor * pierce_ratio:
+			kind = "pierce"
+	_pending_impacts.append({
+		"kind": kind + "_wall",
+		"other": wall,
+		"normal": normal,
+	})
 
 
 func _on_body_shape_exited(_rid: RID, other: Node, _other_shape: int, local_shape: int) -> void:
@@ -343,12 +383,18 @@ func is_crushing(other, module, min_speed: float, aim_dot: float) -> bool:
 	return v.normalized().dot(to_other.normalized()) > aim_dot
 
 
-## 撞击伤害的登记部分。一次接触两侧都会收到回调，只让 instance_id 小的一方记账，
+## 撞击伤害的登记部分。一次接触两侧都会收到回调。
+## 弹道体必须自己记账（它要拿命中的面判跳弹/穿透），其余按 instance_id 小的一方记账，
 ## 避免同一碰撞被结算两次。
 func _record_impact(o: AssemblyBody, other_shape: int, local_shape: int) -> void:
 	if modules.is_empty() or o.modules.is_empty():
 		return
-	if get_instance_id() > o.get_instance_id():
+	# 弹道体自己记账（它要拿命中的面判跳弹/穿透）；
+	# 两个弹道体相撞只让 id 小的记；其余按 id 小的一方记，保证一次碰撞只结算一次。
+	if o.is_ballistic:
+		if not is_ballistic or get_instance_id() > o.get_instance_id():
+			return
+	elif not is_ballistic and get_instance_id() > o.get_instance_id():
 		return
 	var now := Time.get_ticks_msec()
 	var key := o.get_instance_id()
@@ -363,18 +409,57 @@ func _record_impact(o: AssemblyBody, other_shape: int, local_shape: int) -> void
 		return
 	_impact_cooldown[key] = now
 
-	# 与子弹共用同一套撞击规则：总伤害按动能算，再按装甲反比分摊。
-	# 所以高装甲撞角高速冲撞时自己那一份接近 0，对方吃满。
-	var r := ImpactRules.split(
-		mass, my_module.def.armor, o.mass, other_module.def.armor, v_rel
-	)
+	var kind := "impact"
+	var normal := Vector2.ZERO
+	var use_speed := v_rel
+	if is_ballistic:
+		normal = _face_normal_at(o, other_shape, global_position)
+		if normal != Vector2.ZERO:
+			# 掠射：全反射，只把法向分量换出去
+			if ricochet_limit_deg > 0.0 and _grazing_angle(_prev_velocity, normal) <= ricochet_limit_deg:
+				kind = "ricochet"
+				use_speed = absf(_prev_velocity.dot(normal))
+			# 正面且装甲优势足够大：贯穿，子弹自己不吃这一份
+			elif pierce_ratio > 0.0 and my_module.def.armor >= other_module.def.armor * pierce_ratio:
+				kind = "pierce"
+
+	var r := ImpactRules.split(mass, my_module.def.armor, o.mass, other_module.def.armor, use_speed)
+	var my_damage: float = r["a"]
+	var other_damage: float = r["b"]
+	if kind == "pierce":
+		my_damage = 0.0
+	elif kind == "ricochet":
+		my_damage *= ricochet_damage_scale
+		other_damage *= ricochet_damage_scale
 	_pending_impacts.append({
+		"kind": kind,
 		"other": o,
 		"my_module": my_module,
 		"other_module": other_module,
-		"my_damage": r["a"],
-		"other_damage": r["b"],
+		"normal": normal,
+		"my_damage": my_damage,
+		"other_damage": other_damage,
 	})
+	# 爆炸：弹头正面命中时炸开一片寿命极短的伤害性 Nature
+	# （跳弹与穿透不炸，只有真正"打在东西上"才炸）
+	if kind == "impact" and my_module.def.explode_radius > 0.0:
+		_spawn_explosion(my_module.def)
+
+
+## 在当前位置生成一片爆炸伤害区。它只表达 damage 属性，不改通行与摩擦。
+func _spawn_explosion(def: ModuleDef) -> void:
+	var parent := get_parent()
+	if parent == null:
+		return
+	var e := DamageNature.explosion(
+		parent,
+		global_position,
+		def.explode_radius,
+		def.explode_dps,
+		def.explode_lifetime,
+		lifecycle
+	)
+	e.owner_assembly = self
 
 
 ## 帧首结算撞击：伤害可能把模块打成 disabled 并触发重烘焙，
@@ -385,6 +470,17 @@ func _resolve_impacts() -> void:
 	var pending := _pending_impacts
 	_pending_impacts = []
 	for e in pending:
+		if e["kind"] == "ricochet_wall":
+			_ricochet_off(e["normal"])
+			continue
+		if e["kind"] == "pierce_wall":
+			add_collision_exception_with(e["other"])
+			linear_velocity = _prev_velocity * pierce_speed_keep
+			continue
+		if e["kind"] == "destroy_wall":
+			_destroy_self()
+			continue
+
 		var o = e["other"]
 		if not is_instance_valid(o):
 			continue
@@ -393,6 +489,35 @@ func _resolve_impacts() -> void:
 		# 上面可能已经把本体重烘焙（甚至析构），对方仍要独立结算
 		if is_instance_valid(o) and e["other_damage"] > 0.0 and o.lifecycle != null:
 			o.lifecycle.damage(o, e["other_module"], e["other_damage"])
+		if is_queued_for_deletion() or not is_instance_valid(o):
+			continue
+		if e["kind"] == "ricochet":
+			_ricochet_off(e["normal"])
+		elif e["kind"] == "pierce":
+			# 穿透：加碰撞例外，否则引擎会一直把子弹挡在目标内部
+			add_collision_exception_with(o)
+			linear_velocity = _prev_velocity * pierce_speed_keep
+		elif e["kind"] == "impact":
+			# 对方被打没了（整块析构）就不再阻挡：恢复入射速度继续飞。
+			# 只是模块被打瘫的话，死重仍在，物理上照样挡着，不恢复。
+			if not is_instance_valid(o) or o.is_queued_for_deletion():
+				linear_velocity = _prev_velocity
+
+
+## 全反射：法向分量翻向、切向不变，乘保留比。
+func _ricochet_off(normal: Vector2) -> void:
+	var reflected := (_prev_velocity - 2.0 * _prev_velocity.dot(normal) * normal) * ricochet_speed_keep
+	if reflected.length() < min_speed:
+		_destroy_self()
+		return
+	linear_velocity = reflected
+
+
+func _destroy_self() -> void:
+	if lifecycle != null:
+		lifecycle.destroy(self)
+	else:
+		queue_free()
 
 
 func _rebuild_drift() -> void:
@@ -411,6 +536,38 @@ func _rebuild_drift() -> void:
 			drift_restable = m.def.drift_restable
 			drift_angle_trigger = m.def.drift_angle_trigger
 			drift_angle_restable = m.def.drift_angle_restable
+
+
+## 抛射体参数汇总：只要分量里有"靠初速飞行"的模块，整块就按弹道体处理。
+## 弹道体只跳过摩擦，碰撞、伤害、生命周期仍然完全走 Artifact 那一套。
+func _rebuild_projectile() -> void:
+	is_ballistic = false
+	projectile_lifetime = 0.0
+	min_speed = 0.0
+	ricochet_limit_deg = 0.0
+	ricochet_speed_keep = 0.98
+	ricochet_damage_scale = 0.5
+	pierce_ratio = 0.0
+	pierce_speed_keep = 0.97
+	for m in modules:
+		if not m.is_active():
+			continue
+		var d = m.def
+		if d.ballistic:
+			is_ballistic = true
+		projectile_lifetime = maxf(projectile_lifetime, d.projectile_lifetime)
+		min_speed = maxf(min_speed, d.min_speed)
+		if d.ricochet_limit_deg > ricochet_limit_deg:
+			ricochet_limit_deg = d.ricochet_limit_deg
+			ricochet_speed_keep = d.ricochet_speed_keep
+			ricochet_damage_scale = d.ricochet_damage_scale
+		if d.pierce_ratio > pierce_ratio:
+			pierce_ratio = d.pierce_ratio
+			pierce_speed_keep = d.pierce_speed_keep
+	# 抛射体不吃引擎的全局线性阻尼：它的减速只应该来自碰撞
+	if is_ballistic:
+		linear_damp_mode = RigidBody2D.DAMP_MODE_REPLACE
+		linear_damp = 0.0
 
 
 ## 推力方向与速度方向的夹角（滑移角）。没有推力时用控制器前向代替。
@@ -465,6 +622,15 @@ func step_physics(delta: float) -> void:
 	if modules.is_empty():
 		return
 	_resolve_impacts()
+	# 抛射体的消亡条件：寿命到期，或速度掉到阈值以下（停下来的弹没有意义）
+	if is_ballistic:
+		_age += delta
+		if projectile_lifetime > 0.0 and _age >= projectile_lifetime:
+			_destroy_self()
+			return
+		if min_speed > 0.0 and linear_velocity.length() < min_speed:
+			_destroy_self()
+			return
 	_prev_velocity = linear_velocity
 	# 能力按帧推进（冷却等），并刷新能力带来的抓地乘数
 	for e in abilities:
@@ -486,6 +652,21 @@ func step_physics(delta: float) -> void:
 		terrain = nature.friction_multiplier_at(global_position)
 	_apply_friction(delta, terrain, steer)
 	_limit_reverse_speed(delta)
+	_flush_impulses()
+
+
+## 外部冲量（后坐力等）必须先缓冲、在本帧末尾再施加。
+## 摩擦的低速死区会把速度直接写零，若冲量在同一帧更早施加，会被这一次写零吞掉。
+func add_impulse(impulse: Vector2, point: Vector2) -> void:
+	_pending_impulses.append({"impulse": impulse, "point": point})
+
+
+func _flush_impulses() -> void:
+	if _pending_impulses.is_empty():
+		return
+	for e in _pending_impulses:
+		apply_impulse(e["impulse"], e["point"] - global_position)
+	_pending_impulses.clear()
 
 
 ## 倒车限速：倒车推力比前进大，但不允许倒出更高速度。
@@ -559,6 +740,9 @@ func _apply_thrust(sides: Vector2, steer: float, throttle: float, strafe: float)
 
 
 func _apply_friction(delta: float, terrain: float, steer: float) -> void:
+	# 抛射体不吃抓地摩擦：它靠初速飞，减速只来自碰撞与寿命
+	if is_ballistic:
+		return
 	_update_drift()
 	var scale := DRIFT_FRICTION_SCALE if drifting else 1.0
 	var mu := friction_authority * terrain * scale
@@ -611,6 +795,67 @@ func get_muzzle_position() -> Vector2:
 
 func find_module_by_shape_node(node: Node):
 	return _shape_to_module.get(node)
+
+
+## 取某个碰撞体的第 index 个形状节点（用于求命中面的法线）
+func _shape_node_of(body: CollisionObject2D, shape_index: int) -> CollisionShape2D:
+	var owner_id := body.shape_find_owner(shape_index)
+	if owner_id < 0:
+		return null
+	return body.shape_owner_get_owner(owner_id) as CollisionShape2D
+
+
+## 目标形状上"离给定世界点最近的一条边"的外法线。
+## 取"多边形中心 → 边中点"，不能取"中心 → 最近点"：
+## 最近点落在端点附近时会被拉成斜向，掠射角判定就全错了。
+func _face_normal_at(body: CollisionObject2D, shape_index: int, world_point: Vector2) -> Vector2:
+	var node := _shape_node_of(body, shape_index)
+	if node == null:
+		return Vector2.ZERO
+	var shape := node.shape
+	if shape is CircleShape2D:
+		var n := world_point - node.global_position
+		return n.normalized() if n.length_squared() > 0.0001 else Vector2.ZERO
+	var pts := PackedVector2Array()
+	if shape is ConvexPolygonShape2D:
+		pts = (shape as ConvexPolygonShape2D).points
+	elif shape is RectangleShape2D:
+		var h: Vector2 = (shape as RectangleShape2D).size * 0.5
+		pts = PackedVector2Array([
+			Vector2(-h.x, -h.y), Vector2(h.x, -h.y),
+			Vector2(h.x, h.y), Vector2(-h.x, h.y),
+		])
+	else:
+		return Vector2.ZERO
+	if pts.size() < 3:
+		return Vector2.ZERO
+	var center_local := Vector2.ZERO
+	for p in pts:
+		center_local += p
+	center_local /= float(pts.size())
+	var xf := node.global_transform
+	var center_world: Vector2 = xf * center_local
+	var best := INF
+	var best_normal := Vector2.ZERO
+	for i in pts.size():
+		var a: Vector2 = xf * pts[i]
+		var b: Vector2 = xf * pts[(i + 1) % pts.size()]
+		var seg := b - a
+		var t := clampf((world_point - a).dot(seg) / maxf(seg.length_squared(), 0.0001), 0.0, 1.0)
+		var d := world_point.distance_squared_to(a + seg * t)
+		if d < best:
+			best = d
+			var outward := (a + b) * 0.5 - center_world
+			if outward.length_squared() > 0.0001:
+				best_normal = outward.normalized()
+	return best_normal
+
+
+## 掠射角：速度与碰撞边的夹角。|v̂·n| = sin(掠射角)，0° 贴边滑、90° 正面撞。
+func _grazing_angle(v: Vector2, normal: Vector2) -> float:
+	if v.length_squared() < 0.0001:
+		return 90.0
+	return rad_to_deg(asin(clampf(absf(v.normalized().dot(normal)), 0.0, 1.0)))
 
 
 func active_core_count() -> int:

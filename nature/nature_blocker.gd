@@ -5,10 +5,14 @@ extends StaticBody2D
 ## 效果归 NatureStack 的 Layer 描述，这里只承担"实体阻挡"。
 
 var rect := Rect2()
+## 装甲：决定子弹能不能打穿。墙有不代表会被摧毁（Nature 目前不可破坏），
+## 只是"装甲够高的弹穿不过去，会被挡下来"。以后出可破坏 Nature 时，这个值同时当它的硬度。
+var armor := 20.0
 
 
-func setup(p_rect: Rect2) -> void:
+func setup(p_rect: Rect2, p_armor := 20.0) -> void:
 	rect = p_rect
+	armor = p_armor
 	position = p_rect.get_center()
 	collision_layer = Types.LAYER_NATURE
 	collision_mask = 0

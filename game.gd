@@ -10,8 +10,6 @@ const MINOTAUR_COUNT := 60
 const WALL_MIN := 40.0
 const WALL_MAX := 100.0
 const SAFE_RADIUS := 120.0
-const BULLET_SPEED := 950.0
-const FIRE_COOLDOWN := 0.14
 
 var bus: EventBus
 var nature: NatureStack
@@ -27,7 +25,6 @@ var player_slot := -1
 var _current_model := 0
 
 var score := 0
-var _fire_cd := 0.0
 var _rng := RandomNumberGenerator.new()
 var _wall_centers: Array = []
 var _label: Label
@@ -60,11 +57,22 @@ func _build_services() -> void:
 	combat.host = self
 	combat.lifecycle = lifecycle
 	combat.bus = bus
+	# 武器能力不持有战斗系统，只广播开火意图，由这里接上生成子弹
+	bus.bullet_requested.connect(combat.on_bullet_request)
 
 	bake = BakeService.new(self)
 	bake.bus = bus
 	bake.nature = nature
 	bake.lifecycle = lifecycle
+	# 子弹也是装配体：由战斗系统烘焙生成，主循环要把它纳入逐帧驱动
+	combat.bake = bake
+	bus.assembly_spawned.connect(_on_assembly_spawned)
+
+
+## 运行时新生成的装配体（子弹等）立刻加入驱动列表
+func _on_assembly_spawned(a) -> void:
+	if a != null and not assemblies.has(a):
+		assemblies.append(a)
 
 
 func _spawn_nature() -> void:
@@ -219,23 +227,34 @@ func _spawn_minotaurs() -> void:
 
 func _spawn_debris() -> void:
 	var base: Vector2 = player_assembly.global_position if is_instance_valid(player_assembly) else Vector2.ZERO
-	for i in 2:
+	# 测试散件统一摆在出生点旁边的一块"试验台"区域，按编号左右排开，
+	# 不再散落在场地各处，避免和后续测试内容混在一起。
+	_spawn_loadout(base)
+
+
+## 测试散件集中放在出生点左侧的试验台，从左到右按编号排开，头顶带编号标签。
+## 对接后模块继承载具的输入组，武器才会开始读开火键。
+func _spawn_loadout(base: Vector2) -> void:
+	var bench: Vector2 = base + Vector2(-320.0, 0.0)
+	var defs: Array = [
+		# 后坐力对照：橙=重弹（0.4 质量），蓝=轻弹（0.02 质量），出膛速度都是 950
+		{"def": DemoDefs.weapon_recoil_heavy(), "tag": "#1 重弹 0.4"},
+		{"def": DemoDefs.weapon_recoil_light(), "tag": "#2 轻弹 0.02"},
+	]
+	for i in defs.size():
 		var asm := bake.spawn_component([{
-			"def": DemoDefs.debris(true),
+			"def": defs[i]["def"],
 			"xform": Transform2D.IDENTITY,
 			"faction": Types.Faction.NEUTRAL,
 		}])
-		asm.position = base + Vector2(120.0 + i * 90.0, 20.0 * i)
+		asm.position = bench + Vector2(float(i) * 170.0, 0.0)
+		var tag := Label.new()
+		tag.text = defs[i]["tag"]
+		tag.position = Vector2(-40.0, -44.0)
+		tag.add_theme_font_size_override("font_size", 11)
+		asm.add_child(tag)
 		debris.append(asm)
 		assemblies.append(asm)
-	var nc := bake.spawn_component([{
-		"def": DemoDefs.debris(false),
-		"xform": Transform2D.IDENTITY,
-		"faction": Types.Faction.NEUTRAL,
-	}])
-	nc.position = base + Vector2(0.0, -130.0)
-	debris.append(nc)
-	assemblies.append(nc)
 
 
 ## 两个装配体表面的最近距离（顶点对顶点近似）。
@@ -351,29 +370,8 @@ func _physics_process(delta: float) -> void:
 	for a in assemblies:
 		a.step_physics(delta)
 
-	_update_fire(delta)
-
 	if is_instance_valid(player_assembly):
 		_update_hud()
-
-
-func _update_fire(delta: float) -> void:
-	_fire_cd = maxf(_fire_cd - delta, 0.0)
-	if not is_instance_valid(player_assembly) or player_slot < 0:
-		return
-	# 必须每帧从槽位取：Controller 每帧都会换成新的 InputFrame，持有旧引用会永远读到空输入
-	var f := players.frame(player_slot)
-	if not f.fire or _fire_cd > 0.0:
-		return
-	_fire_cd = FIRE_COOLDOWN
-	combat.spawn_bullet(
-		player_assembly.get_muzzle_position(),
-		player_assembly.get_control_forward(),
-		BULLET_SPEED,
-		DemoDefs.bullet(),
-		Types.Faction.PLAYER,
-		player_assembly
-	)
 
 
 func _update_hud() -> void:
@@ -388,7 +386,7 @@ func _update_hud() -> void:
 			asm.modules.size(), asm._shape_to_module.size(), asm.mass,
 			com.x, com.y, asm.inertia, asm.angular_velocity
 		]
-	_label.text = "%s    击杀 %d / %d    析构 %d    [1-6 换型号 · Q/E 横移 · F 对接 · G 解除 · H 致命伤 · Y 修复 · R 助推 · T 悬浮]%s%s" % [
+	_label.text = "%s    击杀 %d / %d    析构 %d    [1-6 换型号 · F 对接 · G 解除 · 左键开火（需对接武器） · Q/E 横移 · H 致命伤 · Y 修复 · R 助推 · T 悬浮]%s%s" % [
 		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT, destroyed_count, drift_txt, bake_txt
 	]
 	if _hint != "":

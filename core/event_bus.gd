@@ -7,3 +7,8 @@ signal module_spawned(module)
 signal module_disabled(module)
 signal assembly_destroyed(assembly)
 signal assembly_baked(assembly)
+## 运行时新生成了一个装配体（子弹等），由主循环纳入逐帧驱动
+signal assembly_spawned(assembly)
+## 武器能力请求发射一发弹丸。武器不直接持有战斗系统，
+## 只广播"谁在什么位置朝哪打了什么弹"，由 CombatService 负责生成。
+signal bullet_requested(pos, dir, speed, def, faction, ignored)

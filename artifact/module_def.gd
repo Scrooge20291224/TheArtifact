@@ -82,6 +82,27 @@ var max_reverse_speed := 0.0
 ## 因此默认 +90° 把贴图的 -Y 转到 +X。贴图本身已朝 +X 时才需要改回 0。
 var visual_rotation_deg := 90.0
 
+## 弹种参数（只有作为子弹的定义才用得到）。跳弹手感由弹种决定：
+## 高速穿甲弹几乎不跳，跳弹枪可以擦着墙反弹。
+var ricochet_limit_deg := 40.0
+var ricochet_speed_keep := 0.98
+var ricochet_damage_scale := 0.5
+## 穿透：子弹装甲 ≥ 目标装甲 × pierce_ratio 时贯穿过去，继续飞
+var pierce_ratio := 2.5
+## 穿透后的速度保留：损失要小，保证穿出去还有威力
+var pierce_speed_keep := 0.97
+
+## 抛射体：靠初速飞行的 Artifact（子弹、炮弹）。不受抓地摩擦与低速死区影响。
+var ballistic := false
+## 抛射体寿命（秒），0 表示不限
+var projectile_lifetime := 0.0
+## 抛射体速度低于它自行解体，0 表示不限
+var min_speed := 0.0
+## 爆炸：抛射体正面命中时生成一片寿命极短的伤害性 Nature；0 表示不爆炸
+var explode_radius := 0.0
+var explode_dps := 0.0
+var explode_lifetime := 0.1
+
 
 static func make_rect(w: float, h: float) -> PackedVector2Array:
 	var hw := w * 0.5

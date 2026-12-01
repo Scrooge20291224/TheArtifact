@@ -46,7 +46,7 @@ static func model_def(index: int) -> ModuleDef:
 
 
 ## 子弹：不是"弹药威力"，而是一小块硬芯 Artifact——质量极小、装甲偏高、血量极低。
-## 命中时按撞击规则与目标分摊总伤害，自己承担的那一份通常直接把它打爆，因此是一次性的。
+## 它就是普通的单模块装配体，只是标记为抛射体：不吃摩擦、有寿命、低速自行解体。
 static var _bullet_def: ModuleDef = null
 
 static func bullet() -> ModuleDef:
@@ -59,6 +59,9 @@ static func bullet() -> ModuleDef:
 	d.armor = 30.0
 	d.hp = 0.6
 	d.grip_scale = 0.0
+	d.ballistic = true
+	d.projectile_lifetime = 1.8
+	d.min_speed = 8.0
 	d.color = Color(1.0, 0.72, 0.25)
 	_bullet_def = d
 	return d
@@ -169,6 +172,262 @@ static func wheeled() -> ModuleDef:
 	d.add_tvc(Vector2(-24, 0), Vector2.RIGHT, 1400.0, 15.0)
 	# 倒车矢量喷口：独立通道，跟随负油门，偏转方向自动反向
 	d.add_tvc_rev(Vector2(24, 0), Vector2.LEFT, 1500.0, 15.0)
+	return d
+
+
+# ---------------------------------------------------------------- 武器与模块
+
+## 弹种：霰弹丸。更轻更软，单颗伤害低，靠数量。
+static func shell_pellet() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"shell_pellet"
+	d.polygon = ModuleDef.make_rect(5.0, 5.0)
+	d.mass = 0.01
+	d.armor = 18.0
+	d.hp = 0.25
+	d.grip_scale = 0.0
+	d.pierce_ratio = 2.0
+	d.pierce_speed_keep = 0.95
+	d.ballistic = true
+	d.projectile_lifetime = 1.2
+	d.min_speed = 8.0
+	d.color = Color(1.0, 0.85, 0.45)
+	return d
+
+
+## 弹种：重炮穿甲弹。重、硬，几乎不跳弹，单发伤害高。
+static func shell_heavy() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"shell_heavy"
+	d.polygon = ModuleDef.make_rect(9.0, 7.0)
+	d.mass = 0.05
+	d.armor = 60.0
+	d.hp = 1.2
+	d.grip_scale = 0.0
+	d.ricochet_limit_deg = 20.0
+	d.ricochet_speed_keep = 0.95
+	d.pierce_ratio = 3.0
+	d.pierce_speed_keep = 0.99
+	d.ballistic = true
+	d.projectile_lifetime = 2.4
+	d.min_speed = 8.0
+	# 打不穿时会炸开一片伤害性 Nature：伤害不看装甲，范围伤害
+	d.explode_radius = 90.0
+	d.explode_dps = 500.0
+	d.explode_lifetime = 0.1
+	d.color = Color(1.0, 0.45, 0.2)
+	return d
+
+
+## 弹种：跳弹弹。擦到面就能弹开，专门打墙角与狭窄空间。
+static func shell_bouncer() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"shell_bouncer"
+	d.polygon = ModuleDef.make_rect(5.0, 5.0)
+	d.mass = 0.015
+	d.armor = 40.0
+	d.hp = 0.5
+	d.grip_scale = 0.0
+	d.ricochet_limit_deg = 65.0
+	d.ricochet_speed_keep = 0.98
+	d.ricochet_damage_scale = 0.4
+	d.pierce_ratio = 2.0
+	d.pierce_speed_keep = 0.98
+	d.ballistic = true
+	d.projectile_lifetime = 2.0
+	d.min_speed = 8.0
+	d.color = Color(0.55, 0.9, 1.0)
+	return d
+
+
+## W-1 机炮：射速快、单发低，硬芯弹走撞击规则。
+static func weapon_cannon() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"w1_cannon"
+	d.polygon = ModuleDef.make_rect(40.0, 30.0)
+	d.mass = 1.2
+	d.armor = 12.0
+	d.hp = 40.0
+	d.color = Color(0.95, 0.75, 0.30)
+	var w := Abilities.Weapon.new(bullet(), 0.14, 950.0)
+	w.spread_deg = 1.5
+	w.muzzle_offset = Vector2(26.0, 0.0)
+	d.abilities.append(w)
+	return d
+
+
+## W-2 霰弹：一次 6 颗、扇形散布，近距离爆发高，远距离看脸。
+static func weapon_shotgun() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"w2_shotgun"
+	d.polygon = ModuleDef.make_rect(46.0, 34.0)
+	d.mass = 1.8
+	d.armor = 10.0
+	d.hp = 50.0
+	d.color = Color(0.98, 0.55, 0.30)
+	var w := Abilities.Weapon.new(shell_pellet(), 0.75, 820.0)
+	w.pellets = 6
+	w.spread_deg = 16.0
+	w.muzzle_offset = Vector2(29.0, 0.0)
+	d.abilities.append(w)
+	return d
+
+
+## W-3 重炮：慢，但一发就能把装甲不算厚的目标打穿。
+static func weapon_heavy() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"w3_heavy"
+	d.polygon = ModuleDef.make_rect(44.0, 36.0)
+	d.mass = 2.4
+	d.armor = 16.0
+	d.hp = 60.0
+	d.color = Color(0.85, 0.32, 0.22)
+	var w := Abilities.Weapon.new(shell_heavy(), 1.2, 1100.0)
+	w.spread_deg = 0.4
+	w.muzzle_offset = Vector2(29.0, 0.0)
+	d.abilities.append(w)
+	return d
+
+
+## W-4 跳弹枪：单发轻，靠跳弹在狭窄空间里绕角度打人。
+static func weapon_bouncer() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"w4_bouncer"
+	d.polygon = ModuleDef.make_rect(44.0, 32.0)
+	d.mass = 1.4
+	d.armor = 10.0
+	d.hp = 40.0
+	d.color = Color(0.45, 0.8, 0.95)
+	var w := Abilities.Weapon.new(shell_bouncer(), 0.22, 800.0)
+	w.spread_deg = 2.0
+	w.muzzle_offset = Vector2(28.0, 0.0)
+	d.abilities.append(w)
+	return d
+
+
+## W-5 激光：开火期间维持一条伤害性 Nature，松开开火立刻析构。
+## 光束不阻挡、不改摩擦，只作为一层伤害叠在地面上。
+## pierce_walls = false：光束被墙截断；true：直接穿过墙，墙后照常吃伤害。
+static func weapon_laser(pierce_walls: bool = false) -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"w5_laser_pierce" if pierce_walls else &"w5_laser_block"
+	d.polygon = ModuleDef.make_rect(44.0, 32.0)
+	d.mass = 1.6
+	d.armor = 10.0
+	d.hp = 45.0
+	# 颜色区分两种型号：红=穿墙，紫=被墙挡
+	d.color = Color(0.95, 0.32, 0.28) if pierce_walls else Color(0.90, 0.35, 0.95)
+	var l := Abilities.Laser.new()
+	l.blocked_by_walls = not pierce_walls
+	d.abilities.append(l)
+	return d
+
+
+# ---------------------------------------------------------------- 后坐力对照
+
+## 后坐力对照实验：两把枪除弹丸质量外完全一致（同外形、同自质量、同 950 出膛速度）。
+## 后坐冲量 = 弹丸质量 × 出膛速度，所以重的那把后座明显、轻的几乎看不出。
+static func weapon_recoil_light() -> ModuleDef:
+	return _recoil_test_gun(0.02, Color(0.50, 0.82, 0.95), &"w6_recoil_light")
+
+
+static func weapon_recoil_heavy() -> ModuleDef:
+	return _recoil_test_gun(0.40, Color(0.95, 0.45, 0.22), &"w7_recoil_heavy")
+
+
+static func _recoil_test_gun(bullet_mass: float, color: Color, id: StringName) -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = id
+	d.polygon = ModuleDef.make_rect(44.0, 32.0)
+	d.mass = 1.2
+	d.armor = 12.0
+	d.hp = 40.0
+	d.color = color
+	var w := Abilities.Weapon.new(_recoil_test_bullet(bullet_mass), 0.5, 950.0)
+	w.spread_deg = 0.0
+	w.muzzle_offset = Vector2(26.0, 0.0)
+	d.abilities.append(w)
+	return d
+
+
+static func _recoil_test_bullet(bullet_mass: float) -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"bullet_recoil_test"
+	d.polygon = ModuleDef.make_rect(8.0, 8.0)
+	d.mass = bullet_mass
+	d.armor = 30.0
+	d.hp = 0.6 + bullet_mass * 10.0
+	d.grip_scale = 0.0
+	d.ballistic = true
+	d.projectile_lifetime = 1.2
+	d.min_speed = 8.0
+	d.color = Color(1.0, 0.72, 0.25)
+	return d
+
+
+# ---------------------------------------------------------------- 结构模块
+
+## M-1 撞角：极高装甲，专门用来高速撞人（撞击时自己只分摊极小一份）。
+static func ram_head() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"m1_ram"
+	d.polygon = ModuleDef.make_rect(34.0, 26.0)
+	d.mass = 2.4
+	d.armor = 100.0
+	d.hp = 80.0
+	d.color = Color(0.55, 0.58, 0.64)
+	return d
+
+
+## M-2 反应装甲：装甲厚、血量高的纯配重块，拿来挡子弹。
+static func armor_plate() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"m2_plate"
+	d.polygon = ModuleDef.make_rect(40.0, 40.0)
+	d.mass = 1.5
+	d.armor = 80.0
+	d.hp = 50.0
+	d.color = Color(0.48, 0.52, 0.58)
+	return d
+
+
+## M-3 配重：小体积大质量，用来把质心拉回推力线上。
+static func ballast() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"m3_ballast"
+	d.polygon = ModuleDef.make_rect(22.0, 22.0)
+	d.mass = 3.0
+	d.armor = 50.0
+	d.hp = 60.0
+	d.color = Color(0.38, 0.40, 0.45)
+	return d
+
+
+## M-4 履带垫：把整车抓地往上拉，制动和转向都更硬。
+static func grip_pad() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"m4_grip"
+	d.polygon = ModuleDef.make_rect(44.0, 40.0)
+	d.mass = 0.9
+	d.grip = 1400.0
+	d.grip_scale = 1.35
+	d.armor = 20.0
+	d.hp = 30.0
+	d.color = Color(0.35, 0.65, 0.42)
+	return d
+
+
+## M-5 推进吊舱：成对同开的前进喷口，给整车加推力但不带转向。
+static func thruster_pod() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"m5_pod"
+	d.polygon = ModuleDef.make_rect(40.0, 40.0)
+	d.mass = 1.2
+	d.armor = 15.0
+	d.hp = 40.0
+	d.color = Color(0.35, 0.52, 0.78)
+	d.add_channel_thruster(Vector2(0.0, -10.0), Vector2.RIGHT, 800.0, ModuleDef.CH_FORWARD)
+	d.add_channel_thruster(Vector2(0.0, 10.0), Vector2.RIGHT, 800.0, ModuleDef.CH_FORWARD)
 	return d
 
 

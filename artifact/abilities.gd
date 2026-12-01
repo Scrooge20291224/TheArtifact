@@ -103,3 +103,116 @@ class Crush extends ModuleAbility:
 			body.crush_cooldown[key] = interval
 			var effective: float = maxf(1.0, power - target.def.armor)
 			body.lifecycle.damage(target_asm, target, effective)
+
+
+## 武器：模块上的枪。开火是能力，所以枪跟着模块走——
+## 模块解除对接或被打瘫，武器就不在装配体的能力表里，自然停火，不需要额外开关。
+## 弹种的全部物理参数（质量、装甲、血量、跳弹）都在 bullet_def 里，
+## 武器只负责"多久打一发、打几颗、散多开"。
+class Weapon extends ModuleAbility:
+	var bullet_def: ModuleDef
+	var cooldown := 0.14
+	var bullet_speed := 950.0
+	## 一次打出几颗弹丸、总散布角（度）。单发时按 ±spread 随机
+	var pellets := 1
+	var spread_deg := 2.0
+	## 枪口位置（模块局部坐标）
+	var muzzle_offset := Vector2(26.0, 0.0)
+	## 缓冲系统：1 = 无缓冲，按动量守恒把弹丸动量全额反推给载具；数值越大后座越小。
+	## 预留给以后的缓冲模块调节，暂时固定为 1。
+	var recoil_buffer := 1.0
+	var _cd_left := 0.0
+
+	func _init(p_def: ModuleDef = null, p_cooldown := 0.14, p_speed := 950.0) -> void:
+		bullet_def = p_def
+		cooldown = p_cooldown
+		bullet_speed = p_speed
+
+	func tick(body, module, delta: float) -> void:
+		_cd_left = maxf(_cd_left - delta, 0.0)
+		if bullet_def == null or body.bus == null:
+			return
+		# 与推进器同一条规则：没有接入输入组的模块不受任何输入驱动
+		if module.def.input_group == &"" or body.input_frame == null:
+			return
+		if not body.input_frame.fire or _cd_left > 0.0:
+			return
+		_cd_left = cooldown
+		var xf: Transform2D = body.global_transform * module.local_xform
+		var muzzle: Vector2 = xf * muzzle_offset
+		var forward: Vector2 = xf.basis_xform(Vector2.RIGHT).normalized()
+		var faction := Types.Faction.NEUTRAL
+		if body.controller_module != null:
+			faction = body.controller_module.faction
+		var recoil := Vector2.ZERO
+		for i in pellets:
+			var offset := 0.0
+			if pellets > 1:
+				offset = lerpf(-spread_deg, spread_deg, float(i) / float(pellets - 1))
+			else:
+				offset = randf_range(-spread_deg, spread_deg)
+			var dir: Vector2 = forward.rotated(deg_to_rad(offset))
+			body.bus.bullet_requested.emit(
+				muzzle,
+				dir,
+				bullet_speed,
+				bullet_def,
+				faction,
+				body
+			)
+			# 后坐力 = 弹丸带走动量的反作用。弹丸质量与出膛速度就是它的动量，
+			# 这里在发射瞬间按同一份动量反向推回载具，所以后座量 = 冲量 / 载具质量，
+			# 之后能滑多远由抓地力决定：轻且抓地小 → 被推飞，重或抓地大 → 几乎不动。
+			recoil -= dir * bullet_def.mass * bullet_speed
+		if recoil != Vector2.ZERO:
+			# 枪口偏心施加，偏心时同时带出力矩；缓冲系统先削弱这份冲量。
+			# 走 add_impulse 而不是直接 apply_impulse：摩擦的低速死区在本帧稍后会写速度，
+			# 直接施加会被它吞掉（静止开火时后座完全不生效）。
+			body.add_impulse(recoil / maxf(recoil_buffer, 0.001), muzzle)
+
+	func ready_ratio() -> float:
+		if cooldown <= 0.0:
+			return 1.0
+		return 1.0 - _cd_left / cooldown
+
+
+## 激光：开火期间维持一条伤害性 Nature，停止开火立刻析构。
+## 光束本身不阻挡、不改摩擦，只是叠在地面上的一层伤害。
+class Laser extends ModuleAbility:
+	var dps := 140.0
+	var length := 420.0
+	var width := 10.0
+	var muzzle_offset := Vector2(24.0, 0.0)
+	## 开关：墙体能不能挡住激光。开=终点截断到墙的最近边，关=穿过墙
+	var blocked_by_walls := true
+	var _beam = null
+
+	func tick(body, module, _delta: float) -> void:
+		var f = body.input_frame
+		var firing: bool = f != null and f.fire \
+			and module.def.input_group != &"" and body.get_parent() != null
+		if not firing:
+			_clear()
+			return
+		if _beam == null or not is_instance_valid(_beam):
+			_beam = DamageNature.beam(body.get_parent(), dps, Vector2(length, width), body.lifecycle)
+			_beam.owner_assembly = body
+			_beam.source_body = body
+			_beam.source_module = module
+		var xf: Transform2D = body.global_transform * module.local_xform
+		var muzzle: Vector2 = xf * muzzle_offset
+		var forward: Vector2 = xf.basis_xform(Vector2.RIGHT).normalized()
+		var far := muzzle + forward * length
+		if blocked_by_walls:
+			var space: PhysicsDirectSpaceState2D = body.get_world_2d().direct_space_state
+			var query := PhysicsRayQueryParameters2D.create(muzzle, far, Types.LAYER_NATURE)
+			query.collide_with_areas = false
+			var hit: Dictionary = space.intersect_ray(query)
+			if not hit.is_empty():
+				far = hit["position"]
+		_beam.set_segment(muzzle, far, width)
+
+	func _clear() -> void:
+		if _beam != null and is_instance_valid(_beam):
+			_beam.queue_free()
+		_beam = null
