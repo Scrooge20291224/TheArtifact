@@ -248,3 +248,37 @@ class Laser extends ModuleAbility:
 		if _beam != null and is_instance_valid(_beam):
 			_beam.queue_free()
 		_beam = null
+
+
+## 鼠标瞄准转向：拿"质心 → 鼠标"的方向与车头朝向的夹角当误差，输出到 steer。
+## 它不是"指哪打哪"：转向仍受整车角速度上限约束，这里只是把误差换算成舵量，
+## 误差大时满舵、接近对齐时按比例收小，并带死区防止在目标附近来回抖。
+## 两个输出口一正一反（cw 正、ccw 负），与手动摇杆的接线方式保持一致。
+class MouseAim extends ModuleAbility:
+	## 死区：误差小于它就不给输出
+	var deadzone_deg := 1.5
+	## 满舵角：误差大于它就给 1.0
+	var full_deg := 12.0
+	var pos_port: StringName = &"cw"
+	var neg_port: StringName = &"ccw"
+	## 无鼠标环境（headless 探针 / AI 瞄准）可注入目标点；Inf 表示用真实鼠标
+	var aim_override := Vector2.INF
+
+	func output_value(body, _module, port_id: StringName) -> float:
+		if port_id != pos_port and port_id != neg_port:
+			return 0.0
+		var origin: Vector2 = body.global_transform * body.center_of_mass
+		var aim: Vector2 = aim_override if aim_override.is_finite() else body.get_global_mouse_position()
+		var to_aim := aim - origin
+		if to_aim.length() < 1.0:
+			return 0.0
+		var err := angle_difference(body.get_control_forward().angle(), to_aim.angle())
+		var mag := absf(err)
+		if mag < deg_to_rad(deadzone_deg):
+			return 0.0
+		var v := clampf(
+			inverse_lerp(deg_to_rad(deadzone_deg), deg_to_rad(full_deg), mag), 0.0, 1.0
+		)
+		v = lerpf(0.15, 1.0, v)
+		var s := signf(err) * v
+		return maxf(s, 0.0) if port_id == pos_port else minf(s, 0.0)

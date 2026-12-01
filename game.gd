@@ -33,6 +33,10 @@ var score := 0
 var _rng := RandomNumberGenerator.new()
 var _wall_centers: Array = []
 var _label: Label
+## 右下角的装配体信号面板（只读，P1）。
+## 用 preload 而不是 class_name：headless 运行不会扫描全局类，class_name 解析不到。
+const SignalPanelScript = preload("res://ui/signal_panel.gd")
+var signal_panel = null
 ## 场景里可对接的散件（测试 bake 用）
 var debris: Array = []
 var destroyed_count := 0
@@ -45,6 +49,7 @@ func _ready() -> void:
 	_spawn_nature()
 	_spawn_player()
 	_spawn_reference()
+	_spawn_dock_target()
 	_spawn_minotaurs()
 	# 当前只测"行走式机动"：靶子与试验台都先不生成，场上只留玩家自己。
 	# 需要时把下面两行加回来即可（_spawn_dummy / _spawn_debris 的定义都还在）。
@@ -122,6 +127,19 @@ func _add_wall(center: Vector2, size: Vector2) -> void:
 		poly.append(p + center)
 	wall_layer.area = poly
 	nature.add_layer(wall_layer)
+
+
+## 测试用：出生点下方放一个鼠标瞄准模块。按 F 接上之后，在右下角面板里点
+## "turn" 那一行，把来源改成 s1_aim·steer，转向就由鼠标瞄准接管，Q/E 立刻失效。
+func _spawn_dock_target() -> void:
+	var asm := bake.spawn_component([{
+		"def": DemoDefs.mouse_aim(),
+		"xform": Transform2D.IDENTITY,
+		"faction": Types.Faction.NEUTRAL,
+	}])
+	asm.position = Vector2(0.0, 84.0)
+	debris.append(asm)
+	assemblies.append(asm)
 
 
 ## 测试场参照物：一排距离标柱 + 四角参照墙。
@@ -249,6 +267,8 @@ func _swap_player_model(index: int) -> void:
 	player_assembly = _make_player_assembly(DemoDefs.model_def(index), pos, rot)
 	controllers[0].assemblies = [player_assembly]
 	assemblies.append(player_assembly)
+	if signal_panel != null:
+		signal_panel.target = player_assembly
 	# 换型号会销毁旧载具，逃跑 AI 的目标必须重新指向新载具，否则它们会一直对着已释放对象
 	for c in controllers:
 		if c.source is InputSources.Flee:
@@ -399,6 +419,9 @@ func _try_undock() -> void:
 		debris.append(nb)
 		assemblies.append(nb)
 		_hint = "已解除 %s" % target.def.id
+		# 它提供的输出原本在给别的模块供料的话，那些输入槽已经被自动恢复成默认了
+		if player_assembly.last_released > 0:
+			_hint += "（%d 路输入已恢复默认）" % player_assembly.last_released
 	bake.check_control(player_assembly)
 	if nb != null:
 		bake.check_control(nb)
@@ -446,6 +469,10 @@ func _build_hud() -> void:
 	_label.position = Vector2(16, 12)
 	_label.add_theme_font_size_override("font_size", 18)
 	layer.add_child(_label)
+	# 右下角的装配体信号面板（只读）：输入口显示当前从哪儿拿输入，输出口只列口
+	signal_panel = SignalPanelScript.new()
+	add_child(signal_panel)
+	signal_panel.target = player_assembly
 	_update_hud()
 
 

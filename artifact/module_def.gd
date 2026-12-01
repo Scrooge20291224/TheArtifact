@@ -27,6 +27,9 @@ class ThrusterSpec:
 	var reverse := false
 	var channel: StringName = CH_TANK
 	var gimbal_deg := 0.0
+	## 受力点落在哪一层。LOCAL = 本模块的 offset；ASSEMBLY = 装配体质心（不产生寄生力矩）。
+	## 默认 LOCAL：尾部发力就该产生力矩，那是功能。
+	var scope := Types.Scope.LOCAL
 
 	func _init(
 		p_offset: Vector2,
@@ -35,7 +38,8 @@ class ThrusterSpec:
 		p_side: int,
 		p_reverse := false,
 		p_channel: StringName = CH_TANK,
-		p_gimbal := 0.0
+		p_gimbal := 0.0,
+		p_scope := Types.Scope.LOCAL
 	) -> void:
 		offset = p_offset
 		direction = p_direction.normalized()
@@ -44,6 +48,7 @@ class ThrusterSpec:
 		reverse = p_reverse
 		channel = p_channel
 		gimbal_deg = p_gimbal
+		scope = p_scope
 
 var id: StringName = &""
 var polygon := PackedVector2Array()
@@ -57,6 +62,31 @@ var is_core := false
 var color := Color(0.62, 0.62, 0.68)
 var sprite_path := ""
 var thrusters: Array[ThrusterSpec] = []
+
+## 信号口：模块对外的"命令接口"。与结构对接端口（dock port）是两回事，
+## 这里只管"收发刺激"，不参与拓扑、没有占用位。
+## 每个口有语义（semantic），语义一致才允许直连；字符串而不是枚举，方便以后扩展。
+class SignalPort:
+	var id: StringName = &""
+	## 语义：throttle / steer / strafe / fire / damaged / destroyed ...
+	var semantic: StringName = &""
+	## 形态：level（持续量）或 pulse（一次性）
+	var shape: StringName = &"level"
+	## 默认来源。空字符串表示按语义推导为 player.<semantic>。
+	## 这是"什么都不配置也能动"的原因：默认来源由端口自己声明。
+	var default_source: StringName = &""
+
+	func _init(p_id: StringName, p_semantic: StringName, p_shape: StringName = &"level") -> void:
+		id = p_id
+		semantic = p_semantic
+		shape = p_shape
+
+
+## 输入口列表（能收哪些命令）。空表示这个模块不接受任何命令。
+var input_ports: Array = []
+## 输出口列表（会发哪些刺激）。输出是扇出的，一个口可以被任意多个输入口接收，
+## 所以运行时不需要记录"它输出给了谁"——那只是后台记录，不是机制。
+var output_ports: Array = []
 
 ## 漂移：> 0 时启用。进入需**同时**满足"速度够快"与"推力方向与速度方向夹角够大"；
 ## 退出需同时满足"速度够低"与"夹角够小"。两组阈值各自迟滞（trigger > restable）。
@@ -133,15 +163,18 @@ func add_thruster(
 
 
 ## 线性喷口：跟随指定通道，不受左右舷差速影响（RCS 前进组 / 侧移组）。
+## scope 传 ASSEMBLY 时，这组喷口的力一律作用在装配体质心上：
+## 无论整机其他模块怎么配重、质心挪到哪里，它都只平移不产生寄生力矩。
 func add_channel_thruster(
 	offset: Vector2,
 	direction: Vector2,
 	force: float,
 	channel: StringName,
-	reverse := false
+	reverse := false,
+	scope := Types.Scope.LOCAL
 ) -> ModuleDef:
 	thrusters.append(
-		ThrusterSpec.new(offset, direction, force, Types.Side.LEFT, reverse, channel)
+		ThrusterSpec.new(offset, direction, force, Types.Side.LEFT, reverse, channel, 0.0, scope)
 	)
 	return self
 
@@ -205,3 +238,15 @@ func layout_error() -> String:
 		if absf(torques[key]) > EPS:
 			return "控制组 %s 满推力净力矩 %.2f ≠ 0，合力线不过质心" % [key, torques[key]]
 	return ""
+
+
+## 声明一个输入口（这个模块能收哪种命令）。默认来源留空即 player.<semantic>。
+func add_input_port(id: StringName, semantic: StringName, shape: StringName = &"level") -> ModuleDef:
+	input_ports.append(SignalPort.new(id, semantic, shape))
+	return self
+
+
+## 声明一个输出口（这个模块会发哪种刺激）。输出是扇出的，不需要记录连给了谁。
+func add_output_port(id: StringName, semantic: StringName, shape: StringName = &"pulse") -> ModuleDef:
+	output_ports.append(SignalPort.new(id, semantic, shape))
+	return self

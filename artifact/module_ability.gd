@@ -32,3 +32,10 @@ func collect_thrusters(_body, _module) -> Array:
 ## spec 传进来是为了让能力能挑通道——例如只脉冲平移、不脉冲转向。
 func thrust_multiplier(_body, _module, _spec) -> float:
 	return 1.0
+
+
+## 该能力在其模块的某个输出口上当前产出的值。
+## 输出口是扇出的，同语义的多个口在装配体里按求和聚合，所以这里返回带符号的值：
+## 正向口给 +1、反向口给 -1，聚合结果自然就是那根轴。
+func output_value(_body, _module, _port_id: StringName) -> float:
+	return 0.0

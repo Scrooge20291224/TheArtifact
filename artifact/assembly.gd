@@ -112,6 +112,7 @@ func bake(p_modules: Array) -> void:
 	_rebuild_friction()
 	_rebuild_drift()
 	_rebuild_projectile()
+	_prune_overrides()
 
 	# 例外：烘焙/分裂继承动量。形状变了但运动状态不该变。
 	linear_velocity = v
@@ -261,6 +262,10 @@ func _rebuild_abilities(com: Vector2) -> void:
 		for spec in e["ability"].collect_thrusters(self, e["module"]):
 			var m = e["module"]
 			var point: Vector2 = m.local_xform * spec.offset
+			# 全局作用域：受力点整体挪到装配体质心，与模块挂在哪儿无关。
+			# 这样整机配重变化（比如车头接了把重枪）不会让平移变成甩尾。
+			if spec.scope == Types.Scope.ASSEMBLY:
+				point = com
 			var dir: Vector2 = m.local_xform.basis_xform(spec.direction).normalized()
 			_thrusters.append({"module": m, "spec": spec, "point": point, "dir": dir})
 			_torque_capacity += absf((point - com).cross(dir * spec.max_force))
@@ -286,6 +291,211 @@ func has_active_core() -> bool:
 		if m.has_active_core():
 			return true
 	return false
+
+
+## 信号接口清单（P1 只读，不做任何执行）。
+## 输入口带"当前解析到哪个来源"：本阶段还没有绑定表，所以只有两种结果——
+## 默认来源（player.<semantic>），或者"未接入"（模块没接输入组 / 分量失控 / 模块已成残骸）。
+## 输出口只列口本身，不记录它连给了谁：输出是扇出的，去向只是后台日志，不是机制。
+func signal_report() -> Dictionary:
+	var inputs: Array = []
+	var outputs: Array = []
+	for m in modules:
+		if m.state == Types.State.DESTROYED:
+			continue
+		for p in m.def.input_ports:
+			var r: Dictionary = resolve_source(m, p)
+			inputs.append({
+				"module": m,
+				"port": p.id,
+				"pdef": p,
+				"semantic": p.semantic,
+				"shape": p.shape,
+				"source": r["label"],
+				"state": r["state"],
+				"default_label": _default_label(m, p),
+			})
+		for p in m.def.output_ports:
+			outputs.append({
+				"module": m,
+				"port": p.id,
+				"semantic": p.semantic,
+				"shape": p.shape,
+			})
+	return {"inputs": inputs, "outputs": outputs}
+
+
+# ---------------------------------------------------------------- 信号路由
+
+## 输入槽的显式覆盖：键 "<模块uid>:<端口id>"，值 {module, semantic}。
+## 覆盖是**接管**不是叠加：一旦有覆盖，该槽的默认来源整条不再读取。
+## 删除覆盖即回落到默认，不需要"恢复默认"这种额外动作。
+var signal_overrides := {}
+
+
+func _override_key(m, port_id: StringName) -> String:
+	return "%d:%s" % [m.uid, String(port_id)]
+
+
+## 把一个输入槽改接到某模块的同语义词输出组；src_module 传 null 即取消覆盖。
+func set_signal_override(m, port_id: StringName, src_module, semantic: StringName) -> void:
+	var key := _override_key(m, port_id)
+	if src_module == null:
+		signal_overrides.erase(key)
+	else:
+		signal_overrides[key] = {"module": src_module, "semantic": semantic}
+
+
+func _default_label(_m, p) -> String:
+	if p.default_source != &"":
+		return String(p.default_source)
+	return "player.%s" % String(p.semantic)
+
+
+## 某个输入槽当前解析到哪个来源。返回 {state, label, module, semantic}。
+## state：override（被接管）/ broken（接管的源失效，已回落）/ default / off（未接入）。
+func resolve_source(m, p) -> Dictionary:
+	var ov = signal_overrides.get(_override_key(m, p.id))
+	if ov != null:
+		var src = ov["module"]
+		if is_instance_valid(src) and modules.has(src) and src.is_active():
+			return {
+				"state": &"override",
+				"label": "%s·%s" % [_short_id(src), String(ov["semantic"])],
+				"module": src,
+				"semantic": ov["semantic"],
+			}
+		return {
+			"state": &"broken",
+			"label": "%s（源失效→默认）" % _default_label(m, p),
+			"module": null,
+			"semantic": p.semantic,
+		}
+	if not (controlled and m.is_active() and m.def.input_group != &""):
+		return {"state": &"off", "label": "（未接入）", "module": null, "semantic": p.semantic}
+	return {
+		"state": &"default",
+		"label": _default_label(m, p),
+		"module": null,
+		"semantic": p.semantic,
+	}
+
+
+## 可选的接管来源：本装配体里其他模块上、语义相同的输出组。
+## 语义相同才允许直连，不做隐式转换——跨语义要显式映射器（未实现）。
+func signal_source_options(_m, p) -> Array:
+	var out: Array = []
+	for m in modules:
+		if not m.is_active():
+			continue
+		for q in m.def.output_ports:
+			if q.semantic != p.semantic:
+				continue
+			var dup := false
+			for e in out:
+				if e["module"] == m and e["semantic"] == q.semantic:
+					dup = true
+					break
+			if dup:
+				continue
+			out.append({
+				"label": "%s·%s" % [_short_id(m), String(q.semantic)],
+				"module": m,
+				"semantic": q.semantic,
+			})
+	return out
+
+
+func _short_id(m) -> String:
+	return String(m.def.id).substr(0, 12)
+
+
+## 按输入槽重算这一帧真正生效的控制量。
+## 没有任何端口声明该语义时直接透传原始输入，所以 AI 载具不受影响。
+func _resolve_input(raw: InputFrame) -> InputFrame:
+	var acc := {}
+	var seen := {}
+	for m in modules:
+		if not m.is_active():
+			continue
+		for p in m.def.input_ports:
+			seen[p.semantic] = true
+			acc[p.semantic] = float(acc.get(p.semantic, 0.0)) + _port_value(m, p, raw)
+	var out := InputFrame.new()
+	out.handbrake = raw.handbrake
+	out.throttle = _pick(acc, seen, &"throttle", raw.throttle)
+	out.steer = _pick(acc, seen, &"steer", raw.steer)
+	out.strafe = _pick(acc, seen, &"strafe", raw.strafe)
+	out.fire = _pick(acc, seen, &"fire", 1.0 if raw.fire else 0.0) > 0.5
+	return out
+
+
+func _pick(acc: Dictionary, seen: Dictionary, semantic: StringName, fallback: float) -> float:
+	if not seen.has(semantic):
+		return fallback
+	return clampf(float(acc.get(semantic, 0.0)), -1.0, 1.0)
+
+
+func _port_value(m, p, raw: InputFrame) -> float:
+	var ov = signal_overrides.get(_override_key(m, p.id))
+	if ov != null:
+		var src = ov["module"]
+		if is_instance_valid(src) and modules.has(src) and src.is_active():
+			return _module_output(src, ov["semantic"])
+		# 源失效 → 回落到默认，而不是把这一路掐死
+	if not (controlled and m.def.input_group != &""):
+		return 0.0
+	return _raw_channel(raw, p.semantic)
+
+
+## 某模块在指定语义上的输出总和。同语义的多个口按求和聚合，
+## 所以"一正一反两个口"合起来就是一根完整的轴。
+func _module_output(src, semantic: StringName) -> float:
+	var sum := 0.0
+	for q in src.def.output_ports:
+		if q.semantic != semantic:
+			continue
+		for a in src.def.abilities:
+			sum += a.output_value(self, src, q.id)
+	return sum
+
+
+func _raw_channel(raw: InputFrame, semantic: StringName) -> float:
+	match semantic:
+		&"throttle":
+			return raw.throttle
+		&"steer":
+			return raw.steer
+		&"strafe":
+			return raw.strafe
+		&"fire":
+			return 1.0 if raw.fire else 0.0
+	return 0.0
+
+
+## 最近一次烘焙时有几路输入因为源不在本装配体而被迫回落到默认。
+## 解除对接时接在它上面的输入槽会因此恢复默认，这个数字给界面提示用。
+var last_released := 0
+
+
+## 覆盖只在两端都还在本装配体里时才有效；分裂/解除对接后自动丢弃跨分量的绑定。
+func _prune_overrides() -> void:
+	var dropped := 0
+	for k in signal_overrides.keys():
+		var e = signal_overrides[k]
+		var src = e["module"]
+		var keep: bool = is_instance_valid(src) and modules.has(src)
+		if keep:
+			var uid := int(String(k).split(":")[0])
+			keep = false
+			for m in modules:
+				if m.uid == uid:
+					keep = true
+					break
+		if not keep:
+			signal_overrides.erase(k)
+			dropped += 1
+	last_released = dropped
 
 
 # ---------------------------------------------------------------- 撞击伤害
@@ -644,6 +854,10 @@ func step_physics(delta: float) -> void:
 			_destroy_self()
 			return
 	_prev_velocity = linear_velocity
+	# 先按输入槽解析这一帧的实际控制量，再推进能力：
+	# 武器/激光读的是 body.input_frame，必须在它们 tick 之前就换成解析后的结果。
+	if controlled and input_frame != null:
+		input_frame = _resolve_input(input_frame)
 	# 能力按帧推进（冷却等），并刷新能力带来的抓地乘数
 	for e in abilities:
 		e["ability"].tick(self, e["module"], delta)

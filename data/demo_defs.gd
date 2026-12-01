@@ -88,6 +88,10 @@ static func tank_tread() -> ModuleDef:
 	_add_four_thrusters(d, PLAYER_THRUST, 15.0)
 	# 履带边缘碾压：只有履带模块有，单方面伤害，自身不吃反馈
 	d.abilities.append(Abilities.Crush.new(10.0))
+	d.add_input_port(&"drive", &"throttle")
+	d.add_input_port(&"turn", &"steer")
+	d.add_output_port(&"damaged", &"damaged")
+	d.add_output_port(&"destroyed", &"destroyed")
 	return d
 
 
@@ -119,6 +123,25 @@ static func slipper() -> ModuleDef:
 	return d
 
 
+## 鼠标瞄准模块（信号路由用的测试件）：自身不参与物理，只提供两个输出口。
+## 两个口都是 steer 语义，一正一反，聚合起来就是一根完整转向轴。
+## 它只把"鼠标方向与车头的夹角"换算成舵量，不碰角速度——转多快由整车物理决定。
+## 对接之后把某个输入槽改接到它上面：原来那一路按键立刻失效，改由鼠标瞄准接管。
+static func mouse_aim() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"s1_aim"
+	d.polygon = ModuleDef.make_rect(44.0, 36.0)
+	d.mass = 1.0
+	d.grip = 60.0
+	d.hp = 22.0
+	d.armor = 6.0
+	d.color = Color(0.72, 0.55, 0.95)
+	d.abilities.append(Abilities.MouseAim.new())
+	d.add_output_port(&"cw", &"steer")
+	d.add_output_port(&"ccw", &"steer")
+	return d
+
+
 ## T-005 RCS：前进组 + 侧移组，无后退喷口（尾部留给对接点）。
 ## 两组各自成对同开，所以两条平移轴完全解耦，但没有任何原地转向能力。
 static func rcs() -> ModuleDef:
@@ -139,6 +162,8 @@ static func rcs() -> ModuleDef:
 	# 左移组：推力朝 -Y，负输入时启用
 	d.add_channel_thruster(Vector2(-20, 6), Vector2.UP, 300.0, ModuleDef.CH_STRAFE, true)
 	d.add_channel_thruster(Vector2(20, 6), Vector2.UP, 300.0, ModuleDef.CH_STRAFE, true)
+	d.add_input_port(&"drive", &"throttle")
+	d.add_input_port(&"move_side", &"strafe")
 	return d
 
 
@@ -201,23 +226,31 @@ static func walker() -> ModuleDef:
 	d.color = Color(0.78, 0.80, 0.55)
 	# 步态脉冲：只作用于前进/后退与侧移，转向通道不受影响
 	d.abilities.append(Abilities.Gait.new())
-	# 前进组
-	d.add_channel_thruster(Vector2(0, -8), Vector2.RIGHT, 1350.0, ModuleDef.CH_FORWARD)
-	d.add_channel_thruster(Vector2(0, 8), Vector2.RIGHT, 1350.0, ModuleDef.CH_FORWARD)
+	# 平移组全部走全局作用域：力作用在装配体质心上。
+	# 机甲的腿是"整体发力"，接了重武器导致质心前移时，侧移/进退不该变成甩尾。
+	# 转向组保持局部（见下），因为力矩就是它的功能。
+	d.add_channel_thruster(Vector2(0, -8), Vector2.RIGHT, 1350.0, ModuleDef.CH_FORWARD, false, Types.Scope.ASSEMBLY)
+	d.add_channel_thruster(Vector2(0, 8), Vector2.RIGHT, 1350.0, ModuleDef.CH_FORWARD, false, Types.Scope.ASSEMBLY)
 	# 后退组：负油门时启用，推力朝车尾
-	d.add_channel_thruster(Vector2(0, -8), Vector2.LEFT, 1250.0, ModuleDef.CH_FORWARD, true)
-	d.add_channel_thruster(Vector2(0, 8), Vector2.LEFT, 1250.0, ModuleDef.CH_FORWARD, true)
+	d.add_channel_thruster(Vector2(0, -8), Vector2.LEFT, 1250.0, ModuleDef.CH_FORWARD, true, Types.Scope.ASSEMBLY)
+	d.add_channel_thruster(Vector2(0, 8), Vector2.LEFT, 1250.0, ModuleDef.CH_FORWARD, true, Types.Scope.ASSEMBLY)
 	# 右移组（推力朝 +Y）与左移组（推力朝 -Y，负输入启用）
-	d.add_channel_thruster(Vector2(-20, -6), Vector2.DOWN, 1350.0, ModuleDef.CH_STRAFE)
-	d.add_channel_thruster(Vector2(20, -6), Vector2.DOWN, 1350.0, ModuleDef.CH_STRAFE)
-	d.add_channel_thruster(Vector2(-20, 6), Vector2.UP, 1350.0, ModuleDef.CH_STRAFE, true)
-	d.add_channel_thruster(Vector2(20, 6), Vector2.UP, 1350.0, ModuleDef.CH_STRAFE, true)
+	d.add_channel_thruster(Vector2(-20, -6), Vector2.DOWN, 1350.0, ModuleDef.CH_STRAFE, false, Types.Scope.ASSEMBLY)
+	d.add_channel_thruster(Vector2(20, -6), Vector2.DOWN, 1350.0, ModuleDef.CH_STRAFE, false, Types.Scope.ASSEMBLY)
+	d.add_channel_thruster(Vector2(-20, 6), Vector2.UP, 1350.0, ModuleDef.CH_STRAFE, true, Types.Scope.ASSEMBLY)
+	d.add_channel_thruster(Vector2(20, 6), Vector2.UP, 1350.0, ModuleDef.CH_STRAFE, true, Types.Scope.ASSEMBLY)
 	# 转向组：纯转向通道，只吃转向轴、不吃油门（否则前进也会被转向喷口推，
 	# 锯齿脉冲就被恒力稀释掉了）。左右对称，两个方向力矩相同。
 	d.add_turn_thruster(Vector2(0, -16), Vector2.RIGHT, 1900.0, Types.Side.LEFT)
 	d.add_turn_thruster(Vector2(0, -16), Vector2.LEFT, 1900.0, Types.Side.LEFT, true)
 	d.add_turn_thruster(Vector2(0, 16), Vector2.RIGHT, 1900.0, Types.Side.RIGHT)
 	d.add_turn_thruster(Vector2(0, 16), Vector2.LEFT, 1900.0, Types.Side.RIGHT, true)
+	# 信号口：WASD 三路都是持续量；受伤/被摧毁是给外部模块的脉冲输出
+	d.add_input_port(&"move_fwd", &"throttle")
+	d.add_input_port(&"turn", &"steer")
+	d.add_input_port(&"move_side", &"strafe")
+	d.add_output_port(&"damaged", &"damaged")
+	d.add_output_port(&"destroyed", &"destroyed")
 	return d
 
 
@@ -299,6 +332,9 @@ static func weapon_cannon() -> ModuleDef:
 	w.spread_deg = 1.5
 	w.muzzle_offset = Vector2(26.0, 0.0)
 	d.abilities.append(w)
+	d.add_input_port(&"trigger", &"fire")
+	d.add_output_port(&"damaged", &"damaged")
+	d.add_output_port(&"destroyed", &"destroyed")
 	return d
 
 

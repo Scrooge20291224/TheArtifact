@@ -355,6 +355,8 @@ func _split_components(body, comps: Array) -> void:
 			nb.nature = nature
 			nb.bus = bus
 			nb.lifecycle = lifecycle
+			# 信号绑定跟着模块走：两端在同一分量里才保留，bake 时会自动剪掉跨分量的
+			nb.signal_overrides = body.signal_overrides.duplicate(true)
 			host.add_child(nb)
 			nb.global_position = info["pos"]
 			nb.linear_velocity = info["v"]
