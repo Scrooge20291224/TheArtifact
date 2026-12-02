@@ -649,6 +649,123 @@ static func missile_launched() -> ModuleDef:
 	return d
 
 
+# ---------------------------------------------------------------- 无线链路
+
+## 无线模块（W1）：最原始的 1 槽版本。档位只改 bank_size，核心不认识"初级/高级"。
+## tx[k] 是输入口（单源，源必须在本刚体上），rx[k] 是输出口（值 = 对端 tx[k]）。
+## 槽本身声明 generic：绑定源之后语义与形态都继承源，断链退回 generic（不写回定义）。
+static func wireless(bank_size: int = 1, link_range: float = 620.0) -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"wl1_link"
+	d.polygon = ModuleDef.make_rect(24.0, 20.0)
+	# 质量故意做小：它是装在任意位置的小通信件，质量一大就会把宿主质心拉偏，
+	# 让宿主本来对称的推进器出现净力矩（表现为"装了无线模块之后开始自己偏航"）。
+	d.mass = 0.15
+	d.grip = 0.0
+	d.hp = 16.0
+	d.armor = 4.0
+	d.color = Color(0.55, 0.85, 0.55)
+	d.bank_size = bank_size
+	d.wireless_range = link_range
+	d.abilities.append(Abilities.Wireless.new())
+	for k in bank_size:
+		d.add_input_port(StringName("tx%d" % k), &"generic", &"generic", &"none")
+		d.add_output_port(StringName("rx%d" % k), &"generic", &"generic")
+	return d
+
+
+## 僚机机身（W1 验收用）：无核、无决策，只负责"收到舵量就转"。
+## 前进油门来自自己的脚本（UavDrive），转向来自瞄准模块——两条都是信号，不是键盘。
+## 核心不在机身上，所以它必须靠一条有效无线链路才受控；链路一断就立刻失速。
+static func wingman_hull() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"wg1_hull"
+	d.polygon = ModuleDef.make_rect(44.0, 32.0)
+	d.mass = 1.6
+	# 抓地给高：它同时是角阻尼的来源。轻车抓地太低会变成"一碰就转不停"，
+	# 光靠降转向推力压不住，必须让物理层自己把角速度吃掉。
+	d.grip = 3200.0
+	d.hp = 28.0
+	d.armor = 8.0
+	d.color = Color(0.55, 0.72, 0.90)
+	# 固定前进：这台僚机不需要油门输入，脚本恒给 0.42，肉眼能看出它在跑。
+	# 推力必须压过抓地，否则高抓地会把车"钉"在原地。
+	var drive := Abilities.UavDrive.new()
+	drive.throttle = 0.42
+	d.abilities.append(drive)
+	d.add_channel_thruster(Vector2(0.0, -8.0), Vector2.RIGHT, 4000.0, ModuleDef.CH_FORWARD)
+	d.add_channel_thruster(Vector2(0.0, 8.0), Vector2.RIGHT, 4000.0, ModuleDef.CH_FORWARD)
+	# 转向组：左右对称的纯转向喷口，零油门也能原地转。
+	# 推力压到 380：角阻尼在 ω≈2 rad/s 时就与它打平，最高转速约 115°/s；
+	# 之前 1500 时能冲到 13 rad/s，轻车会整圈甩过头。
+	d.add_turn_thruster(Vector2(0.0, -14.0), Vector2.RIGHT, 380.0, Types.Side.LEFT)
+	d.add_turn_thruster(Vector2(0.0, -14.0), Vector2.LEFT, 380.0, Types.Side.LEFT, true)
+	d.add_turn_thruster(Vector2(0.0, 14.0), Vector2.RIGHT, 380.0, Types.Side.RIGHT)
+	d.add_turn_thruster(Vector2(0.0, 14.0), Vector2.LEFT, 380.0, Types.Side.RIGHT, true)
+	# 瞄准：死区放宽到 2.5°、满舵 12°，越过死区只给 5% 舵——轻车不能用玩家那套小死区，
+	# 否则每帧的角速度都会直接跨过瞄准点，形成持续震荡。
+	var aim := Abilities.MouseAim.new()
+	aim.full_deg = 12.0
+	aim.deadzone_deg = 2.5
+	aim.min_output = 0.05
+	d.abilities.append(aim)
+	d.add_input_port(&"drive", &"throttle")
+	d.add_input_port(&"turn", &"steer")
+	d.add_input_port(&"aim", &"aim_point", &"point")
+	d.add_output_port(&"cw", &"steer", &"level")
+	d.add_output_port(&"ccw", &"steer", &"level")
+	d.add_output_port(&"thrust", &"throttle", &"level")
+	return d
+
+
+## 指挥模块（W2）：不参与物理，只把右键点地的世界坐标锁存成一条 point 指令。
+## 输出语义复用 aim_point（"去哪儿"本质上就是一个点），过无线槽与 Goto 都不需要新语义。
+static func command_module() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"cmd1_command"
+	d.polygon = ModuleDef.make_rect(24.0, 20.0)
+	d.mass = 0.1
+	d.grip = 0.0
+	d.hp = 16.0
+	d.armor = 4.0
+	d.color = Color(0.95, 0.75, 0.35)
+	d.abilities.append(Abilities.CommandPoint.new())
+	d.add_output_port(&"cmd", &"aim_point", &"point")
+	return d
+
+
+## 僚机机身（W2 验收用）：物理参数与 W1 僚机一致，只把"固定油门 + 鼠标瞄准"
+## 换成 Goto——它不再跟着你的鼠标转，而是听"去哪个点"。
+## 目标口没有默认来源（&"none"）：链路没送来命令时它就是 INF，车不动；
+## 否则默认 aim_point 会回落到鼠标，僚机会莫名其妙追着玩家的光标跑。
+static func wingman_nav_hull() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"wg2_nav"
+	d.polygon = ModuleDef.make_rect(44.0, 32.0)
+	d.mass = 1.6
+	d.grip = 3200.0
+	d.hp = 28.0
+	d.armor = 8.0
+	d.color = Color(0.55, 0.82, 0.72)
+	var nav := Abilities.Goto.new()
+	nav.stop_radius = 40.0
+	nav.cruise_throttle = 0.42
+	d.abilities.append(nav)
+	d.add_channel_thruster(Vector2(0.0, -8.0), Vector2.RIGHT, 4000.0, ModuleDef.CH_FORWARD)
+	d.add_channel_thruster(Vector2(0.0, 8.0), Vector2.RIGHT, 4000.0, ModuleDef.CH_FORWARD)
+	d.add_turn_thruster(Vector2(0.0, -14.0), Vector2.RIGHT, 380.0, Types.Side.LEFT)
+	d.add_turn_thruster(Vector2(0.0, -14.0), Vector2.LEFT, 380.0, Types.Side.LEFT, true)
+	d.add_turn_thruster(Vector2(0.0, 14.0), Vector2.RIGHT, 380.0, Types.Side.RIGHT)
+	d.add_turn_thruster(Vector2(0.0, 14.0), Vector2.LEFT, 380.0, Types.Side.RIGHT, true)
+	d.add_input_port(&"drive", &"throttle")
+	d.add_input_port(&"turn", &"steer")
+	d.add_input_port(&"target", &"aim_point", &"point", &"none")
+	d.add_output_port(&"cw", &"steer", &"level")
+	d.add_output_port(&"ccw", &"steer", &"level")
+	d.add_output_port(&"thrust", &"throttle", &"level")
+	return d
+
+
 # ---------------------------------------------------------------- 浮动部件
 
 ## 浮动件（v0）：无核、无推进器、抓地≈0 的一小块，靠位姿伺服把自己挂在宿主旁边。

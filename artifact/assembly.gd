@@ -30,12 +30,10 @@ static var _tint_seq := 0
 ## 只是不响应输入、不能主动对接，AI 也不把它当威胁。
 var controlled := true
 var controller_module = null
-## 外部控制源（无线连接）：手动连上的宿主装配体。
+## 外部控制源（无线连接）：由无线模块的 peer 派生，不单独存一份状态。
 ## 它不改变拓扑——不合并、不共享刚体，只把"控制权"从核心换成一条无线链路，
 ## 所以无核浮动件也能被驱动；链路一断就自然失速飘走。
 var remote_host = null
-## 链路半径：超过即自动断开。0 表示不限距。
-var remote_range := 0.0
 ## 由位姿伺服驱动的刚体（浮动件）：不吃抓地摩擦，也不受低速死区影响。
 var is_pose_driven := false
 var input_frame = null
@@ -152,9 +150,8 @@ func bake(p_modules: Array) -> void:
 			if e["ability"] is Abilities.PoseServo:
 				is_pose_driven = true
 				break
-	# 自己并进自己（外部控制器被并进本刚体）时链路自动失效
-	if remote_host == self or not is_instance_valid(remote_host):
-		remote_host = null
+	# 链路两端都在本刚体上（外部控制器被并进本刚体）时自动失效：
+	# 控制源永远派生自"另一块刚体上的某个模块"，同体不算。
 	_refresh_control()
 	_rebuild_friction()
 	_rebuild_drift()
@@ -347,6 +344,15 @@ func handle_click(hit) -> bool:
 	return used
 
 
+## 世界点击派发给会接收指挥命令的能力（指挥点）。坐标是世界系，不做隐式转换。
+func handle_command_click(world_point: Vector2) -> bool:
+	var used := false
+	for e in abilities:
+		if e["ability"].on_command_click(self, e["module"], world_point):
+			used = true
+	return used
+
+
 func refresh_after_damage() -> void:
 	bake(modules)
 
@@ -361,34 +367,89 @@ func has_active_core() -> bool:
 
 ## 是否有任何控制源：内部分量里的活跃核心，或者一条仍然有效的无线链路。
 ## 执行端只认这一条——"油门从哪来"与"有没有人开"是同一件事。
+## 链路是派生的：peer 写在模块上，每帧现算有效性，不存"已连接"这种状态。
 func has_control_source() -> bool:
 	if has_active_core():
+		remote_host = null
 		return true
-	if not is_instance_valid(remote_host) or remote_host == self:
-		remote_host = null
-		return false
-	if remote_host.is_queued_for_deletion() or remote_host.modules.is_empty():
-		remote_host = null
-		return false
-	if remote_range > 0.0 and global_position.distance_to(remote_host.global_position) > remote_range:
-		return false
-	return true
+	remote_host = _link_host()
+	return remote_host != null
 
 
-## 手动接上/切断无线链路（host 传 null 即断开）。
-func set_remote_host(host) -> void:
-	remote_host = host
-	_refresh_control()
-
-
-func clear_remote_host() -> void:
-	set_remote_host(null)
+## 一条有效链路的宿主：对端模块所在装配体，且那一端必须还有活跃核心。
+## 没有核心的一端不可能是根，所以这里只朝"有核的那一端"看。
+func _link_host():
+	for m in modules:
+		if not m.is_active() or m.def.bank_size <= 0:
+			continue
+		var peer = m.get_state(&"peer", null)
+		if not is_instance_valid(peer) or peer.state != Types.State.ACTIVE:
+			continue
+		var other = peer.assembly
+		if other == null or other == self:
+			continue
+		if not other.has_active_core():
+			continue
+		if not wireless_in_range(m, peer):
+			continue
+		return other
+	return null
 
 
 ## 每帧按"控制源是否还在"刷新 controlled：链路超距/端点失效都不需要额外事件，
 ## 下一帧自动失速，不依赖谁记得来关。
 func _refresh_control() -> void:
 	controlled = has_control_source()
+
+
+## 模块在世界里的位置（用质心，不用刚体原点）。
+func module_world_position(m) -> Vector2:
+	return global_transform * m.centroid_local()
+
+
+## 两端距离是否还在链路半径内。0 表示该端不限距，两端都限距时取较小值。
+func wireless_in_range(a, b) -> bool:
+	var ra: float = a.def.wireless_range
+	var rb: float = b.def.wireless_range
+	var limit := 0.0
+	if ra > 0.0 and rb > 0.0:
+		limit = minf(ra, rb)
+	elif ra > 0.0:
+		limit = ra
+	elif rb > 0.0:
+		limit = rb
+	if limit <= 0.0:
+		return true
+	return module_world_position(a).distance_to(module_world_position(b)) <= limit
+
+
+## 本装配体上第一块无线模块（没有返回 null）。
+func wireless_module():
+	for m in modules:
+		if m.is_active() and m.def.bank_size > 0:
+			return m
+	return null
+
+
+## 配对：双向写 peer。只写运行时状态，不改拓扑。
+func pair_wireless(other_module) -> bool:
+	var mine = wireless_module()
+	if mine == null or not is_instance_valid(other_module):
+		return false
+	if other_module.def.bank_size <= 0:
+		return false
+	mine.set_state(&"peer", other_module)
+	other_module.set_state(&"peer", mine)
+	return true
+
+
+## 断开本装配体的全部无线配对（对称清除，不留单边悬挂）。
+func unpair_wireless() -> void:
+	for m in modules:
+		var peer = m.get_state(&"peer", null)
+		if is_instance_valid(peer) and peer.get_state(&"peer", null) == m:
+			peer.set_state(&"peer", null)
+		m.set_state(&"peer", null)
 
 
 ## 上一帧到本帧的实测加速度（含撞击冲量），给浮动件做前馈用。
@@ -416,8 +477,8 @@ func signal_report() -> Dictionary:
 				"module": m,
 				"port": p.id,
 				"pdef": p,
-				"semantic": p.semantic,
-				"shape": p.shape,
+				"semantic": port_semantic(m, p),
+				"shape": port_shape(m, p),
 				"source": r["label"],
 				"state": r["state"],
 				"default_label": _default_label(m, p),
@@ -426,13 +487,23 @@ func signal_report() -> Dictionary:
 			outputs.append({
 				"module": m,
 				"port": p.id,
-				"semantic": p.semantic,
-				"shape": p.shape,
+				"semantic": port_semantic(m, p),
+				"shape": port_shape(m, p),
 			})
 	return {"inputs": inputs, "outputs": outputs}
 
 
 # ---------------------------------------------------------------- 信号路由
+
+## 端口的当前语义/形态：generic 口绑定源之后由模块的运行时状态给出，
+## 平时就回落到定义里的值。核心只按"这个口现在是什么"分派，不按模块类型分派。
+func port_semantic(m, p) -> StringName:
+	return m.live_semantic(p.id, p.semantic)
+
+
+func port_shape(m, p) -> StringName:
+	return m.live_shape(p.id, p.shape)
+
 
 ## 输入槽的显式覆盖：键 "<模块uid>:<端口id>"，值 {module, semantic}。
 ## 覆盖是**接管**不是叠加：一旦有覆盖，该槽的默认来源整条不再读取。
@@ -451,6 +522,10 @@ func set_signal_override(m, port_id: StringName, src_module, semantic: StringNam
 		signal_overrides.erase(key)
 	else:
 		signal_overrides[key] = {"module": src_module, "semantic": semantic}
+
+
+func get_signal_override(m, port_id: StringName):
+	return signal_overrides.get(_override_key(m, port_id))
 
 
 func _default_label(_m, p) -> String:
@@ -496,27 +571,41 @@ func resolve_source(m, p) -> Dictionary:
 ## 排除自身：把自己的输出接回自己的输入是死循环，对任何形态都没有意义。
 func signal_source_options(m_self, p) -> Array:
 	var out: Array = []
+	# generic 槽是"未定型"：可以接任何叶子形态的输出，接上之后继承源的语义与形态。
+	# 叶子输入口仍只接受同语义、同形态的输出，不做隐式转换。
+	var generic: bool = p.shape == &"generic"
 	for m in modules:
 		if not m.is_active():
 			continue
-		# 点信号不能自接：解算端会主动跳过自己，接了也是死线（雷达 aim ← 自己 target 会自激）。
-		# level 可以：核心把自己算出来的 steer 接回自己的 turn，正是"鼠标瞄准"的标准接法。
-		if m == m_self and p.shape == &"point":
+		# 点信号与 generic 槽不能自接：点信号自接会自激，槽自接是死循环。
+		# level 可以自接——核心把自己算出来的 steer 接回自己的 turn，正是鼠标瞄准的标准接法。
+		if m == m_self and (generic or p.shape == &"point"):
+			continue
+		# 禁止跨链转发：无线模块的 rx 不能再当别人的槽源，否则一条链路能接力。
+		if generic and m.def.bank_size > 0:
 			continue
 		for q in m.def.output_ports:
-			if q.semantic != p.semantic:
+			var qsem := port_semantic(m, q)
+			var qshape := port_shape(m, q)
+			if qsem == &"generic" or qshape == &"generic":
 				continue
+			if not generic:
+				if qsem != p.semantic:
+					continue
+				if qshape != p.shape:
+					continue
 			var dup := false
 			for e in out:
-				if e["module"] == m and e["semantic"] == q.semantic:
+				if e["module"] == m and e["semantic"] == qsem and e["shape"] == qshape:
 					dup = true
 					break
 			if dup:
 				continue
 			out.append({
-				"label": "%s·%s" % [_short_id(m), String(q.semantic)],
+				"label": "%s·%s" % [_short_id(m), String(qsem)],
 				"module": m,
-				"semantic": q.semantic,
+				"semantic": qsem,
+				"shape": qshape,
 			})
 	return out
 
@@ -534,11 +623,12 @@ func _resolve_input(raw: InputFrame) -> InputFrame:
 		if not m.is_active():
 			continue
 		for p in m.def.input_ports:
-			# 点形态的口不参与"这一帧的油门/转向"解析，它们由 point_value() 按需查询
-			if p.shape == &"point":
+			# 点形态与 generic 槽不参与"这一帧的油门/转向"解析：
+			# 点信号由 point_value() 按需查询；generic 槽只负责把值送过链路。
+			if p.shape == &"point" or p.shape == &"generic":
 				continue
-			seen[p.semantic] = true
-			acc[p.semantic] = float(acc.get(p.semantic, 0.0)) + _port_value(m, p, raw)
+			seen[port_semantic(m, p)] = true
+			acc[port_semantic(m, p)] = float(acc.get(port_semantic(m, p), 0.0)) + _port_value(m, p, raw)
 	var out := InputFrame.new()
 	out.handbrake = raw.handbrake
 	out.throttle = _pick(acc, seen, &"throttle", raw.throttle)
@@ -571,11 +661,20 @@ func _port_value(m, p, raw: InputFrame) -> float:
 func _module_output(src, semantic: StringName) -> float:
 	var sum := 0.0
 	for q in src.def.output_ports:
-		if q.semantic != semantic:
+		if port_semantic(src, q) != semantic:
 			continue
 		for a in src.def.abilities:
 			sum += a.output_value(self, src, q.id)
 	return sum
+
+
+## 供能力内部使用：按语义读某模块的输出（无线槽取源值时走这里）。
+func output_value_of(src, semantic: StringName) -> float:
+	return _module_output(src, semantic)
+
+
+func output_point_of(asker, src, semantic: StringName) -> Vector2:
+	return _module_point_output(asker, src, semantic)
 
 
 # ---------------------------------------------------------------- 点信号（point）
@@ -619,7 +718,7 @@ func _module_point_output(asker, src, semantic: StringName) -> Vector2:
 	if src == asker:
 		return Vector2.INF
 	for q in src.def.output_ports:
-		if q.semantic != semantic:
+		if port_semantic(src, q) != semantic:
 			continue
 		for a in src.def.abilities:
 			var v: Vector2 = a.output_point(self, src, q.id)
@@ -1069,6 +1168,9 @@ func step_physics(delta: float) -> void:
 	# 它们的动作全部来自零件信号，不能因为没人开车就整条信号链不跑。
 	if controlled:
 		input_frame = _resolve_input(input_frame if input_frame != null else InputFrame.new())
+	else:
+		# 失控时输入归零：不能留下上一帧的油门/舵量被外部读到（断链当场"没信号"）。
+		input_frame = InputFrame.new()
 	# 能力按帧推进（冷却等），并刷新能力带来的抓地乘数
 	for e in abilities:
 		e["ability"].tick(self, e["module"], delta)

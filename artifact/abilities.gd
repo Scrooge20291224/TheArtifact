@@ -290,6 +290,9 @@ class MouseAim extends ModuleAbility:
 	var deadzone_deg := 1.5
 	## 满舵角：误差大于它就给 1.0
 	var full_deg := 12.0
+	## 刚好越过死区时的最小输出（0..1）。死区边缘直接跳到满舵会让轻车一冲一冲；
+	## 留一个小值，接近目标时只给一点点修正，配合物理阻尼自然收住。
+	var min_output := 0.15
 	var pos_port: StringName = &"cw"
 	var neg_port: StringName = &"ccw"
 	## 瞄准点输入口：默认来源是 player.mouse_world，也可以被雷达的锁定点接管
@@ -315,7 +318,75 @@ class MouseAim extends ModuleAbility:
 		var v := clampf(
 			inverse_lerp(deg_to_rad(deadzone_deg), deg_to_rad(full_deg), mag), 0.0, 1.0
 		)
-		v = lerpf(0.15, 1.0, v)
+		v = lerpf(min_output, 1.0, v)
+		var s := signf(err) * v
+		return maxf(s, 0.0) if port_id == pos_port else minf(s, 0.0)
+
+
+## 指挥点：右键点地时把世界坐标锁存成一条"去哪儿"的指令。
+## 它是**指令**不是瞄准：不点就不动，点了才换目标；点位存在模块实例上，
+## 重烘焙、断链重连都不会丢。输出语义复用 aim_point，过无线槽与 Goto 都不用新语义。
+class CommandPoint extends ModuleAbility:
+	var point_port: StringName = &"cmd"
+	var state_key: StringName = &"cmd_point"
+
+	func output_point(_body, module, port_id: StringName) -> Vector2:
+		if port_id != point_port:
+			return Vector2.INF
+		var v = module.get_state(state_key, null)
+		if v is Vector2 and v.is_finite():
+			return v
+		return Vector2.INF
+
+	func on_command_click(_body, module, world_point: Vector2) -> bool:
+		if not world_point.is_finite():
+			return false
+		module.set_state(state_key, world_point)
+		return true
+
+
+## 到达导航：把"目标点"变成转向 + 油门。它不寻路、不避障——
+## 只做两件事：朝目标转、大致对准就推油门；进入停止半径立刻收油，靠抓地摩擦刹停。
+## 油门用 bang-bang 而不是连续小值：高抓地的车低于约 0.4 的油根本推不动，
+## 连续输出会让它"看起来在努力、其实原地不动"。
+class Goto extends ModuleAbility:
+	var target_port: StringName = &"target"
+	var pos_port: StringName = &"cw"
+	var neg_port: StringName = &"ccw"
+	var thrust_port: StringName = &"thrust"
+	## 进入这个距离就收油、松舵，交给摩擦刹停
+	var stop_radius := 40.0
+	## 航向误差超过它只转向不推进：先摆正车头，再加速
+	var align_min_deg := 35.0
+	## 巡航油门。低于抓地力对应阈值时车推不动，别往下调
+	var cruise_throttle := 0.42
+	## 与 MouseAim 同一套死区/增益：轻车用小死区会持续震荡
+	var deadzone_deg := 2.5
+	var full_deg := 16.0
+	var min_output := 0.05
+
+	func output_value(body, module, port_id: StringName) -> float:
+		var target: Vector2 = body.point_value(module, target_port)
+		if not target.is_finite():
+			return 0.0
+		var origin: Vector2 = body.global_transform * body.center_of_mass
+		var to_target := target - origin
+		var dist := to_target.length()
+		# 到位：收油、松舵，剩余速度由库仑摩擦在几像素内吃掉
+		if dist <= stop_radius:
+			return 0.0
+		var err := angle_difference(body.get_control_forward().angle(), to_target.angle())
+		if port_id == thrust_port:
+			return cruise_throttle if absf(err) <= deg_to_rad(align_min_deg) else 0.0
+		if port_id != pos_port and port_id != neg_port:
+			return 0.0
+		var mag := absf(err)
+		if mag < deg_to_rad(deadzone_deg):
+			return 0.0
+		var v := clampf(
+			inverse_lerp(deg_to_rad(deadzone_deg), deg_to_rad(full_deg), mag), 0.0, 1.0
+		)
+		v = lerpf(min_output, 1.0, v)
 		var s := signf(err) * v
 		return maxf(s, 0.0) if port_id == pos_port else minf(s, 0.0)
 
@@ -489,6 +560,159 @@ class Homing extends ModuleAbility:
 		if not is_instance_valid(asm) or not asm.controlled:
 			return Vector2.INF
 		return asm.global_transform * target_module.centroid_local()
+
+
+## 无线链路：一组"透明管道"槽，不是特例。
+## tx[k] 是本端输入（单源，源必须在本刚体上），rx[k] 是输出（值 = 对端 tx[k]）。
+## 槽本身声明 generic；绑定源之后语义与形态都继承源，断链退回 generic。
+## 传输固定延迟 1 帧：写方打"本物理帧"的戳，读方只接受严格早于当前帧的戳，
+## 所以结果与两个刚体的遍历顺序无关。
+class Wireless extends ModuleAbility:
+	func tick(body, module, _delta: float) -> void:
+		if body == null or module == null:
+			return
+		var slots := _slots(module)
+		var peer = module.get_state(&"peer", null)
+		var live: bool = _link_live(body, module, peer)
+		var frame := int(Engine.get_physics_frames())
+		# 可用槽数 = min(本端, 对端)：多出来的槽在两端都无效，面板标"受对端限制"
+		var shared: int = mini(slots.size(), peer.def.bank_size) if live else 0
+		for k in slots.size():
+			var s: Dictionary = slots[k]
+			var tx_id := StringName("tx%d" % k)
+			# 本端绑定是本地事实：即使链路没连/对端槽数不够，面板也要能看出这个槽接了什么。
+			var src := _tx_source(body, module, k)
+			if src.is_empty():
+				s["semantic"] = &"generic"
+				s["shape"] = &"generic"
+				module.clear_live_port(tx_id)
+				if k < shared:
+					_write_peer(peer, k, &"generic", &"generic", null, frame)
+			else:
+				s["semantic"] = src["semantic"]
+				s["shape"] = src["shape"]
+				module.set_live_port(tx_id, src["semantic"], src["shape"])
+				if k < shared:
+					var value = null
+					if src["shape"] == &"point":
+						value = body.output_point_of(module, src["src"], src["semantic"])
+					else:
+						value = body.output_value_of(src["src"], src["semantic"])
+					_write_peer(peer, k, src["semantic"], src["shape"], value, frame)
+
+			var rx_id := StringName("rx%d" % k)
+			if k < shared:
+				# 只接受上一物理帧（或更早）写入的值——这就是固定 1 帧延迟。
+				# 之所以要留一份 prev：写方可能在本刚体之前 tick，当前帧的写已经覆盖了 pending，
+				# 若只看 pending 会因为"戳 == 当前帧"而永久读不到上一帧的值。
+				var fresh := int(s["pending_stamp"])
+				if fresh < frame:
+					s["rx_value"] = s["pending"]
+				elif int(s["prev_stamp"]) < frame:
+					s["rx_value"] = s["prev"]
+				if s["rx_semantic"] != &"generic" and s["rx_shape"] != &"generic":
+					module.set_live_port(rx_id, s["rx_semantic"], s["rx_shape"])
+				else:
+					module.clear_live_port(rx_id)
+					s["rx_value"] = null
+			else:
+				module.clear_live_port(rx_id)
+				s["rx_semantic"] = &"generic"
+				s["rx_shape"] = &"generic"
+				s["rx_value"] = null
+
+	## 本端 tx[k] 绑定的源。源必须在本刚体上，且不能是另一块无线模块——
+	## 槽只允许一跳，禁止把链路当交换机接力。
+	func _tx_source(body, module, k: int) -> Dictionary:
+		var ov = body.get_signal_override(module, StringName("tx%d" % k))
+		if ov == null:
+			return {}
+		var src = ov["module"]
+		if not is_instance_valid(src) or not body.modules.has(src) or not src.is_active():
+			return {}
+		if src.def.bank_size > 0:
+			return {}
+		var semantic: StringName = ov["semantic"]
+		for q in src.def.output_ports:
+			if body.port_semantic(src, q) != semantic:
+				continue
+			var shape: StringName = body.port_shape(src, q)
+			if shape == &"generic":
+				continue
+			return {"src": src, "semantic": semantic, "shape": shape}
+		return {}
+
+	## 链路是否成立：对端模块还在、两端不是同一刚体、没有超距，
+	## 且**只有一端有活跃核心**——有核的那端是根，另一端被这条链驱动。
+	## 根一死（或另一端突然长出核心）当场失效，不需要清理代码。
+	func _link_live(body, module, peer) -> bool:
+		if not is_instance_valid(peer) or not peer.is_active():
+			return false
+		var other = peer.assembly
+		if other == null or other == body:
+			return false
+		if not body.wireless_in_range(module, peer):
+			return false
+		return body.has_active_core() != other.has_active_core()
+
+	## 槽的运行时状态。存在模块实例上（不是 ModuleDef），所以定义可以复用。
+	func _slots(module) -> Array:
+		var s = module.get_state(&"wl_slots", null)
+		if s == null:
+			s = []
+			for _i in module.def.bank_size:
+				s.append({
+					"semantic": &"generic", "shape": &"generic",
+					"rx_semantic": &"generic", "rx_shape": &"generic",
+					"rx_value": null,
+					"pending": null, "pending_stamp": -1,
+					"prev": null, "prev_stamp": -1,
+				})
+			module.set_state(&"wl_slots", s)
+		return s
+
+	## 把本端这一帧的值写进对端的同号槽。只写"待读"缓冲，读方下一帧才接受。
+	func _write_peer(peer, k: int, semantic: StringName, shape: StringName, value, frame: int) -> void:
+		var ps := _slots(peer)
+		if k >= ps.size():
+			return
+		# 同一帧内只把上一帧的写挪进 prev，避免本例被同帧覆盖后彻底读不到
+		if int(ps[k]["pending_stamp"]) != frame:
+			ps[k]["prev"] = ps[k]["pending"]
+			ps[k]["prev_stamp"] = ps[k]["pending_stamp"]
+		ps[k]["rx_semantic"] = semantic
+		ps[k]["rx_shape"] = shape
+		ps[k]["pending"] = value
+		ps[k]["pending_stamp"] = frame
+
+	func output_value(_body, module, port_id: StringName) -> float:
+		var k := _port_index(port_id, "rx")
+		if k < 0 or module.live_shape(port_id, &"generic") != &"level":
+			return 0.0
+		var slots := _slots(module)
+		if k >= slots.size() or slots[k]["rx_value"] == null:
+			return 0.0
+		return float(slots[k]["rx_value"])
+
+	func output_point(_body, module, port_id: StringName) -> Vector2:
+		var k := _port_index(port_id, "rx")
+		if k < 0 or module.live_shape(port_id, &"generic") != &"point":
+			return Vector2.INF
+		var slots := _slots(module)
+		if k >= slots.size():
+			return Vector2.INF
+		var v = slots[k]["rx_value"]
+		if v is Vector2 and v.is_finite():
+			return v
+		return Vector2.INF
+
+	## 从端口 id 里取槽号（"rx0" → 0，"tx2" → 2）。不认识的 id 返回 -1。
+	func _port_index(port_id: StringName, prefix: String) -> int:
+		var s := String(port_id)
+		if not s.begins_with(prefix):
+			return -1
+		var rest := s.substr(prefix.length())
+		return int(rest) if rest.is_valid_int() else -1
 
 
 ## 位姿伺服：把"相对宿主的位姿"变成持续的力与力矩。

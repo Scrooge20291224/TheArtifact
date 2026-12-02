@@ -43,13 +43,12 @@ var _hint := ""
 ## 测试阶段：按 TESTPLAN.md 逐条推进，改这个常量就是切换场景配置。
 ## 1 对接资格 · 2 打断后捡零件 · 3 UAV 会动 · 4 打掉核心后可捡 · 5 雷达自动瞄准
 ## 3 与 4 共用同一套场景：3 验"会动"，4 验"核心打掉后整块能捡"。
-## 9 留给 UAV 环绕（未实现）；10 = 浮动件 + 无线链路 + 位姿伺服。
-const TEST_STAGE := 8
+## 9 留给 UAV 环绕（未实现）；10 = 浮动件 + 位姿伺服；11 = W1 无线链路；
+## 12 = W2 指挥（右键点地 → 僚机自己开过去）。
+const TEST_STAGE := 12
 
-## 无线链路：按键能连上的距离 / 连上后自动断开的距离。
-## 两个数分开是为了留出"连上之后可以开出去一段"的余量，超距即自动失速。
+## 无线链路：按键能配对的装配体距离（链路本身的有效半径写在模块定义上）。
 const LINK_PICK_RANGE := 260.0
-const LINK_RANGE := 620.0
 
 
 ## 不同阶段往场上放不同的对照物，玩家一侧的配置始终不动
@@ -85,6 +84,14 @@ func _apply_test_stage() -> void:
 		10:
 			# 浮动件：一个已经连好的 + 一个散放的（供手动连接）
 			_install_stage10_floater()
+		11:
+			# W1 无线链路：玩家自带无线模块与雷达，场上一台无核僚机
+			_install_stage11_kit()
+			_spawn_wingman(Vector2(380.0, 0.0))
+		12:
+			# W2 指挥：玩家多一块指挥模块，僚机换 Goto 机壳
+			_install_stage12_kit()
+			_spawn_wingman_nav(Vector2(380.0, 0.0))
 		_:
 			pass
 	# 每个阶段都补一把枪：射击是通用手段，不该因为换场景就缺席
@@ -141,26 +148,27 @@ func _spawn_loose_gun(pos: Vector2, fast: bool) -> void:
 
 
 ## 阶段 10 的浮动件：一个已连好（车头左前）+ 一个散放（按 U 手动连）。
-## 初始位置只是摆放，连上之后由伺服自己贴到目标位姿上。
+## 链路本身走无线模块的 peer，浮动件不再靠"一根指针"挂到玩家身上。
 func _install_stage10_floater() -> void:
 	if not is_instance_valid(player_assembly):
 		return
+	# 玩家先装一块无线模块，配对才能成立（发起方必须有活跃核心）
+	_install_on_player(DemoDefs.wireless(), Vector2(0.0, -56.0))
 	var base: Vector2 = player_assembly.global_position
 	var linked = _spawn_floater(base + Vector2(70.0, -70.0), -35.0, 0.0, "P-1 浮动件（已连）")
 	if linked != null:
-		linked.set_remote_host(player_assembly)
-		linked.remote_range = LINK_RANGE
+		player_assembly.pair_wireless(linked.wireless_module())
 	_spawn_floater(base + Vector2(-70.0, 90.0), 140.0, 90.0, "P-2 浮动件（U 连接）")
 	_hint = "U 连接 / 断开最近的浮动件"
 
 
 ## 场上放一块无核浮动件。它不并入玩家——无线链路只是控制权，不是拓扑。
+## 浮动件自带的无线模块只提供链路，槽不接线（伺服直接读派生的 remote_host）。
 func _spawn_floater(pos: Vector2, bearing_deg: float, spin_deg: float, text: String):
-	var asm := bake.spawn_component([{
-		"def": DemoDefs.floater(bearing_deg, spin_deg),
-		"xform": Transform2D.IDENTITY,
-		"faction": Types.Faction.PLAYER,
-	}])
+	var asm := bake.spawn_component([
+		{"def": DemoDefs.floater(bearing_deg, spin_deg), "xform": Transform2D.IDENTITY, "faction": Types.Faction.PLAYER},
+		{"def": DemoDefs.wireless(), "xform": Transform2D(0.0, Vector2(20.0, 0.0)), "faction": Types.Faction.PLAYER},
+	])
 	asm.global_position = pos
 	if is_instance_valid(player_assembly):
 		asm.rotation = player_assembly.rotation + deg_to_rad(spin_deg)
@@ -171,6 +179,91 @@ func _spawn_floater(pos: Vector2, bearing_deg: float, spin_deg: float, text: Str
 	asm.add_child(tag)
 	assemblies.append(asm)
 	return asm
+
+
+## 阶段 11 套装：雷达 + 无线模块，进场就装好并接好线。
+## 接线：核心·aim ← 雷达·aim_point（鼠标 → 雷达）、核心·turn ← 核心·steer（自带鼠标瞄准）、
+## 无线 tx0 ← 雷达·aim_point（把同一个瞄准点送过链路）。
+func _install_stage11_kit() -> void:
+	var radar = _install_on_player(DemoDefs.radar_lead(), Vector2(-62.0, 0.0))
+	var wl = _install_on_player(DemoDefs.wireless(), Vector2(0.0, -56.0))
+	var hull = player_assembly.controller_module
+	if hull == null:
+		return
+	player_assembly.set_signal_override(hull, &"turn", hull, &"steer")
+	if radar != null:
+		player_assembly.set_signal_override(hull, &"aim", radar, &"aim_point")
+		if wl != null:
+			player_assembly.set_signal_override(wl, &"tx0", radar, &"aim_point")
+	_hint = "U 配对僚机 → 僚机舵量跟随鼠标；再按 U 断开 → 僚机失速"
+
+
+## 无核僚机：机身 + 无线模块。它不并入玩家，只通过一条配对链路受控。
+func _spawn_wingman(pos: Vector2) -> void:
+	var asm := bake.spawn_component([
+		{"def": DemoDefs.wingman_hull(), "xform": Transform2D.IDENTITY, "faction": Types.Faction.NEUTRAL},
+		{"def": DemoDefs.wireless(), "xform": Transform2D.IDENTITY, "faction": Types.Faction.NEUTRAL},
+	])
+	asm.global_position = pos
+	var hull = null
+	for m in asm.modules:
+		if m.def.id == &"wg1_hull":
+			hull = m
+	var wl = asm.wireless_module()
+	if hull != null and wl != null:
+		# 僚机自己的三条线：瞄准 ← 无线槽、转向 ← 自己的瞄准、油门 ← 自己的脚本
+		asm.set_signal_override(hull, &"aim", wl, &"aim_point")
+		asm.set_signal_override(hull, &"turn", hull, &"steer")
+		asm.set_signal_override(hull, &"drive", hull, &"throttle")
+	var tag := Label.new()
+	tag.text = "WG-1 僚机（U 配对）"
+	tag.position = Vector2(-30.0, -40.0)
+	tag.add_theme_font_size_override("font_size", 11)
+	asm.add_child(tag)
+	assemblies.append(asm)
+
+
+## 阶段 12 套装：雷达 + 无线模块 + 指挥模块，进场就装好并接好线。
+## 接线：核心·aim ← 雷达·aim_point、核心·turn ← 核心·steer（鼠标瞄准照旧）、
+## 无线 tx0 ← 指挥·cmd（右键点地的坐标过链路，僚机才知道该去哪儿）。
+func _install_stage12_kit() -> void:
+	var radar = _install_on_player(DemoDefs.radar_lead(), Vector2(-62.0, 0.0))
+	var wl = _install_on_player(DemoDefs.wireless(), Vector2(0.0, -56.0))
+	var cmd = _install_on_player(DemoDefs.command_module(), Vector2(0.0, 56.0))
+	var hull = player_assembly.controller_module
+	if hull == null:
+		return
+	player_assembly.set_signal_override(hull, &"turn", hull, &"steer")
+	if radar != null:
+		player_assembly.set_signal_override(hull, &"aim", radar, &"aim_point")
+	if wl != null and cmd != null:
+		player_assembly.set_signal_override(wl, &"tx0", cmd, &"aim_point")
+	_hint = "U 配对僚机 → 右键点地指挥；右键点敌人仍是雷达锁定"
+
+
+## W2 僚机：机身（Goto）+ 无线模块。无核，必须靠配对链路才受控。
+func _spawn_wingman_nav(pos: Vector2) -> void:
+	var asm := bake.spawn_component([
+		{"def": DemoDefs.wingman_nav_hull(), "xform": Transform2D.IDENTITY, "faction": Types.Faction.NEUTRAL},
+		{"def": DemoDefs.wireless(), "xform": Transform2D.IDENTITY, "faction": Types.Faction.NEUTRAL},
+	])
+	asm.global_position = pos
+	var hull = null
+	for m in asm.modules:
+		if m.def.id == &"wg2_nav":
+			hull = m
+	var wl = asm.wireless_module()
+	if hull != null and wl != null:
+		# 僚机自己的三条线：目标 ← 无线槽、转向 ← 自己的 Goto、油门 ← 自己的 Goto
+		asm.set_signal_override(hull, &"target", wl, &"aim_point")
+		asm.set_signal_override(hull, &"turn", hull, &"steer")
+		asm.set_signal_override(hull, &"drive", hull, &"throttle")
+	var tag := Label.new()
+	tag.text = "WG-2 僚机（右键指挥）"
+	tag.position = Vector2(-30.0, -40.0)
+	tag.add_theme_font_size_override("font_size", 11)
+	asm.add_child(tag)
+	assemblies.append(asm)
 
 
 ## 测试用的枪：一把机炮，摆在出生点左侧，按 F 对接后按住左键开火。
@@ -490,7 +583,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	# 面板（Control）会先吃掉点到它上面的点击，所以这里只会收到战场上的点击。
 	if event is InputEventMouseButton:
 		if event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
-			_try_radar_click(get_global_mouse_position())
+			_try_right_click(get_global_mouse_position())
 		return
 	if not (event is InputEventKey) or not event.pressed or event.echo:
 		return
@@ -692,33 +785,47 @@ func _docking_candidates() -> Array:
 	return out
 
 
-## 手动无线连接：无核浮动件只能靠这条链路被驱动。
-## 按一次连上范围内最近的一个未连浮动件；没有未连的就断开最近的一个。
-## 链路只给控制权，不改拓扑——模块仍然是各自独立的刚体。
+## 手动无线配对：只写两块无线模块的 peer，不改拓扑。
+## 资格与对接同构——发起方必须有活跃核心；被连方必须当前没有控制源（无核且没被别人连）。
+## 按一次连上范围内最近的一个空闲无线模块；没有空闲的就断开最近的一条已配对链路。
 func _try_wireless_link() -> void:
 	if not is_instance_valid(player_assembly):
 		return
+	if not player_assembly.has_active_core():
+		_hint = "没有活跃核心，不能发起无线配对"
+		return
+	var host_wl = player_assembly.wireless_module()
+	if host_wl == null:
+		_hint = "本车没有无线模块"
+		return
 	var linked: Array = []
 	var free: Array = []
-	for a in _docking_candidates():
-		if not _has_pose_servo(a):
+	for a in assemblies:
+		if not is_instance_valid(a) or a == player_assembly or a.modules.is_empty():
 			continue
-		if a.remote_host == player_assembly:
+		var wl = a.wireless_module()
+		if wl == null:
+			continue
+		if wl.get_state(&"peer", null) == host_wl:
 			linked.append(a)
-		elif not is_instance_valid(a.remote_host):
-			free.append(a)
+			continue
+		# 有主的不抢：目标必须当前没有控制源，才允许建立新链路
+		if a.has_control_source():
+			continue
+		if wl.get_state(&"peer", null) != null:
+			continue
+		free.append(a)
 	var target = _nearest_of(free)
 	if target != null:
-		target.set_remote_host(player_assembly)
-		target.remote_range = LINK_RANGE
-		_hint = "已连接浮动件 · 链路上共 %d 个" % (linked.size() + 1)
+		if player_assembly.pair_wireless(target.wireless_module()):
+			_hint = "已配对无线链路 · 共 %d 条" % (linked.size() + 1)
 		return
 	target = _nearest_of(linked)
 	if target != null:
-		target.clear_remote_host()
-		_hint = "已断开浮动件 · 链路上剩 %d 个" % (linked.size() - 1)
+		target.unpair_wireless()
+		_hint = "已断开无线链路 · 剩 %d 条" % maxi(linked.size() - 1, 0)
 		return
-	_hint = "附近没有可连接的浮动件"
+	_hint = "附近没有可配对的无线模块"
 
 
 ## 候选里离玩家最近的一个（超出连接距离返回 null）
@@ -733,13 +840,6 @@ func _nearest_of(list: Array):
 			best_d = d
 			best = a
 	return best
-
-
-func _has_pose_servo(a) -> bool:
-	for e in a.abilities:
-		if e["ability"] is Abilities.PoseServo:
-			return true
-	return false
 
 
 ## 解除最近一次合并进来的**整组**（严格后进先出）。
@@ -866,12 +966,17 @@ func _use_ability(key: int) -> void:
 		_hint = "该键没有对应能力"
 
 
-## 把一次世界点击派给载具上的选目标能力（雷达）。没有雷达就什么都不做，
-## 点击本身仍然只是开火——开火键由 shoot 动作在武器能力里读，不走这里。
-func _try_radar_click(world_pos: Vector2) -> void:
+## 右键：点中目标交给雷达锁定；点空白则下一条指挥命令（W2）。
+## 点空白会顺手解锁雷达——继续对着旧目标自动开火，和"去那儿"是冲突的意图。
+func _try_right_click(world_pos: Vector2) -> void:
 	if not is_instance_valid(player_assembly):
 		return
-	if player_assembly.handle_click(_module_at(world_pos)):
+	var hit = _module_at(world_pos)
+	player_assembly.handle_click(hit)
+	if hit == null:
+		if player_assembly.handle_command_click(world_pos):
+			_hint = "指挥点 → (%.0f, %.0f)" % [world_pos.x, world_pos.y]
+	else:
 		_hint = _radar_hint()
 
 
@@ -941,7 +1046,7 @@ func _update_hud() -> void:
 			asm.modules.size(), asm._shape_to_module.size(), asm.mass,
 			com.x, com.y, asm.inertia, asm.angular_velocity
 		]
-	_label.text = "%s    击杀 %d / %d    析构 %d    [1-7 换型号 · F 对接 · G 解除 · U 无线连接 · 左键开火 · 右键点敌人=雷达锁定 · H 打残骸 · Y 修复 · R 助推 · T 悬浮 · 机甲用 WASD 移动 / QE 转向]%s%s" % [
+	_label.text = "%s    击杀 %d / %d    析构 %d    [1-7 换型号 · F 对接 · G 解除 · U 无线连接 · 左键开火 · 右键点敌人=雷达锁定 · 右键点地=指挥 · H 打残骸 · Y 修复 · R 助推 · T 悬浮 · 机甲用 WASD 移动 / QE 转向]%s%s" % [
 		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT, destroyed_count, drift_txt, bake_txt
 	]
 	if _hint != "":

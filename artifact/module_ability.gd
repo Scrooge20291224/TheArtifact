@@ -52,3 +52,9 @@ func output_point(_body, _module, _port_id: StringName) -> Vector2:
 ## hit 是点击命中的模块，点空白时为 null。返回 true 表示这次点击被消费了。
 func on_click(_body, _module, _hit) -> bool:
 	return false
+
+
+## 世界点击被派发到"下命令"的能力上（指挥点这类"去那儿"的动作）。
+## world_point 是点击处的世界坐标。返回 true 表示这条命令被消费了。
+func on_command_click(_body, _module, _world_point: Vector2) -> bool:
+	return false
