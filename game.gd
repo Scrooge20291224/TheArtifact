@@ -43,7 +43,7 @@ var _hint := ""
 ## 测试阶段：按 TESTPLAN.md 逐条推进，改这个常量就是切换场景配置。
 ## 1 对接资格 · 2 打断后捡零件 · 3 UAV 会动 · 4 打掉核心后可捡 · 5 雷达自动瞄准
 ## 3 与 4 共用同一套场景：3 验"会动"，4 验"核心打掉后整块能捡"。
-const TEST_STAGE := 5
+const TEST_STAGE := 6
 
 
 ## 不同阶段往场上放不同的对照物，玩家一侧的配置始终不动
@@ -58,6 +58,10 @@ func _apply_test_stage() -> void:
 			_spawn_uav(Vector2(420.0, 0.0))
 		5:
 			_spawn_dock_target()
+			_spawn_uav(Vector2(520.0, 0.0))
+		6:
+			_spawn_dock_target()
+			_spawn_missile(Vector2(-260.0, 0.0))
 			_spawn_uav(Vector2(520.0, 0.0))
 		_:
 			pass
@@ -77,6 +81,22 @@ func _spawn_gun(pos: Vector2) -> void:
 	var tag := Label.new()
 	tag.text = "W-1 机炮（F 对接，按住左键开火）"
 	tag.position = Vector2(-30.0, -46.0)
+	tag.add_theme_font_size_override("font_size", 11)
+	asm.add_child(tag)
+	assemblies.append(asm)
+
+
+## 阶段 6 的挂载态导弹：无核单模块，挂在车上就是一发弹药，G 解除即发射。
+func _spawn_missile(pos: Vector2) -> void:
+	var asm := bake.spawn_component([{
+		"def": DemoDefs.missile(),
+		"xform": Transform2D.IDENTITY,
+		"faction": Types.Faction.NEUTRAL,
+	}])
+	asm.position = pos
+	var tag := Label.new()
+	tag.text = "M-1 导弹（F 挂载 / G 发射）"
+	tag.position = Vector2(-40.0, -40.0)
 	tag.add_theme_font_size_override("font_size", 11)
 	asm.add_child(tag)
 	assemblies.append(asm)
@@ -523,6 +543,21 @@ func _try_undock() -> void:
 		_hint = "没有可解除的模块"
 		return
 	var n: int = player_assembly.dock_groups.back().size()
+	# 导弹"解除即发射"必须先有锁定。锁定从面板接线来，不自动去问雷达：
+	# 没接线的导弹就是一块死重，按 G 只会拒绝，不会瞎飞。
+	# 读锁定必须在拆分前做完——拆完模块到了新刚体上，覆盖表跟着旧刚体留在玩家这边。
+	var group: Array = player_assembly.dock_groups.back()
+	var targets := {}
+	for m in group:
+		if not is_instance_valid(m) or not player_assembly.modules.has(m):
+			continue
+		if _missile_carrier(m) == null:
+			continue
+		var t = player_assembly.lock_target(m, &"lock")
+		if t == null:
+			_hint = "导弹没有锁定目标：在面板把 m1_missile·lock 接到 r1_radar·aim_point"
+			return
+		targets[m] = t
 	var nb = bake.undock_last(player_assembly)
 	if nb != null:
 		assemblies.append(nb)
@@ -530,9 +565,62 @@ func _try_undock() -> void:
 		# 它提供的输出原本在给别的模块供料的话，那些输入槽已经被自动恢复成默认了
 		if player_assembly.last_released > 0:
 			_hint += "（%d 路输入已恢复默认）" % player_assembly.last_released
+		var fired := _launch_missiles(nb, targets, player_assembly)
+		if fired > 0:
+			var ids: Array = []
+			for m in targets.keys():
+				ids.append(String(targets[m].def.id))
+			_hint = "导弹已发射 ×%d → %s" % [fired, ", ".join(ids)]
 	else:
 		_hint = "解除失败"
 	# 拆下来的整块保持连在一起：无核 = 无归属、不可控，不是解体。
+
+
+## 模块上的挂载态导弹能力，没有则 null。
+func _missile_carrier(m):
+	for a in m.def.abilities:
+		if a is Abilities.Missile:
+			return a
+	return null
+
+
+## 把解除出来的挂载态导弹换成飞行态弹体：生成一颗新弹、把老模块析构。
+## 导弹自己不会飞——它没有核心，失控分量不读输入；飞行体是独立的弹道体，
+## 速度从 0 起步，靠 Homing 每帧加速并把方向拧向发射瞬间锁定的目标。
+func _launch_missiles(group_body, targets: Dictionary, launcher) -> int:
+	var fired := 0
+	for m in group_body.modules.duplicate():
+		var carrier = _missile_carrier(m)
+		if carrier == null or carrier.launched_def == null:
+			continue
+		var world_xf: Transform2D = group_body.global_transform * m.local_xform
+		var shot := bake.spawn_component([{
+			"def": carrier.launched_def,
+			"xform": Transform2D.IDENTITY,
+			"faction": m.faction,
+		}])
+		shot.global_transform = world_xf
+		shot.linear_velocity = Vector2.ZERO
+		shot.angular_velocity = 0.0
+		# 发射点在母车外壳边上：刚分离时它会先蹭到自己人。给它和母车、和拆下来的
+		# 那个空壳加碰撞例外，否则第一帧就自撞、自己先被打成残骸，根本飞不出去。
+		if is_instance_valid(launcher):
+			shot.add_collision_exception_with(launcher)
+		if is_instance_valid(group_body):
+			shot.add_collision_exception_with(group_body)
+		# 锁定在发射瞬间复制过去：之后雷达解锁或改锁都不影响已经飞出去的弹
+		for a in shot.modules[0].def.abilities:
+			if a is Abilities.Homing:
+				a.target_module = targets.get(m, null)
+				a.accel = carrier.accel
+				a.max_speed = carrier.max_speed
+				a.turn_rate = carrier.turn_rate
+		assemblies.append(shot)
+		group_body.remove_module(m)
+		fired += 1
+	if fired > 0 and group_body.modules.is_empty():
+		lifecycle.destroy(group_body)
+	return fired
 
 
 ## H 打一下：先打成残骸，再打才彻底消失。两段血量分别验证。

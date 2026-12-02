@@ -534,6 +534,55 @@ static func spar_rod() -> ModuleDef:
 	return d
 
 
+# ---------------------------------------------------------------- 导弹
+
+## 导弹（挂载态）：无核、无推进、无信号口，只是挂在车上的一块弹药。
+## 它不参与弹道判据——挂上去不会让整车变成弹道体。
+## 解除挂载时它不会自己飞：主循环会生成一颗飞行态弹体，再把它析构掉。
+static func missile() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"m1_missile"
+	d.polygon = ModuleDef.make_rect(40.0, 22.0)
+	d.mass = 2.4
+	d.grip = 60.0
+	d.hp = 18.0
+	d.armor = 6.0
+	d.color = Color(0.95, 0.55, 0.25)
+	var m := Abilities.Missile.new()
+	m.launched_def = missile_launched()
+	d.abilities.append(m)
+	# 锁定输入：point 形态，没有默认来源——不接线就发射不了。
+	# 面板里手动把它接到雷达的锁定输出上，接上之后"解除挂载"才有目标可追。
+	d.add_input_port(&"lock", &"aim_point", &"point", &"none")
+	return d
+
+
+## 导弹（飞行态）：一颗特殊子弹。弹道体、从 0 加速、带制导。
+## 伤害仍走 ImpactRules：质量 2.4 撞上去足够打穿轻薄目标，自己也会在同一次撞击里报废。
+## 装甲压到 6（比目标低）是为了让它在分摊里多扛，天然做成一发一换。
+static func missile_launched() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"m1_missile_fly"
+	d.polygon = ModuleDef.make_rect(14.0, 8.0)
+	d.mass = 2.4
+	d.armor = 6.0
+	d.hp = 6.0
+	d.grip_scale = 0.0
+	d.ballistic = true
+	d.projectile_lifetime = 4.0
+	d.min_speed = 0.0
+	# 不跳弹、不穿墙：撞墙即碎
+	d.ricochet_limit_deg = 0.0
+	d.pierce_ratio = 0.0
+	# 打中就炸一小片：导弹的伤害来自装药，不是靠弹体本身啃
+	d.explode_radius = 80.0
+	d.explode_dps = 420.0
+	d.explode_lifetime = 0.1
+	d.color = Color(1.0, 0.55, 0.20)
+	d.abilities.append(Abilities.Homing.new())
+	return d
+
+
 # ---------------------------------------------------------------- UAV 杂兵
 
 ## UAV 脚本模块：核心兼行为脚本。

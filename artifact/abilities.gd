@@ -338,3 +338,53 @@ class Radar extends ModuleAbility:
 		locked_module = null
 		return true
 
+
+## 导弹（挂载态）：只是一块挂在车上的弹药，自己不推进、不制导。
+## 它只记着"发射后会变成什么弹"，以及发射瞬间被写进来的锁定目标。
+## 真正的飞行体由主循环在解除挂载时生成，这块模块随即被析构——
+## 所以挂载态完全不参与弹道判据，不会把整车变成弹道体。
+class Missile extends ModuleAbility:
+	## 发射后生成的弹体定义
+	var launched_def: ModuleDef
+	## 弹体从 0 速起步、恒定加速
+	var accel := 1600.0
+	var max_speed := 900.0
+	## 转向速率（rad/s）。给太快会绕着目标打转
+	var turn_rate := 6.0
+
+
+## 导弹（飞行态）：弹道体上的制导。
+## 它就是一颗特殊子弹——从 0 速开始一直加速，每帧把速度方向往目标拧，
+## 伤害完全走 ImpactRules，和普通子弹没有任何区别。
+class Homing extends ModuleAbility:
+	var target_module = null
+	var accel := 1600.0
+	var max_speed := 900.0
+	var turn_rate := 6.0
+
+	func tick(body, _module, delta: float) -> void:
+		if body == null:
+			return
+		var v: Vector2 = body.linear_velocity
+		var speed := v.length()
+		var dir: Vector2 = v.normalized() if speed > 1.0 else body.get_control_forward()
+		var tp := target_point()
+		if tp.is_finite():
+			var want: Vector2 = (tp - body.global_position).normalized()
+			var max_turn := turn_rate * delta
+			dir = dir.rotated(clampf(angle_difference(dir.angle(), want.angle()), -max_turn, max_turn))
+		speed = minf(speed + accel * delta, max_speed)
+		body.linear_velocity = dir * speed
+		# 弹体朝向跟着速度走，纯外观：单模块刚体没有内部力矩，不影响飞行
+		body.rotation = dir.angle()
+
+	## 目标点：目标被打没、所在装配体失控或已被释放时返回 INF（导弹改直飞）
+	func target_point() -> Vector2:
+		if not is_instance_valid(target_module):
+			return Vector2.INF
+		var asm = target_module.assembly
+		if not is_instance_valid(asm) or not asm.controlled:
+			return Vector2.INF
+		return asm.global_transform * target_module.centroid_local()
+
+

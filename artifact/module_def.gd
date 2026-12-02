@@ -240,9 +240,18 @@ func layout_error() -> String:
 	return ""
 
 
-## 声明一个输入口（这个模块能收哪种命令）。默认来源留空即 player.<semantic>。
-func add_input_port(id: StringName, semantic: StringName, shape: StringName = &"level") -> ModuleDef:
-	input_ports.append(SignalPort.new(id, semantic, shape))
+## 声明一个输入口（这个模块能收哪种命令）。
+## default_source 留空即按语义推导成 player.<semantic>；
+## 传 &"none" 表示"这个口没有默认来源"——不接线就什么都收不到（导弹的锁定口就是这样）。
+func add_input_port(
+	id: StringName,
+	semantic: StringName,
+	shape: StringName = &"level",
+	default_source: StringName = &""
+) -> ModuleDef:
+	var p := SignalPort.new(id, semantic, shape)
+	p.default_source = default_source
+	input_ports.append(p)
 	return self
 
 

@@ -376,6 +376,8 @@ func set_signal_override(m, port_id: StringName, src_module, semantic: StringNam
 
 
 func _default_label(_m, p) -> String:
+	if p.default_source == &"none":
+		return "未接入"
 	if p.default_source != &"":
 		return String(p.default_source)
 	return "player.%s" % String(p.semantic)
@@ -520,7 +522,10 @@ func _port_point(m, p) -> Vector2:
 
 
 ## 某个输入口现在的默认点。目前只有一种来源：玩家 hub 的鼠标世界坐标。
+## default_source 为 none 的口没有默认值——不接线就什么都收不到（导弹锁定口）。
 func _default_point(p) -> Vector2:
+	if p.default_source == &"none":
+		return Vector2.INF
 	if p.default_source == &"player.mouse_world" or p.semantic == &"aim_point":
 		return mouse_world if mouse_world.is_finite() else get_global_mouse_position()
 	return Vector2.INF
@@ -539,6 +544,23 @@ func _module_point_output(asker, src, semantic: StringName) -> Vector2:
 			if v.is_finite():
 				return v
 	return Vector2.INF
+
+
+## 某个输入槽上"锁定的是哪个模块"。点坐标说不出身份，导弹要追的是一个会动的实体，
+## 所以最终目标取自源能力自己持有的 locked_module（雷达的锁）。
+## 没接线、源失效、或源现在没锁 → null，调用方据此拒绝发射。
+func lock_target(m, port_id: StringName) -> Variant:
+	var ov = signal_overrides.get(_override_key(m, port_id))
+	if ov == null:
+		return null
+	var src = ov["module"]
+	if not is_instance_valid(src) or not modules.has(src) or not src.is_active():
+		return null
+	for a in src.def.abilities:
+		var lm = a.get("locked_module")
+		if lm != null and is_instance_valid(lm) and lm.state != Types.State.DESTROYED:
+			return lm
+	return null
 
 
 func _raw_channel(raw: InputFrame, semantic: StringName) -> float:
@@ -750,19 +772,28 @@ func _record_impact(o: AssemblyBody, other_shape: int, local_shape: int) -> void
 
 
 ## 在当前位置生成一片爆炸伤害区。它只表达 damage 属性，不改通行与摩擦。
+## 接触回调发生在物理查询刷洗中，这时直接建 Area2D 会被引擎拒绝
+## （"Can't change this state while flushing queries"），所以必须延后一帧再建。
 func _spawn_explosion(def: ModuleDef) -> void:
 	var parent := get_parent()
 	if parent == null:
 		return
+	_deferred_explosion.call_deferred(parent, global_position, def, lifecycle)
+
+
+func _deferred_explosion(parent, pos: Vector2, def: ModuleDef, life) -> void:
+	if not is_instance_valid(parent):
+		return
 	var e := DamageNature.explosion(
 		parent,
-		global_position,
+		pos,
 		def.explode_radius,
 		def.explode_dps,
 		def.explode_lifetime,
-		lifecycle
+		life
 	)
-	e.owner_assembly = self
+	if is_instance_valid(self):
+		e.owner_assembly = self
 
 
 ## 帧首结算撞击：伤害可能把模块打成 disabled 并触发重烘焙，
