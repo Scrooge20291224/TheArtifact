@@ -30,7 +30,7 @@ static func model_name(index: int) -> String:
 	return MODEL_NAMES[index]
 
 
-static func model_def(index: int) -> ModuleDef:
+static func model_def(index: int, pose_unlocked := false) -> ModuleDef:
 	var d: ModuleDef
 	match index:
 		1:
@@ -48,6 +48,18 @@ static func model_def(index: int) -> ModuleDef:
 		_:
 			d = tank_tread()
 	_attach_mouse_aim(d)
+	attach_pose_report(d, pose_unlocked)
+	return d
+
+
+## 核心的位姿上报（W3）：两个 point 口一直存在，值是否有效由 `unlocked` 决定。
+## 默认锁定（初级核心），测试场景给玩家装的是解锁过的核心版本。
+static func attach_pose_report(d: ModuleDef, unlocked := false) -> ModuleDef:
+	var a := Abilities.PoseReport.new()
+	a.unlocked = unlocked
+	d.abilities.append(a)
+	d.add_output_port(&"pos", &"pos", &"point")
+	d.add_output_port(&"fwd", &"fwd", &"point")
 	return d
 
 
@@ -112,12 +124,10 @@ static func tank_tread() -> ModuleDef:
 	d.is_core = true
 	d.color = Color(0.30, 0.58, 0.95)
 	_add_four_thrusters(d, PLAYER_THRUST, 15.0)
-	# 专用转向喷口：力臂拉到 ±22、力值比行进喷口大，
-	# 转向不再只靠左右舷差速的一点力臂，满舵时能立刻甩头跟上目标。
-	d.add_turn_thruster(Vector2(0.0, -24.0), Vector2.RIGHT, 3000.0, Types.Side.LEFT)
-	d.add_turn_thruster(Vector2(0.0, -24.0), Vector2.LEFT, 3000.0, Types.Side.LEFT, true)
-	d.add_turn_thruster(Vector2(0.0, 24.0), Vector2.RIGHT, 3000.0, Types.Side.RIGHT)
-	d.add_turn_thruster(Vector2(0.0, 24.0), Vector2.LEFT, 3000.0, Types.Side.RIGHT, true)
+	# 转向只靠左右舷差速。重车不能把 3000 的专用转向喷口直接挂上来：
+	# 那会在 1.29 的有效质量上打出 70+ rad/s，按住 0.3 秒就转 90° 再滑 250°。
+	# 用 steer_gain 把差速转向调沉，直线推力保持不变。
+	d.steer_gain = 0.3
 	# 履带边缘碾压：只有履带模块有，单方面伤害，自身不吃反馈
 	d.abilities.append(Abilities.Crush.new(10.0))
 	d.add_input_port(&"drive", &"throttle")
@@ -318,6 +328,9 @@ static func walker() -> ModuleDef:
 	d.add_turn_thruster(Vector2(0, -16), Vector2.LEFT, 1900.0, Types.Side.LEFT, true)
 	d.add_turn_thruster(Vector2(0, 16), Vector2.RIGHT, 1900.0, Types.Side.RIGHT)
 	d.add_turn_thruster(Vector2(0, 16), Vector2.LEFT, 1900.0, Types.Side.RIGHT, true)
+	# 高抓地 + 轻量，1900 的转向喷口全开会瞬间甩头；用增益把转向压慢，
+	# 鼠标指过去时是"转过去"而不是"弹过去"，同时保留平移的脉冲手感。
+	d.steer_gain = 0.18
 	# 信号口：WASD 三路都是持续量；受伤/被摧毁是给外部模块的脉冲输出
 	d.add_input_port(&"move_fwd", &"throttle")
 	d.add_input_port(&"turn", &"steer")
@@ -553,6 +566,7 @@ static func spar_core() -> ModuleDef:
 	d.armor = 12.0
 	d.is_core = true
 	d.color = Color(0.35, 0.85, 0.55)
+	attach_pose_report(d)
 	return d
 
 
@@ -662,6 +676,8 @@ static func wireless(bank_size: int = 1, link_range: float = 620.0) -> ModuleDef
 	# 让宿主本来对称的推进器出现净力矩（表现为"装了无线模块之后开始自己偏航"）。
 	d.mass = 0.15
 	d.grip = 0.0
+	# 通信件本身没有接地能力：它不该给"全是零抓地模块"的悬浮件兜底摩擦
+	d.fallback_grip = 0.0
 	d.hp = 16.0
 	d.armor = 4.0
 	d.color = Color(0.55, 0.85, 0.55)
@@ -766,18 +782,38 @@ static func wingman_nav_hull() -> ModuleDef:
 	return d
 
 
+## 位姿回显件（W3）：无核、无动力，只声明两个 point 输入口。
+## 它自己不做任何事——收到的坐标由测试场景画成十字与朝向线，用来肉眼确认
+## "远处那个的位姿真的过了信号，而不是读刚体引用"。
+static func pose_receiver() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"pose_rx"
+	d.polygon = ModuleDef.make_rect(28.0, 22.0)
+	d.mass = 0.4
+	d.grip = 0.0
+	d.hp = 20.0
+	d.armor = 4.0
+	d.color = Color(0.55, 0.85, 0.95)
+	d.add_input_port(&"pos", &"pos", &"point", &"none")
+	d.add_input_port(&"fwd", &"fwd", &"point", &"none")
+	return d
+
+
 # ---------------------------------------------------------------- 浮动部件
 
 ## 浮动件（v0）：无核、无推进器、抓地≈0 的一小块，靠位姿伺服把自己挂在宿主旁边。
 ## 它自己没有任何机动能力，所以链路一断就只是飘着——
 ## 驱动它的是"外部控制源"这条无线链路，不是模块内部的喷口。
 ## bearing/spin/offset 就是它的全部行为参数：相对宿主方位角、距外壳间隙、自身姿态角。
-static func floater(bearing_deg := -35.0, spin_deg := 0.0, surface_offset := 14.0) -> ModuleDef:
+## orbit_rate > 0 时再挂一个环绕策略，让它贴着宿主转（W5）。
+static func floater(bearing_deg := -35.0, spin_deg := 0.0, surface_offset := 14.0, orbit_rate := 0.0) -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"p1_floater"
 	d.polygon = ModuleDef.make_rect(26.0, 20.0)
 	d.mass = 0.5
 	d.grip = 0.0
+	# 摩擦权威为 0：物理解算整段跳过摩擦与低速死区，伺服才能做慢速逼近
+	d.fallback_grip = 0.0
 	d.hp = 26.0
 	d.armor = 4.0
 	d.color = Color(0.98, 0.78, 0.32)
@@ -785,7 +821,20 @@ static func floater(bearing_deg := -35.0, spin_deg := 0.0, surface_offset := 14.
 	servo.bearing_deg = bearing_deg
 	servo.spin_deg = spin_deg
 	servo.surface_offset = surface_offset
+	# 跟踪带宽：机甲步态的加速度是锯齿状的，默认 60/14 会稳定落后 5px 以上。
+	# 实测 220/32/12000 把"边走边环绕"的平均误差从 5.40 压到 3.84px，
+	# 坦克原地环绕反而更稳（0.13→0.05px）；继续加力收益递减，先停在这里。
+	servo.kp = 220.0
+	servo.kd = 32.0
+	servo.max_accel = 12000.0
 	d.abilities.append(servo)
+	if orbit_rate > 0.0:
+		var orbit := Abilities.Orbit.new()
+		orbit.rate_deg = orbit_rate
+		d.abilities.append(orbit)
+	# 目标位姿只从信号来：两个 point 口默认不接，必须手动接线
+	d.add_input_port(&"pos", &"pos", &"point", &"none")
+	d.add_input_port(&"fwd", &"fwd", &"point", &"none")
 	return d
 
 
@@ -806,6 +855,7 @@ static func uav_script() -> ModuleDef:
 	d.color = Color(0.90, 0.40, 0.38)
 	d.abilities.append(Abilities.UavDrive.new())
 	d.add_output_port(&"thrust", &"throttle", &"level")
+	attach_pose_report(d)
 	return d
 
 
@@ -854,6 +904,7 @@ static func uav_shuttle() -> ModuleDef:
 	d.add_channel_thruster(Vector2.ZERO, Vector2.DOWN, 1000.0, ModuleDef.CH_FORWARD, true, Types.Scope.ASSEMBLY)
 	d.add_input_port(&"lift", &"throttle")
 	d.add_output_port(&"lift", &"throttle", &"level")
+	attach_pose_report(d)
 	return d
 
 
@@ -958,6 +1009,7 @@ static func minotaur() -> ModuleDef:
 	d.input_group = &"ai"
 	d.armor = 5.0
 	_add_four_thrusters(d, MINOTAUR_THRUST, 12.0)
+	attach_pose_report(d)
 	return d
 
 

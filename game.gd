@@ -27,6 +27,7 @@ var controllers: Array = []
 var assemblies: Array = []
 var player_assembly = null
 var player_slot := -1
+## 测试场固定一个载具。当前切回机甲（6）验收环绕跟随；要坦克改成 0。
 var _current_model := 6
 
 var score := 0
@@ -44,11 +45,45 @@ var _hint := ""
 ## 1 对接资格 · 2 打断后捡零件 · 3 UAV 会动 · 4 打掉核心后可捡 · 5 雷达自动瞄准
 ## 3 与 4 共用同一套场景：3 验"会动"，4 验"核心打掉后整块能捡"。
 ## 9 留给 UAV 环绕（未实现）；10 = 浮动件 + 位姿伺服；11 = W1 无线链路；
-## 12 = W2 指挥（右键点地 → 僚机自己开过去）。
-const TEST_STAGE := 12
+## 12 = W2 指挥（右键点地 → 僚机自己开过去）；13 = W3 位姿上报（核心 pos/fwd → 无线 → 回显件）；
+## 14 = W4 伺服（浮动件的目标位姿改走 pos/fwd 信号）；15 = W5 环绕（策略每帧改 bearing）。
+const TEST_STAGE := 15
+
+## 调试模式：测试期间关掉碰撞伤害（碰撞本身仍在，只是不结算伤害）。
+## 目的是保护无线模块这类一撞就碎的测试件；正式内容前改回 false。
+const DEBUG_MODE := true
 
 ## 无线链路：按键能配对的装配体距离（链路本身的有效半径写在模块定义上）。
 const LINK_PICK_RANGE := 260.0
+
+
+## 阶段 13 的位姿回显层：画在所有装配体之上，只读 pose_rx 的输入口。
+## 单独一层是为了让十字与朝向线不被车体盖住——父节点的 _draw 总是在子节点之前。
+class PoseEcho extends Node2D:
+	var host = null
+	var recv = null
+
+	func _process(_delta: float) -> void:
+		queue_redraw()
+
+	func _draw() -> void:
+		if not is_instance_valid(host) or not is_instance_valid(recv):
+			return
+		var p: Vector2 = host.point_value(recv, &"pos")
+		if not p.is_finite():
+			return
+		var c := Color(0.45, 0.90, 1.0, 0.95)
+		draw_circle(p, 12.0, c, false, 2.0)
+		draw_line(p - Vector2(18.0, 0.0), p + Vector2(18.0, 0.0), c, 1.5)
+		draw_line(p - Vector2(0.0, 18.0), p + Vector2(0.0, 18.0), c, 1.5)
+		var f: Vector2 = host.point_value(recv, &"fwd")
+		if f.is_finite() and f.length() > 0.001:
+			draw_line(p, p + f.normalized() * 48.0, c, 3.0)
+
+
+## 哪些测试阶段需要"已解锁位姿上报"的核心：W3/W4，以及被 W4 迁移后的阶段 10。
+func _player_needs_pose() -> bool:
+	return TEST_STAGE == 10 or TEST_STAGE >= 13
 
 
 ## 不同阶段往场上放不同的对照物，玩家一侧的配置始终不动
@@ -92,6 +127,19 @@ func _apply_test_stage() -> void:
 			# W2 指挥：玩家多一块指挥模块，僚机换 Goto 机壳
 			_install_stage12_kit()
 			_spawn_wingman_nav(Vector2(380.0, 0.0))
+		13:
+			# W3 位姿上报：核心带 pos/fwd，场上一块无动力的位姿回显件
+			_install_stage13_kit()
+			_spawn_pose_marker(Vector2(320.0, 0.0))
+		14:
+			# W4 伺服：浮动件的目标位姿走 pos/fwd 信号，进场即配对
+			_install_stage14_kit()
+			_spawn_servo_floater(Vector2(70.0, -70.0), -35.0, 0.0)
+		15:
+			# W5 环绕：同一个伺服，加一个每帧改 bearing 的策略
+			_install_stage14_kit()
+			_spawn_servo_floater(Vector2(70.0, -70.0), -35.0, 0.0, 35.0)
+			_hint = "已自动配对：浮动件贴着外壳绕圈（35°/s）；碰撞后会自己回到轨道"
 		_:
 			pass
 	# 每个阶段都补一把枪：射击是通用手段，不该因为换场景就缺席
@@ -152,8 +200,13 @@ func _spawn_loose_gun(pos: Vector2, fast: bool) -> void:
 func _install_stage10_floater() -> void:
 	if not is_instance_valid(player_assembly):
 		return
-	# 玩家先装一块无线模块，配对才能成立（发起方必须有活跃核心）
-	_install_on_player(DemoDefs.wireless(), Vector2(0.0, -56.0))
+	# 玩家先装一块无线模块，配对才能成立（发起方必须有活跃核心）。
+	# W4 起伺服的目标位姿走信号，所以要 2 槽：pos + fwd。
+	var wl = _install_on_player(DemoDefs.wireless(2), Vector2(0.0, -56.0))
+	var core = player_assembly.controller_module
+	if wl != null and core != null:
+		player_assembly.set_signal_override(wl, &"tx0", core, &"pos")
+		player_assembly.set_signal_override(wl, &"tx1", core, &"fwd")
 	var base: Vector2 = player_assembly.global_position
 	var linked = _spawn_floater(base + Vector2(70.0, -70.0), -35.0, 0.0, "P-1 浮动件（已连）")
 	if linked != null:
@@ -163,15 +216,23 @@ func _install_stage10_floater() -> void:
 
 
 ## 场上放一块无核浮动件。它不并入玩家——无线链路只是控制权，不是拓扑。
-## 浮动件自带的无线模块只提供链路，槽不接线（伺服直接读派生的 remote_host）。
-func _spawn_floater(pos: Vector2, bearing_deg: float, spin_deg: float, text: String):
+## 伺服的目标位姿走本件无线槽：rx0 → pos、rx1 → fwd，配对后才有值。
+func _spawn_floater(pos: Vector2, bearing_deg: float, spin_deg: float, text: String, orbit_rate := 0.0):
 	var asm := bake.spawn_component([
-		{"def": DemoDefs.floater(bearing_deg, spin_deg), "xform": Transform2D.IDENTITY, "faction": Types.Faction.PLAYER},
-		{"def": DemoDefs.wireless(), "xform": Transform2D(0.0, Vector2(20.0, 0.0)), "faction": Types.Faction.PLAYER},
+		{"def": DemoDefs.floater(bearing_deg, spin_deg, 14.0, orbit_rate), "xform": Transform2D.IDENTITY, "faction": Types.Faction.PLAYER},
+		{"def": DemoDefs.wireless(2), "xform": Transform2D.IDENTITY, "faction": Types.Faction.PLAYER},
 	])
 	asm.global_position = pos
 	if is_instance_valid(player_assembly):
 		asm.rotation = player_assembly.rotation + deg_to_rad(spin_deg)
+	var box = null
+	for m in asm.modules:
+		if m.def.id == &"p1_floater":
+			box = m
+	var wl = asm.wireless_module()
+	if box != null and wl != null:
+		asm.set_signal_override(box, &"pos", wl, &"pos")
+		asm.set_signal_override(box, &"fwd", wl, &"fwd")
 	var tag := Label.new()
 	tag.text = text
 	tag.position = Vector2(-34.0, -34.0)
@@ -266,7 +327,68 @@ func _spawn_wingman_nav(pos: Vector2) -> void:
 	assemblies.append(asm)
 
 
-## 测试用的枪：一把机炮，摆在出生点左侧，按 F 对接后按住左键开火。
+## 阶段 13 套装：玩家装一块 2 槽无线模块，把核心的 pos / fwd 送出去。
+## 核心本身在 _spawn_player 里用"已解锁位姿上报"的版本生成。
+func _install_stage13_kit() -> void:
+	var wl = _install_on_player(DemoDefs.wireless(2), Vector2(0.0, -56.0))
+	var core = player_assembly.controller_module
+	if core == null or wl == null:
+		return
+	player_assembly.set_signal_override(wl, &"tx0", core, &"pos")
+	player_assembly.set_signal_override(wl, &"tx1", core, &"fwd")
+	_hint = "U 配对姿态回显件 → 十字与朝向线跟随你的车位姿（链路 620）"
+
+
+## W3 位姿回显件：无核、无动力，只收 pos/fwd。
+## 回显层 PoseEcho 按收到的坐标画十字与朝向线，验证"位姿真的过了信号"。
+func _spawn_pose_marker(pos: Vector2) -> void:
+	var asm := bake.spawn_component([
+		{"def": DemoDefs.pose_receiver(), "xform": Transform2D.IDENTITY, "faction": Types.Faction.PLAYER},
+		{"def": DemoDefs.wireless(2), "xform": Transform2D.IDENTITY, "faction": Types.Faction.PLAYER},
+	])
+	asm.global_position = pos
+	var recv = null
+	for m in asm.modules:
+		if m.def.id == &"pose_rx":
+			recv = m
+	var wl = asm.wireless_module()
+	if recv != null and wl != null:
+		asm.set_signal_override(recv, &"pos", wl, &"pos")
+		asm.set_signal_override(recv, &"fwd", wl, &"fwd")
+	var echo := PoseEcho.new()
+	echo.host = asm
+	echo.recv = recv
+	echo.z_index = 5
+	add_child(echo)
+	var tag := Label.new()
+	tag.text = "POSE-1 位姿回显（U 配对）"
+	tag.position = Vector2(-34.0, -40.0)
+	tag.add_theme_font_size_override("font_size", 11)
+	asm.add_child(tag)
+	assemblies.append(asm)
+
+
+## 阶段 14 套装：玩家装 2 槽无线，把核心 pos/fwd 送出去。
+## 浮动件由 _spawn_servo_floater 生成，进门就自动配对，省去手动 U。
+func _install_stage14_kit() -> void:
+	# 无线已随车体内置，不再外挂；这里只负责把核心的位姿接到无线槽
+	var wl = player_assembly.wireless_module()
+	var core = player_assembly.controller_module
+	if core == null or wl == null:
+		return
+	# 鼠标瞄准：核心的 steer 输出接回自己的 turn 输入，指哪转哪
+	player_assembly.set_signal_override(core, &"turn", core, &"steer")
+	player_assembly.set_signal_override(wl, &"tx0", core, &"pos")
+	player_assembly.set_signal_override(wl, &"tx1", core, &"fwd")
+	_hint = "已自动配对：浮动件贴住宿主左前方；撞歪/急转后应自己拉回（验收 静止 1px / 急转 3px）"
+
+
+## W4 浮动件：伺服的目标位姿走信号（rx0→pos、rx1→fwd），生成后立即配对。
+func _spawn_servo_floater(pos: Vector2, bearing_deg: float, spin_deg: float, orbit_rate := 0.0) -> void:
+	var asm = _spawn_floater(pos, bearing_deg, spin_deg, "FL-1 浮动件（信号伺服）", orbit_rate)
+	if asm == null or not is_instance_valid(player_assembly):
+		return
+	player_assembly.pair_wireless(asm.wireless_module())
 ## 它是"无核单模块"装配体，所以天然在对接候选里。
 func _spawn_gun(pos: Vector2) -> void:
 	var asm := bake.spawn_component([{
@@ -400,6 +522,7 @@ func _spawn_armed_pair(pos: Vector2) -> void:
 
 
 func _ready() -> void:
+	AssemblyBody.collision_damage_enabled = not DEBUG_MODE
 	_rng.randomize()
 	_build_services()
 	_spawn_nature()
@@ -533,9 +656,10 @@ func _draw() -> void:
 func _spawn_player() -> void:
 	# 测试场固定出生在网格原点、朝向 +X，这样参照物与坐标读数才对得上
 	player_assembly = _make_player_assembly(
-		DemoDefs.model_def(_current_model),
+		DemoDefs.model_def(_current_model, _player_needs_pose()),
 		Vector2.ZERO,
-		0.0
+		0.0,
+		TEST_STAGE >= 14
 	)
 
 	var slot := players.claim_slot()
@@ -555,16 +679,25 @@ func _player_source(index: int):
 	return InputSources.HumanMech.new() if DemoDefs.is_walker(index) else InputSources.Human.new()
 
 
-func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float) -> AssemblyBody:
+func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float, builtin_wireless := false) -> AssemblyBody:
 	def.sprite_path = "res://mech.png"
 	def.input_group = &"player"
 	# 玩家载具的装甲：比默认散件硬，用来观察"打不同部位伤害不同"
 	def.armor = 20.0
-	var asm := bake.spawn_component([{
+	var specs := [{
 		"def": def,
 		"xform": Transform2D.IDENTITY,
 		"faction": Types.Faction.PLAYER,
-	}])
+	}]
+	if builtin_wireless:
+		# 内置无线：和车体一起烘焙，不占对接端口、不挂在外侧。
+		# 质心在车体中心，所以不会像外挂件那样把整车的惯量/质心拽偏。
+		specs.append({
+			"def": DemoDefs.wireless(2),
+			"xform": Transform2D.IDENTITY,
+			"faction": Types.Faction.PLAYER,
+		})
+	var asm := bake.spawn_component(specs)
 	asm.position = pos
 	asm.rotation = rot
 	asm.controller_module = asm.modules[0]
@@ -576,7 +709,7 @@ func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float) -> Assembly
 	return asm
 
 
-## 数字键 1/2/3 原地换型号，保留位置与朝向，方便直接对比手感。
+## 测试场只保留一个载具：型号由 _current_model 固定，不再提供换型号按键。
 func _unhandled_input(event: InputEvent) -> void:
 	# 右键给雷达当"选目标"：点中敌人锁定、点空白解锁。
 	# 不能放在左键上——左键是开火，一开枪就会点到自己锁定的目标，顺手把自己解锁了。
@@ -588,20 +721,6 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not (event is InputEventKey) or not event.pressed or event.echo:
 		return
 	match event.physical_keycode:
-		KEY_1:
-			_swap_player_model(0)
-		KEY_2:
-			_swap_player_model(1)
-		KEY_3:
-			_swap_player_model(2)
-		KEY_4:
-			_swap_player_model(3)
-		KEY_5:
-			_swap_player_model(4)
-		KEY_6:
-			_swap_player_model(5)
-		KEY_7:
-			_swap_player_model(6)
 		KEY_F:
 			_try_dock()
 		KEY_G:
@@ -617,32 +736,6 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_U:
 			_try_wireless_link()
 
-
-func _swap_player_model(index: int) -> void:
-	if index == _current_model or index < 0 or index >= DemoDefs.model_count():
-		return
-	var pos := _random_safe_position()
-	var rot := 0.0
-	if is_instance_valid(player_assembly):
-		pos = player_assembly.global_position
-		rot = player_assembly.rotation
-		assemblies.erase(player_assembly)
-		controllers[0].assemblies = []
-		var old = player_assembly
-		player_assembly = null
-		old.queue_free()
-	_current_model = index
-	controllers[0].source = _player_source(index)
-	player_assembly = _make_player_assembly(DemoDefs.model_def(index), pos, rot)
-	controllers[0].assemblies = [player_assembly]
-	assemblies.append(player_assembly)
-	if signal_panel != null:
-		signal_panel.target = player_assembly
-	# 换型号会销毁旧载具，逃跑 AI 的目标必须重新指向新载具，否则它们会一直对着已释放对象
-	for c in controllers:
-		if c.source is InputSources.Flee:
-			c.source.target = player_assembly
-	_update_hud()
 
 func _spawn_minotaurs() -> void:
 	for i in MINOTAUR_COUNT:
@@ -1046,11 +1139,13 @@ func _update_hud() -> void:
 			asm.modules.size(), asm._shape_to_module.size(), asm.mass,
 			com.x, com.y, asm.inertia, asm.angular_velocity
 		]
-	_label.text = "%s    击杀 %d / %d    析构 %d    [1-7 换型号 · F 对接 · G 解除 · U 无线连接 · 左键开火 · 右键点敌人=雷达锁定 · 右键点地=指挥 · H 打残骸 · Y 修复 · R 助推 · T 悬浮 · 机甲用 WASD 移动 / QE 转向]%s%s" % [
+	_label.text = "%s    击杀 %d / %d    析构 %d    [F 对接 · G 解除 · U 无线连接 · 左键开火 · 右键点敌人=雷达锁定 · 右键点地=指挥 · H 打残骸 · Y 修复 · R 助推 · T 悬浮]%s%s" % [
 		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT, destroyed_count, drift_txt, bake_txt
 	]
 	if _hint != "":
 		_label.text += "\n> " + _hint
+	if DEBUG_MODE:
+		_label.text += "\n[DEBUG] 碰撞伤害关闭"
 
 
 func _on_assembly_destroyed(assembly) -> void:

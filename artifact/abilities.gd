@@ -107,6 +107,9 @@ class Crush extends ModuleAbility:
 		interval = p_interval
 
 	func tick(body, module, delta: float) -> void:
+		# 调试模式：碰撞伤害整体关闭（含碾压），测试期不让易碎件被蹭掉
+		if not AssemblyBody.collision_damage_enabled:
+			return
 		if body.lifecycle == null or not body.controlled:
 			return
 		for c in body.crush_targets(module):
@@ -513,6 +516,26 @@ class Radar extends ModuleAbility:
 		return true
 
 
+## 位姿上报（W3）：核心把自己的位置与朝向暴露成两个 point 口。
+## 两档设计：端口永远在，只有 `unlocked` 决定值是否有效——
+## 锁定（初级核心）时两个口都返回 INF，升级不改变端口表，覆盖表与面板都不用重建。
+## pos = 装配体质心的世界坐标；fwd = 朝向**单位向量**（消费端 atan2(fwd.y, fwd.x) 取角度）。
+## fwd 借 point 形态传输是刻意的：level 通道会被钳到 [-1,1]，单位向量与坐标一样装得下。
+class PoseReport extends ModuleAbility:
+	var unlocked := false
+	var pos_port: StringName = &"pos"
+	var fwd_port: StringName = &"fwd"
+
+	func output_point(body, _module, port_id: StringName) -> Vector2:
+		if not unlocked or body == null:
+			return Vector2.INF
+		if port_id == pos_port:
+			return body.global_transform * body.center_of_mass
+		if port_id == fwd_port:
+			return body.get_control_forward()
+		return Vector2.INF
+
+
 ## 导弹（挂载态）：只是一块挂在车上的弹药，自己不推进、不制导。
 ## 它只记着"发射后会变成什么弹"，以及发射瞬间被写进来的锁定目标。
 ## 真正的飞行体由主循环在解除挂载时生成，这块模块随即被析构——
@@ -717,9 +740,15 @@ class Wireless extends ModuleAbility:
 
 ## 位姿伺服：把"相对宿主的位姿"变成持续的力与力矩。
 ## 目标位姿只有三个数：方位角（相对宿主朝向）、距宿主表面的偏移、自身相对姿态角。
+## 目标系的位姿**只从信号来**（pos / fwd 两个 point 口），不读对端刚体的位置与运动状态；
+## 速度、加速度由本能力对信号做差分，快照也存在能力里。没有信号（链路断）时完全不出力。
+## 宿主外形（surface_radius）仍读对端模块多边形——那是几何，不是位姿。
 ## 它不推进、不导航，也不改宿主——每帧朝目标点施力，所以碰撞冲量仍然能把它撞歪，
-## 只是下一帧又被拉回来。没有控制源（链路断、宿主失效）时完全不出力，自然飘走。
+## 只是下一帧又被拉回来。
 class PoseServo extends ModuleAbility:
+	## 输入口：目标质心世界坐标 / 朝向单位向量
+	var pos_port: StringName = &"pos"
+	var fwd_port: StringName = &"fwd"
 	## 方位角（度）：0 = 宿主正前方（+X），正值往宿主 +Y 方向偏
 	var bearing_deg := 0.0
 	## 距宿主表面的间隙：0 = 贴着外壳，正值往外让开
@@ -727,49 +756,187 @@ class PoseServo extends ModuleAbility:
 	## 自身相对姿态角（度）：与 bearing 无关，独立决定它自己的朝向
 	var spin_deg := 0.0
 	## 位置环增益：kp 把位置误差换成加速度，kd 抑制相对速度
-	var kp := 34.0
-	var kd := 11.0
+	var kp := 60.0
+	var kd := 14.0
 	var max_accel := 2600.0
 	## 姿态环增益
 	var k_theta := 70.0
 	var k_omega := 20.0
 	var max_alpha := 45.0
 
+	## 信号差分快照（每能力一份）：链路只给位姿，不给速度/加速度。
+	var _samples := 0
+	var _prev_pos := Vector2.ZERO
+	var _prev_rot := 0.0
+	var _prev_v := Vector2.ZERO
+	var _prev_w := 0.0
+	var _host_v := Vector2.ZERO
+	var _host_a := Vector2.ZERO
+	var _host_w := 0.0
+	var _host_alpha := 0.0
+	## 链路固定 1 帧延迟 + 双缓冲一拍：用速度把目标前推两帧，消掉固有滞后
+	var predict_frames := 2.0
+	## 最近一次的目标点与位置误差（探针/调试用）
+	var last_target := Vector2.INF
+	var last_error := INF
+	## 最近一次位置环输出（已被 max_accel 截断；探针用它看是否饱和）
+	var last_a_cmd := Vector2.ZERO
+	## bearing 自身的角速度/角加速度：策略改 bearing 时，目标点会切向移动，必须前馈
+	var _bearing_prev := 0.0
+	var _bearing_rate := 0.0
+	var _bearing_accel := 0.0
+	var _bearing_prev_rate := 0.0
+	var _bearing_samples := 0
+	## 外壳半径自身的径向速度/加速度：绕不规则外形时目标会内外起伏，也要前馈
+	var _gap_prev := 0.0
+	var _gap_rate := 0.0
+	var _gap_accel := 0.0
+	var _gap_prev_rate := 0.0
+	var _gap_samples := 0
+
 	func tick(body, module, delta: float) -> void:
 		if body == null or module == null:
 			return
-		var host = body.remote_host
-		# 只认"本刚体被这条链路驱动"：伺服跟着链路走，不猜方向
-		if host == null or not is_instance_valid(host) or host == body:
-			return
 		if not body.has_control_source():
+			_reset_snapshot()
 			return
-		var host_com: Vector2 = host.global_transform * host.center_of_mass
-		var theta: float = host.rotation + deg_to_rad(bearing_deg)
-		var gap: float = surface_radius(host, theta, host_com) \
+		var host = body.remote_host
+		if host == null or not is_instance_valid(host) or host == body:
+			_reset_snapshot()
+			return
+		var host_pos: Vector2 = body.point_value(module, pos_port)
+		var fwd: Vector2 = body.point_value(module, fwd_port)
+		if not host_pos.is_finite() or not fwd.is_finite() or fwd.length() < 0.5:
+			_reset_snapshot()
+			return
+		var rot := fwd.angle()
+		_update_snapshot(host_pos, rot, delta)
+		_update_bearing(delta)
+		# 信号带 1 帧延迟：按当前速度把目标位姿前推，补偿链路固有滞后
+		var dt := maxf(delta, 0.0001)
+		var pos_now := host_pos + _host_v * dt * predict_frames
+		var rot_now := rot + _host_w * dt * predict_frames
+
+		var theta: float = rot_now + deg_to_rad(bearing_deg)
+		var gap: float = surface_radius(host, theta, rot_now) \
 			+ module_radius(module) + surface_offset
-		var target: Vector2 = host_com + Vector2.from_angle(theta) * gap
-		var r: Vector2 = target - host_com
-		var w_host: float = host.angular_velocity
+		var dir: Vector2 = Vector2.from_angle(theta)
+		_update_gap(gap, delta)
+		var target: Vector2 = pos_now + dir * gap
+		var r: Vector2 = target - pos_now
 		# 目标点锁在宿主上，所以它自身的速度与加速度都是前馈项。
-		# 少了这层，急转弯时伺服会一直追在目标后面。
-		var v_target: Vector2 = host.linear_velocity + spin(r, w_host)
-		var a_target: Vector2 = host.accel_estimate() \
-			+ spin(r, host.angular_accel_estimate()) \
-			- r * w_host * w_host
+		# bearing 被策略改变时，目标还会绕质心切向移动——orbital 角速度一起算进去。
+		var w_total: float = _host_w + _bearing_rate
+		var v_target: Vector2 = _host_v + spin(r, w_total) + dir * _gap_rate
+		var a_target: Vector2 = _host_a \
+			+ spin(r, _host_alpha + _bearing_accel) \
+			- r * w_total * w_total \
+			+ dir * _gap_accel
 		var self_com: Vector2 = body.global_transform * body.center_of_mass
 		var a_cmd: Vector2 = a_target \
 			+ (target - self_com) * kp \
 			+ (v_target - body.linear_velocity) * kd
 		a_cmd = a_cmd.limit_length(max_accel)
+		last_a_cmd = a_cmd
 		body.apply_central_force(a_cmd * body.mass)
+		last_target = target
+		last_error = (target - self_com).length()
 
 		# 姿态：只对齐"宿主朝向 + spin"，不跟随方位角，否则侧面部件会歪着挂
-		var spin_target: float = host.rotation + deg_to_rad(spin_deg)
+		var spin_target: float = rot_now + deg_to_rad(spin_deg)
 		var err: float = wrapf(spin_target - body.rotation, -PI, PI)
-		var alpha: float = k_theta * err + k_omega * (w_host - body.angular_velocity)
+		var alpha: float = k_theta * err + k_omega * (_host_w - body.angular_velocity)
 		alpha = clampf(alpha, -max_alpha, max_alpha)
 		body.apply_torque(alpha * body.inertia)
+
+	func _reset_snapshot() -> void:
+		_samples = 0
+		_host_v = Vector2.ZERO
+		_host_a = Vector2.ZERO
+		_host_w = 0.0
+		_host_alpha = 0.0
+		_bearing_samples = 0
+		_bearing_rate = 0.0
+		_bearing_accel = 0.0
+		_bearing_prev_rate = 0.0
+		_gap_samples = 0
+		_gap_rate = 0.0
+		_gap_accel = 0.0
+		_gap_prev_rate = 0.0
+		last_target = Vector2.INF
+		last_error = INF
+
+	## 信号只给位姿：速度、加速度靠连续采样差分。
+	## 链路本身有 1 帧延迟，所以前馈天然晚一帧；一阶低通压住二阶差分的噪声。
+	## 第一个采样只建立基准，第二个采样只差分出速度，第三个起才算加速度——
+	## 否则"刚连上时宿主正在高速移动"会被算成一次巨大加速度，直接把浮动件弹飞。
+	func _update_snapshot(pos: Vector2, rot: float, delta: float) -> void:
+		var dt := maxf(delta, 0.0001)
+		if _samples == 0:
+			_samples = 1
+			_prev_pos = pos
+			_prev_rot = rot
+			return
+		var raw_v := (pos - _prev_pos) / dt
+		var raw_w := wrapf(rot - _prev_rot, -PI, PI) / dt
+		if _samples == 1:
+			_samples = 2
+			_host_v = raw_v
+			_host_w = raw_w
+			_host_a = Vector2.ZERO
+			_host_alpha = 0.0
+		else:
+			_samples = 3
+			# 位置/朝向信号是精确值，速度直接差分，不再低通（低通会额外加一帧滞后）
+			_host_v = raw_v
+			_host_w = raw_w
+			_host_a = _host_a.lerp((raw_v - _prev_v) / dt, 0.35)
+			_host_alpha = lerpf(_host_alpha, (raw_w - _prev_w) / dt, 0.35)
+		_prev_pos = pos
+		_prev_rot = rot
+		_prev_v = raw_v
+		_prev_w = raw_w
+
+	## bearing 的变化率：策略（W5）每帧改 bearing，目标点切向速度由此而来。
+	## 伺服不需要知道是谁在改 bearing，只对"我的方位角在变"做前馈。
+	func _update_bearing(delta: float) -> void:
+		var b := deg_to_rad(bearing_deg)
+		var dt := maxf(delta, 0.0001)
+		if _bearing_samples == 0:
+			_bearing_samples = 1
+			_bearing_prev = b
+			return
+		var raw := wrapf(b - _bearing_prev, -PI, PI) / dt
+		if _bearing_samples == 1:
+			_bearing_samples = 2
+			_bearing_rate = raw
+			_bearing_accel = 0.0
+		elif _bearing_samples == 2:
+			_bearing_samples = 3
+			_bearing_rate = raw
+			_bearing_accel = 0.0
+		else:
+			_bearing_accel = (raw - _bearing_rate) / dt
+			_bearing_rate = raw
+		_bearing_prev = b
+
+	## 目标半径的径向变化：绕矩形/机甲这种不规则外形时，半径会随方位角起伏。
+	## 只做切向前馈不够——半径突变时目标点会径向跳动，必须把这部分速度也补上。
+	func _update_gap(gap: float, delta: float) -> void:
+		var dt := maxf(delta, 0.0001)
+		if _gap_samples == 0:
+			_gap_samples = 1
+			_gap_prev = gap
+			return
+		var raw := (gap - _gap_prev) / dt
+		if _gap_samples <= 2:
+			_gap_samples += 1
+			_gap_rate = raw
+			_gap_accel = 0.0
+		else:
+			_gap_accel = (raw - _gap_rate) / dt
+			_gap_rate = raw
+		_gap_prev = gap
 
 	## ω × r 的二维写法（逆时针为正）
 	static func spin(r: Vector2, w: float) -> Vector2:
@@ -783,12 +950,12 @@ class PoseServo extends ModuleAbility:
 		return best
 
 	## 宿主外壳在 theta 方向上离质心多远：解析求交，不建采样表。
-	## 逐模块把多边形换到宿主局部系再做射线-边求交取最近交点——
-	## 细长船侧面能贴、船头要大半径，这两件事由同一条公式自然满足。
-	static func surface_radius(host, theta: float, host_com: Vector2) -> float:
-		var inv: Transform2D = host.global_transform.affine_inverse()
-		var dir: Vector2 = inv.basis_xform(Vector2.from_angle(theta)).normalized()
-		var best := INF
+	## 取**最远**交点（外沿），不是最近：外挂的无线模块、炮管也是装配体的一部分，
+	## 射线会先穿出主机壳、再打到外挂件；取最近会把外挂件当成不存在。
+	static func surface_radius(host, theta: float, rot: float) -> float:
+		var dir: Vector2 = Vector2.from_angle(theta - rot)
+		var com: Vector2 = host.center_of_mass
+		var best := -INF
 		for m in host.modules:
 			var poly := PackedVector2Array()
 			for v in m.def.polygon:
@@ -800,11 +967,27 @@ class PoseServo extends ModuleAbility:
 				var denom: float = dir.cross(e)
 				if absf(denom) < 0.000001:
 					continue
-				var t: float = (a - host_com).cross(e) / denom
-				var s: float = (a - host_com).cross(dir) / denom
+				var t: float = (a - com).cross(e) / denom
+				var s: float = (a - com).cross(dir) / denom
 				if t > 0.0 and s >= -0.0001 and s <= 1.0001:
-					best = minf(best, t)
+					best = maxf(best, t)
 		# 一个都没打中（质心被掏空之类）：退回自身尺寸量级，别把 INF 喂进伺服
-		return best if best < INF else 30.0
+		return best if best > -INF else 30.0
+
+
+## 环绕策略（W5）：只改同车 PoseServo 的 bearing，不碰物理、不改目标点。
+## 伺服负责"贴住并跟随"，策略负责"贴着转"——换策略不用动伺服。
+## 这是最小玩法层：恒定角速度绕宿主转；以后的状态机/选位都长在这一层。
+class Orbit extends ModuleAbility:
+	## 正 = 绕宿主逆时针（屏幕上看是向左转）
+	var rate_deg := 40.0
+
+	func tick(body, _module, _delta: float) -> void:
+		if body == null:
+			return
+		for e in body.abilities:
+			var a = e["ability"]
+			if a is PoseServo:
+				a.bearing_deg = wrapf(a.bearing_deg + rate_deg * _delta, -180.0, 180.0)
 
 

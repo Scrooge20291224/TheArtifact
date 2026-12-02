@@ -11,7 +11,9 @@ const MASS_EPS := 0.0001
 const MASS_SCALE := 0.6
 ## 抛射体离原点超过这个距离直接回收（场地半边长约 820）
 const CULL_RADIUS := 3000.0
-const BASE_GRIP := 150.0
+## 调试开关：关掉碰撞伤害（碰撞本身仍然生效，只是不结算伤害）。
+## 由 game.gd 的 DEBUG_MODE 在 _ready 里设置；测试期间保护无线模块这类易碎件。
+static var collision_damage_enabled := true
 const LINEAR_DRAG_K := 0.7
 const ANGULAR_GRIP_K := 0.1
 const TORQUE_DEADZONE_RATIO := 0.12
@@ -34,8 +36,6 @@ var controller_module = null
 ## 它不改变拓扑——不合并、不共享刚体，只把"控制权"从核心换成一条无线链路，
 ## 所以无核浮动件也能被驱动；链路一断就自然失速飘走。
 var remote_host = null
-## 由位姿伺服驱动的刚体（浮动件）：不吃抓地摩擦，也不受低速死区影响。
-var is_pose_driven := false
 var input_frame = null
 ## 玩家 hub 的鼠标世界坐标（point 信号的默认来源 player.mouse_world）。
 ## INF = 没注入，实际取 get_global_mouse_position()；探针/无鼠标环境靠它注入。
@@ -140,16 +140,6 @@ func bake(p_modules: Array) -> void:
 	inertia = maxf(inertia_sum, 0.001)
 
 	_rebuild_abilities(com)
-	# 位姿伺服驱动的刚体是"悬浮"的：不吃抓地摩擦，也不吃低速死区。
-	# 否则慢速逼近会被"速度<1.5 就写零"每次抹平，只能一点点蹭过去。
-	# 只有"没有活跃核心"的才这么算：浮动件被并进有核的车之后，它只是一块配重，
-	# 整车的摩擦必须原样恢复，不能因为车上挂过一件伺服就变成冰壶。
-	is_pose_driven = false
-	if not has_active_core():
-		for e in abilities:
-			if e["ability"] is Abilities.PoseServo:
-				is_pose_driven = true
-				break
 	# 链路两端都在本刚体上（外部控制器被并进本刚体）时自动失效：
 	# 控制源永远派生自"另一块刚体上的某个模块"，同体不算。
 	_refresh_control()
@@ -185,11 +175,6 @@ var force_drift := false
 const IMPACT_COOLDOWN_MS := 200
 ## 撞击时用于取"碰撞前速度"，物理引擎解算完速度就变了
 var _prev_velocity := Vector2.ZERO
-## 上一帧结束时的速度/角速度，只用来算实测加速度（浮动件的前馈）
-var _last_velocity := Vector2.ZERO
-var _last_omega := 0.0
-var _frame_accel := Vector2.ZERO
-var _frame_alpha := 0.0
 ## 同一对刚体的撞击冷却，防止弹开再撞被连续结算
 var _impact_cooldown := {}
 ## 待施加的外部冲量（后坐力等），本帧末尾统一 flush
@@ -269,11 +254,15 @@ func _add_visual(m) -> void:
 
 func _rebuild_friction() -> void:
 	var auth := 0.0
+	var fallback := 0.0
 	for m in modules:
-		if m.is_active() and m.def.grip > 0.0:
+		if m.is_active():
+			# 有抓地模块时取最大抓地；一个都没有时用模块声明的兜底摩擦。
+			# 悬浮件把兜底写成 0 → 摩擦权威为 0 → 物理层整段跳过摩擦与低速死区。
 			auth = maxf(auth, m.def.grip)
+			fallback = maxf(fallback, m.def.fallback_grip)
 	# 模块固有属性先汇总成基准值
-	_base_friction = auth if auth > 0.0 else BASE_GRIP
+	_base_friction = auth if auth > 0.0 else fallback
 	for m in modules:
 		if m.is_active():
 			_base_friction *= m.def.grip_scale
@@ -403,7 +392,12 @@ func _refresh_control() -> void:
 
 
 ## 模块在世界里的位置（用质心，不用刚体原点）。
+## 必须用**模块自己所属装配体**的变换：跨体查询（链路距离）时，
+## 拿本刚体的变换去乘对端模块的局部点算出来的不是世界坐标，距离会永远偏小。
 func module_world_position(m) -> Vector2:
+	var asm = m.assembly
+	if asm != null and is_instance_valid(asm):
+		return asm.global_transform * m.centroid_local()
 	return global_transform * m.centroid_local()
 
 
@@ -450,15 +444,6 @@ func unpair_wireless() -> void:
 		if is_instance_valid(peer) and peer.get_state(&"peer", null) == m:
 			peer.set_state(&"peer", null)
 		m.set_state(&"peer", null)
-
-
-## 上一帧到本帧的实测加速度（含撞击冲量），给浮动件做前馈用。
-func accel_estimate() -> Vector2:
-	return _frame_accel
-
-
-func angular_accel_estimate() -> float:
-	return _frame_alpha
 
 
 ## 信号接口清单（P1 只读，不做任何执行）。
@@ -948,7 +933,7 @@ func _record_impact(o: AssemblyBody, other_shape: int, local_shape: int) -> void
 	})
 	# 爆炸：弹头正面命中时炸开一片寿命极短的伤害性 Nature
 	# （跳弹与穿透不炸，只有真正"打在东西上"才炸）
-	if kind == "impact" and my_module.def.explode_radius > 0.0:
+	if collision_damage_enabled and kind == "impact" and my_module.def.explode_radius > 0.0:
 		_spawn_explosion(my_module.def)
 
 
@@ -993,16 +978,18 @@ func _resolve_impacts() -> void:
 			linear_velocity = _prev_velocity * pierce_speed_keep
 			continue
 		if e["kind"] == "destroy_wall":
-			_destroy_self()
+			# 调试模式只屏蔽伤害：整块析构也属于碰撞后果，一并跳过
+			if collision_damage_enabled:
+				_destroy_self()
 			continue
 
 		var o = e["other"]
 		if not is_instance_valid(o):
 			continue
-		if e["my_damage"] > 0.0 and lifecycle != null:
+		if collision_damage_enabled and e["my_damage"] > 0.0 and lifecycle != null:
 			lifecycle.damage(self, e["my_module"], e["my_damage"])
 		# 上面可能已经把本体重烘焙（甚至析构），对方仍要独立结算
-		if is_instance_valid(o) and e["other_damage"] > 0.0 and o.lifecycle != null:
+		if collision_damage_enabled and is_instance_valid(o) and e["other_damage"] > 0.0 and o.lifecycle != null:
 			o.lifecycle.damage(o, e["other_module"], e["other_damage"])
 		if is_queued_for_deletion() or not is_instance_valid(o):
 			continue
@@ -1139,12 +1126,6 @@ func _update_drift() -> void:
 func step_physics(delta: float) -> void:
 	if modules.is_empty():
 		return
-	# 实测加速度（含撞击冲量）：浮动件的伺服用它做前馈。
-	# 每帧只在各自 step 开头算一次，别人读到的至多是上一帧的值，够用且不会打架。
-	_frame_accel = (linear_velocity - _last_velocity) / maxf(delta, 0.0001)
-	_frame_alpha = (angular_velocity - _last_omega) / maxf(delta, 0.0001)
-	_last_velocity = linear_velocity
-	_last_omega = angular_velocity
 	# 链路超距/端点失效要当帧就生效：失控立刻停出力，不等谁发事件
 	_refresh_control()
 	_resolve_impacts()
@@ -1190,10 +1171,9 @@ func step_physics(delta: float) -> void:
 	if mag > 1.0:
 		throttle /= mag
 		strafe /= mag
-	var sides := ThrusterMixer.mix(throttle, steer)
 	_reversing = throttle < -0.01
 	_thrusting = false
-	_apply_thrust(sides, steer, throttle, strafe)
+	_apply_thrust(steer, throttle, strafe)
 	var terrain := 1.0
 	if nature != null:
 		terrain = nature.friction_multiplier_at(global_position)
@@ -1237,7 +1217,7 @@ func _thrust_scale(spec: ModuleDef.ThrusterSpec) -> float:
 	return maxf(s, 0.0)
 
 
-func _apply_thrust(sides: Vector2, steer: float, throttle: float, strafe: float) -> void:
+func _apply_thrust(steer: float, throttle: float, strafe: float) -> void:
 	var applied: Array = []
 	var net_torque := 0.0
 	_net_thrust_dir = Vector2.ZERO
@@ -1264,9 +1244,17 @@ func _apply_thrust(sides: Vector2, steer: float, throttle: float, strafe: float)
 			ModuleDef.CH_TURN:
 				# 纯转向：左舷吃转向轴、右舷吃反号，油门完全不参与。
 				# 这样"脉冲前进"和"平滑转向"用的是两组独立喷口，互不污染。
-				demand = steer if spec.side == Types.Side.LEFT else -steer
+				# 转向轴同样按模块增益缩放，重甲/高抓地载具可以单独调沉。
+				var sg: float = t.module.def.steer_gain
+				demand = (steer if spec.side == Types.Side.LEFT else -steer) * sg
 			_:
-				demand = sides.x if spec.side == Types.Side.LEFT else sides.y
+				# 差速：左右舷 = 油门 ± 转向轴 × 模块增益，再钳位。
+				# 增益按模块取，重车可以把转向调沉而不牺牲直线推力。
+				var b: float = steer * t.module.def.steer_gain
+				if spec.side == Types.Side.LEFT:
+					demand = clampf(throttle + b, -1.0, 1.0)
+				else:
+					demand = clampf(throttle - b, -1.0, 1.0)
 		var amount := 0.0
 		if spec.reverse:
 			if demand < 0.0:
@@ -1300,8 +1288,8 @@ func _apply_friction(delta: float, terrain: float, steer: float) -> void:
 	# 抛射体不吃抓地摩擦：它靠初速飞，减速只来自碰撞与寿命
 	if is_ballistic:
 		return
-	# 浮动件同理：它悬着，外力只有伺服与碰撞，摩擦与低速死区都会毁掉慢速逼近
-	if is_pose_driven:
+	# 摩擦权威为 0（悬浮件）：整段跳过摩擦与低速死区，否则慢速逼近会被每帧写零抹平
+	if friction_authority <= 0.0:
 		return
 	_update_drift()
 	var scale := DRIFT_FRICTION_SCALE if drifting else 1.0
