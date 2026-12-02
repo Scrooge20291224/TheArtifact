@@ -1,4 +1,4 @@
-class_name AssemblyBody
+﻿class_name AssemblyBody
 extends RigidBody2D
 
 ## 一个连通分量的烘焙产物：单个 RigidBody2D + N 个模块形状。
@@ -6,9 +6,14 @@ extends RigidBody2D
 ## 节点被复用：重烘焙只换形状与质量参数，不新建节点。
 
 const MASS_EPS := 0.0001
+## 手感旋钮：整机质量缩放。模块定义的 mass 是"标称值"，烘焙时统一乘这个系数。
+## 抛射体（子弹、炮弹）不缩放——弹道、后坐、伤害都按它们自己的质量标定过。
+const MASS_SCALE := 0.6
+## 抛射体离原点超过这个距离直接回收（场地半边长约 820）
+const CULL_RADIUS := 3000.0
 const BASE_GRIP := 150.0
 const LINEAR_DRAG_K := 0.7
-const ANGULAR_GRIP_K := 0.3
+const ANGULAR_GRIP_K := 0.1
 const TORQUE_DEADZONE_RATIO := 0.12
 const STEER_INPUT_EPS := 0.05
 const LOW_SPEED_DEADZONE := 1.5
@@ -25,6 +30,14 @@ static var _tint_seq := 0
 ## 只是不响应输入、不能主动对接，AI 也不把它当威胁。
 var controlled := true
 var controller_module = null
+## 外部控制源（无线连接）：手动连上的宿主装配体。
+## 它不改变拓扑——不合并、不共享刚体，只把"控制权"从核心换成一条无线链路，
+## 所以无核浮动件也能被驱动；链路一断就自然失速飘走。
+var remote_host = null
+## 链路半径：超过即自动断开。0 表示不限距。
+var remote_range := 0.0
+## 由位姿伺服驱动的刚体（浮动件）：不吃抓地摩擦，也不受低速死区影响。
+var is_pose_driven := false
 var input_frame = null
 ## 玩家 hub 的鼠标世界坐标（point 信号的默认来源 player.mouse_world）。
 ## INF = 没注入，实际取 get_global_mouse_position()；探针/无鼠标环境靠它注入。
@@ -70,6 +83,11 @@ func _ready() -> void:
 	body_shape_exited.connect(_on_body_shape_exited)
 
 
+## 烘焙用的质量：统一缩放，抛射体除外（见 MASS_SCALE）。
+func _bake_mass(m) -> float:
+	return m.def.mass * (1.0 if m.def.ballistic else MASS_SCALE)
+
+
 # ---------------------------------------------------------------- 烘焙
 
 func bake(p_modules: Array) -> void:
@@ -86,14 +104,15 @@ func bake(p_modules: Array) -> void:
 	var com := Vector2.ZERO
 	var inertia_sum := 0.0
 	for m in modules:
-		total_mass += m.def.mass
-		com += m.centroid_local() * m.def.mass
+		total_mass += _bake_mass(m)
+		com += m.centroid_local() * _bake_mass(m)
 	total_mass = maxf(total_mass, MASS_EPS)
 	com /= total_mass
 	for m in modules:
-		inertia_sum += polygon_inertia(m.def.mass, m.def.polygon)
+		var m_mass := _bake_mass(m)
+		inertia_sum += polygon_inertia(m_mass, m.def.polygon)
 		var d: float = (m.centroid_local() - com).length()
-		inertia_sum += m.def.mass * d * d
+		inertia_sum += m_mass * d * d
 
 	# 多模块 = 一个颜色（每次烘焙换一种，合并后能立刻看出"已经变成一块了"）；
 	# 单模块保留模块自己的配色，和"已绑定"的整块区分开。
@@ -123,7 +142,20 @@ func bake(p_modules: Array) -> void:
 	inertia = maxf(inertia_sum, 0.001)
 
 	_rebuild_abilities(com)
-	controlled = has_active_core()
+	# 位姿伺服驱动的刚体是"悬浮"的：不吃抓地摩擦，也不吃低速死区。
+	# 否则慢速逼近会被"速度<1.5 就写零"每次抹平，只能一点点蹭过去。
+	# 只有"没有活跃核心"的才这么算：浮动件被并进有核的车之后，它只是一块配重，
+	# 整车的摩擦必须原样恢复，不能因为车上挂过一件伺服就变成冰壶。
+	is_pose_driven = false
+	if not has_active_core():
+		for e in abilities:
+			if e["ability"] is Abilities.PoseServo:
+				is_pose_driven = true
+				break
+	# 自己并进自己（外部控制器被并进本刚体）时链路自动失效
+	if remote_host == self or not is_instance_valid(remote_host):
+		remote_host = null
+	_refresh_control()
 	_rebuild_friction()
 	_rebuild_drift()
 	_rebuild_projectile()
@@ -156,6 +188,11 @@ var force_drift := false
 const IMPACT_COOLDOWN_MS := 200
 ## 撞击时用于取"碰撞前速度"，物理引擎解算完速度就变了
 var _prev_velocity := Vector2.ZERO
+## 上一帧结束时的速度/角速度，只用来算实测加速度（浮动件的前馈）
+var _last_velocity := Vector2.ZERO
+var _last_omega := 0.0
+var _frame_accel := Vector2.ZERO
+var _frame_alpha := 0.0
 ## 同一对刚体的撞击冷却，防止弹开再撞被连续结算
 var _impact_cooldown := {}
 ## 待施加的外部冲量（后坐力等），本帧末尾统一 flush
@@ -322,6 +359,47 @@ func has_active_core() -> bool:
 	return false
 
 
+## 是否有任何控制源：内部分量里的活跃核心，或者一条仍然有效的无线链路。
+## 执行端只认这一条——"油门从哪来"与"有没有人开"是同一件事。
+func has_control_source() -> bool:
+	if has_active_core():
+		return true
+	if not is_instance_valid(remote_host) or remote_host == self:
+		remote_host = null
+		return false
+	if remote_host.is_queued_for_deletion() or remote_host.modules.is_empty():
+		remote_host = null
+		return false
+	if remote_range > 0.0 and global_position.distance_to(remote_host.global_position) > remote_range:
+		return false
+	return true
+
+
+## 手动接上/切断无线链路（host 传 null 即断开）。
+func set_remote_host(host) -> void:
+	remote_host = host
+	_refresh_control()
+
+
+func clear_remote_host() -> void:
+	set_remote_host(null)
+
+
+## 每帧按"控制源是否还在"刷新 controlled：链路超距/端点失效都不需要额外事件，
+## 下一帧自动失速，不依赖谁记得来关。
+func _refresh_control() -> void:
+	controlled = has_control_source()
+
+
+## 上一帧到本帧的实测加速度（含撞击冲量），给浮动件做前馈用。
+func accel_estimate() -> Vector2:
+	return _frame_accel
+
+
+func angular_accel_estimate() -> float:
+	return _frame_alpha
+
+
 ## 信号接口清单（P1 只读，不做任何执行）。
 ## 输入口带"当前解析到哪个来源"：本阶段还没有绑定表，所以只有两种结果——
 ## 默认来源（player.<semantic>），或者"未接入"（模块没接输入组 / 分量失控 / 模块已成残骸）。
@@ -419,7 +497,11 @@ func resolve_source(m, p) -> Dictionary:
 func signal_source_options(m_self, p) -> Array:
 	var out: Array = []
 	for m in modules:
-		if not m.is_active() or m == m_self:
+		if not m.is_active():
+			continue
+		# 点信号不能自接：解算端会主动跳过自己，接了也是死线（雷达 aim ← 自己 target 会自激）。
+		# level 可以：核心把自己算出来的 steer 接回自己的 turn，正是"鼠标瞄准"的标准接法。
+		if m == m_self and p.shape == &"point":
 			continue
 		for q in m.def.output_ports:
 			if q.semantic != p.semantic:
@@ -884,7 +966,10 @@ func _rebuild_projectile() -> void:
 	pierce_ratio = 0.0
 	pierce_speed_keep = 0.97
 	for m in modules:
-		if not m.is_active():
+		# 弹道属性是"这块碎片的物理性质"，跟它还能不能用无关：
+		# 功能血量打空（WRECK）之后它仍是一块会飞的碎片，寿命与低速自毁必须继续生效，
+		# 否则残骸会永远留在场上——这正是"打中后停住的子弹堆成一片"的成因。
+		if m.state == Types.State.DESTROYED:
 			continue
 		var d = m.def
 		if d.ballistic:
@@ -955,6 +1040,14 @@ func _update_drift() -> void:
 func step_physics(delta: float) -> void:
 	if modules.is_empty():
 		return
+	# 实测加速度（含撞击冲量）：浮动件的伺服用它做前馈。
+	# 每帧只在各自 step 开头算一次，别人读到的至多是上一帧的值，够用且不会打架。
+	_frame_accel = (linear_velocity - _last_velocity) / maxf(delta, 0.0001)
+	_frame_alpha = (angular_velocity - _last_omega) / maxf(delta, 0.0001)
+	_last_velocity = linear_velocity
+	_last_omega = angular_velocity
+	# 链路超距/端点失效要当帧就生效：失控立刻停出力，不等谁发事件
+	_refresh_control()
 	_resolve_impacts()
 	# 抛射体的消亡条件：寿命到期，或速度掉到阈值以下（停下来的弹没有意义）
 	if is_ballistic:
@@ -963,6 +1056,10 @@ func step_physics(delta: float) -> void:
 			_destroy_self()
 			return
 		if min_speed > 0.0 and linear_velocity.length() < min_speed:
+			_destroy_self()
+			return
+		# 兜底：飞出场地的弹一律回收。参数写错（寿命为 0）也不至于永久留场
+		if global_position.length_squared() > CULL_RADIUS * CULL_RADIUS:
 			_destroy_self()
 			return
 	_prev_velocity = linear_velocity
@@ -1100,6 +1197,9 @@ func _apply_thrust(sides: Vector2, steer: float, throttle: float, strafe: float)
 func _apply_friction(delta: float, terrain: float, steer: float) -> void:
 	# 抛射体不吃抓地摩擦：它靠初速飞，减速只来自碰撞与寿命
 	if is_ballistic:
+		return
+	# 浮动件同理：它悬着，外力只有伺服与碰撞，摩擦与低速死区都会毁掉慢速逼近
+	if is_pose_driven:
 		return
 	_update_drift()
 	var scale := DRIFT_FRICTION_SCALE if drifting else 1.0

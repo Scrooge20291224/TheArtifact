@@ -1,4 +1,4 @@
-extends Node2D
+﻿extends Node2D
 
 ## 「猎杀牛头人」重制版：用新架构的最小可跑组装。
 ## 玩家 = 单模块载具（核心 + 控制器 + 四推进器），牛头人 = 单模块逃跑 AI，
@@ -43,7 +43,13 @@ var _hint := ""
 ## 测试阶段：按 TESTPLAN.md 逐条推进，改这个常量就是切换场景配置。
 ## 1 对接资格 · 2 打断后捡零件 · 3 UAV 会动 · 4 打掉核心后可捡 · 5 雷达自动瞄准
 ## 3 与 4 共用同一套场景：3 验"会动"，4 验"核心打掉后整块能捡"。
-const TEST_STAGE := 7
+## 9 留给 UAV 环绕（未实现）；10 = 浮动件 + 无线链路 + 位姿伺服。
+const TEST_STAGE := 8
+
+## 无线链路：按键能连上的距离 / 连上后自动断开的距离。
+## 两个数分开是为了留出"连上之后可以开出去一段"的余量，超距即自动失速。
+const LINK_PICK_RANGE := 260.0
+const LINK_RANGE := 620.0
 
 
 ## 不同阶段往场上放不同的对照物，玩家一侧的配置始终不动
@@ -67,10 +73,104 @@ func _apply_test_stage() -> void:
 			# 自动炮台：与阶段 5 同场，靠接线把"锁定"变成"开火"
 			_spawn_dock_target()
 			_spawn_uav(Vector2(520.0, 0.0))
+		8:
+			# 火控提前量：配件进场就装好（手动对接太麻烦，撞一下还会撞坏），
+			# 场上只留两个观察靶
+			_install_stage8_kit()
+			_spawn_loose_gun(Vector2(210.0, -90.0), true)
+			_spawn_loose_gun(Vector2(210.0, 90.0), false)
+			_spawn_shuttle(Vector2(560.0, -340.0))
+		9:
+			pass
+		10:
+			# 浮动件：一个已经连好的 + 一个散放的（供手动连接）
+			_install_stage10_floater()
 		_:
 			pass
 	# 每个阶段都补一把枪：射击是通用手段，不该因为换场景就缺席
-	_spawn_gun(Vector2(-160.0, 0.0))
+	if TEST_STAGE < 8 or TEST_STAGE == 9:
+		_spawn_gun(Vector2(-160.0, 0.0))
+
+
+## 测试便利：把模块直接装到玩家身上。
+## 合并会自己做边对齐，所以只要把散件放在车身附近，它会自己贴上去。
+## 返回装好的模块对象（装不上返回 null），由调用方再接线。
+func _install_on_player(def: ModuleDef, offset: Vector2):
+	var asm := bake.spawn_component([{
+		"def": def,
+		"xform": Transform2D.IDENTITY,
+		"faction": Types.Faction.PLAYER,
+	}])
+	asm.global_position = player_assembly.global_position + offset
+	var m = asm.modules[0]
+	assemblies.append(asm)
+	if not bake.merge(player_assembly, asm):
+		return null
+	return m
+
+
+## 阶段 8 的套装：瞄准 + r1 雷达 + r2 雷达 + 机炮，装好并接好线。
+## 默认接的是 r2（带提前量），要对比就在面板把 s1_aim·aim 改接 r1。
+func _install_stage8_kit() -> void:
+	# 火控只装带提前量的雷达（原始雷达封存，不再进场），装在车尾
+	var radar = _install_on_player(DemoDefs.radar_lead(), Vector2(-62.0, 0.0))
+	var hull = player_assembly.controller_module
+	if hull == null:
+		return
+	# 鼠标瞄准已整合进核心：核把自己的 steer 输出接回自己的 turn 输入
+	player_assembly.set_signal_override(hull, &"turn", hull, &"steer")
+	if radar != null:
+		player_assembly.set_signal_override(hull, &"aim", radar, &"aim_point")
+	# 雷达的 muzzle 插座故意留空：没接之前按默认 950 解算，
+	# 玩家自己把枪对接上来、再接上这根线，提前量才会按那把枪的真实弹速算
+	_hint = "F 对接车前的枪（快 1500 / 慢 950）→ 面板把 雷达·muzzle 接到 枪·muzzle_speed → 右键锁靶"
+
+
+## 场上放一把没主的枪：单模块、无核，玩家开过去按 F 就能并进车体
+func _spawn_loose_gun(pos: Vector2, fast: bool) -> void:
+	var def: ModuleDef = DemoDefs.weapon_cannon_fast() if fast else DemoDefs.weapon_cannon()
+	var asm := bake.spawn_component([{
+		"def": def,
+		"xform": Transform2D.IDENTITY,
+		"faction": Types.Faction.PLAYER,
+	}])
+	if asm == null:
+		return
+	asm.position = pos
+	assemblies.append(asm)
+
+
+## 阶段 10 的浮动件：一个已连好（车头左前）+ 一个散放（按 U 手动连）。
+## 初始位置只是摆放，连上之后由伺服自己贴到目标位姿上。
+func _install_stage10_floater() -> void:
+	if not is_instance_valid(player_assembly):
+		return
+	var base: Vector2 = player_assembly.global_position
+	var linked = _spawn_floater(base + Vector2(70.0, -70.0), -35.0, 0.0, "P-1 浮动件（已连）")
+	if linked != null:
+		linked.set_remote_host(player_assembly)
+		linked.remote_range = LINK_RANGE
+	_spawn_floater(base + Vector2(-70.0, 90.0), 140.0, 90.0, "P-2 浮动件（U 连接）")
+	_hint = "U 连接 / 断开最近的浮动件"
+
+
+## 场上放一块无核浮动件。它不并入玩家——无线链路只是控制权，不是拓扑。
+func _spawn_floater(pos: Vector2, bearing_deg: float, spin_deg: float, text: String):
+	var asm := bake.spawn_component([{
+		"def": DemoDefs.floater(bearing_deg, spin_deg),
+		"xform": Transform2D.IDENTITY,
+		"faction": Types.Faction.PLAYER,
+	}])
+	asm.global_position = pos
+	if is_instance_valid(player_assembly):
+		asm.rotation = player_assembly.rotation + deg_to_rad(spin_deg)
+	var tag := Label.new()
+	tag.text = text
+	tag.position = Vector2(-34.0, -34.0)
+	tag.add_theme_font_size_override("font_size", 11)
+	asm.add_child(tag)
+	assemblies.append(asm)
+	return asm
 
 
 ## 测试用的枪：一把机炮，摆在出生点左侧，按 F 对接后按住左键开火。
@@ -103,6 +203,56 @@ func _spawn_missile(pos: Vector2) -> void:
 	tag.position = Vector2(-40.0, -40.0)
 	tag.add_theme_font_size_override("font_size", 11)
 	asm.add_child(tag)
+	assemblies.append(asm)
+
+
+## 阶段 8 的火控雷达：和 r1 外观不同，面板里一眼能区分接的是哪一台。
+func _spawn_lead_radar(pos: Vector2) -> void:
+	var asm := bake.spawn_component([{
+		"def": DemoDefs.radar_lead(),
+		"xform": Transform2D.IDENTITY,
+		"faction": Types.Faction.NEUTRAL,
+	}])
+	asm.position = pos
+	var tag := Label.new()
+	tag.text = "R-2 雷达（带提前量）"
+	tag.position = Vector2(-56.0, -44.0)
+	tag.add_theme_font_size_override("font_size", 11)
+	asm.add_child(tag)
+	assemblies.append(asm)
+
+
+## 阶段 8 的横穿靶：有核但没有任何推进，只给一个侧向初速，自己不会加速也不会转向。
+## 已从测试场撤掉（妨碍视线，且往返靶已足够验证提前量），保留定义备查。
+func _spawn_crosser(pos: Vector2) -> void:
+	var asm := bake.spawn_component([{
+		"def": DemoDefs.spar_core(),
+		"xform": Transform2D.IDENTITY,
+		"faction": Types.Faction.HOSTILE,
+	}])
+	asm.position = pos
+	asm.linear_velocity = Vector2(0.0, 170.0)
+	var tag := Label.new()
+	tag.text = "横穿靶（侧向 170）"
+	tag.position = Vector2(-46.0, -40.0)
+	tag.add_theme_font_size_override("font_size", 11)
+	asm.add_child(tag)
+	assemblies.append(asm)
+
+
+## 圆周巡逻型 UAV：脚本给固定油门 + 固定舵量，机身带前进组与一对纯转向喷口。
+## 前进与转向复合 = 圆周运动；半径由"速度 ÷ 角速度"决定，不是写死的轨迹。
+## 场上不给它加墙：它要能一直绕圈，而不是顶在墙上推。
+func _spawn_shuttle(pos: Vector2) -> void:
+	var asm := bake.spawn_component([
+		{"def": DemoDefs.uav_shuttle(), "xform": Transform2D.IDENTITY, "faction": Types.Faction.HOSTILE},
+	])
+	if asm == null:
+		return
+	asm.position = pos
+	asm.controller_module = asm.modules[0]
+	# 靶子自己的方波油门喂给自己的推力口：模块 → 自己的输入槽，不需要外部操作者
+	asm.set_signal_override(asm.modules[0], &"lift", asm.modules[0], &"throttle")
 	assemblies.append(asm)
 
 
@@ -161,7 +311,9 @@ func _ready() -> void:
 	_build_services()
 	_spawn_nature()
 	_spawn_player()
-	_spawn_reference()
+	# 火控测试要完全无遮挡的场地：网格保留（纯视觉），标柱与参照墙都不放
+	if TEST_STAGE != 8:
+		_spawn_reference()
 	_apply_test_stage()
 	_build_hud()
 	bus.assembly_destroyed.connect(_on_assembly_destroyed)
@@ -369,6 +521,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			_use_ability(KEY_R)
 		KEY_T:
 			_use_ability(KEY_T)
+		KEY_U:
+			_try_wireless_link()
 
 
 func _swap_player_model(index: int) -> void:
@@ -536,6 +690,56 @@ func _docking_candidates() -> Array:
 			continue
 		out.append(a)
 	return out
+
+
+## 手动无线连接：无核浮动件只能靠这条链路被驱动。
+## 按一次连上范围内最近的一个未连浮动件；没有未连的就断开最近的一个。
+## 链路只给控制权，不改拓扑——模块仍然是各自独立的刚体。
+func _try_wireless_link() -> void:
+	if not is_instance_valid(player_assembly):
+		return
+	var linked: Array = []
+	var free: Array = []
+	for a in _docking_candidates():
+		if not _has_pose_servo(a):
+			continue
+		if a.remote_host == player_assembly:
+			linked.append(a)
+		elif not is_instance_valid(a.remote_host):
+			free.append(a)
+	var target = _nearest_of(free)
+	if target != null:
+		target.set_remote_host(player_assembly)
+		target.remote_range = LINK_RANGE
+		_hint = "已连接浮动件 · 链路上共 %d 个" % (linked.size() + 1)
+		return
+	target = _nearest_of(linked)
+	if target != null:
+		target.clear_remote_host()
+		_hint = "已断开浮动件 · 链路上剩 %d 个" % (linked.size() - 1)
+		return
+	_hint = "附近没有可连接的浮动件"
+
+
+## 候选里离玩家最近的一个（超出连接距离返回 null）
+func _nearest_of(list: Array):
+	var best = null
+	var best_d := LINK_PICK_RANGE
+	for a in list:
+		if not is_instance_valid(a):
+			continue
+		var d: float = player_assembly.global_position.distance_to(a.global_position)
+		if d < best_d:
+			best_d = d
+			best = a
+	return best
+
+
+func _has_pose_servo(a) -> bool:
+	for e in a.abilities:
+		if e["ability"] is Abilities.PoseServo:
+			return true
+	return false
 
 
 ## 解除最近一次合并进来的**整组**（严格后进先出）。
@@ -737,7 +941,7 @@ func _update_hud() -> void:
 			asm.modules.size(), asm._shape_to_module.size(), asm.mass,
 			com.x, com.y, asm.inertia, asm.angular_velocity
 		]
-	_label.text = "%s    击杀 %d / %d    析构 %d    [1-7 换型号 · F 对接 · G 解除 · 左键开火 · 右键点敌人=雷达锁定 · H 打残骸 · Y 修复 · R 助推 · T 悬浮 · 机甲用 WASD 移动 / QE 转向]%s%s" % [
+	_label.text = "%s    击杀 %d / %d    析构 %d    [1-7 换型号 · F 对接 · G 解除 · U 无线连接 · 左键开火 · 右键点敌人=雷达锁定 · H 打残骸 · Y 修复 · R 助推 · T 悬浮 · 机甲用 WASD 移动 / QE 转向]%s%s" % [
 		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT, destroyed_count, drift_txt, bake_txt
 	]
 	if _hint != "":

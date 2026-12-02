@@ -144,6 +144,8 @@ class Weapon extends ModuleAbility:
 	var spread_deg := 2.0
 	## 枪口位置（模块局部坐标）
 	var muzzle_offset := Vector2(26.0, 0.0)
+	## 弹速上报口：火控从武器这里取初速，而不是自己存一份常量
+	var muzzle_port: StringName = &"muzzle"
 	## 缓冲系统：1 = 无缓冲，按动量守恒把弹丸动量全额反推给载具；数值越大后座越小。
 	## 预留给以后的缓冲模块调节，暂时固定为 1。
 	var recoil_buffer := 1.0
@@ -152,6 +154,13 @@ class Weapon extends ModuleAbility:
 		bullet_def = p_def
 		cooldown = p_cooldown
 		bullet_speed = p_speed
+
+	## 弹速上报：火控按需来取。
+	## 用 point 形态而不是 level，是因为 level 通道会被钳到 [-1, 1]，传不了 950 这种量。
+	func output_point(_body, _module, port_id: StringName) -> Vector2:
+		if port_id != muzzle_port:
+			return Vector2.INF
+		return Vector2(bullet_speed, 0.0)
 
 	func tick(body, module, delta: float) -> void:
 		var left: float = maxf(float(module.get_state(&"fire_cd", 0.0)) - delta, 0.0)
@@ -245,9 +254,31 @@ class UavDrive extends ModuleAbility:
 	## 固定油门 0..1。太低推不动抓地，太高会一进场就撞墙看不清过程
 	var throttle := 0.55
 	var port: StringName = &"thrust"
+	## 固定舵量：和油门复合就是圆周运动（半径 = 速度 ÷ 角速度，由物理决定，不写死轨迹）
+	var steer := 0.0
+	var turn_port: StringName = &"turn"
+	## 往返：油门变成一条余弦，用来让靶子沿一条轴来回跑。
+	## 用余弦而不是方波：方波的"加速半周期 = 减速半周期"会让位置单调漂移，
+	## 余弦的推力始终指回起点，轨迹是有界的简谐往复，不会越跑越远。
+	## 相位存在模块私有状态里，不放在能力对象上——def 会被多个实例共用。
+	var oscillate := false
+	var period := 2.0
 
-	func output_value(_body, _module, port_id: StringName) -> float:
-		return throttle if port_id == port else 0.0
+	func tick(_body, module, delta: float) -> void:
+		if not oscillate:
+			return
+		var t: float = fposmod(float(module.get_state(&"osc_t", 0.0)) + delta, maxf(period, 0.01))
+		module.set_state(&"osc_t", t)
+
+	func output_value(_body, module, port_id: StringName) -> float:
+		if port_id == port:
+			if oscillate:
+				var t: float = float(module.get_state(&"osc_t", 0.0))
+				return throttle * cos(TAU * t / maxf(period, 0.01))
+			return throttle
+		if port_id == turn_port:
+			return steer
+		return 0.0
 
 
 ## 鼠标瞄准转向：拿"质心 → 鼠标"的方向与车头朝向的夹角当误差，输出到 steer。
@@ -302,6 +333,47 @@ class Radar extends ModuleAbility:
 	var locked_module = null
 	## 输入不可用时给一个"正前方"的假目标，避免瞄准模块彻底没舵
 	var fallback_ahead := 150.0
+	## 火控提前量：锁定点不是"目标现在在哪"，而是"子弹飞到时会到哪"。
+	## 它只是点输出的一层修正，不碰武器也不碰物理：换雷达模块就等于换火控水平。
+	var lead := false
+	## 用哪条弹速算提前量。没接线时用这个默认值；接上武器后一律用武器上报的初速。
+	var projectile_speed := 950.0
+	## 弹速输入口：从弹丸类武器的 muzzle 输出取值，换枪火控自动跟着变
+	var muzzle_port: StringName = &"muzzle"
+	## 实际参与解算的弹速
+	func _speed(body, module) -> float:
+		var v: Vector2 = body.point_value(module, muzzle_port)
+		if v.is_finite() and v.x > 1.0:
+			return v.x
+		return projectile_speed
+
+	## 二阶外推：只看瞬时速度的话，目标一加减速，预测点就会偏 ½·a·t²。
+	## 这里自己记住上一帧的速度求加速度，不依赖外部注入，也不改任何别的模块。
+	var lead_accel := true
+	## 加速度上限：碰撞瞬间速度会跳变，不夹一下预测点会被甩出去
+	var max_lead_accel := 1500.0
+	var _last_v := Vector2.INF
+	var _accel := Vector2.ZERO
+	var _accel_frame := -1
+	var _accel_mod = null
+
+	## 每帧只采样一次（同一个雷达一帧内可能被求值多次）
+	func _accel_of(asm, mod) -> Vector2:
+		var f := Engine.get_physics_frames()
+		if mod == _accel_mod and f == _accel_frame:
+			return _accel
+		var dt := 0.0
+		if _accel_mod == mod and _last_v.is_finite() and _accel_frame >= 0:
+			dt = float(f - _accel_frame) / float(Engine.physics_ticks_per_second)
+		_accel = Vector2.ZERO
+		if dt > 0.0:
+			_accel = ((asm.linear_velocity - _last_v) / dt).limit_length(max_lead_accel)
+		_last_v = asm.linear_velocity
+		_accel_frame = f
+		_accel_mod = mod
+		return _accel
+	## 迭代次数：加了提前量之后距离会变，距离又决定飞行时间，迭代两次足够收敛
+	var lead_iterations := 2
 
 	func is_locked() -> bool:
 		return is_instance_valid(locked_module) and locked_module.state != Types.State.DESTROYED
@@ -323,11 +395,31 @@ class Radar extends ModuleAbility:
 			locked_module = null
 		if locked_module != null:
 			var asm = locked_module.assembly
-			return asm.global_transform * locked_module.centroid_local()
+			var p: Vector2 = asm.global_transform * locked_module.centroid_local()
+			if lead:
+				p = _lead_point(body, module, asm, p)
+			return p
 		var aim: Vector2 = body.point_value(module, aim_port)
 		if aim.is_finite():
 			return aim
 		return body.global_transform * body.center_of_mass + body.get_control_forward() * fallback_ahead
+
+	## 火控解算：目标点 + 目标速度 × 飞行时间。飞行时间 = 距离 ÷ 弹速。
+	## 速度按目标自身角速度转一下：对圆周运动的目标，"等速直线"会系统性偏后，
+	## 转了 ω·t 之后切向方向就对了（直线目标 ω=0，退化回普通提前量）。
+	## 注意子弹不继承母车速度（出膛就是固定 950），所以射手自己在动不需要补偿。
+	func _lead_point(body, module, asm, base: Vector2) -> Vector2:
+		var muzzle: Vector2 = body.global_transform * body.center_of_mass
+		var speed: float = _speed(body, module)
+		var v: Vector2 = asm.linear_velocity
+		var w: float = asm.angular_velocity
+		var a: Vector2 = _accel_of(asm, module) if lead_accel else Vector2.ZERO
+		var p := base
+		for i in lead_iterations:
+			var t: float = p.distance_to(muzzle) / maxf(speed, 1.0)
+			# 一阶项管匀速，二阶项管加减速：目标正在被加速甩开时，这里把它补回来
+			p = base + v.rotated(w * t) * t + a * (0.5 * t * t)
+		return p
 
 	func _valid(body) -> bool:
 		if not is_instance_valid(locked_module):
@@ -397,5 +489,98 @@ class Homing extends ModuleAbility:
 		if not is_instance_valid(asm) or not asm.controlled:
 			return Vector2.INF
 		return asm.global_transform * target_module.centroid_local()
+
+
+## 位姿伺服：把"相对宿主的位姿"变成持续的力与力矩。
+## 目标位姿只有三个数：方位角（相对宿主朝向）、距宿主表面的偏移、自身相对姿态角。
+## 它不推进、不导航，也不改宿主——每帧朝目标点施力，所以碰撞冲量仍然能把它撞歪，
+## 只是下一帧又被拉回来。没有控制源（链路断、宿主失效）时完全不出力，自然飘走。
+class PoseServo extends ModuleAbility:
+	## 方位角（度）：0 = 宿主正前方（+X），正值往宿主 +Y 方向偏
+	var bearing_deg := 0.0
+	## 距宿主表面的间隙：0 = 贴着外壳，正值往外让开
+	var surface_offset := 16.0
+	## 自身相对姿态角（度）：与 bearing 无关，独立决定它自己的朝向
+	var spin_deg := 0.0
+	## 位置环增益：kp 把位置误差换成加速度，kd 抑制相对速度
+	var kp := 34.0
+	var kd := 11.0
+	var max_accel := 2600.0
+	## 姿态环增益
+	var k_theta := 70.0
+	var k_omega := 20.0
+	var max_alpha := 45.0
+
+	func tick(body, module, delta: float) -> void:
+		if body == null or module == null:
+			return
+		var host = body.remote_host
+		# 只认"本刚体被这条链路驱动"：伺服跟着链路走，不猜方向
+		if host == null or not is_instance_valid(host) or host == body:
+			return
+		if not body.has_control_source():
+			return
+		var host_com: Vector2 = host.global_transform * host.center_of_mass
+		var theta: float = host.rotation + deg_to_rad(bearing_deg)
+		var gap: float = surface_radius(host, theta, host_com) \
+			+ module_radius(module) + surface_offset
+		var target: Vector2 = host_com + Vector2.from_angle(theta) * gap
+		var r: Vector2 = target - host_com
+		var w_host: float = host.angular_velocity
+		# 目标点锁在宿主上，所以它自身的速度与加速度都是前馈项。
+		# 少了这层，急转弯时伺服会一直追在目标后面。
+		var v_target: Vector2 = host.linear_velocity + spin(r, w_host)
+		var a_target: Vector2 = host.accel_estimate() \
+			+ spin(r, host.angular_accel_estimate()) \
+			- r * w_host * w_host
+		var self_com: Vector2 = body.global_transform * body.center_of_mass
+		var a_cmd: Vector2 = a_target \
+			+ (target - self_com) * kp \
+			+ (v_target - body.linear_velocity) * kd
+		a_cmd = a_cmd.limit_length(max_accel)
+		body.apply_central_force(a_cmd * body.mass)
+
+		# 姿态：只对齐"宿主朝向 + spin"，不跟随方位角，否则侧面部件会歪着挂
+		var spin_target: float = host.rotation + deg_to_rad(spin_deg)
+		var err: float = wrapf(spin_target - body.rotation, -PI, PI)
+		var alpha: float = k_theta * err + k_omega * (w_host - body.angular_velocity)
+		alpha = clampf(alpha, -max_alpha, max_alpha)
+		body.apply_torque(alpha * body.inertia)
+
+	## ω × r 的二维写法（逆时针为正）
+	static func spin(r: Vector2, w: float) -> Vector2:
+		return Vector2(-w * r.y, w * r.x)
+
+	## 自身半径：用自身多边形外接圆，保证 surface_offset 是"外壳到外壳"的间隙
+	static func module_radius(module) -> float:
+		var best := 0.0
+		for v in module.def.polygon:
+			best = maxf(best, v.length())
+		return best
+
+	## 宿主外壳在 theta 方向上离质心多远：解析求交，不建采样表。
+	## 逐模块把多边形换到宿主局部系再做射线-边求交取最近交点——
+	## 细长船侧面能贴、船头要大半径，这两件事由同一条公式自然满足。
+	static func surface_radius(host, theta: float, host_com: Vector2) -> float:
+		var inv: Transform2D = host.global_transform.affine_inverse()
+		var dir: Vector2 = inv.basis_xform(Vector2.from_angle(theta)).normalized()
+		var best := INF
+		for m in host.modules:
+			var poly := PackedVector2Array()
+			for v in m.def.polygon:
+				poly.append(m.local_xform * v)
+			var n := poly.size()
+			for i in n:
+				var a: Vector2 = poly[i]
+				var e: Vector2 = poly[(i + 1) % n] - a
+				var denom: float = dir.cross(e)
+				if absf(denom) < 0.000001:
+					continue
+				var t: float = (a - host_com).cross(e) / denom
+				var s: float = (a - host_com).cross(dir) / denom
+				if t > 0.0 and s >= -0.0001 and s <= 1.0001:
+					best = minf(best, t)
+		# 一个都没打中（质心被掏空之类）：退回自身尺寸量级，别把 INF 喂进伺服
+		return best if best < INF else 30.0
 
 

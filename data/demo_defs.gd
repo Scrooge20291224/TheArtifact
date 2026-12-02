@@ -1,4 +1,4 @@
-class_name DemoDefs
+﻿class_name DemoDefs
 extends RefCounted
 
 ## 重制版 demo 的载具型号库。
@@ -31,21 +31,46 @@ static func model_name(index: int) -> String:
 
 
 static func model_def(index: int) -> ModuleDef:
+	var d: ModuleDef
 	match index:
 		1:
-			return single_thruster()
+			d = single_thruster()
 		2:
-			return slipper()
+			d = slipper()
 		3:
-			return rcs()
+			d = rcs()
 		4:
-			return tvc()
+			d = tvc()
 		5:
-			return wheeled()
+			d = wheeled()
 		6:
-			return walker()
+			d = walker()
 		_:
-			return tank_tread()
+			d = tank_tread()
+	_attach_mouse_aim(d)
+	return d
+
+
+## 鼠标瞄准是所有"能转向"的核心的标配：独立瞄准模块已取消，能力直接长在核心上。
+## 只是多一个输入口和两个 steer 输出口——把 turn 接到自己的 steer 上才接管，否则仍是键盘转向。
+## 没有 turn 输入的型号（比如单推进器直飞）不装，它本来就不能转。
+static func _attach_mouse_aim(d: ModuleDef) -> void:
+	var can_turn := false
+	for q in d.input_ports:
+		if q.semantic == &"steer":
+			can_turn = true
+			break
+	if not can_turn:
+		return
+	var aim := Abilities.MouseAim.new()
+	# 跟瞄增益：误差 3.5° 就给满舵、死区 0.6°。
+	# 原来 5°/1° 时车身稳定落后瞄准点一两度，子弹飞出去正好落在目标后面一点。
+	aim.full_deg = 3.5
+	aim.deadzone_deg = 0.6
+	d.abilities.append(aim)
+	d.add_input_port(&"aim", &"aim_point", &"point")
+	d.add_output_port(&"cw", &"steer", &"level")
+	d.add_output_port(&"ccw", &"steer", &"level")
 
 
 ## 行走式机动用的是另一套按键（WASD 全移动、Q/E 转向），主循环按型号挑输入源。
@@ -63,13 +88,14 @@ static func bullet() -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"bullet"
 	d.polygon = ModuleDef.make_rect(8.0, 8.0)
-	d.mass = 0.02
+	d.mass = 0.008
 	d.armor = 30.0
 	d.hp = 0.6
 	d.grip_scale = 0.0
 	d.ballistic = true
-	d.projectile_lifetime = 1.8
-	d.min_speed = 8.0
+	d.projectile_lifetime = 1.2
+	# 阈值给高一点：蹭到就慢下来的弹没必要留着占场
+	d.min_speed = 40.0
 	d.color = Color(1.0, 0.72, 0.25)
 	_bullet_def = d
 	return d
@@ -86,6 +112,12 @@ static func tank_tread() -> ModuleDef:
 	d.is_core = true
 	d.color = Color(0.30, 0.58, 0.95)
 	_add_four_thrusters(d, PLAYER_THRUST, 15.0)
+	# 专用转向喷口：力臂拉到 ±22、力值比行进喷口大，
+	# 转向不再只靠左右舷差速的一点力臂，满舵时能立刻甩头跟上目标。
+	d.add_turn_thruster(Vector2(0.0, -24.0), Vector2.RIGHT, 3000.0, Types.Side.LEFT)
+	d.add_turn_thruster(Vector2(0.0, -24.0), Vector2.LEFT, 3000.0, Types.Side.LEFT, true)
+	d.add_turn_thruster(Vector2(0.0, 24.0), Vector2.RIGHT, 3000.0, Types.Side.RIGHT)
+	d.add_turn_thruster(Vector2(0.0, 24.0), Vector2.LEFT, 3000.0, Types.Side.RIGHT, true)
 	# 履带边缘碾压：只有履带模块有，单方面伤害，自身不吃反馈
 	d.abilities.append(Abilities.Crush.new(10.0))
 	d.add_input_port(&"drive", &"throttle")
@@ -137,7 +169,11 @@ static func mouse_aim() -> ModuleDef:
 	d.hp = 22.0
 	d.armor = 6.0
 	d.color = Color(0.72, 0.55, 0.95)
-	d.abilities.append(Abilities.MouseAim.new())
+	var a := Abilities.MouseAim.new()
+	# 增益给紧：默认 12° 满舵在跟移动瞄准点时只会输出三四成舵，永远差几度追不上
+	a.full_deg = 5.0
+	a.deadzone_deg = 1.0
+	d.abilities.append(a)
 	d.add_input_port(&"aim", &"aim_point", &"point")
 	d.add_output_port(&"cw", &"steer", &"level")
 	d.add_output_port(&"ccw", &"steer", &"level")
@@ -158,9 +194,23 @@ static func radar() -> ModuleDef:
 	d.color = Color(0.35, 0.85, 0.88)
 	d.abilities.append(Abilities.Radar.new())
 	d.add_input_port(&"aim", &"aim_point", &"point")
+	# 弹速输入：默认不接（none = 读不到就是 INF，雷达回落到自己的默认值 950）
+	d.add_input_port(&"muzzle", &"muzzle_speed", &"point", &"none")
 	d.add_output_port(&"target", &"aim_point", &"point")
 	# 锁定即开火：把武器的 trigger（fire 语义）接到这个口上就是自动炮台
 	d.add_output_port(&"locked", &"fire", &"level")
+	return d
+
+
+## 带火控提前量的雷达：同一个模块，只是打开了 lead。
+## 输出点变成"子弹飞到时会到哪"，横穿目标才打得中；静止目标结果不变。
+static func radar_lead() -> ModuleDef:
+	var d := radar()
+	d.id = &"r2_radar_lead"
+	d.color = Color(0.30, 0.62, 0.95)
+	for a in d.abilities:
+		if a is Abilities.Radar:
+			a.lead = true
 	return d
 
 
@@ -356,8 +406,22 @@ static func weapon_cannon() -> ModuleDef:
 	w.muzzle_offset = Vector2(26.0, 0.0)
 	d.abilities.append(w)
 	d.add_input_port(&"trigger", &"fire")
+	# 弹速上报口：给火控读，接上之后提前量就按这把枪的实际初速算
+	d.add_output_port(&"muzzle", &"muzzle_speed", &"point")
 	d.add_output_port(&"damaged", &"damaged")
 	d.add_output_port(&"destroyed", &"destroyed")
+	return d
+
+
+## 高速机炮：同一门炮，初速 1500。和 950 那门一起摆在地上，用来对比"弹速对命中率的影响"。
+## 弹速越接近目标的机动速度，提前量越大、越容易被对方甩开——这是物理，不是火控偏差。
+static func weapon_cannon_fast() -> ModuleDef:
+	var d := weapon_cannon()
+	d.id = &"w1a_cannon_fast"
+	d.color = Color(0.95, 0.86, 0.45)
+	for a in d.abilities:
+		if a is Abilities.Weapon:
+			a.bullet_speed = 1500.0
 	return d
 
 
@@ -585,6 +649,29 @@ static func missile_launched() -> ModuleDef:
 	return d
 
 
+# ---------------------------------------------------------------- 浮动部件
+
+## 浮动件（v0）：无核、无推进器、抓地≈0 的一小块，靠位姿伺服把自己挂在宿主旁边。
+## 它自己没有任何机动能力，所以链路一断就只是飘着——
+## 驱动它的是"外部控制源"这条无线链路，不是模块内部的喷口。
+## bearing/spin/offset 就是它的全部行为参数：相对宿主方位角、距外壳间隙、自身姿态角。
+static func floater(bearing_deg := -35.0, spin_deg := 0.0, surface_offset := 14.0) -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"p1_floater"
+	d.polygon = ModuleDef.make_rect(26.0, 20.0)
+	d.mass = 0.5
+	d.grip = 0.0
+	d.hp = 26.0
+	d.armor = 4.0
+	d.color = Color(0.98, 0.78, 0.32)
+	var servo := Abilities.PoseServo.new()
+	servo.bearing_deg = bearing_deg
+	servo.spin_deg = spin_deg
+	servo.surface_offset = surface_offset
+	d.abilities.append(servo)
+	return d
+
+
 # ---------------------------------------------------------------- UAV 杂兵
 
 ## UAV 脚本模块：核心兼行为脚本。
@@ -620,6 +707,36 @@ static func uav_body() -> ModuleDef:
 	d.add_channel_thruster(Vector2(0.0, -8.0), Vector2.RIGHT, 380.0, ModuleDef.CH_FORWARD)
 	d.add_channel_thruster(Vector2(0.0, 8.0), Vector2.RIGHT, 380.0, ModuleDef.CH_FORWARD)
 	d.add_input_port(&"move_fwd", &"throttle")
+	return d
+
+
+## 圆周巡逻型 UAV 脚本：固定油门 + 固定舵量。
+## 它仍然只是"给两个数"，怎么变成圆周是物理层的事——前进喷口 + 一对纯转向喷口
+## 复合起来，半径 = 速度 ÷ 角速度，由推力和抓地决定，不是写死的坐标轨迹。
+## 上下往返靶：单个核心模块自带上下两路推力，靠脚本方波来回跑。
+## 质量刻意做重、推力同步放大：子弹撞上去几乎改不动它的轨迹，
+## 撞击伤害也摊得极小，可以长时间盯着弹着点看而不会把靶打跑。
+static func uav_shuttle() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"uav_shuttle"
+	d.polygon = ModuleDef.make_rect(44.0, 44.0)
+	d.mass = 4.0
+	d.armor = 4000.0
+	d.hp = 400.0
+	d.grip = 200.0
+	d.is_core = true
+	d.color = Color(0.95, 0.72, 0.35)
+	var a := Abilities.UavDrive.new()
+	a.throttle = 1.0
+	a.oscillate = true
+	a.period = 4.0
+	a.port = &"lift"
+	d.abilities.append(a)
+	# 两路推力都作用在质心：只平移、不产生任何寄生力矩，靶子始终保持同一朝向
+	d.add_channel_thruster(Vector2.ZERO, Vector2.UP, 1000.0, ModuleDef.CH_FORWARD, false, Types.Scope.ASSEMBLY)
+	d.add_channel_thruster(Vector2.ZERO, Vector2.DOWN, 1000.0, ModuleDef.CH_FORWARD, true, Types.Scope.ASSEMBLY)
+	d.add_input_port(&"lift", &"throttle")
+	d.add_output_port(&"lift", &"throttle", &"level")
 	return d
 
 
