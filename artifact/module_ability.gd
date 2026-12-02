@@ -39,3 +39,16 @@ func thrust_multiplier(_body, _module, _spec) -> float:
 ## 正向口给 +1、反向口给 -1，聚合结果自然就是那根轴。
 func output_value(_body, _module, _port_id: StringName) -> float:
 	return 0.0
+
+
+## 该能力在其模块的某个输出口上当前产出的**点**（point 形态的信号，如瞄准点、锁定目标）。
+## 点信号单源、不求和：多个源同时接管没有物理意义。
+## 返回 Vector2.INF 表示"这个口现在没有有效输出"，装配体会继续往下找。
+func output_point(_body, _module, _port_id: StringName) -> Vector2:
+	return Vector2.INF
+
+
+## 世界点击被派发到能力上（雷达锁定这类"选目标"的动作）。
+## hit 是点击命中的模块，点空白时为 null。返回 true 表示这次点击被消费了。
+func on_click(_body, _module, _hit) -> bool:
+	return false

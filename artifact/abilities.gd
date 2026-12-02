@@ -50,38 +50,32 @@ class Gait extends ModuleAbility:
 class Boost extends ModuleAbility:
 	var impulse := 1400.0
 	var cooldown := 2.0
-	var _cd_left := 0.0
 
-	func tick(_body, _module, delta: float) -> void:
-		_cd_left = maxf(0.0, _cd_left - delta)
+	func tick(body, module, delta: float) -> void:
+		var left: float = maxf(0.0, float(module.get_state(&"boost_cd", 0.0)) - delta)
+		module.set_state(&"boost_cd", left)
 
-	func trigger(body, _module, key: int) -> bool:
-		if key != KEY_R or _cd_left > 0.0:
+	func trigger(body, module, key: int) -> bool:
+		if key != KEY_R or float(module.get_state(&"boost_cd", 0.0)) > 0.0:
 			return false
 		# 过质心的中心冲量：只改线速度，不额外制造力矩
 		body.apply_central_impulse(body.get_control_forward() * impulse)
-		_cd_left = cooldown
+		module.set_state(&"boost_cd", cooldown)
 		return true
-
-	func ready_ratio() -> float:
-		if cooldown <= 0.0:
-			return 1.0
-		return 1.0 - _cd_left / cooldown
 
 
 ## 强制悬浮：按 T 切换。开启期间整车抓地力按乘数下降，关掉即恢复。
 class Hover extends ModuleAbility:
 	var multiplier := 0.3
-	var active := false
 
-	func trigger(_body, _module, key: int) -> bool:
+	func trigger(_body, module, key: int) -> bool:
 		if key != KEY_T:
 			return false
-		active = not active
+		module.set_state(&"hover", not bool(module.get_state(&"hover", false)))
 		return true
 
-	func grip_multiplier(_body, _module) -> float:
-		return multiplier if active else 1.0
+	func grip_multiplier(_body, module) -> float:
+		return multiplier if bool(module.get_state(&"hover", false)) else 1.0
 
 
 ## 手刹漂移：按住空格强制进入漂移，松开回到正常的双阈值判定。
@@ -153,7 +147,6 @@ class Weapon extends ModuleAbility:
 	## 缓冲系统：1 = 无缓冲，按动量守恒把弹丸动量全额反推给载具；数值越大后座越小。
 	## 预留给以后的缓冲模块调节，暂时固定为 1。
 	var recoil_buffer := 1.0
-	var _cd_left := 0.0
 
 	func _init(p_def: ModuleDef = null, p_cooldown := 0.14, p_speed := 950.0) -> void:
 		bullet_def = p_def
@@ -161,15 +154,15 @@ class Weapon extends ModuleAbility:
 		bullet_speed = p_speed
 
 	func tick(body, module, delta: float) -> void:
-		_cd_left = maxf(_cd_left - delta, 0.0)
+		var left: float = maxf(float(module.get_state(&"fire_cd", 0.0)) - delta, 0.0)
+		module.set_state(&"fire_cd", left)
 		if bullet_def == null or body.bus == null:
 			return
-		# 与推进器同一条规则：没有接入输入组的模块不受任何输入驱动
-		if not body.controlled or module.def.input_group == &"" or body.input_frame == null:
+		if not body.controlled or body.input_frame == null:
 			return
-		if not body.input_frame.fire or _cd_left > 0.0:
+		if not body.input_frame.fire or left > 0.0:
 			return
-		_cd_left = cooldown
+		module.set_state(&"fire_cd", cooldown)
 		var xf: Transform2D = body.global_transform * module.local_xform
 		var muzzle: Vector2 = xf * muzzle_offset
 		var forward: Vector2 = xf.basis_xform(Vector2.RIGHT).normalized()
@@ -202,12 +195,6 @@ class Weapon extends ModuleAbility:
 			# 直接施加会被它吞掉（静止开火时后座完全不生效）。
 			body.add_impulse(recoil / maxf(recoil_buffer, 0.001), muzzle)
 
-	func ready_ratio() -> float:
-		if cooldown <= 0.0:
-			return 1.0
-		return 1.0 - _cd_left / cooldown
-
-
 ## 激光：开火期间维持一条伤害性 Nature，停止开火立刻析构。
 ## 光束本身不阻挡、不改摩擦，只是叠在地面上的一层伤害。
 class Laser extends ModuleAbility:
@@ -222,7 +209,7 @@ class Laser extends ModuleAbility:
 	func tick(body, module, _delta: float) -> void:
 		var f = body.input_frame
 		var firing: bool = f != null and f.fire and body.controlled \
-			and module.def.input_group != &"" and body.get_parent() != null
+			and body.get_parent() != null
 		if not firing:
 			_clear()
 			return
@@ -250,6 +237,19 @@ class Laser extends ModuleAbility:
 		_beam = null
 
 
+## UAV 行为脚本：不读任何输入，只按固定策略往油门口输出。
+## 它是"杂兵"那一层——没有寻路、没有避障，撞墙就顶着推，这是设定不是缺陷。
+## 行为复杂化（巡航 / 追踪 / 环绕）全部写在 output_value 里，
+## 装配体那一层只认"哪个口在输出多少"，不需要知道对面是脚本还是人。
+class UavDrive extends ModuleAbility:
+	## 固定油门 0..1。太低推不动抓地，太高会一进场就撞墙看不清过程
+	var throttle := 0.55
+	var port: StringName = &"thrust"
+
+	func output_value(_body, _module, port_id: StringName) -> float:
+		return throttle if port_id == port else 0.0
+
+
 ## 鼠标瞄准转向：拿"质心 → 鼠标"的方向与车头朝向的夹角当误差，输出到 steer。
 ## 它不是"指哪打哪"：转向仍受整车角速度上限约束，这里只是把误差换算成舵量，
 ## 误差大时满舵、接近对齐时按比例收小，并带死区防止在目标附近来回抖。
@@ -261,14 +261,19 @@ class MouseAim extends ModuleAbility:
 	var full_deg := 12.0
 	var pos_port: StringName = &"cw"
 	var neg_port: StringName = &"ccw"
+	## 瞄准点输入口：默认来源是 player.mouse_world，也可以被雷达的锁定点接管
+	var aim_port: StringName = &"aim"
 	## 无鼠标环境（headless 探针 / AI 瞄准）可注入目标点；Inf 表示用真实鼠标
 	var aim_override := Vector2.INF
 
-	func output_value(body, _module, port_id: StringName) -> float:
+	func output_value(body, module, port_id: StringName) -> float:
 		if port_id != pos_port and port_id != neg_port:
 			return 0.0
 		var origin: Vector2 = body.global_transform * body.center_of_mass
-		var aim: Vector2 = aim_override if aim_override.is_finite() else body.get_global_mouse_position()
+		# 先走信号链（可能是鼠标，也可能被雷达锁定点接管），再退到注入点与真实鼠标
+		var aim: Vector2 = body.point_value(module, aim_port)
+		if not aim.is_finite():
+			aim = aim_override if aim_override.is_finite() else body.get_global_mouse_position()
 		var to_aim := aim - origin
 		if to_aim.length() < 1.0:
 			return 0.0
@@ -282,3 +287,54 @@ class MouseAim extends ModuleAbility:
 		v = lerpf(0.15, 1.0, v)
 		var s := signf(err) * v
 		return maxf(s, 0.0) if port_id == pos_port else minf(s, 0.0)
+
+
+## 雷达：把"瞄准点"变成"锁定目标点"。
+## 未锁定 = 透传瞄准点（跟随鼠标）；锁定 = 输出目标当前质心（每帧重算，目标会动）；
+## 瞄准点也不可用（无鼠标、无人接管）时 = 输出"质心 + 车头 × 150"，同样每帧重算。
+## 它自己不动、不转，只改"往哪儿看"，所以不会和物理层抢角速度。
+class Radar extends ModuleAbility:
+	var aim_port: StringName = &"aim"
+	var target_port: StringName = &"target"
+	## 锁定的是**模块**，不是装配体：目标被解除对接或单独打没时判定更准
+	var locked_module = null
+	## 输入不可用时给一个"正前方"的假目标，避免瞄准模块彻底没舵
+	var fallback_ahead := 150.0
+
+	func is_locked() -> bool:
+		return is_instance_valid(locked_module) and locked_module.state != Types.State.DESTROYED
+
+	func output_point(body, module, port_id: StringName) -> Vector2:
+		if port_id != target_port:
+			return Vector2.INF
+		# 目标失效自动解锁：被打没、被拆下车、或所在装配体失控
+		if locked_module != null and not _valid(body):
+			locked_module = null
+		if locked_module != null:
+			var asm = locked_module.assembly
+			return asm.global_transform * locked_module.centroid_local()
+		var aim: Vector2 = body.point_value(module, aim_port)
+		if aim.is_finite():
+			return aim
+		return body.global_transform * body.center_of_mass + body.get_control_forward() * fallback_ahead
+
+	func _valid(body) -> bool:
+		if not is_instance_valid(locked_module):
+			return false
+		if locked_module.state == Types.State.DESTROYED:
+			return false
+		var asm = locked_module.assembly
+		if not is_instance_valid(asm) or asm == body:
+			return false
+		return asm.controlled
+
+	## 点敌人锁定、点空白（或点到自己）解锁。返回 true 表示这次点击归雷达处理。
+	func on_click(body, _module, hit) -> bool:
+		if hit != null and is_instance_valid(hit):
+			var asm = hit.assembly
+			if is_instance_valid(asm) and asm != body:
+				locked_module = hit
+				return true
+		locked_module = null
+		return true
+

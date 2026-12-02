@@ -37,10 +37,99 @@ var _label: Label
 ## 用 preload 而不是 class_name：headless 运行不会扫描全局类，class_name 解析不到。
 const SignalPanelScript = preload("res://ui/signal_panel.gd")
 var signal_panel = null
-## 场景里可对接的散件（测试 bake 用）
-var debris: Array = []
 var destroyed_count := 0
 var _hint := ""
+
+## 测试阶段：按 TESTPLAN.md 逐条推进，改这个常量就是切换场景配置。
+## 1 对接资格 · 2 打断后捡零件 · 3 UAV 会动 · 4 打掉核心后可捡 · 5 雷达自动瞄准
+## 3 与 4 共用同一套场景：3 验"会动"，4 验"核心打掉后整块能捡"。
+const TEST_STAGE := 5
+
+
+## 不同阶段往场上放不同的对照物，玩家一侧的配置始终不动
+func _apply_test_stage() -> void:
+	match TEST_STAGE:
+		1:
+			_spawn_dock_pair()
+			_spawn_armed_pair(Vector2(420.0, 0.0))
+		2:
+			_spawn_dummy()
+		3, 4:
+			_spawn_uav(Vector2(420.0, 0.0))
+		5:
+			_spawn_dock_target()
+			_spawn_uav(Vector2(520.0, 0.0))
+		_:
+			pass
+	# 每个阶段都补一把枪：射击是通用手段，不该因为换场景就缺席
+	_spawn_gun(Vector2(-160.0, 0.0))
+
+
+## 测试用的枪：一把机炮，摆在出生点左侧，按 F 对接后按住左键开火。
+## 它是"无核单模块"装配体，所以天然在对接候选里。
+func _spawn_gun(pos: Vector2) -> void:
+	var asm := bake.spawn_component([{
+		"def": DemoDefs.weapon_cannon(),
+		"xform": Transform2D.IDENTITY,
+		"faction": Types.Faction.NEUTRAL,
+	}])
+	asm.position = pos
+	var tag := Label.new()
+	tag.text = "W-1 机炮（F 对接，按住左键开火）"
+	tag.position = Vector2(-30.0, -46.0)
+	tag.add_theme_font_size_override("font_size", 11)
+	asm.add_child(tag)
+	assemblies.append(asm)
+
+
+## UAV：核心兼脚本模块 + 机身，两个模块烘焙成一块。
+## 关键点是它**没有 Controller**：油门全部来自脚本模块的输出口，
+## 通过一条显式接线的输入槽喂给机身喷口——没有自动配对，接线必须写在这里。
+## 正前方放一道墙，用来验证"撞墙不绕路"：它会一直顶着墙推。
+func _spawn_uav(pos: Vector2) -> void:
+	var asm := bake.spawn_component([
+		{"def": DemoDefs.uav_script(), "xform": Transform2D(0.0, Vector2(-38.0, 0.0)), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.uav_body(), "xform": Transform2D.IDENTITY, "faction": Types.Faction.HOSTILE},
+	])
+	asm.position = pos
+	bake.link(asm.modules[0], asm.modules[1])
+
+	var script_mod = null
+	var body_mod = null
+	for m in asm.modules:
+		if m.def.id == &"uav_script":
+			script_mod = m
+		elif m.def.id == &"uav_body":
+			body_mod = m
+	asm.controller_module = script_mod
+	if script_mod != null and body_mod != null:
+		asm.set_signal_override(body_mod, &"move_fwd", script_mod, &"throttle")
+	assemblies.append(asm)
+
+	# 挡在航线上的一道短墙：撞上去不绕路是设定，不是缺陷
+	_add_wall(pos + Vector2(280.0, 0.0), Vector2(60.0, 260.0))
+
+
+## 无核两模块分量：测"整块合并"用；它在候选里，应该能被 F 选中
+func _spawn_dock_pair() -> void:
+	var asm = bake.spawn_component([
+		{"def": DemoDefs.spar_rod(), "xform": Transform2D.IDENTITY, "faction": Types.Faction.NEUTRAL},
+		{"def": DemoDefs.spar_weight(), "xform": Transform2D(0.0, Vector2(140.0, 0.0)), "faction": Types.Faction.NEUTRAL},
+	])
+	# 放远一点：这根杆 240 长，贴太近会和玩家初始形状重叠
+	asm.position = Vector2(260.0, 140.0)
+	bake.link(asm.modules[0], asm.modules[1])
+	assemblies.append(asm)
+
+
+## 有核对照：它必须是"选中不了"的，用来验证对接资格
+func _spawn_armed_pair(pos: Vector2) -> void:
+	var asm = bake.spawn_component([{
+		"def": DemoDefs.spar_core(), "xform": Transform2D.IDENTITY, "faction": Types.Faction.HOSTILE,
+	}])
+	asm.position = pos
+	asm.controller_module = asm.modules[0]
+	assemblies.append(asm)
 
 
 func _ready() -> void:
@@ -49,15 +138,9 @@ func _ready() -> void:
 	_spawn_nature()
 	_spawn_player()
 	_spawn_reference()
-	_spawn_dock_target()
-	_spawn_minotaurs()
-	# 当前只测"行走式机动"：靶子与试验台都先不生成，场上只留玩家自己。
-	# 需要时把下面两行加回来即可（_spawn_dummy / _spawn_debris 的定义都还在）。
-	# _spawn_dummy()
-	# _spawn_debris()
+	_apply_test_stage()
 	_build_hud()
 	bus.assembly_destroyed.connect(_on_assembly_destroyed)
-	bus.assembly_disassembled.connect(_on_assembly_disassembled)
 
 
 func _build_services() -> void:
@@ -132,14 +215,22 @@ func _add_wall(center: Vector2, size: Vector2) -> void:
 ## 测试用：出生点下方放一个鼠标瞄准模块。按 F 接上之后，在右下角面板里点
 ## "turn" 那一行，把来源改成 s1_aim·steer，转向就由鼠标瞄准接管，Q/E 立刻失效。
 func _spawn_dock_target() -> void:
-	var asm := bake.spawn_component([{
+	# 瞄准模块：输入 aim_point（默认 player.mouse_world）→ 输出 steer
+	var aim := bake.spawn_component([{
 		"def": DemoDefs.mouse_aim(),
 		"xform": Transform2D.IDENTITY,
 		"faction": Types.Faction.NEUTRAL,
 	}])
-	asm.position = Vector2(0.0, 84.0)
-	debris.append(asm)
-	assemblies.append(asm)
+	aim.position = Vector2(-50.0, 78.0)
+	assemblies.append(aim)
+	# 雷达：输入 aim_point（默认鼠标）→ 输出 aim_point（锁定点 / 透传）
+	var radar := bake.spawn_component([{
+		"def": DemoDefs.radar(),
+		"xform": Transform2D.IDENTITY,
+		"faction": Types.Faction.NEUTRAL,
+	}])
+	radar.position = Vector2(50.0, 78.0)
+	assemblies.append(radar)
 
 
 ## 测试场参照物：一排距离标柱 + 四角参照墙。
@@ -218,6 +309,13 @@ func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float) -> Assembly
 
 ## 数字键 1/2/3 原地换型号，保留位置与朝向，方便直接对比手感。
 func _unhandled_input(event: InputEvent) -> void:
+	# 右键给雷达当"选目标"：点中敌人锁定、点空白解锁。
+	# 不能放在左键上——左键是开火，一开枪就会点到自己锁定的目标，顺手把自己解锁了。
+	# 面板（Control）会先吃掉点到它上面的点击，所以这里只会收到战场上的点击。
+	if event is InputEventMouseButton:
+		if event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
+			_try_radar_click(get_global_mouse_position())
+		return
 	if not (event is InputEventKey) or not event.pressed or event.echo:
 		return
 	match event.physical_keycode:
@@ -302,7 +400,7 @@ func _spawn_minotaurs() -> void:
 ## 多模块靶子（哑铃形，5 个模块）：
 ##   核心 — 左喷口 — 长杆 — 右喷口 — 配重
 ## 两个喷口各自独立、方向相反，同时点火成力偶 → 原地缓慢自转。
-## 打核心 → 失去控制权，整块解体；打杆 → 杆断，核心端直飞、配重端失控且喷口作废。
+## 打核心 → 失去控制权，但整块还在、可被对接；打杆 → 杆断，核心端直飞、配重端失控且喷口作废。
 func _spawn_dummy() -> void:
 	var asm := bake.spawn_component([
 		{"def": DemoDefs.spar_core(), "xform": Transform2D(0.0, Vector2(-163, 0)), "faction": Types.Faction.HOSTILE},
@@ -357,7 +455,6 @@ func _spawn_loadout(base: Vector2) -> void:
 		tag.position = Vector2(-40.0, -44.0)
 		tag.add_theme_font_size_override("font_size", 11)
 		asm.add_child(tag)
-		debris.append(asm)
 		assemblies.append(asm)
 
 
@@ -379,52 +476,63 @@ func _surface_gap(a, b) -> float:
 	return best
 
 
-## 对接最近的散件。吸附位置由 BakeService 按最近边几何自动对齐。
+## 对接最近的可并装配体。
+## 候选 = 场上所有「没有活跃核心」的装配体：野外散件、被切断的分量、被打掉核心的残骸车。
+## 有活跃核心的不在候选里——那是别人还在开的车。
 func _try_dock() -> void:
 	if not is_instance_valid(player_assembly):
 		return
 	var best = null
 	var best_d := 60.0
-	for d in debris:
-		if not is_instance_valid(d) or d.modules.is_empty():
-			continue
+	for d in _docking_candidates():
 		var dist: float = _surface_gap(player_assembly, d)
 		if dist < best_d:
 			best_d = dist
 			best = d
 	if best == null:
-		_hint = "附近没有可对接的散件"
+		_hint = "附近没有可对接的装配体"
 		return
-	var m = best.modules[0]
-	debris.erase(best)
-	if bake.dock(player_assembly, m):
-		_hint = "已对接 %s" % m.def.id
+	# 合并会释放对方刚体，模块数要在合并前取
+	var n: int = best.modules.size()
+	if bake.merge(player_assembly, best):
+		_hint = "已合并 %d 个模块" % n
 	else:
-		_hint = "对接被拒绝（发起方无活跃核心）"
-	bake.check_control(player_assembly)
+		_hint = "合并被拒绝"
 
 
-## 解除最近接入的模块（严格后进先出）。
+## 可对接候选：有模块、没有活跃核心、且不是玩家自己的装配体
+func _docking_candidates() -> Array:
+	var out: Array = []
+	for a in assemblies:
+		if not is_instance_valid(a) or a == player_assembly:
+			continue
+		if a.modules.is_empty():
+			continue
+		if a.has_active_core():
+			continue
+		out.append(a)
+	return out
+
+
+## 解除最近一次合并进来的**整组**（严格后进先出）。
+## 多模块一起接上来的，就一起拆下去，不逐个拆。
 func _try_undock() -> void:
 	if not is_instance_valid(player_assembly):
 		return
-	if player_assembly.dock_order.is_empty():
+	if player_assembly.dock_groups.is_empty():
 		_hint = "没有可解除的模块"
 		return
-	var target = player_assembly.dock_order.back()
-	if target == null:
-		return
-	var nb = bake.undock(player_assembly, target)
+	var n: int = player_assembly.dock_groups.back().size()
+	var nb = bake.undock_last(player_assembly)
 	if nb != null:
-		debris.append(nb)
 		assemblies.append(nb)
-		_hint = "已解除 %s" % target.def.id
+		_hint = "已解除 %d 个模块" % n
 		# 它提供的输出原本在给别的模块供料的话，那些输入槽已经被自动恢复成默认了
 		if player_assembly.last_released > 0:
 			_hint += "（%d 路输入已恢复默认）" % player_assembly.last_released
-	bake.check_control(player_assembly)
-	if nb != null:
-		bake.check_control(nb)
+	else:
+		_hint = "解除失败"
+	# 拆下来的整块保持连在一起：无核 = 无归属、不可控，不是解体。
 
 
 ## H 打一下：先打成残骸，再打才彻底消失。两段血量分别验证。
@@ -460,6 +568,42 @@ func _use_ability(key: int) -> void:
 		_hint = "能力触发 ×%d" % n
 	else:
 		_hint = "该键没有对应能力"
+
+
+## 把一次世界点击派给载具上的选目标能力（雷达）。没有雷达就什么都不做，
+## 点击本身仍然只是开火——开火键由 shoot 动作在武器能力里读，不走这里。
+func _try_radar_click(world_pos: Vector2) -> void:
+	if not is_instance_valid(player_assembly):
+		return
+	if player_assembly.handle_click(_module_at(world_pos)):
+		_hint = _radar_hint()
+
+
+## 世界坐标下最上层的 Artifact 模块。点空白返回 null。
+func _module_at(world_pos: Vector2) -> Variant:
+	var space := get_world_2d().direct_space_state
+	var q := PhysicsPointQueryParameters2D.new()
+	q.position = world_pos
+	q.collision_mask = Types.LAYER_ARTIFACT
+	q.collide_with_areas = false
+	for h in space.intersect_point(q, 4):
+		var body = h.get("collider")
+		if body is AssemblyBody:
+			var m = body.module_for_shape(int(h.get("shape", 0)))
+			if m != null:
+				return m
+	return null
+
+
+## 雷达当前是锁定还是跟随瞄准点。给提示行用（面板只显示"这一路听谁的"）。
+func _radar_hint() -> String:
+	for e in player_assembly.abilities:
+		var a = e["ability"]
+		if a is Abilities.Radar:
+			if a.is_locked():
+				return "雷达：锁定 %s" % String(a.locked_module.def.id)
+			return "雷达：未锁定（跟随瞄准点）"
+	return "没有雷达模块"
 
 
 func _build_hud() -> void:
@@ -501,7 +645,7 @@ func _update_hud() -> void:
 			asm.modules.size(), asm._shape_to_module.size(), asm.mass,
 			com.x, com.y, asm.inertia, asm.angular_velocity
 		]
-	_label.text = "%s    击杀 %d / %d    析构 %d    [1-7 换型号 · F 对接 · G 解除 · 左键开火（需对接武器） · H 打残骸 · Y 修复 · R 助推 · T 悬浮 · 机甲用 WASD 移动 / QE 转向]%s%s" % [
+	_label.text = "%s    击杀 %d / %d    析构 %d    [1-7 换型号 · F 对接 · G 解除 · 左键开火 · 右键点敌人=雷达锁定 · H 打残骸 · Y 修复 · R 助推 · T 悬浮 · 机甲用 WASD 移动 / QE 转向]%s%s" % [
 		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT, destroyed_count, drift_txt, bake_txt
 	]
 	if _hint != "":
@@ -516,14 +660,6 @@ func _on_assembly_destroyed(assembly) -> void:
 	destroyed_count += 1
 	score += 1
 	_update_hud()
-
-
-## 失控解体：模块没有消失，只是各自散开，所以不记击杀。
-func _on_assembly_disassembled(assembly) -> void:
-	assemblies.erase(assembly)
-	if assembly == player_assembly:
-		player_assembly = null
-		_hint = "核心被打瘫，载具解体 · 模块还在场上"
 
 
 func _random_safe_position() -> Vector2:

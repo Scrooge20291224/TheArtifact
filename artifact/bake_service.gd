@@ -65,93 +65,38 @@ func _poly_centroid(poly: PackedVector2Array) -> Vector2:
 	return c / float(poly.size())
 
 
-## 对接对齐：在 host 的所有边与 donor 的所有边里找最近的一对，
-## 把 donor 那条边贴合到 host 那条边上（面对面，方向相反）。
-## 拼出来的形状天然贴边，不需要手工指定吸附偏移。
-## 当前假设 donor 是单模块分量（local_xform 为单位变换），多模块 donor 需扩展。
-func find_dock_transform(host_body, module) -> Transform2D:
-	var donor_body = module.assembly
-	if donor_body != null and not is_instance_valid(donor_body):
-		donor_body = null
-	var donor_xf: Transform2D = donor_body.global_transform if donor_body != null else Transform2D.IDENTITY
-
-	var dh: PackedVector2Array = module.def.polygon
-	var best := INF
-	var ha := Vector2.ZERO
-	var hb := Vector2.ZERO
-	var h_norm := Vector2.ZERO
-	var d_norm := Vector2.ZERO
-	var donor_local_mid := Vector2.ZERO
-
-	var dc: Vector2 = _poly_centroid(dh)
-	for hm in host_body.modules:
-		var hp: PackedVector2Array = hm.def.polygon
-		var hxf: Transform2D = host_body.global_transform * hm.local_xform
-		var hc: Vector2 = _poly_centroid(hp)
-		for i in hp.size():
-			var i2: int = (i + 1) % hp.size()
-			var a: Vector2 = hxf * hp[i]
-			var b: Vector2 = hxf * hp[i2]
-			var hmid: Vector2 = (a + b) * 0.5
-			# 外法线用"质心指向边中点"，避免受顶点绕向影响
-			var hn: Vector2 = hxf.basis_xform(((hp[i] + hp[i2]) * 0.5 - hc).normalized()).normalized()
-			for j in dh.size():
-				var j2: int = (j + 1) % dh.size()
-				var d0: Vector2 = donor_xf * dh[j]
-				var d1: Vector2 = donor_xf * dh[j2]
-				var dist: float = hmid.distance_to((d0 + d1) * 0.5)
-				if dist < best:
-					best = dist
-					ha = a
-					hb = b
-					h_norm = hn
-					d_norm = donor_xf.basis_xform(((dh[j] + dh[j2]) * 0.5 - dc).normalized()).normalized()
-					donor_local_mid = (dh[j] + dh[j2]) * 0.5
-
-	if best == INF:
-		return Transform2D(0.0, Vector2(46.0, 0.0))
-
-	# 外法线相对（面对面），两块才会肩并肩而不是互相插入
-	var rot: float = wrapf((-h_norm).angle() - d_norm.angle(), -PI, PI)
-	var host_mid: Vector2 = (ha + hb) * 0.5
-	var new_rot: float = donor_xf.get_rotation() + rot
-	var new_basis := Transform2D(new_rot, Vector2.ZERO)
-	var new_origin: Vector2 = host_mid - new_basis * donor_local_mid
-	var new_world := Transform2D(new_rot, new_origin)
-	return host_body.global_transform.affine_inverse() * new_world
+## 合并时的对接位置：
+## 1) 在两块的所有边里找最近的一对；2) 以对方那条边的中点为轴心，把对方整体转到两条边法线反向；
+## 3) 再把中点平移到重合。这样对接边共线贴合，而不是原样歪着挪过去。
 
 
-## 对接：把一个外部模块并入 host。
+## 合并两个装配体（集合运算 S₁ ∪ S₂）。
+## host 是宿主，必须有活跃核心；other 必须没有活跃核心——
+## 两边各有活跃核心就是两台还在开的车，不能并成一台。
+## 双方内部的相对几何与连接边全部保留，只在接缝处补一条边。
 ## 动量守恒在合并瞬间一次算完：线速度取质量加权，角速度取总角动量 / 合并后惯量。
-## 关键是角动量必须含轨道项 r × p，漏掉就会出现"合并瞬间凭空自转或停转"。
-func dock(host_body, module, local_xform = null) -> bool:
-	if not is_instance_valid(host_body) or module == null:
+func merge(host_body, other_body) -> bool:
+	if not is_instance_valid(host_body) or not is_instance_valid(other_body):
 		return false
-	# 前置检查：发起方必须连到活跃核心
+	if host_body == other_body or other_body.modules.is_empty():
+		return false
 	if not _has_active_core(host_body):
 		return false
-	var donor = module.assembly
-	if donor != null and not is_instance_valid(donor):
-		donor = null
-	if local_xform == null:
-		local_xform = find_dock_transform(host_body, module)
+	if _has_active_core(other_body):
+		return false
+
+	# 先摆正：把对方的对接边转到与宿主对接边共线、法线反向，再平移贴合
+	var seam := _best_edge_pair(host_body, other_body)
+	if seam.is_empty():
+		return false
+	_align_for_seam(other_body, seam)
 
 	var items: Array = []
-	# 刚体的 linear_velocity 是质心速度，所以求各模块速度时旋转中心必须取质心，
-	# 取原点会让偏置模块的速度算错，合并/分裂的动量都不守恒。
-	var com_world: Vector2 = host_body.global_transform * host_body.center_of_mass
 	for m in host_body.modules:
-		var wp: Vector2 = host_body.global_transform * m.centroid_local()
-		var r: Vector2 = wp - com_world
-		var v: Vector2 = host_body.linear_velocity + host_body.angular_velocity * Vector2(-r.y, r.x)
-		items.append({"m": m, "pos": wp, "vel": v, "spin": host_body.angular_velocity})
-	var wp2: Vector2 = host_body.global_transform * local_xform.origin
-	var v2 := Vector2.ZERO
-	var spin2 := 0.0
-	if donor != null:
-		v2 = donor.linear_velocity
-		spin2 = donor.angular_velocity
-	items.append({"m": module, "pos": wp2, "vel": v2, "spin": spin2})
+		items.append(_world_item(host_body, m))
+	var incoming: Array = other_body.modules.duplicate()
+	for m in incoming:
+		items.append(_world_item(other_body, m))
 
 	var total_m := 0.0
 	var com := Vector2.ZERO
@@ -167,6 +112,7 @@ func dock(host_body, module, local_xform = null) -> bool:
 		v_new += it["vel"] * float(it["m"].def.mass)
 	v_new /= total_m
 
+	# 角动量必须含轨道项 r × p，漏掉就会出现"合并瞬间凭空自转或停转"
 	var inertia_new := 0.0
 	var angular_momentum := 0.0
 	for it in items:
@@ -178,70 +124,190 @@ func dock(host_body, module, local_xform = null) -> bool:
 		angular_momentum += mass * d.cross(it["vel"])
 	var w_new: float = angular_momentum / maxf(inertia_new, 0.001)
 
-	# 模块对象跨烘焙存活：只解除原刚体归属，不析构
-	if donor != null:
-		donor.modules.erase(module)
-		if donor.modules.is_empty():
-			donor.queue_free()
-		else:
-			donor.bake(donor.modules)
+	# 世界变换要在摘除归属前算好
+	var inv: Transform2D = host_body.global_transform.affine_inverse()
+	var world_xfs := {}
+	for m in incoming:
+		world_xfs[m] = other_body.global_transform * m.local_xform
+		m.assembly = null
+	other_body.modules.clear()
+	other_body.queue_free()
 
 	host_body.linear_velocity = v_new
 	host_body.angular_velocity = w_new
-	host_body.add_module(module, local_xform)
-	# 记一条连接边：接到离它最近的 host 模块上，割点判定依赖这张图
-	var anchor = _nearest_module(host_body, module)
-	if anchor != null:
-		link(anchor, module)
-	# 接入后继承载具的输入组：野外散件初始是"不接输入"，接上控制 hub 才开始读键。
-	# 这只决定"接不接输入"，读哪些键仍由模块自己的通道定义写死，对接不改绑定。
-	if module.def.input_group == &"":
-		var ref = host_body.get_reference_module()
-		if ref != null:
-			module.def.input_group = ref.def.input_group
+	for m in incoming:
+		m.local_xform = inv * world_xfs[m]
+		host_body.modules.append(m)
+		# 接入后继承载具的输入组：野外散件初始不接输入，接上控制 hub 才开始读键
+		if m.def.input_group == &"":
+			var ref = host_body.get_reference_module()
+			if ref != null:
+				m.def.input_group = ref.def.input_group
+	host_body.bake(host_body.modules)
+
+	# 接缝只补一条边（最近的一对模块），保证断口唯一
+	var rest: Array = []
+	for m in host_body.modules:
+		if not incoming.has(m):
+			rest.append(m)
+	var pair: Array = _nearest_pair(rest, incoming)
+	if pair.size() == 2:
+		link(pair[0], pair[1])
+	# 记下这次并进来的是"一整个集合"，解除时原样整组拆出去
+	host_body.dock_groups.append(incoming.duplicate())
 	return true
 
 
-## 接到 host 上之后，找离它最近的那块（按质心），作为连接边的另一端
-func _nearest_module(host_body, module):
-	var best = null
-	var best_d := INF
-	var c: Vector2 = module.centroid_local()
-	for m in host_body.modules:
-		if m == module:
-			continue
-		var d: float = m.centroid_local().distance_to(c)
-		if d < best_d:
-			best_d = d
-			best = m
-	return best
-
-
-## 解除对接：把一个模块拆成独立刚体，速度 = v_C + ω × r。
-func undock(body, module) -> AssemblyBody:
-	if not is_instance_valid(body) or module == null:
-		return null
-	if body.modules.size() <= 1:
-		return null
+## 某模块在世界系下的位置 / 速度 / 自转。
+## 刚体的 linear_velocity 是质心速度，所以求偏置模块速度时旋转中心必须取质心，
+## 取原点会让合并与分裂的动量都不守恒。
+func _world_item(body, m) -> Dictionary:
 	var com_world: Vector2 = body.global_transform * body.center_of_mass
-	var r_world: Vector2 = (body.global_transform * module.centroid_local()) - com_world
+	var wp: Vector2 = body.global_transform * m.centroid_local()
+	var r: Vector2 = wp - com_world
+	return {
+		"m": m,
+		"pos": wp,
+		"vel": body.linear_velocity + body.angular_velocity * Vector2(-r.y, r.x),
+		"spin": body.angular_velocity,
+	}
+
+
+## 找两块之间最近的一对边。外法线用"质心指向边中点"，避免受顶点绕向影响。
+## 返回的两条边中点在对接后被摆到同一点、法线反向，于是对接边共线贴合。
+func _best_edge_pair(host_body, other_body) -> Dictionary:
+	var best := INF
+	var res := {}
+	for hm in host_body.modules:
+		var hp: PackedVector2Array = hm.def.polygon
+		var hxf: Transform2D = host_body.global_transform * hm.local_xform
+		var hc: Vector2 = _poly_centroid(hp)
+		for i in hp.size():
+			var i2: int = (i + 1) % hp.size()
+			var a: Vector2 = hxf * hp[i]
+			var b: Vector2 = hxf * hp[i2]
+			var hmid: Vector2 = (a + b) * 0.5
+			var hn: Vector2 = hxf.basis_xform((hp[i] + hp[i2]) * 0.5 - hc).normalized()
+			for om in other_body.modules:
+				var op: PackedVector2Array = om.def.polygon
+				var oxf: Transform2D = other_body.global_transform * om.local_xform
+				var oc: Vector2 = _poly_centroid(op)
+				for j in op.size():
+					var j2: int = (j + 1) % op.size()
+					var d0: Vector2 = oxf * op[j]
+					var d1: Vector2 = oxf * op[j2]
+					var dmid: Vector2 = (d0 + d1) * 0.5
+					var dist: float = hmid.distance_to(dmid)
+					if dist < best:
+						best = dist
+						res = {
+							"host_mid": hmid,
+							"host_norm": hn,
+							"donor_mid": dmid,
+							"donor_norm": oxf.basis_xform((op[j] + op[j2]) * 0.5 - oc).normalized(),
+						}
+	return res
+
+
+## 把 other 整体转到位：以它那条对接边的中点为轴心旋转，
+## 使两条边的外法线反向（面对面），再把中点平移到重合。
+func _align_for_seam(other_body, seam: Dictionary) -> void:
+	var p: Vector2 = seam["donor_mid"]
+	var rot: float = wrapf((-seam["host_norm"]).angle() - seam["donor_norm"].angle(), -PI, PI)
+	# 绕 p 旋转：p 保持不动，其余点跟着转
+	var rb := Transform2D(rot, Vector2.ZERO)
+	var pivot := Transform2D(rot, p - rb.basis_xform(p))
+	other_body.global_transform = pivot * other_body.global_transform
+	# 旋转后 donor 中点仍在 p，直接平移到 host 中点即可
+	other_body.global_position = other_body.global_position + (seam["host_mid"] - p)
+
+
+## 两组模块之间最近的一对（按质心距离），用于接缝补边
+func _nearest_pair(a_list: Array, b_list: Array) -> Array:
+	var best := INF
+	var pair: Array = []
+	for a in a_list:
+		var pa := _centroid_world(a)
+		for b in b_list:
+			var pb := _centroid_world(b)
+			var d: float = pa.distance_to(pb)
+			if d < best:
+				best = d
+				pair = [a, b]
+	return pair
+
+
+func _centroid_world(m) -> Vector2:
+	if m.assembly == null:
+		return Vector2.ZERO
+	return m.assembly.global_transform * m.centroid_local()
+
+
+## 解除对接：把"最近一次合并进来的整组"拆成一个独立刚体并返回。
+## 单模块装配体就是长度 1 的组，所以这里只有一条路径，不区分单/多模块。
+## 组内相对位置保持不变；速度取该组质心处的刚体速度 v_C + ω × r。
+func undock_last(body) -> AssemblyBody:
+	if not is_instance_valid(body) or body.dock_groups.is_empty():
+		return null
+	var group: Array = body.dock_groups.back()
+	body.dock_groups.pop_back()
+	# 组内成员可能已经有被打没的，只拆还在本刚体里的那些
+	group = group.filter(func(m): return is_instance_valid(m) and body.modules.has(m))
+	if group.is_empty() or body.modules.size() <= group.size():
+		return null
+
+	var com_world: Vector2 = body.global_transform * body.center_of_mass
+	var world_xfs := {}
+	var gc := Vector2.ZERO
+	var total := 0.0
+	for m in group:
+		world_xfs[m] = body.global_transform * m.local_xform
+		var mass: float = m.def.mass
+		gc += (body.global_transform * m.centroid_local()) * mass
+		total += mass
+	gc /= maxf(total, 0.0001)
+	var r_world: Vector2 = gc - com_world
 	var v: Vector2 = body.linear_velocity + body.angular_velocity * Vector2(-r_world.y, r_world.x)
 	var w: float = body.angular_velocity
-	var world_xf: Transform2D = body.global_transform * module.local_xform
 
-	body.remove_module(module)
+	# 新刚体原点放在组质心、朝向沿用宿主：只做一次整体变换，组内相对几何不变
+	var new_xf := Transform2D(body.global_transform.get_rotation(), gc)
+	var inv: Transform2D = new_xf.affine_inverse()
+
+	for m in group:
+		body.modules.erase(m)
+		body.dock_order.erase(m)
+		m.assembly = null
+		m.local_xform = inv * world_xfs[m]
+	# 接缝边必须断开：解除之后两侧不该还连着
+	_unlink_seam(group)
+	body.bake(body.modules)
 
 	var nb := AssemblyBody.new()
 	nb.nature = nature
 	nb.bus = bus
 	nb.lifecycle = lifecycle
 	host.add_child(nb)
-	nb.global_transform = world_xf
-	module.local_xform = Transform2D.IDENTITY
+	nb.global_transform = new_xf
 	nb.linear_velocity = v
 	nb.angular_velocity = w
-	nb.bake([module])
+	nb.bake(group)
 	return nb
+
+
+## 断开"组内 ↔ 组外"的边；组内部原有的边保留，它们以后还要能正确分裂
+func _unlink_seam(group: Array) -> void:
+	for m in group:
+		var kept: Array = []
+		for wr in m.links:
+			var other = wr.get_ref()
+			if other == null:
+				continue
+			if group.has(other):
+				kept.append(wr)
+			else:
+				other.links = other.links.filter(func(x): return x.get_ref() != m)
+		m.links = kept
 
 
 ## 记录一条连接边。连的是"模块与模块"，不是"刚体与刚体"：
@@ -368,47 +434,5 @@ func _split_components(body, comps: Array) -> void:
 				bus.assembly_spawned.emit(nb)
 
 
-## 控制权检查：分量里没有活跃核心就解体成散件。
-## 注意是"解体"不是"析构"——模块对象、血量、归属全部保留，只是不再连在一起。
-func check_control(body) -> void:
-	if not is_instance_valid(body):
-		return
-	if body.has_active_core():
-		return
-	disassemble(body)
-
-
-## 解体：把一个失控分量拆成若干单模块刚体。
-## 每块继承 v = v_C + ω × r，角速度沿用原值，动量守恒。
-func disassemble(body) -> void:
-	if not is_instance_valid(body) or body.modules.size() <= 1:
-		return
-	var mods: Array = body.modules.duplicate()
-	var com_world: Vector2 = body.global_transform * body.center_of_mass
-	var entries: Array = []
-	for m in mods:
-		var world_xf: Transform2D = body.global_transform * m.local_xform
-		var r: Vector2 = world_xf.origin - com_world
-		var v: Vector2 = body.linear_velocity + body.angular_velocity * Vector2(-r.y, r.x)
-		entries.append({"m": m, "xf": world_xf, "v": v})
-	var w: float = body.angular_velocity
-
-	# 先算完所有世界变换与速度，再拆原刚体，否则读不到原位置
-	body.modules.clear()
-	if bus != null:
-		bus.assembly_disassembled.emit(body)
-	body.queue_free()
-
-	for e in entries:
-		var nb := AssemblyBody.new()
-		nb.nature = nature
-		nb.bus = bus
-		nb.lifecycle = lifecycle
-		host.add_child(nb)
-		nb.global_transform = e["xf"]
-		e["m"].local_xform = Transform2D.IDENTITY
-		nb.linear_velocity = e["v"]
-		nb.angular_velocity = w
-		nb.bake([e["m"]])
-		if bus != null:
-			bus.assembly_spawned.emit(nb)
+## 结构断裂后的分裂由 handle_module_destroyed 负责。
+## 失去核心**不再**拆散装配体：整块保持连在一起，只是失控、可被有核的一方对接。

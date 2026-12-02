@@ -17,6 +17,10 @@ var assembly = null
 ## 连接图（邻接表）。对接时建立，只有模块被彻底打没才断开；
 ## 它是"割点"玩法的依据：打掉枢纽模块，分量会沿连接图分裂成几块。
 var links: Array = []
+## 模块实例的私有状态（冷却、开关、锁定目标等）。
+## 能力对象挂在 ModuleDef 上、def 可以复用，所以任何"跟着这个模块走"的量
+## 都必须存在这里，不能存在能力对象里，否则两个模块实例会串成一份。
+var state_data: Dictionary = {}
 
 
 func _init(p_def: ModuleDef, p_uid: int) -> void:
@@ -24,6 +28,15 @@ func _init(p_def: ModuleDef, p_uid: int) -> void:
 	uid = p_uid
 	hp = p_def.hp
 	wreck_hp = p_def.hp_wreck if p_def.hp_wreck > 0.0 else p_def.hp * 2.0
+
+
+## 读私有状态，没有就用给定的默认值。
+func get_state(key: StringName, fallback = null):
+	return state_data.get(key, fallback)
+
+
+func set_state(key: StringName, value) -> void:
+	state_data[key] = value
 
 
 func is_active() -> bool:

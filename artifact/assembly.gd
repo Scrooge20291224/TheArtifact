@@ -17,11 +17,18 @@ const LOW_SPIN_DEADZONE := 0.02
 const DRIFT_FRICTION_SCALE := 0.5
 
 var modules: Array = []
+## 整块染色：多模块装配体统一一个颜色，单模块保留各自的模块配色。
+## 目的是一眼看出"贴着的东西到底是一块还是两块"——颜色相同就是同一刚体。
+var tint := Color.WHITE
+static var _tint_seq := 0
 ## 控制权：分量内有活跃核心才受控。失控的分量仍然存在（残骸/散件），
 ## 只是不响应输入、不能主动对接，AI 也不把它当威胁。
 var controlled := true
 var controller_module = null
 var input_frame = null
+## 玩家 hub 的鼠标世界坐标（point 信号的默认来源 player.mouse_world）。
+## INF = 没注入，实际取 get_global_mouse_position()；探针/无鼠标环境靠它注入。
+var mouse_world := Vector2.INF
 var friction_authority := 0.0
 var angular_authority := 0.0
 var nature = null
@@ -88,6 +95,14 @@ func bake(p_modules: Array) -> void:
 		var d: float = (m.centroid_local() - com).length()
 		inertia_sum += m.def.mass * d * d
 
+	# 多模块 = 一个颜色（每次烘焙换一种，合并后能立刻看出"已经变成一块了"）；
+	# 单模块保留模块自己的配色，和"已绑定"的整块区分开。
+	if modules.size() > 1:
+		_tint_seq += 1
+		tint = Color.from_hsv(fmod(float(_tint_seq) * 0.137, 1.0), 0.5, 0.92)
+	else:
+		tint = Color.WHITE
+
 	# 形状先建，再写自定义质量属性，否则引擎会按形状重算覆盖。
 	for m in modules:
 		var cs := CollisionShape2D.new()
@@ -127,6 +142,9 @@ func bake(p_modules: Array) -> void:
 ## 例如场景里最后生成的散件 uid 最大，但它可能最先被接上，
 ## 按 uid 挑就会先拆掉最早接入的那块。
 var dock_order: Array = []
+## 合并历史：每次合并记录"当时并进来的那整组模块"。
+## 单模块装配体就是长度为 1 的组，所以解除对接只有一种实现——整组拆出去。
+var dock_groups: Array = []
 ## 载具级能力登记表：[{ability, module}]。推进器、被动、主动技能全部走这一条通道，
 ## 每次烘焙时按当前活跃模块重建，所以模块解除或打瘫后能力自动失效。
 var abilities: Array = []
@@ -201,6 +219,7 @@ func _add_visual(m) -> void:
 		return
 	var s := Sprite2D.new()
 	s.texture = tex
+	s.modulate = tint
 	var rot := deg_to_rad(m.def.visual_rotation_deg)
 	var tex_size := Vector2(float(tex.get_width()), float(tex.get_height()))
 	# 贴图旋转后占据的横向宽度不是原宽：90° 旋转时等于原高。
@@ -279,6 +298,16 @@ func try_abilities(key: int) -> int:
 		if e["ability"].trigger(self, e["module"], key):
 			n += 1
 	return n
+
+
+## 世界点击派发给会选目标的能力（雷达）。hit 是点中的模块，点空白为 null。
+## 返回 true 表示这次点击被消费（雷达的锁定状态可能变了，也可能本来就是这状态）。
+func handle_click(hit) -> bool:
+	var used := false
+	for e in abilities:
+		if e["ability"].on_click(self, e["module"], hit):
+			used = true
+	return used
 
 
 func refresh_after_damage() -> void:
@@ -371,7 +400,8 @@ func resolve_source(m, p) -> Dictionary:
 			"module": null,
 			"semantic": p.semantic,
 		}
-	if not (controlled and m.is_active() and m.def.input_group != &""):
+	# 只看控制权与模块状态：UAV 没有输入组，它的输入全部来自零件信号，照样要解析
+	if not (controlled and m.is_active()):
 		return {"state": &"off", "label": "（未接入）", "module": null, "semantic": p.semantic}
 	return {
 		"state": &"default",
@@ -381,12 +411,13 @@ func resolve_source(m, p) -> Dictionary:
 	}
 
 
-## 可选的接管来源：本装配体里其他模块上、语义相同的输出组。
+## 可选的接管来源：本装配体里**其他**模块上、语义相同的输出组。
 ## 语义相同才允许直连，不做隐式转换——跨语义要显式映射器（未实现）。
-func signal_source_options(_m, p) -> Array:
+## 排除自身：把自己的输出接回自己的输入是死循环，对任何形态都没有意义。
+func signal_source_options(m_self, p) -> Array:
 	var out: Array = []
 	for m in modules:
-		if not m.is_active():
+		if not m.is_active() or m == m_self:
 			continue
 		for q in m.def.output_ports:
 			if q.semantic != p.semantic:
@@ -419,6 +450,9 @@ func _resolve_input(raw: InputFrame) -> InputFrame:
 		if not m.is_active():
 			continue
 		for p in m.def.input_ports:
+			# 点形态的口不参与"这一帧的油门/转向"解析，它们由 point_value() 按需查询
+			if p.shape == &"point":
+				continue
 			seen[p.semantic] = true
 			acc[p.semantic] = float(acc.get(p.semantic, 0.0)) + _port_value(m, p, raw)
 	var out := InputFrame.new()
@@ -443,7 +477,7 @@ func _port_value(m, p, raw: InputFrame) -> float:
 		if is_instance_valid(src) and modules.has(src) and src.is_active():
 			return _module_output(src, ov["semantic"])
 		# 源失效 → 回落到默认，而不是把这一路掐死
-	if not (controlled and m.def.input_group != &""):
+	if not controlled:
 		return 0.0
 	return _raw_channel(raw, p.semantic)
 
@@ -458,6 +492,53 @@ func _module_output(src, semantic: StringName) -> float:
 		for a in src.def.abilities:
 			sum += a.output_value(self, src, q.id)
 	return sum
+
+
+# ---------------------------------------------------------------- 点信号（point）
+
+## 点形态的输入槽：不走 InputFrame，单独按帧查询。
+## 与 level 的区别是**单源、不求和**——两个源各给一个坐标，加起来没有任何意义。
+func point_value(m, port_id: StringName) -> Vector2:
+	for p in m.def.input_ports:
+		if p.id == port_id:
+			return _port_point(m, p)
+	return Vector2.INF
+
+
+func _port_point(m, p) -> Vector2:
+	var ov = signal_overrides.get(_override_key(m, p.id))
+	if ov != null:
+		var src = ov["module"]
+		if is_instance_valid(src) and modules.has(src) and src.is_active():
+			var v: Vector2 = _module_point_output(m, src, ov["semantic"])
+			if v.is_finite():
+				return v
+		# 源失效 → 回落到默认，和 level 一样，不把这一路掐死
+	if not controlled:
+		return Vector2.INF
+	return _default_point(p)
+
+
+## 某个输入口现在的默认点。目前只有一种来源：玩家 hub 的鼠标世界坐标。
+func _default_point(p) -> Vector2:
+	if p.default_source == &"player.mouse_world" or p.semantic == &"aim_point":
+		return mouse_world if mouse_world.is_finite() else get_global_mouse_position()
+	return Vector2.INF
+
+
+## 某模块在指定语义上的点输出。单源：取第一个有效值返回。
+## 跳过 asker 自己，否则"雷达的 aim 接到自己的 target"会当场自激。
+func _module_point_output(asker, src, semantic: StringName) -> Vector2:
+	if src == asker:
+		return Vector2.INF
+	for q in src.def.output_ports:
+		if q.semantic != semantic:
+			continue
+		for a in src.def.abilities:
+			var v: Vector2 = a.output_point(self, src, q.id)
+			if v.is_finite():
+				return v
+	return Vector2.INF
 
 
 func _raw_channel(raw: InputFrame, semantic: StringName) -> float:
@@ -856,8 +937,10 @@ func step_physics(delta: float) -> void:
 	_prev_velocity = linear_velocity
 	# 先按输入槽解析这一帧的实际控制量，再推进能力：
 	# 武器/激光读的是 body.input_frame，必须在它们 tick 之前就换成解析后的结果。
-	if controlled and input_frame != null:
-		input_frame = _resolve_input(input_frame)
+	# 没有操作者的装配体（UAV、自动炮台）也要按全零帧解析一遍：
+	# 它们的动作全部来自零件信号，不能因为没人开车就整条信号链不跑。
+	if controlled:
+		input_frame = _resolve_input(input_frame if input_frame != null else InputFrame.new())
 	# 能力按帧推进（冷却等），并刷新能力带来的抓地乘数
 	for e in abilities:
 		e["ability"].tick(self, e["module"], delta)
@@ -930,10 +1013,7 @@ func _apply_thrust(sides: Vector2, steer: float, throttle: float, strafe: float)
 	_net_thrust_dir = Vector2.ZERO
 	for t in _thrusters:
 		var spec: ModuleDef.ThrusterSpec = t.spec
-		# 没有接入输入组的模块不受任何输入驱动。
-		# 野外散件初始就是这种状态；模块读哪些键由它自己的 channel 定义，与这里无关。
-		if t.module.def.input_group == &"":
-			continue
+		# 只看控制权：失控的装配体整块不响应输入，受控的照样解析（UAV 没有输入组也能跑）
 		var dir: Vector2 = t.dir
 		var demand := 0.0
 		match spec.channel:
@@ -1123,6 +1203,8 @@ func _draw() -> void:
 		for p in m.def.polygon:
 			poly.append(m.local_xform * p)
 		var col: Color = m.def.color
+		if modules.size() > 1:
+			col = tint
 		if not m.is_active():
 			col = Color(0.30, 0.30, 0.33)
 		draw_colored_polygon(poly, col)

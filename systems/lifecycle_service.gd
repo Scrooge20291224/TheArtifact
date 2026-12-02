@@ -45,18 +45,8 @@ func _wreck(assembly, module) -> void:
 		bus.module_disabled.emit(module)
 	if is_instance_valid(assembly):
 		assembly.refresh_after_damage()
-	_after_state_change(assembly)
-
-
-## 状态或拓扑变化后统一判定控制权：没有活跃核心就解体，绝不析构。
-func _after_state_change(assembly) -> void:
-	if not is_instance_valid(assembly):
-		return
-	if _has_active_core(assembly):
-		return
-	var b = _bake()
-	if b != null:
-		b.disassemble(assembly)
+	# 不做任何拆分：失去最后一个活跃核心只是变成"无归属、不可控"，整块还在，
+	# 可以被有核的装配体对接。只有连接模块被打没（拓扑断裂）才会分裂。
 
 
 func _destroy_module(assembly, module) -> void:
@@ -71,14 +61,6 @@ func _destroy_module(assembly, module) -> void:
 		b.handle_module_destroyed(assembly, module)
 	else:
 		assembly.remove_module(module)
-	_after_state_change(assembly)
-
-
-func _has_active_core(assembly) -> bool:
-	for m in assembly.modules:
-		if m.has_active_core():
-			return true
-	return false
 
 
 ## 整块直接消失：只给抛射体（寿命/低速自毁）这类"没有后续状态"的东西用。

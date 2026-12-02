@@ -123,10 +123,11 @@ static func slipper() -> ModuleDef:
 	return d
 
 
-## 鼠标瞄准模块（信号路由用的测试件）：自身不参与物理，只提供两个输出口。
-## 两个口都是 steer 语义，一正一反，聚合起来就是一根完整转向轴。
-## 它只把"鼠标方向与车头的夹角"换算成舵量，不碰角速度——转多快由整车物理决定。
-## 对接之后把某个输入槽改接到它上面：原来那一路按键立刻失效，改由鼠标瞄准接管。
+## 鼠标瞄准模块（信号路由用的测试件）：自身不参与物理，只提供信号口。
+## 输入 aim_point（默认 player.mouse_world），两个 steer 输出口一正一反，
+## 聚合起来就是一根完整转向轴。它只把"瞄准点与车头的夹角"换算成舵量，不碰角速度——
+## 转多快由整车物理决定。对接之后把某个输入槽改接到它上面：
+## 原来那一路按键立刻失效，改由瞄准点接管。
 static func mouse_aim() -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"s1_aim"
@@ -137,9 +138,29 @@ static func mouse_aim() -> ModuleDef:
 	d.armor = 6.0
 	d.color = Color(0.72, 0.55, 0.95)
 	d.abilities.append(Abilities.MouseAim.new())
-	d.add_output_port(&"cw", &"steer")
-	d.add_output_port(&"ccw", &"steer")
+	d.add_input_port(&"aim", &"aim_point", &"point")
+	d.add_output_port(&"cw", &"steer", &"level")
+	d.add_output_port(&"ccw", &"steer", &"level")
 	return d
+
+
+## 雷达：输入 aim_point（默认鼠标），输出 aim_point（锁定目标 / 透传瞄准点）。
+## 输出语义故意和输入同语义，这样"瞄准模块的 aim ← 雷达·aim_point"能在面板里直接接上，
+## 不需要跨语义映射器。锁定状态存在能力对象里，跟模块一起走。
+static func radar() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"r1_radar"
+	d.polygon = ModuleDef.make_rect(40.0, 34.0)
+	d.mass = 1.0
+	d.grip = 60.0
+	d.hp = 20.0
+	d.armor = 6.0
+	d.color = Color(0.35, 0.85, 0.88)
+	d.abilities.append(Abilities.Radar.new())
+	d.add_input_port(&"aim", &"aim_point", &"point")
+	d.add_output_port(&"target", &"aim_point", &"point")
+	return d
+
 
 
 ## T-005 RCS：前进组 + 侧移组，无后退喷口（尾部留给对接点）。
@@ -510,6 +531,44 @@ static func spar_rod() -> ModuleDef:
 	d.hp_wreck = 4.0
 	d.armor = 2.0
 	d.color = Color(0.88, 0.78, 0.36)
+	return d
+
+
+# ---------------------------------------------------------------- UAV 杂兵
+
+## UAV 脚本模块：核心兼行为脚本。
+## 它不接受任何输入，只在自己的输出口上给油门，所以整机没有 Controller 也能动。
+## 核心装在这里是为了"打掉它 = 整台失控"：核心和决策是同一个零件。
+static func uav_script() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"uav_script"
+	d.polygon = ModuleDef.make_rect(36.0, 30.0)
+	d.mass = 1.2
+	d.grip = 60.0
+	d.hp = 24.0
+	d.armor = 8.0
+	d.is_core = true
+	d.color = Color(0.90, 0.40, 0.38)
+	d.abilities.append(Abilities.UavDrive.new())
+	d.add_output_port(&"thrust", &"throttle", &"level")
+	return d
+
+
+## UAV 机身：一对前进喷口 + 一个油门输入口。
+## 它自己完全不决策——油门从哪来只由接线决定（这里是脚本模块的 thrust 口）。
+## 两个喷口关于前向轴对称，满推力合力线过质心，不会自发偏航。
+static func uav_body() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"uav_body"
+	d.polygon = ModuleDef.make_rect(40.0, 32.0)
+	d.mass = 1.4
+	d.grip = 180.0
+	d.hp = 26.0
+	d.armor = 8.0
+	d.color = Color(0.62, 0.58, 0.64)
+	d.add_channel_thruster(Vector2(0.0, -8.0), Vector2.RIGHT, 380.0, ModuleDef.CH_FORWARD)
+	d.add_channel_thruster(Vector2(0.0, 8.0), Vector2.RIGHT, 380.0, ModuleDef.CH_FORWARD)
+	d.add_input_port(&"move_fwd", &"throttle")
 	return d
 
 
