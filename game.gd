@@ -43,7 +43,7 @@ var _hint := ""
 ## 测试阶段：按 TESTPLAN.md 逐条推进，改这个常量就是切换场景配置。
 ## 1 对接资格 · 2 打断后捡零件 · 3 UAV 会动 · 4 打掉核心后可捡 · 5 雷达自动瞄准
 ## 3 与 4 共用同一套场景：3 验"会动"，4 验"核心打掉后整块能捡"。
-const TEST_STAGE := 6
+const TEST_STAGE := 7
 
 
 ## 不同阶段往场上放不同的对照物，玩家一侧的配置始终不动
@@ -62,6 +62,10 @@ func _apply_test_stage() -> void:
 		6:
 			_spawn_dock_target()
 			_spawn_missile(Vector2(-260.0, 0.0))
+			_spawn_uav(Vector2(520.0, 0.0))
+		7:
+			# 自动炮台：与阶段 5 同场，靠接线把"锁定"变成"开火"
+			_spawn_dock_target()
 			_spawn_uav(Vector2(520.0, 0.0))
 		_:
 			pass

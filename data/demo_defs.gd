@@ -159,6 +159,8 @@ static func radar() -> ModuleDef:
 	d.abilities.append(Abilities.Radar.new())
 	d.add_input_port(&"aim", &"aim_point", &"point")
 	d.add_output_port(&"target", &"aim_point", &"point")
+	# 锁定即开火：把武器的 trigger（fire 语义）接到这个口上就是自动炮台
+	d.add_output_port(&"locked", &"fire", &"level")
 	return d
 
 

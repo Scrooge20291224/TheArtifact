@@ -296,6 +296,8 @@ class MouseAim extends ModuleAbility:
 class Radar extends ModuleAbility:
 	var aim_port: StringName = &"aim"
 	var target_port: StringName = &"target"
+	## "锁定即开火"的输出口：锁着给 1、解锁给 0。武器 trigger 接上它就是自动炮台
+	var fire_port: StringName = &"locked"
 	## 锁定的是**模块**，不是装配体：目标被解除对接或单独打没时判定更准
 	var locked_module = null
 	## 输入不可用时给一个"正前方"的假目标，避免瞄准模块彻底没舵
@@ -303,6 +305,15 @@ class Radar extends ModuleAbility:
 
 	func is_locked() -> bool:
 		return is_instance_valid(locked_module) and locked_module.state != Types.State.DESTROYED
+
+	## 只表达开火许可，不碰武器冷却：打多快仍由枪自己决定。
+	## 目标失核（失控）就跟输出点一样当作解锁，避免对着残骸一直扫。
+	func output_value(body, _module, port_id: StringName) -> float:
+		if port_id != fire_port:
+			return 0.0
+		if locked_module != null and not _valid(body):
+			locked_module = null
+		return 1.0 if locked_module != null else 0.0
 
 	func output_point(body, module, port_id: StringName) -> Vector2:
 		if port_id != target_port:
