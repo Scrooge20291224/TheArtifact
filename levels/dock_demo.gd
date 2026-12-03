@@ -26,6 +26,11 @@ var _pulse := 0.0
 
 var _task_label: Label = null   # 任务指引单独一行，永远不被其它提示覆盖
 
+## 阶段 26 调试场景的样本引用与自检状态
+var _dock_paired = null
+var _dock_free = null
+var _dock_last := ""
+
 const EXIT_POS := Vector2(1420.0, 0.0)
 const EXIT_RADIUS := 80.0
 const TARGET_POS := Vector2(1320.0, 0.0)
@@ -34,6 +39,11 @@ const REINFORCE_AT := 8.0
 ## 调试开关：只留两台墙后重炮，用来测"被发现 → 同时挨两种弹 → 半路拦截"。
 ## 关掉（改 false）即恢复完整关卡。
 const DEBUG_HOWITZER_TEST := false
+
+## 调试开关：阶段 26「无线配对与对接豁免」。
+## 三个样本并排：已配对件 / 自由散件 / 玩家自带的盾，
+## 用来自检"配对成功 ⇔ 链路占用 ⇔ 不可对接"这三条是否同步。
+const DEBUG_DOCK_TEST := true
 
 ## 调试场景里两台重炮的探测/射程：**必须一致**。
 ## 加农炮弹速 700，比榴弹的 650 更快，同样的距离下留给近防塔的提前量更少——
@@ -57,6 +67,9 @@ func setup(h) -> void:
 		host._shield_asms.clear()
 		_test_player_tough()
 		_build_howitzer_test()
+	elif DEBUG_DOCK_TEST:
+		_test_player_tough()
+		_build_dock_test()
 	else:
 		_build_terrain()
 		_spawn_enemies()
@@ -64,7 +77,7 @@ func setup(h) -> void:
 		_spawn_air()
 		# 目标件放在调试场景里正好挡在炮口前面，所以只在正式关卡里生成
 		_spawn_target()
-	host._hint = "WASD 移动 · 左键开火 · X 切对空 · F 对接 · V 盾 · Enter 重开"
+	host._hint = "WASD 移动 · 左键开火 · X 切对空 · F 对接 · U 配对 · V 盾 · Enter 重开"
 	_refresh_task()
 
 
@@ -107,6 +120,71 @@ func _tune_vision(asm, r: float) -> void:
 			ab.range_max = r
 
 
+## 每帧自检：`remote_host` 是每帧派生的缓存（`step_physics` 里刷新），
+## 所以不能在 setup 里立刻读，得等控制源刷新过一轮；只在结果变化时打印。
+func _dock_selfcheck() -> void:
+	var cands: Array = host._docking_candidates()
+	var shield_hit := false
+	for s in host._shield_asms:
+		if cands.has(s):
+			shield_hit = true
+	var line := "[dockcheck] 候选=%d · 已配对件入选=%s · 自由件入选=%s · 盾入选=%s" % [
+		cands.size(),
+		str(is_instance_valid(_dock_paired) and cands.has(_dock_paired)),
+		str(is_instance_valid(_dock_free) and cands.has(_dock_free)),
+		str(shield_hit),
+	]
+	if line != _dock_last:
+		_dock_last = line
+		print(line)
+
+
+# ---------------------------------------------------------------- 阶段 26 调试场景
+
+## 三样本并排 + 一台低血"上游核心"。判据只有一条：
+## **配对中的件绝不能出现在 `_docking_candidates()` 里。**
+## 上游核心活着 = 链路有效；把它打掉 = 链路自然失效、该件应恢复可对接。
+func _build_dock_test() -> void:
+	var hub_core := DemoDefs.spar_core()
+	hub_core.hp = 6.0
+	hub_core.armor = 4.0
+	var hub = bake.spawn_component([
+		{"def": hub_core, "xform": Transform2D(0.0, Vector2(-20.0, 0.0)), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.wireless(), "xform": Transform2D(0.0, Vector2(20.0, 0.0)), "faction": Types.Faction.HOSTILE},
+	])
+	hub.position = Vector2(520.0, 0.0)
+	hub.controller_module = hub.modules[0]
+	host.assemblies.append(hub)
+
+	# 样本 1：装甲 + 无线，peer 指向上游的无线模块 → 链路占用 → 不可对接
+	var paired = _spawn_wireless_sample(Vector2(150.0, -90.0))
+	var pw = paired.wireless_module()
+	if pw != null:
+		pw.set_state(&"peer", hub.wireless_module())
+
+	# 样本 2：两片装甲，无核无无线 → 应该能整块捡走
+	var free = bake.spawn_component([
+		{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(-20.0, 0.0)), "faction": Types.Faction.NEUTRAL},
+		{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(20.0, 0.0)), "faction": Types.Faction.NEUTRAL},
+	])
+	free.position = Vector2(150.0, 90.0)
+	host.assemblies.append(free)
+
+	# 样本 3 就是玩家自己身上的两块盾，不用另建
+	_dock_paired = paired
+	_dock_free = free
+
+
+func _spawn_wireless_sample(pos: Vector2):
+	var asm = bake.spawn_component([
+		{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(-20.0, 0.0)), "faction": Types.Faction.NEUTRAL},
+		{"def": DemoDefs.wireless(), "xform": Transform2D(0.0, Vector2(20.0, 0.0)), "faction": Types.Faction.NEUTRAL},
+	])
+	asm.position = pos
+	host.assemblies.append(asm)
+	return asm
+
+
 # ---------------------------------------------------------------- HUD
 
 ## 任务指引独立成一个标签：主 HUD 那串读数每帧重写、提示行也会被增援之类的消息顶掉，
@@ -130,6 +208,9 @@ func _refresh_task() -> void:
 		return
 	if DEBUG_HOWITZER_TEST:
 		_task_label.text = "调试：往右开进视野圈（1300）→ 榴弹 + 加农炮同时开火 → 看近防塔拦截\n累计暴露 %.1fs" % _exposed
+		return
+	if DEBUG_DOCK_TEST:
+		_task_label.text = "阶段 26：样本在 (150,±90) · 上游核心 (520,0) 血 6\nF 对接 / U 配对 · 判据：已配对件不能出现在对接候选里"
 		return
 	if _state == 1:
 		_task_label.text = "★ 任务完成 · 评级 %s · 暴露 %.1fs · 用时 %.0fs\n按 Enter 重开" % [
@@ -315,8 +396,10 @@ func tick(delta: float) -> void:
 		return
 	_elapsed += delta
 	_tick_exposure(delta)
-	# 调试场景只测近防：不派增援、不判胜负，免得第三台炮和结算弹窗打断观察
-	if not DEBUG_HOWITZER_TEST:
+	if DEBUG_DOCK_TEST:
+		_dock_selfcheck()
+	# 调试场景只测单一机制：不派增援、不判胜负，免得弹窗和第三台炮打断观察
+	if not (DEBUG_HOWITZER_TEST or DEBUG_DOCK_TEST):
 		_tick_reinforce()
 		_check_result()
 	_refresh_task()
@@ -404,8 +487,44 @@ func _rating() -> String:
 func _draw() -> void:
 	_draw_exit()
 	_draw_cones()
+	_draw_links()
 	_draw_target()
 	_draw_hint_arrow()
+
+
+## 无线配对：两块无线模块之间拉一条直线段。
+## 只在**一端**画（peer 互为反向引用，两端都画会重影），判据是模块 uid 小的一侧。
+## 颜色区分三种状态：亮青 = 链路有效；暗灰 = peer 还在但链路已断（超距/对端没核/被并体）；
+## 不画 = 根本没配对。端点画一个小方点，方便看清是哪块模块在发信。
+func _draw_links() -> void:
+	if host == null:
+		return
+	for a in host.assemblies:
+		if not is_instance_valid(a) or a.modules.is_empty():
+			continue
+		var wl = a.wireless_module()
+		if wl == null:
+			continue
+		var peer = wl.get_state(&"peer", null)
+		if not is_instance_valid(peer) or not is_instance_valid(peer.assembly):
+			continue
+		# 两端互为引用时只画一次；只有单端写了 peer 的（例如调试里手工挂的）照常画
+		var back = peer.get_state(&"peer", null)
+		if is_instance_valid(back) and back == wl and peer.uid < wl.uid:
+			continue
+		var p0: Vector2 = a.module_world_position(wl)
+		var p1: Vector2 = peer.assembly.module_world_position(peer)
+		var live: bool = peer.is_active() \
+			and peer.assembly.has_active_core() != a.has_active_core() \
+			and a.wireless_in_range(wl, peer)
+		if live:
+			draw_line(p0, p1, Color(0.45, 0.95, 1.0, 0.75), 2.0)
+			draw_circle(p0, 4.0, Color(0.45, 0.95, 1.0, 0.95))
+			draw_circle(p1, 4.0, Color(0.45, 0.95, 1.0, 0.95))
+		else:
+			draw_line(p0, p1, Color(0.65, 0.65, 0.70, 0.35), 1.5)
+			draw_circle(p0, 3.0, Color(0.65, 0.65, 0.70, 0.55))
+			draw_circle(p1, 3.0, Color(0.65, 0.65, 0.70, 0.55))
 
 
 func _draw_exit() -> void:

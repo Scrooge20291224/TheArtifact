@@ -443,6 +443,26 @@ func _refresh_control() -> void:
 	controlled = has_control_source()
 
 
+## 配对自动解除：链路成立的判据是"**只有一端有活跃核心**"（见 `Wireless._link_live`）。
+## 两端核状态一旦相同——根死了（两端都没核），或两端都有核（被并体、长出第二个根）——
+## 这条链路就永远不可能再成立，留着 peer 只会画出一条不会复活的暗线。
+## 超距**不**解除配对：距离是暂时的，把车开回去就该恢复。
+func _prune_dead_peers() -> void:
+	var mine := has_active_core()
+	for m in modules:
+		if not m.is_active() or m.def.bank_size <= 0:
+			continue
+		var peer = m.get_state(&"peer", null)
+		if peer == null:
+			continue
+		# 对端模块被析构、或已被并进本刚体：链路两端不再存在
+		if not is_instance_valid(peer) or peer.assembly == null or peer.assembly == self:
+			m.set_state(&"peer", null)
+			continue
+		if mine == peer.assembly.has_active_core():
+			m.set_state(&"peer", null)
+
+
 ## 模块在世界里的位置（用质心，不用刚体原点）。
 ## 必须用**模块自己所属装配体**的变换：跨体查询（链路距离）时，
 ## 拿本刚体的变换去乘对端模块的局部点算出来的不是世界坐标，距离会永远偏小。
@@ -1317,6 +1337,8 @@ func _update_drift() -> void:
 func step_physics(delta: float) -> void:
 	if modules.is_empty():
 		return
+	# 配对自动解除：根一死链路就永远不可能再成立，先把 peer 清掉再算控制源
+	_prune_dead_peers()
 	# 链路超距/端点失效要当帧就生效：失控立刻停出力，不等谁发事件
 	_refresh_control()
 	_resolve_impacts()
