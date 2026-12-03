@@ -44,6 +44,8 @@ var _plane_targets: Array = []
 ## 场景 20 的瞄准预览缓存：炮口、鼠标点、红线终点、仰角。
 ## 每帧算一次、绘制只读缓存——射线查询不该发生在 _draw 里。
 var _howitzer_aim := {}
+## 场景 9 的环绕 UAV：HUD 只读它模块状态里的"模式 + 距离"，不参与决策
+var _orbit_uav = null
 
 ## 测试场固定一个载具。当前切回机甲（6）验收环绕跟随；要坦克改成 0。
 var _current_model := 6
@@ -62,7 +64,7 @@ var _hint := ""
 ## 测试阶段：按 TESTPLAN.md 逐条推进，改这个常量就是切换场景配置。
 ## 1 对接资格 · 2 打断后捡零件 · 3 UAV 会动 · 4 打掉核心后可捡 · 5 雷达自动瞄准
 ## 3 与 4 共用同一套场景：3 验"会动"，4 验"核心打掉后整块能捡"。
-## 9 留给 UAV 环绕（未实现）；10 = 浮动件 + 位姿伺服；11 = W1 无线链路；
+## 9 = UAV 行为脚本：远时接近、进圈后环绕（两种模式 + 一个距离阈值）；10 = 浮动件 + 位姿伺服；11 = W1 无线链路；
 ## 12 = W2 指挥（右键点地 → 僚机自己开过去）；13 = W3 位姿上报（核心 pos/fwd → 无线 → 回显件）；
 ## 14 = W4 伺服（浮动件的目标位姿改走 pos/fwd 信号）；15 = W5 环绕（策略每帧改 bearing）；
 ## 16 = 实体盾原型（双盾开合、跳弹、走火扣盾血）。伤害必须开，所以 DEBUG_MODE 关掉。
@@ -72,7 +74,7 @@ var _hint := ""
 ## 20 = W-10 高抛榴弹炮（高度标量 → 越墙 / 切层 / 落地引爆；白红瞄准预览）。
 ## 21 = 矮障碍 + 四档通行（轮式过不去 / 履带 0.35 / 机甲 0.6 / 悬浮 1.0）。
 ## 22 = 爆炸伤害按整机结算一次（多模块长条吃一发只掉一块的血）。
-const TEST_STAGE := 22
+const TEST_STAGE := 9
 
 ## 调试模式：测试期间关掉碰撞伤害（碰撞本身仍在，只是不结算伤害）。
 ## 目的是保护无线模块这类一撞就碎的测试件；正式内容前改回 false。
@@ -144,7 +146,13 @@ func _apply_test_stage() -> void:
 			_spawn_loose_gun(Vector2(210.0, 90.0), false)
 			_spawn_shuttle(Vector2(560.0, -340.0))
 		9:
-			pass
+			# 场景 9：环绕型 UAV。远时直冲，进入半径后转成切向绕圈；
+			# 它和杂兵是同一套硬件，区别只在"舵量接了线、目标写进了脚本状态"。
+			# 出生点必须留在初始视野内（窗口 1152×648，半宽仅 576）：放到 640 会直接出屏，
+			# 玩家开场什么都看不见，只看到一台机器从画面外冲进来。
+			_install_stage9_kit()
+			_spawn_orbit_uav(Vector2(400.0, -180.0))
+			_hint = "看它先直冲、进圈后转着绕你；鼠标指它就能跟上，H 打掉红色脚本模块（核心）整机只剩惯性"
 		10:
 			# 浮动件：一个已经连好的 + 一个散放的（供手动连接）
 			_install_stage10_floater()
@@ -217,7 +225,7 @@ func _apply_test_stage() -> void:
 		_:
 			pass
 	# 每个阶段都补一把枪：射击是通用手段，不该因为换场景就缺席
-	if TEST_STAGE < 8 or TEST_STAGE == 9:
+	if TEST_STAGE < 8:
 		_spawn_gun(Vector2(-160.0, 0.0))
 
 
@@ -253,6 +261,21 @@ func _install_stage8_kit() -> void:
 	# 雷达的 muzzle 插座故意留空：没接之前按默认 950 解算，
 	# 玩家自己把枪对接上来、再接上这根线，提前量才会按那把枪的真实弹速算
 	_hint = "F 对接车前的枪（快 1500 / 慢 950）→ 面板把 雷达·muzzle 接到 枪·muzzle_speed → 右键锁靶"
+
+
+## 阶段 9 的套装：给玩家一把机炮，并把转向交给鼠标。
+## 机甲只有 Q/E 转向、steer_gain 0.18（约 78°/s、转 90° 要 1.2s），
+## 要追着 35°/s 环绕、只有 36px 的红色脚本模块打，手感太沉。这里做两件事：
+## 1. 核心的 `turn` 接回自己的 `steer` 输出 —— 鼠标瞄准接管转向（与阶段 8 同一套接线）；
+## 2. 转向增益提到 0.30（约 187°/s、90° 约 0.85s）。
+## 只改这台车的 def，型号默认的 0.18 手感不动。
+func _install_stage9_kit() -> void:
+	_install_on_player(DemoDefs.weapon_cannon(), Vector2(0.0, -52.0))
+	var hull = player_assembly.controller_module
+	if hull == null:
+		return
+	hull.def.steer_gain = 0.30
+	player_assembly.set_signal_override(hull, &"turn", hull, &"steer")
 
 
 ## 场上放一把没主的枪：单模块、无核，玩家开过去按 F 就能并进车体
@@ -867,10 +890,39 @@ func _spawn_uav(pos: Vector2) -> void:
 	asm.controller_module = script_mod
 	if script_mod != null and body_mod != null:
 		asm.set_signal_override(body_mod, &"move_fwd", script_mod, &"throttle")
+		# 舵量口也接上：杂兵的脚本给 0，行为上等价于没接，但面板上看得见"这路是谁在给"
+		asm.set_signal_override(body_mod, &"turn", script_mod, &"steer")
 	assemblies.append(asm)
 
 	# 挡在航线上的一道短墙：撞上去不绕路是设定，不是缺陷
 	_add_wall(pos + Vector2(280.0, 0.0), Vector2(60.0, 260.0))
+
+
+## 阶段 9：环绕型 UAV。硬件与杂兵完全一样，只多两件事：
+## 把舵量通道接上，并把"追谁"写进脚本模块的私有状态。
+## 行为全在脚本能力里，装配体那一层不知道它在接近还是环绕。
+func _spawn_orbit_uav(pos: Vector2) -> void:
+	var asm := bake.spawn_component([
+		{"def": DemoDefs.uav_script(), "xform": Transform2D(0.0, Vector2(-38.0, 0.0)), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.uav_body(), "xform": Transform2D.IDENTITY, "faction": Types.Faction.HOSTILE},
+	])
+	asm.position = pos
+	bake.link(asm.modules[0], asm.modules[1])
+	var script_mod = null
+	var body_mod = null
+	for m in asm.modules:
+		if m.def.id == &"uav_script":
+			script_mod = m
+		elif m.def.id == &"uav_body":
+			body_mod = m
+	asm.controller_module = script_mod
+	if script_mod != null and body_mod != null:
+		asm.set_signal_override(body_mod, &"move_fwd", script_mod, &"throttle")
+		asm.set_signal_override(body_mod, &"turn", script_mod, &"steer")
+		# 目标走模块私有状态：能力对象挂在 def 上，多个实例会串成一份
+		script_mod.set_state(&"target", player_assembly)
+	_orbit_uav = asm
+	assemblies.append(asm)
 
 
 ## 无核两模块分量：测"整块合并"用；它在候选里，应该能被 F 选中
@@ -1483,6 +1535,20 @@ func _launch_missiles(group_body, targets: Dictionary, launcher) -> int:
 
 ## H 打一下：先打成残骸，再打才彻底消失。两段血量分别验证。
 func _hurt_first_module() -> void:
+	# 通用语义是"在自己身上试残骸/修复"，所以打的是玩家自己的第一块。
+	# 阶段 9 要验的却是"打瘫脚本模块后 UAV 只剩惯性"——这里必须打那台 UAV 的核心，
+	# 否则按 H 会把玩家自己打成残骸（用户实测踩过）。
+	if TEST_STAGE == 9 and is_instance_valid(_orbit_uav) and not _orbit_uav.modules.is_empty():
+		var u = _orbit_uav.modules[0]
+		if u.state == Types.State.ACTIVE:
+			lifecycle.damage(_orbit_uav, u, u.hp + 1.0)
+		else:
+			lifecycle.damage(_orbit_uav, u, u.wreck_hp + 1.0)
+		if u.state == Types.State.WRECK:
+			_hint = "UAV 脚本模块打成残骸：整机失控，只剩惯性"
+		elif u.state == Types.State.DESTROYED or not _orbit_uav.modules.has(u):
+			_hint = "UAV 脚本模块彻底消失：整机失控"
+		return
 	if not is_instance_valid(player_assembly) or player_assembly.modules.is_empty():
 		return
 	var m = player_assembly.modules[0]
@@ -1747,6 +1813,31 @@ func _blast_settle_hud_text() -> String:
 	return "\n爆炸结算：" + aim_txt + "    ".join(parts)
 
 
+## 场景 9：环绕 UAV 的当前模式与距离。模式是脚本能力自己写进模块状态的，
+## HUD 只念出来——它不参与决策，也不猜行为。
+func _orbit_hud_text() -> String:
+	if TEST_STAGE != 9:
+		return ""
+	if _orbit_uav == null or not is_instance_valid(_orbit_uav) or _orbit_uav.modules.is_empty():
+		return "\nUAV：已析构"
+	var m = _orbit_uav.modules[0]
+	# 脚本模块被打瘫后 input 不再解析，uav_mode 会停在最后一次的值——不能照念，
+	# 否则屏幕写着"环绕"、机体其实已经在飘。
+	if not m.is_active():
+		return "\nUAV：脚本模块%s —— 只剩惯性" % ("成残骸" if m.state == Types.State.WRECK else "已消失")
+	var mode := str(m.get_state(&"uav_mode", &"idle"))
+	var mode_txt := "静止"
+	if mode == "chase":
+		mode_txt = "接近"
+	elif mode == "orbit":
+		mode_txt = "环绕"
+	return "\nUAV：%s    距离 %.0f    核心 %.0f/%.0f" % [
+		mode_txt,
+		float(m.get_state(&"uav_dist", 0.0)),
+		maxf(m.hp, 0.0), m.def.hp,
+	]
+
+
 ## 玩家身上第一门榴弹炮：[{module, ability}]。枪被打瘫/拆掉就自然没有了。
 func _find_howitzer() -> Variant:
 	for m in player_assembly.modules:
@@ -1887,8 +1978,10 @@ func _update_hud() -> void:
 		keys = "[WASD 移动 · 左键开火 · 1 履带 / 2 轮式 / 3 机甲 / 4 悬浮 · H 打残骸 · Y 修复]"
 	if TEST_STAGE == 22:
 		keys = "[WASD 移动 · B 定点引爆一发 · 左键开炮（鼠标沿炮管装定距离）· H 打残骸 · Y 修复]"
-	_label.text = "%s    击杀 %d / %d    析构 %d    %s%s%s%s%s%s%s%s%s" % [
-		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT, destroyed_count, keys, drift_txt, bake_txt, _shield_hud_text(), _stealth_hud_text(), _plane_hud_text(), _howitzer_hud_text(), _low_obstacle_hud_text(), _blast_settle_hud_text()
+	if TEST_STAGE == 9:
+		keys = "[WASD 移动 · 左键开火 · H 打 UAV 核心 · Y 修复]"
+	_label.text = "%s    击杀 %d / %d    析构 %d    %s%s%s%s%s%s%s%s%s%s" % [
+		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT, destroyed_count, keys, drift_txt, bake_txt, _shield_hud_text(), _stealth_hud_text(), _plane_hud_text(), _howitzer_hud_text(), _low_obstacle_hud_text(), _blast_settle_hud_text(), _orbit_hud_text()
 	]
 	if _hint != "":
 		_label.text += "\n> " + _hint

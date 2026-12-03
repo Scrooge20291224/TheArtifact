@@ -359,6 +359,14 @@ class Laser extends ModuleAbility:
 ## 它是"杂兵"那一层——没有寻路、没有避障，撞墙就顶着推，这是设定不是缺陷。
 ## 行为复杂化（巡航 / 追踪 / 环绕）全部写在 output_value 里，
 ## 装配体那一层只认"哪个口在输出多少"，不需要知道对面是脚本还是人。
+##
+## 两种模式，一个距离阈值（阶段 9）：
+## - 远：**接近**——瞄准点就是目标本身，直冲过去；
+## - 近：**环绕**——瞄准点取"以目标为心、半径 orbit_radius 的圆上、轨道前方 lead_deg 那里"。
+##   机体反复去追一个绕自己转的点，轨迹自然收敛成圆：半径偏大被拉回来、偏小被推出去，
+##   不需要任何 PID，也没有写死的坐标轨迹。
+## 目标装配体存在**模块私有状态**里，不放在能力对象上：def 会被多个模块共用，
+## 把目标挂在能力上会让两台 UAV 抢同一个目标。
 class UavDrive extends ModuleAbility:
 	## 固定油门 0..1。太低推不动抓地，太高会一进场就撞墙看不清过程
 	var throttle := 0.55
@@ -373,21 +381,100 @@ class UavDrive extends ModuleAbility:
 	var oscillate := false
 	var period := 2.0
 
+	## 目标装配体所在的模块状态键。没有/失效 = 没有目标，退回上面的旧行为。
+	var target_key: StringName = &"target"
+	## 环绕半径：大于它接近、小于它绕圈
+	var orbit_radius := 220.0
+	## 退出环绕的距离倍数：留回差，免得在阈值上来回切模式
+	var orbit_release := 1.25
+	## 环绕瞄准点沿轨道前移的角度：越大转得越急（半径越小）
+	var lead_deg := 40.0
+	## 环绕方向：+1 / −1
+	var orbit_dir := 1.0
+	## 两档油门：直冲要高、绕圈要低，否则一圈比一圈大
+	var chase_throttle := 0.8
+	var orbit_throttle := 0.5
+	## 航向差超过它先只摆头、不推进：带着侧向速度硬推会被甩出轨道
+	var align_min_deg := 50.0
+	## 与 Goto / MouseAim 同一套死区与增益，轻车不能用玩家那套小死区
+	var deadzone_deg := 2.5
+	var full_deg := 16.0
+	var min_output := 0.05
+
 	func tick(_body, module, delta: float) -> void:
 		if not oscillate:
 			return
 		var t: float = fposmod(float(module.get_state(&"osc_t", 0.0)) + delta, maxf(period, 0.01))
 		module.set_state(&"osc_t", t)
 
-	func output_value(_body, module, port_id: StringName) -> float:
-		if port_id == port:
+	func output_value(body, module, port_id: StringName) -> float:
+		if port_id != port and port_id != turn_port:
+			return 0.0
+		var target = _target_of(module)
+		if target == null:
+			# 没目标：退回旧行为（固定/余弦油门 + 固定舵量）
+			if port_id == turn_port:
+				return steer
 			if oscillate:
 				var t: float = float(module.get_state(&"osc_t", 0.0))
 				return throttle * cos(TAU * t / maxf(period, 0.01))
 			return throttle
+		var plan := _plan(body, module, target)
+		# 顺带把决策结果写进模块状态：HUD 与探针只读这里，不猜行为
+		module.set_state(&"uav_mode", plan["mode"])
+		module.set_state(&"uav_dist", plan["dist"])
+		var aim: Vector2 = plan["aim"]
 		if port_id == turn_port:
-			return steer
-		return 0.0
+			return _steer_to(body, aim)
+		var origin: Vector2 = body.global_transform * body.center_of_mass
+		var dir: Vector2 = aim - origin
+		if dir.length() < 1.0:
+			return 0.0
+		if absf(angle_difference(body.get_control_forward().angle(), dir.angle())) > deg_to_rad(align_min_deg):
+			return 0.0
+		# 远段全油门追，快进圈（两倍半径以内）就降一档：
+		# 不然带着速度一头扎进圈里，得靠环绕段再把它拉回来，看起来很莽
+		if float(plan["dist"]) > orbit_radius * 2.0:
+			return chase_throttle
+		return orbit_throttle
+
+	## 取目标装配体：状态里存的是刚体引用，可能已经被析构，必须每帧验活。
+	func _target_of(module):
+		var t = module.get_state(target_key, null)
+		if t == null or not is_instance_valid(t) or t.modules.is_empty():
+			return null
+		return t
+
+	## 这一帧的决策：模式 / 距离 / 瞄准点。纯计算，不写任何状态。
+	func _plan(body, module, target) -> Dictionary:
+		var origin: Vector2 = body.global_transform * body.center_of_mass
+		var tpos: Vector2 = target.global_transform * target.center_of_mass
+		var to_target := tpos - origin
+		var dist := to_target.length()
+		var was_orbit: bool = str(module.get_state(&"uav_mode", &"chase")) == "orbit"
+		var threshold: float = orbit_radius * (orbit_release if was_orbit else 1.0)
+		if dist > threshold:
+			return {"mode": &"chase", "dist": dist, "aim": tpos}
+		# 环绕：**目标指向机体**的方向再朝轨道前方偏 lead_deg，得到圆上的前瞻点。
+		# 半径取 orbit_radius（不是当前距离）：偏在里面就被推出去、偏在外面就被拉回来。
+		# 方向必须取"目标→机体"，取反会变成"穿过目标到对面"，机体会一头撞进去。
+		var outward := -to_target / maxf(dist, 0.001)
+		var ahead := outward.rotated(deg_to_rad(lead_deg * orbit_dir))
+		return {"mode": &"orbit", "dist": dist, "aim": tpos + ahead * orbit_radius}
+
+	## 误差 → 舵量。与 MouseAim / Goto 同一套：死区外按比例给，贴近时给一个小的起步值。
+	func _steer_to(body, aim: Vector2) -> float:
+		var to_aim: Vector2 = aim - (body.global_transform * body.center_of_mass)
+		if to_aim.length() < 1.0:
+			return 0.0
+		var err := angle_difference(body.get_control_forward().angle(), to_aim.angle())
+		var mag := absf(err)
+		if mag < deg_to_rad(deadzone_deg):
+			return 0.0
+		var v := clampf(
+			inverse_lerp(deg_to_rad(deadzone_deg), deg_to_rad(full_deg), mag), 0.0, 1.0
+		)
+		return signf(err) * lerpf(min_output, 1.0, v)
 
 
 ## 鼠标瞄准转向：拿"质心 → 鼠标"的方向与车头朝向的夹角当误差，输出到 steer。

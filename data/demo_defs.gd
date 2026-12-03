@@ -1061,13 +1061,16 @@ static func uav_script() -> ModuleDef:
 	d.color = Color(0.90, 0.40, 0.38)
 	d.abilities.append(Abilities.UavDrive.new())
 	d.add_output_port(&"thrust", &"throttle", &"level")
+	# 舵量输出：阶段 9 的"接近 → 环绕"靠它。旧的杂兵机身上这个口没接线，
+	# 没接线的槽不会自己找源，所以也不会偷偷接管。
+	d.add_output_port(&"turn", &"steer", &"level")
 	attach_pose_report(d)
 	return d
 
 
-## UAV 机身：一对前进喷口 + 一个油门输入口。
-## 它自己完全不决策——油门从哪来只由接线决定（这里是脚本模块的 thrust 口）。
-## 两个喷口关于前向轴对称，满推力合力线过质心，不会自发偏航。
+## UAV 机身：一对前进喷口 + 一对纯转向喷口 + 两个输入口。
+## 它自己完全不决策——油门/舵量从哪来只由接线决定（这里是脚本模块的 thrust/turn 口）。
+## 两组喷口都关于前向轴对称，合力线过质心，不会自发偏航。
 static func uav_body() -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"uav_body"
@@ -1079,7 +1082,14 @@ static func uav_body() -> ModuleDef:
 	d.color = Color(0.62, 0.58, 0.64)
 	d.add_channel_thruster(Vector2(0.0, -8.0), Vector2.RIGHT, 380.0, ModuleDef.CH_FORWARD)
 	d.add_channel_thruster(Vector2(0.0, 8.0), Vector2.RIGHT, 380.0, ModuleDef.CH_FORWARD)
+	# 转向组：纯转向喷口，零油门也能原地摆头。推力压到 260：
+	# 机身比僚机轻，380 会在环绕时一次甩过头，绕不成圆。
+	d.add_turn_thruster(Vector2(0.0, -14.0), Vector2.RIGHT, 260.0, Types.Side.LEFT)
+	d.add_turn_thruster(Vector2(0.0, -14.0), Vector2.LEFT, 260.0, Types.Side.LEFT, true)
+	d.add_turn_thruster(Vector2(0.0, 14.0), Vector2.RIGHT, 260.0, Types.Side.RIGHT)
+	d.add_turn_thruster(Vector2(0.0, 14.0), Vector2.LEFT, 260.0, Types.Side.RIGHT, true)
 	d.add_input_port(&"move_fwd", &"throttle")
+	d.add_input_port(&"turn", &"steer")
 	return d
 
 
