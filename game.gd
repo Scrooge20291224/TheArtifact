@@ -208,6 +208,12 @@ func _apply_test_stage() -> void:
 			# 换完再往前开一次就能看到同一片石头对不同底盘的效果完全不同。
 			_spawn_low_obstacle_field()
 			_hint = "矮障碍：轮式过不去，履带 0.35 / 机甲 0.6 / 悬浮 1.0 · 1/2/3/4 换底盘 · 左键开火（子弹不受影响）"
+		22:
+			# 场景 22：爆炸按整机结算一次。玩家只有榴弹炮（没有内置机枪），
+			# 一发砸在五模块长条正中间：修好之后只有离爆心最近的那一块掉血。
+			_install_on_player(DemoDefs.howitzer(), Vector2(0.0, -52.0))
+			_spawn_blast_field()
+			_hint = "原地站着打：B 在长条正中定点引爆一发（最干净的验证）· 左键开炮也可，但直击靶子会多一笔撞击伤害"
 		_:
 			pass
 	# 每个阶段都补一把枪：射击是通用手段，不该因为换场景就缺席
@@ -693,6 +699,53 @@ func _add_low_obstacle(center: Vector2, size: Vector2) -> void:
 	add_child(body)
 
 
+## 场景 22：爆炸伤害按整机结算一次。
+## 五块装甲板排成一条（同一个装配体）+ 下方一块单模块对照，两者都在同一发榴弹的爆炸半径内。
+## 修好之后：长条只有离爆心最近的那一块掉血（受损 1/5），单模块掉同样多——
+## 伤害取决于"这一发落在哪台车上"，不取决于那台车有几块。
+func _spawn_blast_field() -> void:
+	_plane_targets.clear()
+	var specs: Array = []
+	for i in 5:
+		# 靶子定为"有核"：有活跃核心的装配体进不了对接候选，
+		# 免得测试时顺手按 F 把长条拆走一块，分母就变了。
+		var plate := DemoDefs.armor_plate()
+		plate.is_core = true
+		specs.append({
+			"def": plate,
+			"xform": Transform2D(0.0, Vector2(40.0 * float(i - 2), 0.0)),
+			"faction": Types.Faction.HOSTILE,
+		})
+	var row := bake.spawn_component(specs)
+	row.position = Vector2(300.0, -52.0)
+	_add_target_tag(row, "M-5 五模块长条")
+	assemblies.append(row)
+	_plane_targets.append({"asm": row, "name": "M-5"})
+
+	var lone := DemoDefs.armor_plate()
+	lone.is_core = true
+	var single := bake.spawn_component([{
+		"def": lone,
+		"xform": Transform2D.IDENTITY,
+		"faction": Types.Faction.HOSTILE,
+	}])
+	single.position = Vector2(300.0, 60.0)
+	_add_target_tag(single, "S-1 单模块对照")
+	assemblies.append(single)
+	_plane_targets.append({"asm": single, "name": "S-1"})
+
+
+## 场景 22 的定点引爆：在长条正中放一发和榴弹同参数的爆炸。
+## 玩家自己开炮时，弹着点会随车身与鼠标漂，还可能**直接砸在靶上**（撞击伤害 + 爆炸伤害两笔），
+## 这一键给"线伤害模型"一个可重复、无干扰的检查：
+## 每条射线从爆心射向一块模块，沿途被别的模块按装甲削掉剂量，末端那块吃剩下的。
+func _test_blast() -> void:
+	if TEST_STAGE != 22:
+		return
+	DamageNature.explosion(self, Vector2(300.0, -52.0), 130.0, 260.0, 0.18, lifecycle, false, 0.0)
+	_hint = "定点引爆：M-5 中间那块吃满、左右两邻居吃残量、再远的被挡住；S-1 单独吃一条线"
+
+
 ## 开盾/合盾：只改伺服的目标进度，实际滑移由 ShieldRail 按 slide_rate 走完。
 func _toggle_shields() -> void:
 	_shields_closed = not _shields_closed
@@ -974,7 +1027,7 @@ func _draw() -> void:
 		y += GRID_STEP
 	if _stealth_active():
 		_draw_stealth()
-	if TEST_STAGE == 20:
+	if TEST_STAGE == 20 or TEST_STAGE == 22:
 		_draw_grenades()
 		_draw_howitzer()
 
@@ -1107,7 +1160,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_V:
 			_toggle_shields()
 		KEY_B:
-			_test_shot()
+			if TEST_STAGE == 22:
+				_test_blast()
+			else:
+				_test_shot()
 		KEY_X:
 			_toggle_aa()
 		KEY_1, KEY_2, KEY_3, KEY_4:
@@ -1538,8 +1594,8 @@ func _physics_process(delta: float) -> void:
 		_tick_stealth(delta)
 		queue_redraw()
 
-	# 场景 20：每帧重算瞄准预览（弹道随鼠标与车身朝向变），并重绘白/红线与榴弹高度
-	if TEST_STAGE == 20:
+	# 场景 20/22：每帧重算瞄准预览（弹道随鼠标与车身朝向变），并重绘白/红线与榴弹高度
+	if TEST_STAGE == 20 or TEST_STAGE == 22:
 		_refresh_howitzer_preview()
 		queue_redraw()
 
@@ -1652,6 +1708,45 @@ func _low_obstacle_hud_text() -> String:
 	]
 
 
+## 场景 22 的 HUD：每个靶的"总血 + 受损模块数"。
+## 受损模块数就是这次改动的观测量：一发榴弹砸在 5 模块长条上，
+## 修好之后只会是 1/5，改之前是 5/5。
+func _blast_settle_hud_text() -> String:
+	if TEST_STAGE != 22 or not is_instance_valid(player_assembly):
+		return ""
+	var parts: Array = []
+	for t in _plane_targets:
+		var a = t["asm"]
+		if not is_instance_valid(a) or a.modules.is_empty():
+			parts.append("%s 已毁" % t["name"])
+			continue
+		var total := 0.0
+		var max_total := 0.0
+		var hurt := 0
+		for m in a.modules:
+			total += maxf(m.hp, 0.0)
+			max_total += m.def.hp
+			if m.hp < m.def.hp:
+				hurt += 1
+		var hps: Array = []
+		for m in a.modules:
+			hps.append(int(round(maxf(m.hp, 0.0))))
+		# 多模块靶把逐块血量摊开显示（顺序 = 生成顺序 = 左→右），
+		# 一眼就能看出"这一发只有一块变了"
+		var list_txt := "" if hps.size() <= 1 else " %s" % str(hps)
+		parts.append("%s 血 %.0f/%.0f 受损 %d/%d%s" % [
+			t["name"], total, max_total, hurt, a.modules.size(), list_txt
+		])
+	var aim_txt := ""
+	if not _howitzer_aim.is_empty() and float(_howitzer_aim["dist"]) >= 1.0:
+		var theta: float = _howitzer_aim["theta"]
+		var mode := "直射"
+		if theta >= 0.0:
+			mode = "高抛 %.0f°" % rad_to_deg(theta)
+		aim_txt = "榴弹炮 %s 装定 %.0f    " % [mode, _howitzer_aim["dist"]]
+	return "\n爆炸结算：" + aim_txt + "    ".join(parts)
+
+
 ## 玩家身上第一门榴弹炮：[{module, ability}]。枪被打瘫/拆掉就自然没有了。
 func _find_howitzer() -> Variant:
 	for m in player_assembly.modules:
@@ -1669,7 +1764,9 @@ func _find_howitzer() -> Variant:
 ## 弹道在高处的部分可以从墙上方飞过去，只有"该点的弹道高度 < 墙高"才算被挡。
 func _refresh_howitzer_preview() -> void:
 	_howitzer_aim = {}
-	if TEST_STAGE != 20 or not is_instance_valid(player_assembly):
+	if TEST_STAGE != 20 and TEST_STAGE != 22:
+		return
+	if not is_instance_valid(player_assembly):
 		return
 	var found = _find_howitzer()
 	if found == null:
@@ -1788,8 +1885,10 @@ func _update_hud() -> void:
 		keys = "[WASD 移动 · 左键开炮 · 鼠标=沿炮管装定距离（白=意图 红=实际）· H 打残骸 · Y 修复]"
 	if TEST_STAGE == 21:
 		keys = "[WASD 移动 · 左键开火 · 1 履带 / 2 轮式 / 3 机甲 / 4 悬浮 · H 打残骸 · Y 修复]"
-	_label.text = "%s    击杀 %d / %d    析构 %d    %s%s%s%s%s%s%s%s" % [
-		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT, destroyed_count, keys, drift_txt, bake_txt, _shield_hud_text(), _stealth_hud_text(), _plane_hud_text(), _howitzer_hud_text(), _low_obstacle_hud_text()
+	if TEST_STAGE == 22:
+		keys = "[WASD 移动 · B 定点引爆一发 · 左键开炮（鼠标沿炮管装定距离）· H 打残骸 · Y 修复]"
+	_label.text = "%s    击杀 %d / %d    析构 %d    %s%s%s%s%s%s%s%s%s" % [
+		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT, destroyed_count, keys, drift_txt, bake_txt, _shield_hud_text(), _stealth_hud_text(), _plane_hud_text(), _howitzer_hud_text(), _low_obstacle_hud_text(), _blast_settle_hud_text()
 	]
 	if _hint != "":
 		_label.text += "\n> " + _hint

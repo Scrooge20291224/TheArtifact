@@ -28,6 +28,10 @@ var lifecycle = null
 var color := Color(1.0, 0.55, 0.2, 0.22)
 ## 平面：继承弹体的 air_plane。爆炸只与同平面的目标结算，跨平面不伤。
 var air_plane := false
+## 遮挡标定：从爆心射向某模块的那条线上，每穿过一块装甲 > 0 的模块，
+## 剂量份额就断崖下降 `armor / block_scale`。装甲 80 的板挡掉 0.4，
+## 装甲 20 的蒙皮只挡 0.1——厚板能替内部挡炮，薄皮挡不住；叠两块厚板才接近全挡。
+var block_scale := 200.0
 
 ## 线段型伤害区（激光）的两个端点，世界坐标。
 ## 被墙挡住时终点会被截断到墙最近的边上。
@@ -145,39 +149,142 @@ func _physics_process(delta: float) -> void:
 		return
 	var dt := _tick
 	_tick = 0.0
-	for b in get_overlapping_bodies():
-		if not (b is AssemblyBody) or b == owner_assembly:
+	# 一次收集：伤害目标与遮挡池都来自"和这片区域重叠的装配体"。
+	# 遮挡是**跨装配体**的——挡在中间的那台会替后面那台吃掉一部分剂量；
+	# 它自己被冲击波推过来砸到谁，是撞击结算的事（次生伤害），不在这里特判。
+	var bodies: Array = []
+	var pool: Array = []
+	for bb in get_overlapping_bodies():
+		if not (bb is AssemblyBody) or bb == owner_assembly:
 			continue
+		bodies.append(bb)
+		for m in bb.modules:
+			pool.append(m)
+	# 按"到爆心的近表面距离"排序：近的先挡，份额掉到 0 就能立刻收工
+	pool.sort_custom(_pool_nearer)
+	for b in bodies:
 		# 先推后伤：冲击波比伤害先到，而且目标可能在这一跳被打没，
 		# 打没之后它的 step_physics 就不再跑，缓冲的冲量会被丢掉。
 		_push_blast(b)
-		if lifecycle == null:
+	if lifecycle == null:
+		return
+	# 先算完全场份额、再统一结算：一边算一边扣血会让后算的模块看到已被削弱的遮挡者，
+	# 跨装配体时结算顺序还会直接影响"谁挡谁"。
+	var plan: Array = []
+	for b in bodies:
+		for m in b.modules.duplicate():
+			var frac: float = _dose_fraction(b, m, pool)
+			if frac > 0.0:
+				plan.append([b, m, dps * dt * frac])
+	for e in plan:
+		lifecycle.damage(e[0], e[1], e[2])
+
+
+## 某块模块这一跳能吃到的剂量份额（0..1）。
+## 爆炸：按质心距离线性递减；激光：在光束范围内就是满份额。
+## 两种情况都按"模块表面是否被碰到"决定进不进结算。
+func _dose_fraction(b, m, pool: Array) -> float:
+	var p: Vector2 = b.module_world_position(m)
+	if _module_distance(b, m) > 0.0:
+		return 0.0
+	var dist: float = p.distance_to(global_position)
+	var frac := 1.0
+	if _radius > 0.0:
+		frac = clampf(1.0 - dist / maxf(_radius, 0.001), 0.0, 1.0)
+		if frac <= 0.0:
+			return 0.0
+	# 从爆心射向本模块质心：沿途每穿过一块带装甲的模块，份额就断崖掉一截。
+	# pool 已按距离升序，所以"更远的模块不可能夹在中间"可以直接 break，
+	# 份额一旦 ≤ 0 更是立刻返回——不必把整条线算完。
+	for other in pool:
+		if other == m:
 			continue
-		# 一次结算只打一块模块：伤害是"这一发落在这台车上"，
-		# 不是"这一发同时砸了它身上的每一块"。
-		var m = _pick_module(b)
-		if m != null:
-			lifecycle.damage(b, m, dps * dt)
-
-
-## 同一次结算里只挑一块模块：离伤害区最近的那块。
-## 不这么做的话，多模块大车吃一发会按模块数成倍扣血（5 块 ≈ 5 倍伤害）。
-func _pick_module(b):
-	var best = null
-	var best_d := INF
-	for m in b.modules:
-		if not m.is_active():
+		if _blast_distance(other) >= dist:
+			break
+		var block: float = _block_amount(other)
+		if block <= 0.0:
 			continue
-		var d: float = _module_distance(b, m)
-		if d < best_d:
-			best_d = d
-			best = m
-	return best
+		if not _segment_hits_module(b, global_position, p, other):
+			continue
+		frac -= block
+		if frac <= 0.0:
+			return 0.0
+	return frac
 
 
-## 伤害区到某模块的"表面距离"（负数 = 已经插进伤害区里，越负吃得越正）。
+## 模块质心到爆心的距离再减去它的外接圆半径：这是"它最近的那一点离爆心有多远"。
+## 排序与提前收工都用这个值，比质心距离保守（不会漏掉细长的遮挡件）。
+func _blast_distance(m) -> float:
+	return _module_center(m).distance_to(global_position) - _bound_radius(m)
+
+
+## 模块的世界质心。遮挡池里可能装着别的装配体的模块，所以跟着模块自己的装配体走。
+func _module_center(m) -> Vector2:
+	var host = m.assembly
+	if host != null and is_instance_valid(host):
+		return host.global_transform * m.centroid_local()
+	return global_position
+
+
+## 外接圆半径（取多边形顶点最大长度，不打对折）。
+## 只用于"它在不在两点之间"的保守剔除，不参与伤害数值。
+func _bound_radius(m) -> float:
+	var r := 0.0
+	for v in m.def.polygon:
+		r = maxf(r, v.length())
+	return r
+
+
+func _pool_nearer(a, b) -> bool:
+	return _blast_distance(a) < _blast_distance(b)
+
+
+## 一块模块能挡掉多少剂量份额（0..1）。
+## 装甲 80 的板满血挡 0.4；被打到半血只剩 0.2——装甲被打烂就挡不住了。
+## 残骸是一堆碎片，再打三折，但仍占着位置（不会凭空让出通道）。
+func _block_amount(m) -> float:
+	var armor: float = m.def.armor
+	if armor <= 0.0:
+		return 0.0
+	var ratio := 0.0
+	if m.is_wreck():
+		var wmax: float = m.def.hp_wreck if m.def.hp_wreck > 0.0 else m.def.hp * 2.0
+		ratio = clampf(m.wreck_hp / maxf(wmax, 0.001), 0.0, 1.0) * 0.35
+	elif m.hp > 0.0:
+		ratio = clampf(m.hp / maxf(m.def.hp, 0.001), 0.0, 1.0)
+	return clampf(armor / maxf(block_scale, 0.001) * ratio, 0.0, 1.0)
+
+
+## 世界坐标线段是否穿过某模块的多边形。
+## 在模块局部坐标里判：把线段的两个端点变换进去，多边形本身就不用逐点变换。
+func _segment_hits_module(b, a: Vector2, c: Vector2, m) -> bool:
+	var poly: PackedVector2Array = m.def.polygon
+	if poly.size() < 3:
+		return false
+	# 模块可能在这一跳里被重烘焙到别的分量：以它自己的装配体为准
+	var host = m.assembly if m.assembly != null and is_instance_valid(m.assembly) else b
+	var xf: Transform2D = host.global_transform * m.local_xform
+	var inv: Transform2D = xf.affine_inverse()
+	var p0: Vector2 = inv * a
+	var p1: Vector2 = inv * c
+	# 爆心就在这块模块体内：它是"被炸的那一块"，不是"夹在中间"的挡板。
+	# 否则贴脸/穿甲爆炸会被自己炸的那块板把四周全遮黑，连旁边的独立目标都吃不到伤害。
+	if Geometry2D.is_point_in_polygon(p0, poly):
+		return false
+	if Geometry2D.is_point_in_polygon(p1, poly):
+		return true
+	var n: int = poly.size()
+	for i in n:
+		var q0: Vector2 = poly[i]
+		var q1: Vector2 = poly[(i + 1) % n]
+		if Geometry2D.segment_intersects_segment(p0, p1, q0, q1) != null:
+			return true
+	return false
+
+
+## 伤害区到某模块的"表面距离"（负数 = 已经插进伤害区里）。
 ## 模块按"质心 + 自身半径"折成一个圆：240 长的杆被炸到端头时质心还在 100px 外，
-## 按质心挑会把伤害判给旁边一块根本没被碰到的短模块。
+## 按质心判会把伤害判给旁边一块根本没被碰到的短模块。
 func _module_distance(b, m) -> float:
 	var p: Vector2 = b.module_world_position(m)
 	var d: float
