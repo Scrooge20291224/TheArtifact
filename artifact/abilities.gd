@@ -152,11 +152,30 @@ class Weapon extends ModuleAbility:
 	## 缓冲系统：1 = 无缓冲，按动量守恒把弹丸动量全额反推给载具；数值越大后座越小。
 	## 预留给以后的缓冲模块调节，暂时固定为 1。
 	var recoil_buffer := 1.0
+	## 对空能力：只有声明了 can_aa 的武器才响应切换键，这是武器能力而不是通用功能。
+	## aa 是"当前模式"，不是换弹：冷却、散布、弹速全部沿用，只换弹种平面。
+	var can_aa := false
+	var aa := false
+	## 对空模式下使用的弹种。为空时切换只改状态、弹种不变（等于没接对空弹）。
+	var bullet_def_aa: ModuleDef
 
 	func _init(p_def: ModuleDef = null, p_cooldown := 0.14, p_speed := 950.0) -> void:
 		bullet_def = p_def
 		cooldown = p_cooldown
 		bullet_speed = p_speed
+
+	## X 切换对空/对地。没有 can_aa 的武器按了不响应，返回 false 让提示行说明原因。
+	func trigger(_body, _module, key: int) -> bool:
+		if key != KEY_X or not can_aa:
+			return false
+		aa = not aa
+		return true
+
+	## 当前模式实际打出去的弹种。
+	func current_bullet() -> ModuleDef:
+		if aa and bullet_def_aa != null:
+			return bullet_def_aa
+		return bullet_def
 
 	## 弹速上报：火控按需来取。
 	## 用 point 形态而不是 level，是因为 level 通道会被钳到 [-1, 1]，传不了 950 这种量。
@@ -168,19 +187,31 @@ class Weapon extends ModuleAbility:
 	func tick(body, module, delta: float) -> void:
 		var left: float = maxf(float(module.get_state(&"fire_cd", 0.0)) - delta, 0.0)
 		module.set_state(&"fire_cd", left)
-		if bullet_def == null or body.bus == null:
+		var bdef: ModuleDef = current_bullet()
+		if bdef == null or body.bus == null:
 			return
 		if not body.controlled or body.input_frame == null:
 			return
 		if not body.input_frame.fire or left > 0.0:
 			return
-		module.set_state(&"fire_cd", cooldown)
 		var xf: Transform2D = body.global_transform * module.local_xform
 		var muzzle: Vector2 = xf * muzzle_offset
 		var forward: Vector2 = xf.basis_xform(Vector2.RIGHT).normalized()
 		var faction := Types.Faction.NEUTRAL
 		if body.controller_module != null:
 			faction = body.controller_module.faction
+		# 只有真的打出去了才进冷却、才算"开火有声"：
+		# 榴弹炮在炮管前方没有目标时会拒绝发射（空放不该上膛）。
+		if not _shoot(body, module, muzzle, forward, bdef, faction):
+			return
+		module.set_state(&"fire_cd", cooldown)
+		# 开火有声：哨戒雷达靠这一条在噪声窗口内穿透掩体锁定
+		body.mark_noise()
+
+	## 发射动作，返回"这一发到底打出去没有"。
+	## 默认沿炮口朝向打若干颗弹丸，并按弹丸动量反推载具；
+	## 榴弹炮重写它，改成"沿炮管方向按装定距离解一条抛射弹道"。
+	func _shoot(body, _module, muzzle: Vector2, forward: Vector2, bdef: ModuleDef, faction: int) -> bool:
 		var recoil := Vector2.ZERO
 		for i in pellets:
 			var offset := 0.0
@@ -193,19 +224,94 @@ class Weapon extends ModuleAbility:
 				muzzle,
 				dir,
 				bullet_speed,
-				bullet_def,
+				bdef,
 				faction,
-				body
+				body,
+				0.0
 			)
 			# 后坐力 = 弹丸带走动量的反作用。弹丸质量与出膛速度就是它的动量，
 			# 这里在发射瞬间按同一份动量反向推回载具，所以后座量 = 冲量 / 载具质量，
 			# 之后能滑多远由抓地力决定：轻且抓地小 → 被推飞，重或抓地大 → 几乎不动。
-			recoil -= dir * bullet_def.mass * bullet_speed
+			recoil -= dir * bdef.mass * bullet_speed
 		if recoil != Vector2.ZERO:
 			# 枪口偏心施加，偏心时同时带出力矩；缓冲系统先削弱这份冲量。
 			# 走 add_impulse 而不是直接 apply_impulse：摩擦的低速死区在本帧稍后会写速度，
 			# 直接施加会被它吞掉（静止开火时后座完全不生效）。
 			body.add_impulse(recoil / maxf(recoil_buffer, 0.001), muzzle)
+		return true
+
+
+## W-10 高抛榴弹炮：**只有榴弹模式**，没有对空/对地切换。
+## 仰角不由玩家拧，按瞄准距离取高抛解 θ = 90° − ½·asin(g·d/v0²)：
+## 打近处时 θ 接近 90°（几乎垂直抛上去，等得久，但一定能越过墙），
+## 打远处时 θ 向 45° 收敛，够到 R_max = v0²/g 就再也没有解。
+## d > v0²/g（够不着）或 θ 低于 min_elevation_deg 时，这一炮退化为加农炮式直射：
+## 地面平面、没有高度——这就是"鼠标拉太远，榴弹自动退化成对地直射"。
+class Howitzer extends Weapon:
+	## 抛射重力：只参与弹体高度积分，不影响 2D 物理
+	var gravity := Types.GRAVITY
+	## 低于这个仰角就退化为直射。高抛解本身不会低于 45°，这条留给以后的低初速炮。
+	var min_elevation_deg := 10.0
+	## 退化直射时用的弹种：普通地面弹，没有高度
+	var bullet_def_direct: ModuleDef
+
+	func _init(p_def: ModuleDef = null, p_cooldown := 0.8, p_speed := 1000.0) -> void:
+		super(p_def, p_cooldown, p_speed)
+
+	## 解高抛仰角（弧度）。无解（够不着 / 低于最小仰角）返回 -1。
+	## 纯函数，瞄准预览与真正开火共用同一份解，预览才不会骗人。
+	func solve_elevation(dist: float) -> float:
+		var v0 := bullet_speed
+		if v0 <= 0.0 or gravity <= 0.0 or dist <= 0.0:
+			return -1.0
+		var ratio: float = gravity * dist / (v0 * v0)
+		if ratio > 1.0:
+			return -1.0
+		var theta: float = PI * 0.5 - 0.5 * asin(ratio)
+		if rad_to_deg(theta) < min_elevation_deg:
+			return -1.0
+		return theta
+
+	## 高抛的最大射程：v0²/g
+	func max_range() -> float:
+		if gravity <= 0.0:
+			return 0.0
+		return bullet_speed * bullet_speed / gravity
+
+	## 某个水平距离处的弹道高度。投影线上逐点判"能不能越过墙"用得到。
+	func height_at(dist: float, theta: float) -> float:
+		var v_h: float = bullet_speed * cos(theta)
+		if v_h <= 0.0001:
+			return 0.0
+		var t: float = dist / v_h
+		return bullet_speed * sin(theta) * t - 0.5 * gravity * t * t
+
+	## 朝炮管方向算一炮：能抛就抛（带竖直初速），够不着就退化为直射（地面平面）。
+	## **炮管是固定的**：方向永远是模块自身的 +X，鼠标只决定"沿这条线打多远"
+	## ——取瞄准点在炮管轴上的投影长度。它不是炮塔，不会朝侧面的点开炮。
+	func _shoot(body, _module, muzzle: Vector2, forward: Vector2, bdef: ModuleDef, faction: int) -> bool:
+		if body.bus == null:
+			return false
+		var aim: Vector2 = body.mouse_world
+		if not aim.is_finite():
+			aim = body.get_global_mouse_position()
+		var dist: float = (aim - muzzle).dot(forward)
+		if dist < 1.0:
+			return false
+		var theta: float = solve_elevation(dist)
+		if theta < 0.0:
+			# 退化直射：没有高度、地面平面，任何正常墙都会把它吃掉
+			var flat: ModuleDef = bullet_def_direct if bullet_def_direct != null else bdef
+			body.bus.bullet_requested.emit(muzzle, forward, bullet_speed, flat, faction, body, 0.0)
+			body.add_impulse(-forward * flat.mass * bullet_speed / maxf(recoil_buffer, 0.001), muzzle)
+			return true
+		var v_h: float = bullet_speed * cos(theta)
+		var v_z: float = bullet_speed * sin(theta)
+		# 水平速度 = 恒定投影速度；竖直初速只交给弹体自己积分高度。
+		# 后坐只用水平动量那一份：竖直那一份被地面/车体承担，不该额外推车。
+		body.bus.bullet_requested.emit(muzzle, forward, v_h, bdef, faction, body, v_z)
+		body.add_impulse(-forward * bdef.mass * v_h / maxf(recoil_buffer, 0.001), muzzle)
+		return true
 
 ## 激光：开火期间维持一条伤害性 Nature，停止开火立刻析构。
 ## 光束本身不阻挡、不改摩擦，只是叠在地面上的一层伤害。
@@ -448,6 +554,69 @@ class Radar extends ModuleAbility:
 		return _accel
 	## 迭代次数：加了提前量之后距离会变，距离又决定飞行时间，迭代两次足够收敛
 	var lead_iterations := 2
+
+	## 自动扫描（哨戒雷达）：不靠点击，按间隔在半径内找最近的敌方模块。
+	## 只扫敌方、只扫受控装配体，并要求视线通畅；目标刚开过火时忽略视线（枪声暴露）。
+	var auto_scan := false
+	var scan_radius := 480.0
+	var scan_interval := 0.35
+	var noise_window := 2.0
+	var _scan_cd := 0.0
+
+	func tick(body, module, delta: float) -> void:
+		if not auto_scan:
+			return
+		_scan_cd = maxf(_scan_cd - delta, 0.0)
+		if _scan_cd > 0.0:
+			return
+		_scan_cd = scan_interval
+		locked_module = Radar.scan_for(body, module.faction, scan_radius, noise_window)
+
+	## 扫描本体：按形状查询找候选，再用射线看墙。
+	## 抽成静态函数，是为了让"集成在炮台里"的探测复用同一套判定，
+	## 而不是给炮台再写一份视野逻辑。
+	## half_angle_deg = 180 表示全向；小于 180 时只认朝向内的目标（扇形）。
+	static func scan_for(body, faction: int, radius: float, noise_window: float, half_angle_deg: float = 180.0):
+		var origin: Vector2 = body.global_transform * body.center_of_mass
+		var forward: Vector2 = body.get_control_forward()
+		var cone := deg_to_rad(half_angle_deg)
+		var space: PhysicsDirectSpaceState2D = body.get_world_2d().direct_space_state
+		var circle := CircleShape2D.new()
+		circle.radius = radius
+		var q := PhysicsShapeQueryParameters2D.new()
+		q.shape = circle
+		q.transform = Transform2D(0.0, origin)
+		q.collision_mask = Types.LAYER_ARTIFACT
+		q.collide_with_bodies = true
+		var best = null
+		var best_d := INF
+		for h in space.intersect_shape(q, 32):
+			var asm = h.get("collider")
+			if not is_instance_valid(asm) or asm == body or asm.is_ballistic:
+				continue
+			# 无核残骸、散件、护盾不参与探测：锁上它们只会让炮台对着一块铁发呆
+			if not asm.controlled:
+				continue
+			for m in asm.modules:
+				if not m.is_active() or m.faction == faction:
+					continue
+				var p: Vector2 = asm.global_transform * m.centroid_local()
+				var d := origin.distance_to(p)
+				if d >= best_d or d > radius:
+					continue
+				var loud: bool = asm.is_loud(noise_window)
+				# 枪声全向：开过火的目标不受扇形限制；没开火才要求落在视野角内
+				if not loud and cone < deg_to_rad(179.0):
+					var to := p - origin
+					if absf(angle_difference(forward.angle(), to.angle())) > cone:
+						continue
+				if not loud:
+					var ray := PhysicsRayQueryParameters2D.create(origin, p, Types.LAYER_NATURE)
+					if not space.intersect_ray(ray).is_empty():
+						continue
+				best = m
+				best_d = d
+		return best
 
 	func is_locked() -> bool:
 		return is_instance_valid(locked_module) and locked_module.state != Types.State.DESTROYED
@@ -1044,7 +1213,8 @@ class ShieldRail extends ModuleAbility:
 
 ## 敌方炮台：不读输入，自己锁着目标开火。
 ## 武器走的是 input_frame.fire，无人驾驶的炮台永远按不了扳机，所以这里直接发弹。
-## 原型直接拿玩家引用；正式版应改成"雷达锁定 + 链路"。
+## use_radar = true 时不再接受外部直塞目标，而是自己按哨戒雷达扫描：
+## 看不见（超距/被墙挡）就不转向也不开火，开过火的目标会凭枪声暴露。
 class TurretAI extends ModuleAbility:
 	var target = null
 	var bullet_def: ModuleDef
@@ -1060,12 +1230,52 @@ class TurretAI extends ModuleAbility:
 	var turn_kd := 6.0
 	var max_alpha := 12.0
 	var _cd := 1.5
+	## 哨戒雷达模式
+	var use_radar := false
+	var scan_radius := 480.0
+	var scan_interval := 0.35
+	var noise_window := 2.0
+	## 180 = 全向；60 = ±60° 的扇形（后续敌对单位默认）
+	var scan_half_angle_deg := 180.0
+	## 没锁定时缓慢巡逻转向（度/秒）；0 = 保持朝向
+	var patrol_speed_deg := 0.0
+	var _scan_cd := 0.0
+	var _locked = null
+
+	## 探针/调试用：现在有没有锁
+	func is_locked() -> bool:
+		return _locked != null and is_instance_valid(_locked)
+
+	func _locked_point() -> Vector2:
+		if not is_locked():
+			return Vector2.INF
+		var asm = _locked.assembly
+		if not is_instance_valid(asm):
+			return Vector2.INF
+		return asm.global_transform * _locked.centroid_local()
 
 	func tick(body, module, delta: float) -> void:
 		_cd = maxf(_cd - delta, 0.0)
-		if target == null or not is_instance_valid(target) or body.bus == null:
+		if body.bus == null:
 			return
-		var aim: Vector2 = target.global_transform * target.center_of_mass
+		var aim := Vector2.INF
+		if use_radar:
+			_scan_cd = maxf(_scan_cd - delta, 0.0)
+			if _scan_cd <= 0.0:
+				_scan_cd = scan_interval
+				_locked = Radar.scan_for(
+					body, module.faction, scan_radius, noise_window, scan_half_angle_deg
+				)
+			aim = _locked_point()
+		elif target != null and is_instance_valid(target):
+			aim = target.global_transform * target.center_of_mass
+		if not aim.is_finite():
+			# 没目标：按巡逻速度慢慢转，扇形视野才会扫过场地
+			if patrol_speed_deg != 0.0:
+				var want := deg_to_rad(patrol_speed_deg)
+				var pa: float = (want - body.angular_velocity) * 3.0
+				body.apply_torque(clampf(pa, -max_alpha, max_alpha) * body.inertia)
+			return
 		var origin: Vector2 = body.global_transform * body.center_of_mass
 		var to_aim := aim - origin
 		if to_aim.length() > range_max or to_aim.length() < 1.0:
@@ -1076,12 +1286,14 @@ class TurretAI extends ModuleAbility:
 		if absf(err) > deg_to_rad(aim_tolerance_deg) or _cd > 0.0:
 			return
 		_cd = fire_interval
+		# 开火有声：被这发子弹惊动的雷达，下一轮扫描可以隔着墙锁定
+		body.mark_noise()
 		var xf: Transform2D = body.global_transform * module.local_xform
 		var muzzle: Vector2 = xf * muzzle_offset
 		var dir: Vector2 = (aim - muzzle).normalized()
 		dir = dir.rotated(deg_to_rad(randf_range(-spread_deg, spread_deg)))
 		body.bus.bullet_requested.emit(
-			muzzle, dir, bullet_speed, bullet_def, Types.Faction.HOSTILE, body
+			muzzle, dir, bullet_speed, bullet_def, Types.Faction.HOSTILE, body, 0.0
 		)
 
 

@@ -13,4 +13,6 @@ signal assembly_baked(assembly)
 signal assembly_spawned(assembly)
 ## 武器能力请求发射一发弹丸。武器不直接持有战斗系统，
 ## 只广播"谁在什么位置朝哪打了什么弹"，由 CombatService 负责生成。
-signal bullet_requested(pos, dir, speed, def, faction, ignored)
+## v_altitude 是榴弹的出膛竖直速度（普通弹为 0）：高度不走 2D 物理，
+## 只能在这里作为一条附加参数交给弹体。
+signal bullet_requested(pos, dir, speed, def, faction, ignored, v_altitude)

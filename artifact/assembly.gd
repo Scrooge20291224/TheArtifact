@@ -42,6 +42,14 @@ var input_frame = null
 var mouse_world := Vector2.INF
 var friction_authority := 0.0
 var angular_authority := 0.0
+## 底盘类型：多模块时取**最差**的一档（轮式 0 最差）——过不去的短板由整车承担。
+## 由 bake 时汇总模块定义得到，运行时只读。
+var chassis: StringName = ModuleDef.CHASSIS_NONE
+## 矮障碍通行系数：1 = 平地上（不受影响），0.35 / 0.6 = 正压在矮障碍上。
+## 只有"能过"的底盘会小于 1；轮式为 0，它在掩码层就被挡住，永远进不到软减速里。
+var low_obstacle_scale := 1.0
+## 矮障碍重叠查询用的临时形状（复用，避免每帧 new）。
+var _low_query_shape: ConvexPolygonShape2D = null
 var nature = null
 var lifecycle = null
 var bus = null
@@ -147,6 +155,8 @@ func bake(p_modules: Array) -> void:
 	_rebuild_drift()
 	_rebuild_projectile()
 	_prune_overrides()
+	_rebuild_chassis()
+	_apply_plane()
 
 	# 例外：烘焙/分裂继承动量。形状变了但运动状态不该变。
 	linear_velocity = v
@@ -175,6 +185,19 @@ var force_drift := false
 const IMPACT_COOLDOWN_MS := 200
 ## 撞击时用于取"碰撞前速度"，物理引擎解算完速度就变了
 var _prev_velocity := Vector2.ZERO
+## 开火噪声：最近一次开火的时间戳（秒，单调时钟）。
+## 哨戒雷达在噪声窗口内不需要视线也能发现——"开一枪就暴露"由这一条派生，
+## 不是给某把枪写特例：任何 Weapon 开火都会打上这个时间戳。
+var last_noise_time := -1000.0
+
+
+## 开火/撞击发声。窗口长度由探测方决定，这里只记"什么时候响过"。
+func mark_noise() -> void:
+	last_noise_time = float(Time.get_ticks_msec()) / 1000.0
+
+
+func is_loud(window: float = 2.0) -> bool:
+	return float(Time.get_ticks_msec()) / 1000.0 - last_noise_time < window
 ## 同一对刚体的撞击冷却，防止弹开再撞被连续结算
 var _impact_cooldown := {}
 ## 待施加的外部冲量（后坐力等），本帧末尾统一 flush
@@ -199,6 +222,14 @@ var ricochet_damage_scale := 0.5
 var pierce_ratio := 0.0
 var pierce_speed_keep := 0.97
 var _age := 0.0
+
+## 榴弹的连续高度（像素）。不参与 2D 刚体物理，只决定三件事：
+## 进不进 AIR 层、能不能飞越正常墙、什么时候落地引爆。
+## has_altitude 为假时整段高度逻辑跳过（普通子弹只有平面，没有高度）。
+var has_altitude := false
+var altitude := 0.0
+var v_altitude := 0.0
+var gravity := 0.0
 
 
 ## 接入一个新模块并整体重烘。动量守恒由调用方（BakeService.dock）先算好写回速度。
@@ -934,32 +965,30 @@ func _record_impact(o: AssemblyBody, other_shape: int, local_shape: int) -> void
 	# 爆炸：弹头正面命中时炸开一片寿命极短的伤害性 Nature
 	# （跳弹与穿透不炸，只有真正"打在东西上"才炸）
 	if collision_damage_enabled and kind == "impact" and my_module.def.explode_radius > 0.0:
-		_spawn_explosion(my_module.def)
+		# 平面按引爆瞬间的实际高度：榴弹在地面高度炸开就只伤地面目标
+		_spawn_explosion(my_module.def, altitude >= Types.H_AIR)
 
 
 ## 在当前位置生成一片爆炸伤害区。它只表达 damage 属性，不改通行与摩擦。
 ## 接触回调发生在物理查询刷洗中，这时直接建 Area2D 会被引擎拒绝
 ## （"Can't change this state while flushing queries"），所以必须延后一帧再建。
-func _spawn_explosion(def: ModuleDef) -> void:
+func _spawn_explosion(def: ModuleDef, air: bool) -> void:
 	var parent := get_parent()
 	if parent == null:
 		return
-	_deferred_explosion.call_deferred(parent, global_position, def, lifecycle)
-
-
-func _deferred_explosion(parent, pos: Vector2, def: ModuleDef, life) -> void:
-	if not is_instance_valid(parent):
-		return
-	var e := DamageNature.explosion(
-		parent,
-		pos,
+	# 延后调用必须挂在父节点上，不能挂在弹体自己身上：
+	# 弹体可能在同一次接触里就被打没，挂在它身上的延后调用会静默丢失爆炸。
+	var e := DamageNature.make_explosion(
+		global_position,
 		def.explode_radius,
 		def.explode_dps,
 		def.explode_lifetime,
-		life
+		lifecycle,
+		air,
+		def.explode_impulse
 	)
-	if is_instance_valid(self):
-		e.owner_assembly = self
+	e.owner_assembly = self
+	parent.call_deferred("add_child", e)
 
 
 ## 帧首结算撞击：伤害可能把模块打成 disabled 并触发重烘焙，
@@ -980,7 +1009,12 @@ func _resolve_impacts() -> void:
 		if e["kind"] == "destroy_wall":
 			# 调试模式只屏蔽伤害：整块析构也属于碰撞后果，一并跳过
 			if collision_damage_enabled:
-				_destroy_self()
+				# 带战斗部的弹撞墙不是"消失"，是撞在墙上炸开——贴墙开炮的惩罚就从这里来。
+				# 判据是"有没有爆炸半径"，不是"有没有高度"：退化直射的平射弹也应该炸。
+				if _explodes():
+					_detonate()
+				else:
+					_destroy_self()
 			continue
 
 		var o = e["other"]
@@ -1051,6 +1085,8 @@ func _rebuild_projectile() -> void:
 	ricochet_damage_scale = 0.5
 	pierce_ratio = 0.0
 	pierce_speed_keep = 0.97
+	has_altitude = false
+	gravity = 0.0
 	for m in modules:
 		# 弹道属性是"这块碎片的物理性质"，跟它还能不能用无关：
 		# 功能血量打空（WRECK）之后它仍是一块会飞的碎片，寿命与低速自毁必须继续生效，
@@ -1060,6 +1096,10 @@ func _rebuild_projectile() -> void:
 		var d = m.def
 		if d.ballistic:
 			is_ballistic = true
+		# 榴弹：高度只属于弹体，不进 2D 物理。重力按弹种取，武器不参与积分。
+		if d.grenade:
+			has_altitude = true
+			gravity = d.gravity
 		projectile_lifetime = maxf(projectile_lifetime, d.projectile_lifetime)
 		min_speed = maxf(min_speed, d.min_speed)
 		if d.ricochet_limit_deg > ricochet_limit_deg:
@@ -1073,6 +1113,136 @@ func _rebuild_projectile() -> void:
 	if is_ballistic:
 		linear_damp_mode = RigidBody2D.DAMP_MODE_REPLACE
 		linear_damp = 0.0
+
+
+## 射击平面：整块只要有一块模块声明在空中，整块就在 AIR 层。
+## 层与掩码是同一件事的两面——空中层的掩码只含 AIR，于是与地形、地面单位、
+## 地面弹体全部互不结算（引擎的层判定天然双向隔离），不需要在碰撞回调里写分支。
+## 注意这也意味着"空中单位不吃墙"：这是设计上明确接受的取舍。
+func _apply_plane() -> void:
+	var air := false
+	for m in modules:
+		if m.def.air_plane:
+			air = true
+			break
+	if air:
+		collision_layer = Types.LAYER_AIR
+		collision_mask = Types.LAYER_AIR
+	else:
+		collision_layer = Types.LAYER_ARTIFACT
+		collision_mask = Types.LAYER_NATURE | Types.LAYER_ARTIFACT
+		# 矮障碍只挡"爬不上去"的底盘。四档里只有轮式的系数是 0，
+		# 所以只有它把矮障碍层放进掩码——其余三档物理上直接穿过，改走软减速。
+		if ModuleDef.chassis_scale(chassis) <= 0.0:
+			collision_mask |= Types.LAYER_LOW_OBSTACLE
+
+
+## 汇总底盘类型：取所有活跃模块里**最差**的一档。
+## 为什么取最差：矮障碍挡的是"整车能不能爬上去"，履带车头接了块轮式底盘不会变强。
+func _rebuild_chassis() -> void:
+	chassis = ModuleDef.CHASSIS_NONE
+	var worst := -1.0
+	for m in modules:
+		if not m.is_active() or m.def.chassis == ModuleDef.CHASSIS_NONE:
+			continue
+		var s: float = ModuleDef.chassis_scale(m.def.chassis)
+		if worst < 0.0 or s < worst:
+			worst = s
+			chassis = m.def.chassis
+
+
+## 每帧刷新"当前压在矮障碍上"的系数。
+## 系数为 0 的底盘（轮式）不进这条：它被掩码挡住，压根不会有重叠。
+## 重叠用形状查询逐模块判定，而不是让矮障碍和车产生物理接触——
+## 能过的底盘本来就不该被它挡住，"重叠"在这里只是减速判定。
+func _refresh_low_obstacle() -> void:
+	var s: float = ModuleDef.chassis_scale(chassis)
+	low_obstacle_scale = s if (s > 0.0 and s < 1.0 and _touching_low_obstacle()) else 1.0
+
+
+func _touching_low_obstacle() -> bool:
+	var space := get_world_2d().direct_space_state
+	if space == null:
+		return false
+	if _low_query_shape == null:
+		_low_query_shape = ConvexPolygonShape2D.new()
+	var q := PhysicsShapeQueryParameters2D.new()
+	q.shape = _low_query_shape
+	q.collision_mask = Types.LAYER_LOW_OBSTACLE
+	q.collide_with_areas = false
+	var xf := global_transform
+	for m in modules:
+		if not m.is_active():
+			continue
+		_low_query_shape.points = m.def.polygon
+		q.transform = xf * m.local_xform
+		if not space.intersect_shape(q, 1).is_empty():
+			return true
+	return false
+
+
+## 榴弹的高度推进。返回 true 表示本帧已经引爆、调用方必须停止处理。
+## 高度每一帧都在变，层也跟着变：≥ H_AIR 进 AIR（与空中单位/对空弹结算），
+## 低于阈值回地面层（与地形/地面单位结算）。拦截不要求高度相等，只要求同层。
+func _tick_altitude(delta: float) -> bool:
+	v_altitude -= gravity * delta
+	altitude += v_altitude * delta
+	var airborne := altitude >= Types.H_AIR
+	if airborne and collision_layer != Types.LAYER_AIR:
+		collision_layer = Types.LAYER_AIR
+		collision_mask = Types.LAYER_AIR
+	elif not airborne and collision_layer == Types.LAYER_AIR:
+		_enter_ground_layer()
+	if altitude <= 0.0 and v_altitude < 0.0:
+		_detonate()
+		return true
+	return false
+
+
+## 从空中层降回地面层。跨阈值那一刻可能正好和正常墙重叠：
+## 给当帧重叠的墙加碰撞例外，否则会被卡在墙里反复弹开。
+func _enter_ground_layer() -> void:
+	collision_layer = Types.LAYER_ARTIFACT
+	collision_mask = Types.LAYER_NATURE | Types.LAYER_ARTIFACT
+	var space := get_world_2d().direct_space_state
+	if space == null:
+		return
+	var q := PhysicsPointQueryParameters2D.new()
+	q.position = global_position
+	q.collision_mask = Types.LAYER_NATURE
+	q.collide_with_areas = false
+	for h in space.intersect_point(q, 4):
+		var body = h.get("collider")
+		if body is CollisionObject2D:
+			add_collision_exception_with(body)
+
+
+## 这枚弹有没有战斗部：判据是"定义的爆炸半径 > 0"，不是"有没有高度"。
+## 退化直射的平射弹没有高度，但同样是会炸的炮弹。
+func _explodes() -> bool:
+	return not modules.is_empty() and modules[0].def.explode_radius > 0.0
+
+
+## 落地/撞墙/引信到点的统一引爆：爆炸平面取引爆瞬间的实际高度，不取弹种常量。
+## 只排除弹体自身，所以发射者在爆炸范围内照样吃伤害——贴墙开炮自炸是合法结果。
+## 这里必须**同步**建伤害区：引爆后弹体立刻析构，如果像接触回调那样延后一帧，
+## 延后调用的接收者（弹体自己）已经被释放，爆炸会静默丢失。
+func _detonate() -> void:
+	if _explodes():
+		var parent := get_parent()
+		if parent != null and is_instance_valid(parent):
+			var def: ModuleDef = modules[0].def
+			DamageNature.explosion(
+				parent,
+				global_position,
+				def.explode_radius,
+				def.explode_dps,
+				def.explode_lifetime,
+				lifecycle,
+				altitude >= Types.H_AIR,
+				def.explode_impulse
+			)
+	_destroy_self()
 
 
 ## 推力方向与速度方向的夹角（滑移角）。没有推力时用控制器前向代替。
@@ -1133,7 +1303,11 @@ func step_physics(delta: float) -> void:
 	if is_ballistic:
 		_age += delta
 		if projectile_lifetime > 0.0 and _age >= projectile_lifetime:
-			_destroy_self()
+			# 榴弹的寿命只是兜底引信：到点仍然是"炸开"，而不是凭空消失
+			if has_altitude:
+				_detonate()
+			else:
+				_destroy_self()
 			return
 		if min_speed > 0.0 and linear_velocity.length() < min_speed:
 			_destroy_self()
@@ -1141,6 +1315,9 @@ func step_physics(delta: float) -> void:
 		# 兜底：飞出场地的弹一律回收。参数写错（寿命为 0）也不至于永久留场
 		if global_position.length_squared() > CULL_RADIUS * CULL_RADIUS:
 			_destroy_self()
+			return
+		# 高度推进必须在撞击结算之后：本帧的引爆与切层都以最新高度为准
+		if has_altitude and _tick_altitude(delta):
 			return
 	_prev_velocity = linear_velocity
 	# 先按输入槽解析这一帧的实际控制量，再推进能力：
@@ -1156,6 +1333,7 @@ func step_physics(delta: float) -> void:
 	for e in abilities:
 		e["ability"].tick(self, e["module"], delta)
 	_apply_ability_friction()
+	_refresh_low_obstacle()
 	var throttle := 0.0
 	var steer := 0.0
 	var strafe := 0.0
@@ -1179,20 +1357,25 @@ func step_physics(delta: float) -> void:
 		terrain = nature.friction_multiplier_at(global_position)
 	_apply_friction(delta, terrain, steer)
 	_limit_reverse_speed(delta)
-	_flush_impulses()
+	_flush_impulses(delta)
 
 
-## 外部冲量（后坐力等）必须先缓冲、在本帧末尾再施加。
+## 外部冲量（后坐力、爆炸冲击波）必须先缓冲、在本帧末尾再施加。
 ## 摩擦的低速死区会把速度直接写零，若冲量在同一帧更早施加，会被这一次写零吞掉。
 func add_impulse(impulse: Vector2, point: Vector2) -> void:
 	_pending_impulses.append({"impulse": impulse, "point": point})
 
 
-func _flush_impulses() -> void:
-	if _pending_impulses.is_empty():
+## 冲量按"一帧的力"结算：J = F·dt → F = J / dt。
+## 不能直接用 apply_impulse：在本机 Godot 版本上，物理步之外调用它不生效
+## （apply_central_impulse / apply_impulse 都不会改变速度，只有 apply_force 会进积分）。
+## 力在 _physics_process 里加、本帧物理步就积分，语义与一次冲量等价，
+## 而且偏心施力照样产生力矩（爆炸把车掀翻的那一点惯性保留）。
+func _flush_impulses(delta: float) -> void:
+	if _pending_impulses.is_empty() or delta <= 0.0:
 		return
 	for e in _pending_impulses:
-		apply_impulse(e["impulse"], e["point"] - global_position)
+		apply_force(e["impulse"] / delta, e["point"] - global_position)
 	_pending_impulses.clear()
 
 
@@ -1262,6 +1445,9 @@ func _apply_thrust(steer: float, throttle: float, strafe: float) -> void:
 		elif demand > 0.0:
 			amount = demand
 		amount *= _thrust_scale(spec)
+		# 矮障碍：驱动与库仑抓地同乘这一系数，稳态速度因此严格按系数缩放
+		# （只削推力的话，库仑摩擦那一段不跟着降，履带会直接停在碎石堆上）
+		amount *= low_obstacle_scale
 		if amount <= 0.0:
 			continue
 		var f_local: Vector2 = dir * (amount * spec.max_force)
@@ -1292,7 +1478,7 @@ func _apply_friction(delta: float, terrain: float, steer: float) -> void:
 	if friction_authority <= 0.0:
 		return
 	_update_drift()
-	var scale := DRIFT_FRICTION_SCALE if drifting else 1.0
+	var scale := (DRIFT_FRICTION_SCALE if drifting else 1.0) * low_obstacle_scale
 	var mu := friction_authority * terrain * scale
 	var v := linear_velocity
 	var speed := v.length()

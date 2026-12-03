@@ -32,6 +32,19 @@ var player_slot := -1
 var _shield_asms: Array = []
 var _shield_rails: Array = []
 var _shields_closed := false
+
+## 场景 17/18 潜行：炮台、撤离点、整局累计暴露时长、是否已到撤离点。
+var _stealth_sentries: Array = []
+var _stealth_exit := Vector2.ZERO
+var _stealth_done := false
+## 累计暴露时长：整局不清零，脱锁也不清。用来给这次潜行打分（0 = 全程没被看见）。
+var _stealth_exposed := 0.0
+## 场景 19 的靶子清单：HUD 要显示血量，否则"跨平面到底有没有打中"肉眼看不出来。
+var _plane_targets: Array = []
+## 场景 20 的瞄准预览缓存：炮口、鼠标点、红线终点、仰角。
+## 每帧算一次、绘制只读缓存——射线查询不该发生在 _draw 里。
+var _howitzer_aim := {}
+
 ## 测试场固定一个载具。当前切回机甲（6）验收环绕跟随；要坦克改成 0。
 var _current_model := 6
 
@@ -53,7 +66,13 @@ var _hint := ""
 ## 12 = W2 指挥（右键点地 → 僚机自己开过去）；13 = W3 位姿上报（核心 pos/fwd → 无线 → 回显件）；
 ## 14 = W4 伺服（浮动件的目标位姿改走 pos/fwd 信号）；15 = W5 环绕（策略每帧改 bearing）；
 ## 16 = 实体盾原型（双盾开合、跳弹、走火扣盾血）。伤害必须开，所以 DEBUG_MODE 关掉。
-const TEST_STAGE := 16
+## 17 = 潜行（哨戒雷达按距离+视线探测，开火在 2 秒内暴露位置）。
+## 18 = 扇形视野（±60° 的哨戒雷达，背面安全；开火仍然全向暴露）。
+## 19 = 对空 / 对地两套射击平面（X 切换模式；跨平面不结算）。
+## 20 = W-10 高抛榴弹炮（高度标量 → 越墙 / 切层 / 落地引爆；白红瞄准预览）。
+## 21 = 矮障碍 + 四档通行（轮式过不去 / 履带 0.35 / 机甲 0.6 / 悬浮 1.0）。
+## 22 = 爆炸伤害按整机结算一次（多模块长条吃一发只掉一块的血）。
+const TEST_STAGE := 22
 
 ## 调试模式：测试期间关掉碰撞伤害（碰撞本身仍在，只是不结算伤害）。
 ## 目的是保护无线模块这类一撞就碎的测试件；正式内容前改回 false。
@@ -61,6 +80,10 @@ const DEBUG_MODE := false
 
 ## 无线链路：按键能配对的装配体距离（链路本身的有效半径写在模块定义上）。
 const LINK_PICK_RANGE := 260.0
+
+## 阶段 21 的换底盘快捷键 1/2/3/4 → 型号下标（履带 / 轮式 / 步行 / 悬浮）。
+## 四档各一台，按一下就地重建，位置与朝向沿用。
+const CHASSIS_KEYS := [0, 5, 6, 2]
 
 
 ## 阶段 13 的位姿回显层：画在所有装配体之上，只读 pose_rx 的输入口。
@@ -153,6 +176,38 @@ func _apply_test_stage() -> void:
 			_spawn_shields()
 			_spawn_enemies()
 			_hint = "V 盾开合 · B 测试弹 · 合盾时开火会打自家盾 · 三门敌炮台朝你开火（打掉核心即失效）"
+		17:
+			# 场景 17：潜行。机甲 + 双盾 + 屋顶枪；三台 360° 哨戒炮台，
+			# 掩体之间留出视线缝隙。开火会在 2 秒内暴露位置（隔墙也会被锁）。
+			_install_stage14_kit()
+			_spawn_shields()
+			_spawn_stealth_field()
+			_hint = "潜行：绕开炮台视线走到右侧绿圈 · 开火会暴露位置（2 秒）· V 盾开合"
+		18:
+			# 场景 18：扇形视野。地形沿用 17，炮台换成 ±60° 的守望者；
+			# 背面接近安全，但从正面进入扇形会立刻被锁；开火仍然全向暴露。
+			_install_stage14_kit()
+			_spawn_shields()
+			_spawn_watcher_field()
+			_hint = "扇形视野：从背后接近不会被发现 · 正面进入扇形立刻被锁 · 开火全向暴露 · 走到右侧绿圈"
+		19:
+			# 场景 19：对空 / 对地两套射击平面。机甲 + 双盾 + 屋顶对空机炮；
+			# 地面靶与空中靶各两个，其中一个空中靶躲在墙后，验证对空弹越墙。
+			_install_stage14_kit()
+			_spawn_shields()
+			_spawn_air_test_field()
+			_hint = "X 切换对空/对地：对地弹穿过空中靶 · 对空弹越过墙与地面靶 · 左键开火 · V 盾开合"
+		20:
+			# 场景 20：W-10 高抛榴弹炮。只有榴弹模式，没有 X 切换：
+			# 近处按高抛解把弹丢过墙，够不着（鼠标拉过 R_max）自动退化为平射。
+			_install_on_player(DemoDefs.howitzer(), Vector2(0.0, -52.0))
+			_spawn_howitzer_field()
+			_hint = "左键开炮：炮管固定、只能沿自身方向打，鼠标决定打多远（白=意图 红=实际）· 贴墙平射会自炸"
+		21:
+			# 场景 21：矮障碍 + 四档通行。碎石带横在车道上，1/2/3/4 原地换底盘，
+			# 换完再往前开一次就能看到同一片石头对不同底盘的效果完全不同。
+			_spawn_low_obstacle_field()
+			_hint = "矮障碍：轮式过不去，履带 0.35 / 机甲 0.6 / 悬浮 1.0 · 1/2/3/4 换底盘 · 左键开火（子弹不受影响）"
 		_:
 			pass
 	# 每个阶段都补一把枪：射击是通用手段，不该因为换场景就缺席
@@ -468,6 +523,176 @@ func _spawn_enemies() -> void:
 		assemblies.append(asm)
 
 
+## 场景 17：三段错位掩体 + 三台哨戒炮台 + 右侧撤离点。
+## 炮台只靠雷达（330px + 视线）看人：躲在墙后或距离外不会被发现；
+## 开火会打上噪声时间戳，2 秒内即使隔墙也会被锁。
+func _spawn_stealth_field() -> void:
+	_stealth_sentries.clear()
+	_stealth_exit = Vector2(980.0, 0.0)
+	_stealth_done = false
+	_stealth_exposed = 0.0
+	# 掩体：上下两条长墙 + 中间竖墙，留出可以绕的缝隙
+	_add_stealth_walls()
+	var spots := [
+		Vector2(420.0, -320.0),
+		Vector2(660.0, 330.0),
+		Vector2(940.0, -300.0),
+	]
+	for p in spots:
+		var asm := bake.spawn_component([{
+			"def": DemoDefs.enemy_sentry(),
+			"xform": Transform2D.IDENTITY,
+			"faction": Types.Faction.HOSTILE,
+		}])
+		asm.position = p
+		asm.rotation = (Vector2.ZERO - p).angle()
+		asm.controller_module = asm.modules[0]
+		_stealth_sentries.append(asm)
+		assemblies.append(asm)
+
+
+## 场景 18：同一张掩体图，换成三台 ±60° 的守望者。
+## 前两台固定朝向 +X（背面对着玩家来的方向），第三台 12°/s 缓慢巡逻。
+func _spawn_watcher_field() -> void:
+	_stealth_sentries.clear()
+	_stealth_exit = Vector2(980.0, 0.0)
+	_stealth_done = false
+	_stealth_exposed = 0.0
+	_add_stealth_walls()
+	var spots := [
+		[Vector2(420.0, -320.0), 0.0, 0.0],
+		[Vector2(660.0, 330.0), 0.0, 0.0],
+		[Vector2(940.0, -300.0), 0.0, 12.0],
+	]
+	for s in spots:
+		var asm := bake.spawn_component([{
+			"def": DemoDefs.enemy_watcher(),
+			"xform": Transform2D.IDENTITY,
+			"faction": Types.Faction.HOSTILE,
+		}])
+		asm.position = s[0]
+		asm.rotation = s[1]
+		asm.controller_module = asm.modules[0]
+		for ab in asm.modules[0].def.abilities:
+			if ab is Abilities.TurretAI:
+				ab.patrol_speed_deg = s[2]
+		_stealth_sentries.append(asm)
+		assemblies.append(asm)
+
+
+## 两个潜行场景共用的掩体布局。
+func _add_stealth_walls() -> void:
+	_add_wall(Vector2(280.0, -190.0), Vector2(360.0, 56.0))
+	_add_wall(Vector2(280.0, 190.0), Vector2(360.0, 56.0))
+	_add_wall(Vector2(560.0, 0.0), Vector2(56.0, 280.0))
+	_add_wall(Vector2(800.0, -190.0), Vector2(300.0, 56.0))
+	_add_wall(Vector2(800.0, 190.0), Vector2(300.0, 56.0))
+
+
+## 场景 19：两套射击平面的对照场。
+## 地面靶两个（ARTIFACT 层），空中靶两个（AIR 层）；A-2 躲在墙后：
+## 墙只挡地面弹，对空弹直接飞过去。空中靶之间不会和地面靶/墙互相碰撞。
+func _spawn_air_test_field() -> void:
+	_plane_targets.clear()
+	_add_wall(Vector2(620.0, 0.0), Vector2(40.0, 360.0))
+	_plane_targets.append({"asm": _spawn_ground_target(Vector2(360.0, -150.0), "G-1 地面靶"), "name": "G-1"})
+	_plane_targets.append({"asm": _spawn_ground_target(Vector2(540.0, 150.0), "G-2 地面靶"), "name": "G-2"})
+	_plane_targets.append({"asm": _spawn_air_drone(Vector2(360.0, 140.0), "A-1 空中靶"), "name": "A-1"})
+	_plane_targets.append({"asm": _spawn_air_drone(Vector2(820.0, 0.0), "A-2 空中靶（墙后）"), "name": "A-2"})
+
+
+## 地面靶：有核但无推进，只作为"对地弹能打中"的对照。
+func _spawn_ground_target(pos: Vector2, text: String):
+	var asm := bake.spawn_component([{
+		"def": DemoDefs.spar_core(),
+		"xform": Transform2D.IDENTITY,
+		"faction": Types.Faction.HOSTILE,
+	}])
+	asm.position = pos
+	asm.controller_module = asm.modules[0]
+	_add_target_tag(asm, text)
+	assemblies.append(asm)
+	return asm
+
+
+## 空中靶：AIR 层的单模块，悬停不动。只有对空模式的弹体才与它结算。
+func _spawn_air_drone(pos: Vector2, text: String):
+	var asm := bake.spawn_component([{
+		"def": DemoDefs.air_drone(),
+		"xform": Transform2D.IDENTITY,
+		"faction": Types.Faction.HOSTILE,
+	}])
+	asm.position = pos
+	asm.controller_module = asm.modules[0]
+	_add_target_tag(asm, text)
+	assemblies.append(asm)
+	return asm
+
+
+func _add_target_tag(asm, text: String) -> void:
+	var tag := Label.new()
+	tag.text = text
+	tag.position = Vector2(-34.0, -40.0)
+	tag.add_theme_font_size_override("font_size", 11)
+	asm.add_child(tag)
+
+
+## 场景 20：两道正常墙 + 三个地面靶。
+## 近墙贴脸（近边 x=100），把"近距高抛"与"贴墙平射自炸"都逼出来；
+## 远墙在 x=500，用来验证红线停在**第一处**挡路的墙，而不是最后一道。
+func _spawn_howitzer_field() -> void:
+	_plane_targets.clear()
+	_add_wall(Vector2(120.0, 0.0), Vector2(40.0, 260.0))
+	_add_wall(Vector2(520.0, 60.0), Vector2(40.0, 260.0))
+	_plane_targets.append({"asm": _spawn_ground_target(Vector2(330.0, 0.0), "T-1 近墙后"), "name": "T-1"})
+	_plane_targets.append({"asm": _spawn_ground_target(Vector2(760.0, 60.0), "T-2 两道墙后"), "name": "T-2"})
+	_plane_targets.append({"asm": _spawn_ground_target(Vector2(220.0, -260.0), "T-3 侧翼空地"), "name": "T-3"})
+
+
+## 场景 21：一片矮障碍带 + 一处对照墙 + 一个靶子。
+## 碎石带横跨整条车道，四档底盘都要从它上面过一遍；
+## 正后方的靶子用来验证"矮障碍不挡子弹"，右边的正常墙用来做同高度的对照
+## （外形差不多，但那一个是真墙：挡视线、挡子弹、挡所有移动）。
+func _spawn_low_obstacle_field() -> void:
+	_plane_targets.clear()
+	_add_low_obstacle(Vector2(320.0, 0.0), Vector2(120.0, 420.0))
+	_add_wall(Vector2(320.0, 330.0), Vector2(120.0, 90.0))
+	_plane_targets.append({"asm": _spawn_ground_target(Vector2(700.0, 0.0), "靶（碎石后）"), "name": "靶"})
+
+
+## 矮障碍：只挡轮式底盘的静态碰撞体，单独占一层。
+## 不进 NATURE 层是刻意的——雷达的视线射线只查 NATURE，子弹掩码也只有 NATURE|ARTIFACT，
+## 所以"不挡视线、不挡射击"是分层直接给出的结果，不需要在别处写例外。
+func _add_low_obstacle(center: Vector2, size: Vector2) -> void:
+	var body := StaticBody2D.new()
+	body.position = center
+	body.collision_layer = Types.LAYER_LOW_OBSTACLE
+	body.collision_mask = 0
+	var cs := CollisionShape2D.new()
+	var shape := RectangleShape2D.new()
+	shape.size = size
+	cs.shape = shape
+	body.add_child(cs)
+	var h := size * 0.5
+	# 视觉：暗色碎石台 + 一圈内缩的亮边，和"实心高墙"区分开
+	var base := Polygon2D.new()
+	base.polygon = PackedVector2Array([
+		Vector2(-h.x, -h.y), Vector2(h.x, -h.y), Vector2(h.x, h.y), Vector2(-h.x, h.y),
+	])
+	base.color = Color(0.30, 0.27, 0.21, 0.55)
+	body.add_child(base)
+	var rim := h - Vector2(14.0, 14.0)
+	if rim.x > 0.0 and rim.y > 0.0:
+		var inner := Polygon2D.new()
+		inner.polygon = PackedVector2Array([
+			Vector2(-rim.x, -rim.y), Vector2(rim.x, -rim.y),
+			Vector2(rim.x, rim.y), Vector2(-rim.x, rim.y),
+		])
+		inner.color = Color(0.62, 0.54, 0.36, 0.30)
+		body.add_child(inner)
+	add_child(body)
+
+
 ## 开盾/合盾：只改伺服的目标进度，实际滑移由 ShieldRail 按 slide_rate 走完。
 func _toggle_shields() -> void:
 	_shields_closed = not _shields_closed
@@ -747,6 +972,42 @@ func _draw() -> void:
 		draw_line(Vector2(-GRID_RANGE, y), Vector2(GRID_RANGE, y),
 			major if absf(y) < 0.1 else minor, 1.0)
 		y += GRID_STEP
+	if _stealth_active():
+		_draw_stealth()
+	if TEST_STAGE == 20:
+		_draw_grenades()
+		_draw_howitzer()
+
+
+## 潜行可视化：撤离点画绿圈；360° 雷达画整圆，扇形雷达画视野锥，锁定后变红。
+## 这是测试期的读图辅助，正式内容应改成"被发现时才闪一下"。
+func _draw_stealth() -> void:
+	draw_circle(_stealth_exit, 70.0, Color(0.35, 0.95, 0.55, 0.10))
+	draw_arc(_stealth_exit, 70.0, 0.0, TAU, 48, Color(0.35, 0.95, 0.55, 0.85), 2.0)
+	for a in _stealth_sentries:
+		if not is_instance_valid(a) or a.modules.is_empty():
+			continue
+		var radius := 330.0
+		var half := 180.0
+		var locked := false
+		for ab in a.modules[0].def.abilities:
+			if ab is Abilities.TurretAI:
+				radius = ab.scan_radius
+				half = ab.scan_half_angle_deg
+				locked = ab.is_locked()
+		var col := Color(1.0, 0.35, 0.30, 0.60) if locked else Color(0.90, 0.75, 0.25, 0.28)
+		if half >= 179.0:
+			draw_arc(a.global_position, radius, 0.0, TAU, 64, col, 2.0)
+			continue
+		var pts := PackedVector2Array()
+		pts.append(a.global_position)
+		var base: float = a.get_control_forward().angle()
+		var steps := 20
+		for i in steps + 1:
+			var ang: float = base - deg_to_rad(half) + deg_to_rad(half * 2.0) * float(i) / float(steps)
+			pts.append(a.global_position + Vector2.from_angle(ang) * radius)
+		draw_colored_polygon(pts, Color(col.r, col.g, col.b, 0.10))
+		draw_polyline(pts, col, 2.0)
 
 
 func _spawn_player() -> void:
@@ -793,11 +1054,15 @@ func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float, builtin_wir
 			"xform": Transform2D.IDENTITY,
 			"faction": Types.Faction.PLAYER,
 		})
-	if TEST_STAGE == 16:
+	if TEST_STAGE == 16 or TEST_STAGE == 19 or TEST_STAGE == 21:
 		# 屋顶内朝正前的枪：和车体一起烘焙，位姿完全可控（走对接会歪在某个端口上）。
 		# 枪口 = 模块局部 x 26，模块在整机 x 16 → 枪口在 x 42，正对前方尖顶。
+		# 阶段 19 是"对空机炮"场景，必须带枪；阶段 20 不带——
+		# 多一把自动开火的机枪会盖住榴弹炮的落点，干扰"这一炮打没打中"的判断。
+		# 阶段 21 带枪：子弹能不能穿过矮障碍，要能当场打一发看出来。
+		var gun: ModuleDef = DemoDefs.weapon_cannon_aa() if TEST_STAGE == 19 else DemoDefs.weapon_cannon()
 		specs.append({
-			"def": DemoDefs.weapon_cannon(),
+			"def": gun,
 			"xform": Transform2D(0.0, Vector2(16.0, 0.0)),
 			"faction": Types.Faction.PLAYER,
 		})
@@ -843,6 +1108,34 @@ func _unhandled_input(event: InputEvent) -> void:
 			_toggle_shields()
 		KEY_B:
 			_test_shot()
+		KEY_X:
+			_toggle_aa()
+		KEY_1, KEY_2, KEY_3, KEY_4:
+			_switch_chassis(CHASSIS_KEYS[int(event.physical_keycode - KEY_1)])
+
+
+## 阶段 21 专用：就地换一台底盘。推力布局、质量、抓地全在定义里，
+## 所以只能重建刚体，不能只改字段。位置与朝向沿用，控制器/相机/面板一起换过去。
+func _switch_chassis(model_index: int) -> void:
+	if TEST_STAGE != 21 or not is_instance_valid(player_assembly):
+		return
+	var pos: Vector2 = player_assembly.global_position
+	var rot: float = player_assembly.rotation
+	_current_model = model_index
+	assemblies.erase(player_assembly)
+	player_assembly.queue_free()
+
+	var d: ModuleDef = DemoDefs.model_def(model_index, _player_needs_pose())
+	var asm := _make_player_assembly(d, pos, rot, TEST_STAGE >= 14)
+	player_assembly = asm
+	assemblies.append(asm)
+	if not controllers.is_empty():
+		var ctrl: Controller = controllers[0]
+		ctrl.source = _player_source(model_index)
+		ctrl.assemblies = [asm]
+	if signal_panel != null:
+		signal_panel.target = asm
+	_hint = "底盘：%s · 矮障碍系数 %.2f" % [DemoDefs.model_name(model_index), ModuleDef.chassis_scale(d.chassis)]
 
 
 func _spawn_minotaurs() -> void:
@@ -1167,6 +1460,17 @@ func _use_ability(key: int) -> void:
 		_hint = "该键没有对应能力"
 
 
+## X：切换对空/对地。对空是武器能力——没装对空武器的车按了不会有反应。
+func _toggle_aa() -> void:
+	if not is_instance_valid(player_assembly):
+		return
+	var n: int = player_assembly.try_abilities(KEY_X)
+	if n > 0:
+		_hint = _plane_hud_text().strip_edges()
+	else:
+		_hint = "本车没有可切换的武器（对空是武器能力）"
+
+
 ## 右键：点中目标交给雷达锁定；点空白则下一条指挥命令（W2）。
 ## 点空白会顺手解锁雷达——继续对着旧目标自动开火，和"去那儿"是冲突的意图。
 func _try_right_click(world_pos: Vector2) -> void:
@@ -1230,8 +1534,232 @@ func _physics_process(delta: float) -> void:
 	for a in assemblies:
 		a.step_physics(delta)
 
+	if _stealth_active():
+		_tick_stealth(delta)
+		queue_redraw()
+
+	# 场景 20：每帧重算瞄准预览（弹道随鼠标与车身朝向变），并重绘白/红线与榴弹高度
+	if TEST_STAGE == 20:
+		_refresh_howitzer_preview()
+		queue_redraw()
+
 	if is_instance_valid(player_assembly):
 		_update_hud()
+
+
+## 潜行判定：被任意炮台锁定时累计暴露时间；走进撤离圈算成功。
+func _tick_stealth(delta: float) -> void:
+	if not is_instance_valid(player_assembly):
+		return
+	var locked := 0
+	for a in _stealth_sentries:
+		if not is_instance_valid(a) or a.modules.is_empty():
+			continue
+		for ab in a.modules[0].def.abilities:
+			if ab is Abilities.TurretAI and ab.is_locked():
+				locked += 1
+	if locked > 0:
+		_stealth_exposed += delta
+	if _stealth_done:
+		return
+	var p: Vector2 = player_assembly.global_transform * player_assembly.center_of_mass
+	if p.distance_to(_stealth_exit) < 70.0:
+		_stealth_done = true
+		if _stealth_exposed < 0.05:
+			_hint = "潜行成功：全程没被发现"
+		else:
+			_hint = "潜行成功：累计暴露 %.1f 秒" % _stealth_exposed
+
+
+## 潜行场景专用：17/18 之外不跑判定、不画探测圈（19 的场地没有炮台也没有撤离点）。
+func _stealth_active() -> bool:
+	return TEST_STAGE == 17 or TEST_STAGE == 18
+
+
+func _stealth_hud_text() -> String:
+	if not _stealth_active():
+		return ""
+	if _stealth_done:
+		return "\n潜行：已撤离（累计暴露 %.1fs）" % _stealth_exposed
+	var locked := 0
+	for a in _stealth_sentries:
+		if not is_instance_valid(a) or a.modules.is_empty():
+			continue
+		for ab in a.modules[0].def.abilities:
+			if ab is Abilities.TurretAI and ab.is_locked():
+				locked += 1
+	if locked > 0:
+		return "\n潜行：被 %d 台锁定（累计暴露 %.1fs）" % [locked, _stealth_exposed]
+	return "\n潜行：未被发现（累计暴露 %.1fs）" % _stealth_exposed
+
+
+## 场景 19 的射击平面：读玩家身上第一门可切对空的武器当前模式。
+## 状态存在武器能力对象上（跟模块走），所以打掉枪就自然没有平面可切了。
+func _plane_hud_text() -> String:
+	if TEST_STAGE != 19 or not is_instance_valid(player_assembly):
+		return ""
+	var plane := "无对空武器"
+	for m in player_assembly.modules:
+		if not m.is_active():
+			continue
+		for a in m.def.abilities:
+			if a is Abilities.Weapon and a.can_aa:
+				plane = "对空 AIR" if a.aa else "对地 GROUND"
+	return "\n射击平面：%s（X 切换）    %s" % [plane, _targets_hp_text()]
+
+
+## 靶子血量清单：19/20 共用。整块被打掉时模块列表会空，必须能显示"已毁"。
+func _targets_hp_text() -> String:
+	var parts: Array = []
+	for t in _plane_targets:
+		var a = t["asm"]
+		if not is_instance_valid(a) or a.modules.is_empty():
+			parts.append("%s 已毁" % t["name"])
+			continue
+		parts.append("%s %.0f/%.0f" % [t["name"], a.modules[0].hp, a.modules[0].def.hp])
+	return "    ".join(parts)
+
+
+## 场景 20 的 HUD：当前弹道模式、仰角、红线终点与靶子血量。
+## 模式与预览共用同一份解（solve_elevation），所以"HUD 说高抛"就一定按高抛打出去。
+func _howitzer_hud_text() -> String:
+	if TEST_STAGE != 20 or not is_instance_valid(player_assembly):
+		return ""
+	if _howitzer_aim.is_empty():
+		return "\n榴弹炮：没有可用的炮"
+	var dist: float = _howitzer_aim["dist"]
+	if dist < 1.0:
+		return "\n榴弹炮：炮管前方没有目标（鼠标在炮口后方）    %s" % _targets_hp_text()
+	var theta: float = _howitzer_aim["theta"]
+	var end: Vector2 = _howitzer_aim["end"]
+	var mode := "直射（够不着，地面平面）" if theta < 0.0 else "高抛 %.0f°" % rad_to_deg(theta)
+	return "\n榴弹炮：%s    装定距离 %.0f    红线终点 (%.0f, %.0f)    %s" % [
+		mode, dist, end.x, end.y, _targets_hp_text()
+	]
+
+
+## 场景 21 的 HUD：当前底盘、是否压在矮障碍上、实际系数与速度。
+## 系数直接读装配体每帧算出来的那个值，所以 HUD 说 0.35 就一定是 0.35 在生效。
+func _low_obstacle_hud_text() -> String:
+	if TEST_STAGE != 21 or not is_instance_valid(player_assembly):
+		return ""
+	var asm = player_assembly
+	var where := "平地 1.00"
+	if asm.low_obstacle_scale < 0.999:
+		where = "碎石上 %.2f" % asm.low_obstacle_scale
+	return "\n底盘：%s    %s    速度 %.0f    %s" % [
+		ModuleDef.chassis_name(asm.chassis), where, asm.linear_velocity.length(), _targets_hp_text()
+	]
+
+
+## 玩家身上第一门榴弹炮：[{module, ability}]。枪被打瘫/拆掉就自然没有了。
+func _find_howitzer() -> Variant:
+	for m in player_assembly.modules:
+		if not m.is_active():
+			continue
+		for a in m.def.abilities:
+			if a is Abilities.Howitzer:
+				return {"module": m, "ability": a}
+	return null
+
+
+## 每帧重算瞄准预览（射线查询放在物理帧，不放在 _draw 里）：
+## **炮管固定**：白线沿炮管指向画，长度 = 鼠标在炮管轴上的投影距离；
+## 红线同方向，长度 = min(该距离, 最大射程, 第一处挡路的正常墙)。
+## 弹道在高处的部分可以从墙上方飞过去，只有"该点的弹道高度 < 墙高"才算被挡。
+func _refresh_howitzer_preview() -> void:
+	_howitzer_aim = {}
+	if TEST_STAGE != 20 or not is_instance_valid(player_assembly):
+		return
+	var found = _find_howitzer()
+	if found == null:
+		return
+	var m = found["module"]
+	var h = found["ability"]
+	var xf: Transform2D = player_assembly.global_transform * m.local_xform
+	var muzzle: Vector2 = xf * h.muzzle_offset
+	# 炮管朝向 = 模块自身的 +X。它不是炮塔，瞄准点只能沿这条线调远近。
+	var dir: Vector2 = xf.basis_xform(Vector2.RIGHT).normalized()
+	var aim: Vector2 = player_assembly.mouse_world
+	if not aim.is_finite():
+		aim = get_global_mouse_position()
+	var dist: float = maxf((aim - muzzle).dot(dir), 0.0)
+	var aim_point: Vector2 = muzzle + dir * dist
+	var theta: float = h.solve_elevation(dist)
+	var end := aim_point
+	if dist >= 1.0:
+		if theta < 0.0:
+			# 退化直射：z ≡ 0，于是任何正常墙都会让红线立刻停下
+			end = _first_wall_stop(muzzle, dir, dist, 0.0, 0.0, 0.0)
+		else:
+			var reach: float = minf(dist, h.max_range())
+			end = _first_wall_stop(
+				muzzle, dir, reach,
+				h.bullet_speed * cos(theta), h.bullet_speed * sin(theta), h.gravity
+			)
+	_howitzer_aim = {"muzzle": muzzle, "aim": aim_point, "end": end, "theta": theta, "dist": dist}
+
+
+## 沿投影线找"第一处挡路的正常墙"，返回红线终点。
+## 已经判过"飞越"的墙加进排除表继续往后找：同一发弹不会在同一个墙上停两次。
+func _first_wall_stop(
+	from: Vector2, dir: Vector2, max_dist: float,
+	v_h: float, v_z: float, g: float
+) -> Vector2:
+	var space := get_world_2d().direct_space_state
+	if space == null:
+		return from + dir * max_dist
+	var pos := from
+	var remain := max_dist
+	var done := 0.0
+	var skip: Array[RID] = []
+	for i in 8:
+		if remain <= 0.5:
+			break
+		var q := PhysicsRayQueryParameters2D.create(pos, pos + dir * remain, Types.LAYER_NATURE)
+		q.exclude = skip
+		var hit := space.intersect_ray(q)
+		if hit.is_empty():
+			return pos + dir * remain
+		var point: Vector2 = hit["position"]
+		var travelled: float = done + (point - pos).dot(dir)
+		var z := 0.0
+		if v_h > 0.0001:
+			var t: float = travelled / v_h
+			z = v_z * t - 0.5 * g * t * t
+		if z < Types.H_AIR:
+			return point
+		skip.append(hit["collider"].get_rid())
+		var step: float = (point - pos).dot(dir) + 2.0
+		pos = point + dir * 2.0
+		remain -= step
+		done += step
+	return pos + dir * maxf(remain, 0.0)
+
+
+## 瞄准预览：白线=意图（炮口 → 鼠标），红线=实际终点（含终止标记）。
+func _draw_howitzer() -> void:
+	if _howitzer_aim.is_empty():
+		return
+	var muzzle: Vector2 = _howitzer_aim["muzzle"]
+	var aim: Vector2 = _howitzer_aim["aim"]
+	var end: Vector2 = _howitzer_aim["end"]
+	draw_line(muzzle, aim, Color(1.0, 1.0, 1.0, 0.35), 2.0)
+	draw_line(muzzle, end, Color(1.0, 0.32, 0.28, 0.9), 2.0)
+	draw_circle(end, 7.0, Color(1.0, 0.32, 0.28, 0.22))
+	draw_arc(end, 7.0, 0.0, TAU, 20, Color(1.0, 0.32, 0.28, 0.95), 2.0)
+
+
+## 榴弹的调试绘制：地面画投影点，高度按系数抬到屏幕上。
+## 抬升只是"看得出它现在多高"，不参与任何判定。
+func _draw_grenades() -> void:
+	for a in assemblies:
+		if not is_instance_valid(a) or not a.has_altitude:
+			continue
+		var lift := Vector2(0.0, -a.altitude * 0.35)
+		draw_circle(a.global_position, 4.0, Color(1.0, 0.65, 0.25, 0.18))
+		draw_circle(a.global_position + lift, 5.0, Color(1.0, 0.68, 0.25, 0.95))
+		draw_arc(a.global_position + lift, 5.0, 0.0, TAU, 12, Color(0.0, 0.0, 0.0, 0.6), 1.0)
 
 
 func _update_hud() -> void:
@@ -1250,8 +1778,18 @@ func _update_hud() -> void:
 	var keys := "[F 对接 · G 解除 · U 无线连接 · 左键开火 · 右键点敌人=雷达锁定 · 右键点地=指挥 · H 打残骸 · Y 修复 · R 助推 · T 悬浮]"
 	if TEST_STAGE == 16:
 		keys = "[左键开火 · V 盾开合 · B 测试弹 · U 无线连接 · H 打残骸 · Y 修复]"
-	_label.text = "%s    击杀 %d / %d    析构 %d    %s%s%s%s" % [
-		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT, destroyed_count, keys, drift_txt, bake_txt, _shield_hud_text()
+	if TEST_STAGE == 17:
+		keys = "[WASD 移动 · 左键开火（会暴露）· V 盾开合 · U 无线连接 · H 打残骸 · Y 修复]"
+	if TEST_STAGE == 18:
+		keys = "[WASD 移动 · 左键开火（全向暴露）· V 盾开合 · U 无线连接 · H 打残骸 · Y 修复]"
+	if TEST_STAGE == 19:
+		keys = "[WASD 移动 · 左键开火 · X 切换对空/对地 · V 盾开合 · H 打残骸 · Y 修复]"
+	if TEST_STAGE == 20:
+		keys = "[WASD 移动 · 左键开炮 · 鼠标=沿炮管装定距离（白=意图 红=实际）· H 打残骸 · Y 修复]"
+	if TEST_STAGE == 21:
+		keys = "[WASD 移动 · 左键开火 · 1 履带 / 2 轮式 / 3 机甲 / 4 悬浮 · H 打残骸 · Y 修复]"
+	_label.text = "%s    击杀 %d / %d    析构 %d    %s%s%s%s%s%s%s%s" % [
+		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT, destroyed_count, keys, drift_txt, bake_txt, _shield_hud_text(), _stealth_hud_text(), _plane_hud_text(), _howitzer_hud_text(), _low_obstacle_hud_text()
 	]
 	if _hint != "":
 		_label.text += "\n> " + _hint

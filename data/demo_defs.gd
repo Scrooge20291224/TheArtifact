@@ -92,24 +92,37 @@ static func is_walker(index: int) -> bool:
 
 ## 子弹：不是"弹药威力"，而是一小块硬芯 Artifact——质量极小、装甲偏高、血量极低。
 ## 它就是普通的单模块装配体，只是标记为抛射体：不吃摩擦、有寿命、低速自行解体。
+## air = true 时生成对空弹种：除平面外参数完全一致，用来验证"同门炮只换平面"。
 static var _bullet_def: ModuleDef = null
+static var _bullet_air_def: ModuleDef = null
+static var _grenade_def: ModuleDef = null
+static var _grenade_direct_def: ModuleDef = null
 
-static func bullet() -> ModuleDef:
+static func bullet(air := false) -> ModuleDef:
+	if air:
+		if _bullet_air_def == null:
+			_bullet_air_def = _make_bullet(&"bullet_air", true)
+		return _bullet_air_def
 	if _bullet_def != null:
 		return _bullet_def
+	_bullet_def = _make_bullet(&"bullet", false)
+	return _bullet_def
+
+
+static func _make_bullet(id: StringName, air: bool) -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"bullet"
+	d.id = id
 	d.polygon = ModuleDef.make_rect(8.0, 8.0)
 	d.mass = 0.008
 	d.armor = 30.0
 	d.hp = 0.6
 	d.grip_scale = 0.0
 	d.ballistic = true
+	d.air_plane = air
 	d.projectile_lifetime = 1.2
 	# 阈值给高一点：蹭到就慢下来的弹没必要留着占场
 	d.min_speed = 40.0
-	d.color = Color(1.0, 0.72, 0.25)
-	_bullet_def = d
+	d.color = Color(1.0, 0.72, 0.25) if not air else Color(0.55, 0.92, 1.0)
 	return d
 
 
@@ -122,6 +135,7 @@ static func tank_tread() -> ModuleDef:
 	d.grip = 800.0
 	d.hp = 80.0
 	d.is_core = true
+	d.chassis = ModuleDef.CHASSIS_TRACK
 	d.color = Color(0.30, 0.58, 0.95)
 	_add_four_thrusters(d, PLAYER_THRUST, 15.0)
 	# 转向只靠左右舷差速。重车不能把 3000 的专用转向喷口直接挂上来：
@@ -146,8 +160,14 @@ static func single_thruster() -> ModuleDef:
 	d.grip = 260.0
 	d.hp = 80.0
 	d.is_core = true
+	d.chassis = ModuleDef.CHASSIS_HOVER
 	d.color = Color(0.35, 0.72, 0.45)
 	d.add_thruster(Vector2.ZERO, Vector2.RIGHT, 900.0, Types.Side.LEFT)
+	# 信号口：它是唯一一个"只能前进"的型号——没有转向喷口也没有差速，
+	# 所以只声明油门这一路，不虚设一个接了也没人用的转向口。
+	d.add_input_port(&"drive", &"throttle")
+	d.add_output_port(&"damaged", &"damaged")
+	d.add_output_port(&"destroyed", &"destroyed")
 	return d
 
 
@@ -160,8 +180,15 @@ static func slipper() -> ModuleDef:
 	d.grip = 0.0
 	d.hp = 80.0
 	d.is_core = true
+	# 无抓地 = 气垫式滑行，矮障碍对它只是地面纹理
+	d.chassis = ModuleDef.CHASSIS_HOVER
 	d.color = Color(0.62, 0.55, 0.85)
 	_add_four_thrusters(d, 520.0, 15.0)
+	# 四个喷口是差速布局，转向轴真的有去处，所以油门/转向两路都给。
+	d.add_input_port(&"drive", &"throttle")
+	d.add_input_port(&"turn", &"steer")
+	d.add_output_port(&"damaged", &"damaged")
+	d.add_output_port(&"destroyed", &"destroyed")
 	return d
 
 
@@ -235,6 +262,7 @@ static func rcs() -> ModuleDef:
 	d.grip = 500.0
 	d.hp = 80.0
 	d.is_core = true
+	d.chassis = ModuleDef.CHASSIS_HOVER
 	d.color = Color(0.25, 0.72, 0.78)
 	# 前进组：成对同开，不受左右舷差速影响
 	d.add_channel_thruster(Vector2(0, -8), Vector2.RIGHT, 420.0, ModuleDef.CH_FORWARD)
@@ -247,6 +275,9 @@ static func rcs() -> ModuleDef:
 	d.add_channel_thruster(Vector2(20, 6), Vector2.UP, 300.0, ModuleDef.CH_STRAFE, true)
 	d.add_input_port(&"drive", &"throttle")
 	d.add_input_port(&"move_side", &"strafe")
+	# 两组平移轴完全解耦，但没有原地转向：不给转向口，免得面板上留一个死输入。
+	d.add_output_port(&"damaged", &"damaged")
+	d.add_output_port(&"destroyed", &"destroyed")
 	return d
 
 
@@ -260,8 +291,14 @@ static func tvc() -> ModuleDef:
 	d.grip = 800.0
 	d.hp = 80.0
 	d.is_core = true
+	d.chassis = ModuleDef.CHASSIS_HOVER
 	d.color = Color(0.95, 0.62, 0.20)
 	d.add_tvc(Vector2(-24, 0), Vector2.RIGHT, 1200.0, 15.0)
+	# 转向靠喷口偏转 ±15°，转向轴有去处。
+	d.add_input_port(&"drive", &"throttle")
+	d.add_input_port(&"turn", &"steer")
+	d.add_output_port(&"damaged", &"damaged")
+	d.add_output_port(&"destroyed", &"destroyed")
 	return d
 
 
@@ -276,6 +313,7 @@ static func wheeled() -> ModuleDef:
 	d.grip = 700.0
 	d.hp = 80.0
 	d.is_core = true
+	d.chassis = ModuleDef.CHASSIS_WHEEL
 	d.color = Color(0.85, 0.42, 0.55)
 	d.drift_trigger = 380.0
 	d.drift_restable = 300.0
@@ -288,6 +326,11 @@ static func wheeled() -> ModuleDef:
 	d.add_tvc(Vector2(-24, 0), Vector2.RIGHT, 1400.0, 15.0)
 	# 倒车矢量喷口：独立通道，跟随负油门，偏转方向自动反向
 	d.add_tvc_rev(Vector2(24, 0), Vector2.LEFT, 1500.0, 15.0)
+	# 与 T-006 同一套驱动逻辑，转向轴由喷口偏转消费。
+	d.add_input_port(&"drive", &"throttle")
+	d.add_input_port(&"turn", &"steer")
+	d.add_output_port(&"damaged", &"damaged")
+	d.add_output_port(&"destroyed", &"destroyed")
 	return d
 
 
@@ -306,6 +349,7 @@ static func walker() -> ModuleDef:
 	d.grip = 3200.0
 	d.hp = 80.0
 	d.is_core = true
+	d.chassis = ModuleDef.CHASSIS_WALKER
 	d.color = Color(0.78, 0.80, 0.55)
 	# 步态脉冲：只作用于前进/后退与侧移，转向通道不受影响
 	d.abilities.append(Abilities.Gait.new())
@@ -332,7 +376,7 @@ static func walker() -> ModuleDef:
 	# 鼠标指过去时是"转过去"而不是"弹过去"，同时保留平移的脉冲手感。
 	d.steer_gain = 0.18
 	# 信号口：WASD 三路都是持续量；受伤/被摧毁是给外部模块的脉冲输出
-	d.add_input_port(&"move_fwd", &"throttle")
+	d.add_input_port(&"drive", &"throttle")
 	d.add_input_port(&"turn", &"steer")
 	d.add_input_port(&"move_side", &"strafe")
 	d.add_output_port(&"damaged", &"damaged")
@@ -380,6 +424,7 @@ static func shell_heavy() -> ModuleDef:
 	d.explode_radius = 90.0
 	d.explode_dps = 500.0
 	d.explode_lifetime = 0.1
+	d.explode_impulse = 300.0
 	d.color = Color(1.0, 0.45, 0.2)
 	return d
 
@@ -435,6 +480,103 @@ static func weapon_cannon_fast() -> ModuleDef:
 	for a in d.abilities:
 		if a is Abilities.Weapon:
 			a.bullet_speed = 1500.0
+	return d
+
+
+## 对空机炮（场景 19）：同一门 W-1，多一个对空模式与一份对空弹种。
+## 对空是武器能力：同一套冷却、散布与弹速，只在发射瞬间换平面，不是换弹。
+static func weapon_cannon_aa() -> ModuleDef:
+	var d := weapon_cannon()
+	d.id = &"w1_cannon_aa"
+	d.color = Color(0.45, 0.88, 0.92)
+	for a in d.abilities:
+		if a is Abilities.Weapon:
+			a.can_aa = true
+			a.bullet_def_aa = bullet(true)
+	return d
+
+
+## W-10 高抛榴弹炮：只有榴弹模式，够不着自动退化为直射。
+## 初速决定射程上限（R_max = v0²/g ≈ 528 @ v0=650, g=800）。
+## 初速刻意压低：初速越高，弹道越平、越容易越过近墙，"被墙吃掉"的分界就推到射程边缘，
+## 玩家在视野里拉多远都能打中，预览也就永远没有区别。压到 650 之后，
+## 拉到约 490 以外弹道在近墙处就不到 H_AIR，红线当场停在墙上——这才是这门炮的困境。
+static func howitzer() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"w10_howitzer"
+	d.polygon = ModuleDef.make_rect(48.0, 36.0)
+	# 炮本身要轻：它挂在机甲前部，太重会把整车的转向/惯量拖死（"抬不动"）
+	d.mass = 1.0
+	d.armor = 14.0
+	d.hp = 55.0
+	d.color = Color(0.62, 0.48, 0.30)
+	var w := Abilities.Howitzer.new(grenade(), 0.9, 650.0)
+	w.gravity = Types.GRAVITY
+	w.muzzle_offset = Vector2(32.0, 0.0)
+	w.bullet_def_direct = grenade_direct()
+	d.abilities.append(w)
+	d.add_input_port(&"trigger", &"fire")
+	d.add_output_port(&"muzzle", &"muzzle_speed", &"point")
+	d.add_output_port(&"damaged", &"damaged")
+	d.add_output_port(&"destroyed", &"destroyed")
+	return d
+
+
+## 榴弹：带连续高度的抛射体。高度不进 2D 物理，只决定切层、越墙与落地引爆。
+## min_speed 必须是 0：高抛时水平速度可以很小，按普通弹的 40 会半路自毁。
+static func grenade() -> ModuleDef:
+	if _grenade_def != null:
+		return _grenade_def
+	var d := ModuleDef.new()
+	d.id = &"shell_grenade"
+	d.polygon = ModuleDef.make_rect(10.0, 10.0)
+	d.mass = 0.55
+	d.armor = 10.0
+	# 血少：半路被对空火力打掉就不引爆，这正是"拦截"的意义
+	d.hp = 2.0
+	d.grip_scale = 0.0
+	d.ballistic = true
+	d.grenade = true
+	d.gravity = Types.GRAVITY
+	# 兜底引信：正常落地远比它早
+	d.projectile_lifetime = 6.0
+	d.min_speed = 0.0
+	# 榴弹不跳弹、不穿透：撞到什么就在那里炸开
+	d.ricochet_limit_deg = 0.0
+	d.pierce_ratio = 0.0
+	d.explode_radius = 130.0
+	d.explode_dps = 260.0
+	d.explode_lifetime = 0.18
+	# 冲击波：榴弹是"把人和箱子从落点掀开"的武器，越贴中心掀得越狠
+	d.explode_impulse = 500.0
+	d.color = Color(1.0, 0.62, 0.22)
+	_grenade_def = d
+	return d
+
+
+## 退化直射用的平射弹：地面平面、没有高度，撞上任何正常墙就炸。
+## 和榴弹分开成两个定义，因为"有没有高度"是弹种性质，不是发射瞬间的开关。
+static func grenade_direct() -> ModuleDef:
+	if _grenade_direct_def != null:
+		return _grenade_direct_def
+	var d := ModuleDef.new()
+	d.id = &"shell_grenade_flat"
+	d.polygon = ModuleDef.make_rect(8.0, 8.0)
+	d.mass = 0.18
+	d.armor = 10.0
+	d.hp = 0.8
+	d.grip_scale = 0.0
+	d.ballistic = true
+	d.projectile_lifetime = 1.6
+	d.min_speed = 40.0
+	d.ricochet_limit_deg = 0.0
+	d.pierce_ratio = 0.0
+	d.explode_radius = 110.0
+	d.explode_dps = 220.0
+	d.explode_lifetime = 0.16
+	d.explode_impulse = 360.0
+	d.color = Color(0.95, 0.78, 0.42)
+	_grenade_direct_def = d
 	return d
 
 
@@ -658,6 +800,7 @@ static func missile_launched() -> ModuleDef:
 	d.explode_radius = 80.0
 	d.explode_dps = 420.0
 	d.explode_lifetime = 0.1
+	d.explode_impulse = 280.0
 	d.color = Color(1.0, 0.55, 0.20)
 	d.abilities.append(Abilities.Homing.new())
 	return d
@@ -992,6 +1135,67 @@ static func enemy_turret() -> ModuleDef:
 	ai.bullet_def = bullet()
 	ai.bullet_speed = 800.0
 	d.abilities.append(ai)
+	return d
+
+
+## 哨戒炮台：和 enemy_turret 同壳，但探测走哨戒雷达（距离 + 视线 + 枪声）。
+## 看不见目标时既不会转向也不会开火，所以"绕开视线"就能过。
+static func enemy_sentry() -> ModuleDef:
+	var d := enemy_turret()
+	d.id = &"enemy_sentry"
+	d.color = Color(0.95, 0.55, 0.18)
+	var ai := Abilities.TurretAI.new()
+	ai.bullet_def = bullet()
+	ai.bullet_speed = 800.0
+	ai.use_radar = true
+	ai.scan_radius = 330.0
+	ai.scan_interval = 0.35
+	ai.noise_window = 2.0
+	ai.fire_interval = 1.0
+	d.abilities.clear()
+	d.abilities.append(ai)
+	return d
+
+
+## 扇形哨戒炮台：±60° 视野，没目标时缓慢巡逻转向。
+## 从背面接近不会被看见；但开一枪仍然全向暴露（枪声不看朝向）。
+static func enemy_watcher() -> ModuleDef:
+	var d := enemy_sentry()
+	d.id = &"enemy_watcher"
+	d.color = Color(0.72, 0.45, 0.95)
+	var ai := Abilities.TurretAI.new()
+	ai.bullet_def = bullet()
+	ai.bullet_speed = 800.0
+	ai.use_radar = true
+	ai.scan_radius = 360.0
+	ai.scan_interval = 0.3
+	ai.scan_half_angle_deg = 60.0
+	ai.patrol_speed_deg = 12.0
+	ai.noise_window = 2.0
+	ai.fire_interval = 1.0
+	d.abilities.clear()
+	d.abilities.append(ai)
+	return d
+
+
+# ---------------------------------------------------------------- 射击平面（场景 19）
+
+## 空中靶机：悬停的空中单位。AIR 层、无推进、无抓地，只有血量与装甲。
+## 它和地面单位、墙、地面弹体都不结算碰撞——对地弹会从它下方直接穿过；
+## 只有对空模式的弹才能打到它。反过来它也不会被墙挡住（设计上明确接受的取舍）。
+static func air_drone() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"air_drone"
+	d.polygon = ModuleDef.make_rect(46.0, 34.0)
+	d.mass = 2.0
+	d.grip = 0.0
+	# 无抓地：没有摩擦权威，悬停时不会自己飘，也不会被低速死区写零干扰
+	d.fallback_grip = 0.0
+	d.hp = 30.0
+	d.armor = 8.0
+	d.is_core = true
+	d.air_plane = true
+	d.color = Color(0.48, 0.82, 0.98)
 	return d
 
 

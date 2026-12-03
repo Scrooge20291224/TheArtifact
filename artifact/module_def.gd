@@ -54,6 +54,16 @@ var id: StringName = &""
 var polygon := PackedVector2Array()
 var mass := 1.0
 var grip := 0.0
+## 底盘类型：决定"怎么过矮障碍"。障碍本身不区分谁在过它，
+## 四档差异全部写在底盘这一侧——同一块碎石堆对履带是 0.35、对机甲 0.6，
+## 换底盘只改这一行数据，不给障碍写多套。
+## 空字符串 = 没有底盘（枪、弹、散件），不参与通行判定。
+const CHASSIS_NONE := &""
+const CHASSIS_WHEEL := &"wheel"
+const CHASSIS_TRACK := &"track"
+const CHASSIS_WALKER := &"walker"
+const CHASSIS_HOVER := &"hover"
+var chassis: StringName = CHASSIS_NONE
 ## 转向输入增益：缩放 `tank` 差速与 `turn` 纯转向通道的转向轴，不动油门。
 ## 重型/高抓地载具可以 <1，做出"加速快、转向沉"的手感，不必用质量同时兼顾两件事。
 var steer_gain := 1.0
@@ -142,14 +152,55 @@ var pierce_speed_keep := 0.97
 
 ## 抛射体：靠初速飞行的 Artifact（子弹、炮弹）。不受抓地摩擦与低速死区影响。
 var ballistic := false
+## 空中平面：为 true 时整块烘焙到 Types.LAYER_AIR，只与同平面的东西结算。
+## 用来表达"对空 / 对地两套射击平面"，对空弹与空中单位共用这一个标记。
+var air_plane := false
 ## 抛射体寿命（秒），0 表示不限
 var projectile_lifetime := 0.0
 ## 抛射体速度低于它自行解体，0 表示不限
 var min_speed := 0.0
+## 榴弹：抛射体带一个连续高度 altitude，每帧按 gravity 积分。
+## 高度只参与"越墙 / 进空中层 / 落地引爆"的判定，不进 2D 刚体物理。
+var grenade := false
+## 榴弹的抛射重力。只有 grenade 为真时读。
+var gravity := 800.0
 ## 爆炸：抛射体正面命中时生成一片寿命极短的伤害性 Nature；0 表示不爆炸
 var explode_radius := 0.0
 var explode_dps := 0.0
 var explode_lifetime := 0.1
+## 冲击波强度：爆炸中心向外的总冲量（N·s）。0 = 纯伤害，不推任何东西。
+## 实际施加时按 (1 - d/r)² 衰减，所以贴中心的目标会被推得最狠。
+var explode_impulse := 0.0
+
+
+## 矮障碍通行系数：1 = 完全不受影响，0 = 过不去（由碰撞层硬挡，不是"更慢"）。
+## 这是**稳态速度**的比例，不是推力的比例：实现上推力与库仑抓地同乘这个系数，
+## 所以"履带 0.35"就是过碎石堆时最高速度只剩平地的 35%。
+static func chassis_scale(c: StringName) -> float:
+	match c:
+		CHASSIS_WHEEL:
+			return 0.0
+		CHASSIS_TRACK:
+			return 0.35
+		CHASSIS_WALKER:
+			return 0.6
+		CHASSIS_HOVER:
+			return 1.0
+	return 1.0
+
+
+## HUD 用的中文名。系数写在一起，读屏就能核对"这一档到底多少"。
+static func chassis_name(c: StringName) -> String:
+	match c:
+		CHASSIS_WHEEL:
+			return "轮式（0 过不去）"
+		CHASSIS_TRACK:
+			return "履带（0.35）"
+		CHASSIS_WALKER:
+			return "步行（0.6）"
+		CHASSIS_HOVER:
+			return "悬浮（1.0）"
+	return "无底盘（1.0）"
 
 
 static func make_rect(w: float, h: float) -> PackedVector2Array:
