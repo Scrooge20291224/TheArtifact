@@ -991,3 +991,97 @@ class Orbit extends ModuleAbility:
 				a.bearing_deg = wrapf(a.bearing_deg + rate_deg * _delta, -180.0, 180.0)
 
 
+## 实体盾滑轨（场景 16）：盾是**独立刚体**，由伺服按"宿主的两个位姿"来回摆。
+## 倾角固定、只有沿盾线的位移在变，所以不需要旋转伺服，也不用做关节——
+## 开态在两侧护侧翼，闭态沿各自的斜线滑到前方合拢成尖顶（`/□\` → `∧`）。
+## 原型直接拿宿主引用算目标位姿；正式版应把 pos/fwd 走无线链路，和浮动件同一套。
+class ShieldRail extends ModuleAbility:
+	var host = null
+	## 宿主局部坐标下的盾心：slide = 0 是开态，slide = 1 是闭态
+	var open_offset := Vector2.ZERO
+	var closed_offset := Vector2.ZERO
+	## 自身相对宿主的固定倾角（度）。两块盾取相反符号，合拢后自然成尖顶
+	var tilt_deg := 0.0
+	## 滑移进度 0..1 与目标；按键只改 slide_target
+	var slide := 0.0
+	var slide_target := 0.0
+	## 每秒滑移进度：3.0 ≈ 0.33 秒走完全程
+	var slide_rate := 3.0
+	var kp := 260.0
+	var kd := 40.0
+	var max_accel := 22000.0
+	var k_theta := 160.0
+	var k_omega := 30.0
+	var max_alpha := 120.0
+	## 探针/调试用
+	var last_target := Vector2.INF
+	var last_error := INF
+
+	func tick(body, _module, delta: float) -> void:
+		if body == null or host == null or not is_instance_valid(host):
+			return
+		slide = move_toward(slide, slide_target, slide_rate * delta)
+		var hx: Transform2D = host.global_transform
+		var target: Vector2 = hx * open_offset.lerp(closed_offset, slide)
+		var target_rot: float = host.rotation + deg_to_rad(tilt_deg)
+		var self_com: Vector2 = body.global_transform * body.center_of_mass
+		var host_com: Vector2 = hx * host.center_of_mass
+		# 目标点锁在宿主上：它的速度 = 宿主质心速度 + ω × r
+		var r: Vector2 = target - host_com
+		var w: float = host.angular_velocity
+		var v_target: Vector2 = host.linear_velocity + Vector2(-w * r.y, w * r.x)
+		var a_cmd: Vector2 = (target - self_com) * kp + (v_target - body.linear_velocity) * kd
+		a_cmd = a_cmd.limit_length(max_accel)
+		body.apply_central_force(a_cmd * body.mass)
+		last_target = target
+		last_error = (target - self_com).length()
+		# 姿态：保持固定倾角，不跟着滑移方向转
+		var err: float = wrapf(target_rot - body.rotation, -PI, PI)
+		var alpha: float = k_theta * err + k_omega * (host.angular_velocity - body.angular_velocity)
+		alpha = clampf(alpha, -max_alpha, max_alpha)
+		body.apply_torque(alpha * body.inertia)
+
+
+## 敌方炮台：不读输入，自己锁着目标开火。
+## 武器走的是 input_frame.fire，无人驾驶的炮台永远按不了扳机，所以这里直接发弹。
+## 原型直接拿玩家引用；正式版应改成"雷达锁定 + 链路"。
+class TurretAI extends ModuleAbility:
+	var target = null
+	var bullet_def: ModuleDef
+	var range_max := 900.0
+	var fire_interval := 0.9
+	var aim_tolerance_deg := 4.0
+	## 出膛后略微软一点：让玩家能靠走位和盾面角度躲开一部分
+	var spread_deg := 1.5
+	var bullet_speed := 800.0
+	var muzzle_offset := Vector2(22.0, 0.0)
+	## 转向环：炮台没有推进器，直接给角加速度
+	var turn_kp := 20.0
+	var turn_kd := 6.0
+	var max_alpha := 12.0
+	var _cd := 1.5
+
+	func tick(body, module, delta: float) -> void:
+		_cd = maxf(_cd - delta, 0.0)
+		if target == null or not is_instance_valid(target) or body.bus == null:
+			return
+		var aim: Vector2 = target.global_transform * target.center_of_mass
+		var origin: Vector2 = body.global_transform * body.center_of_mass
+		var to_aim := aim - origin
+		if to_aim.length() > range_max or to_aim.length() < 1.0:
+			return
+		var err := angle_difference(body.get_control_forward().angle(), to_aim.angle())
+		var alpha: float = turn_kp * err - turn_kd * body.angular_velocity
+		body.apply_torque(clampf(alpha, -max_alpha, max_alpha) * body.inertia)
+		if absf(err) > deg_to_rad(aim_tolerance_deg) or _cd > 0.0:
+			return
+		_cd = fire_interval
+		var xf: Transform2D = body.global_transform * module.local_xform
+		var muzzle: Vector2 = xf * muzzle_offset
+		var dir: Vector2 = (aim - muzzle).normalized()
+		dir = dir.rotated(deg_to_rad(randf_range(-spread_deg, spread_deg)))
+		body.bus.bullet_requested.emit(
+			muzzle, dir, bullet_speed, bullet_def, Types.Faction.HOSTILE, body
+		)
+
+

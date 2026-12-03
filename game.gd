@@ -27,6 +27,11 @@ var controllers: Array = []
 var assemblies: Array = []
 var player_assembly = null
 var player_slot := -1
+## 场景 16：两块悬浮盾是独立刚体，不是玩家身上的模块。
+## _shield_rails 存 ShieldRail 能力（按键只改它的 slide_target），_shield_asms 用来读血量与加碰撞例外。
+var _shield_asms: Array = []
+var _shield_rails: Array = []
+var _shields_closed := false
 ## 测试场固定一个载具。当前切回机甲（6）验收环绕跟随；要坦克改成 0。
 var _current_model := 6
 
@@ -46,12 +51,13 @@ var _hint := ""
 ## 3 与 4 共用同一套场景：3 验"会动"，4 验"核心打掉后整块能捡"。
 ## 9 留给 UAV 环绕（未实现）；10 = 浮动件 + 位姿伺服；11 = W1 无线链路；
 ## 12 = W2 指挥（右键点地 → 僚机自己开过去）；13 = W3 位姿上报（核心 pos/fwd → 无线 → 回显件）；
-## 14 = W4 伺服（浮动件的目标位姿改走 pos/fwd 信号）；15 = W5 环绕（策略每帧改 bearing）。
-const TEST_STAGE := 15
+## 14 = W4 伺服（浮动件的目标位姿改走 pos/fwd 信号）；15 = W5 环绕（策略每帧改 bearing）；
+## 16 = 实体盾原型（双盾开合、跳弹、走火扣盾血）。伤害必须开，所以 DEBUG_MODE 关掉。
+const TEST_STAGE := 16
 
 ## 调试模式：测试期间关掉碰撞伤害（碰撞本身仍在，只是不结算伤害）。
 ## 目的是保护无线模块这类一撞就碎的测试件；正式内容前改回 false。
-const DEBUG_MODE := true
+const DEBUG_MODE := false
 
 ## 无线链路：按键能配对的装配体距离（链路本身的有效半径写在模块定义上）。
 const LINK_PICK_RANGE := 260.0
@@ -140,6 +146,13 @@ func _apply_test_stage() -> void:
 			_install_stage14_kit()
 			_spawn_servo_floater(Vector2(70.0, -70.0), -35.0, 0.0, 35.0)
 			_hint = "已自动配对：浮动件贴着外壳绕圈（35°/s）；碰撞后会自己回到轨道"
+		16:
+			# 场景 16：实体盾原型。玩家是机甲 + 屋顶内朝正前的枪，
+			# 两块盾是独立刚体，V 切换开/闭，B 从右侧打一发测试弹。
+			_install_stage14_kit()
+			_spawn_shields()
+			_spawn_enemies()
+			_hint = "V 盾开合 · B 测试弹 · 合盾时开火会打自家盾 · 三门敌炮台朝你开火（打掉核心即失效）"
 		_:
 			pass
 	# 每个阶段都补一把枪：射击是通用手段，不该因为换场景就缺席
@@ -389,6 +402,89 @@ func _spawn_servo_floater(pos: Vector2, bearing_deg: float, spin_deg: float, orb
 	if asm == null or not is_instance_valid(player_assembly):
 		return
 	player_assembly.pair_wireless(asm.wireless_module())
+
+
+## 场景 16：生成左右两块悬浮盾。
+## 它们不并入玩家（独立刚体，质量与质心都不共享），只是由伺服挂靠在宿主旁边；
+## 伺服直接拿宿主引用算目标位姿——正式版应改走 pos/fwd 链路，原型先省掉配对。
+func _spawn_shields() -> void:
+	_shield_asms.clear()
+	_shield_rails.clear()
+	if not is_instance_valid(player_assembly):
+		return
+	for side in [-1.0, 1.0]:
+		var def := DemoDefs.shield(side)
+		var asm := bake.spawn_component([{
+			"def": def,
+			"xform": Transform2D.IDENTITY,
+			"faction": Types.Faction.PLAYER,
+		}])
+		var rail = null
+		for m in asm.modules:
+			for a in m.def.abilities:
+				if a is Abilities.ShieldRail:
+					rail = a
+		if rail == null:
+			continue
+		rail.host = player_assembly
+		rail.slide = 0.0
+		rail.slide_target = 0.0
+		asm.global_position = player_assembly.global_transform * rail.open_offset
+		asm.rotation = player_assembly.rotation + deg_to_rad(rail.tilt_deg)
+		_shield_asms.append(asm)
+		_shield_rails.append(rail)
+		assemblies.append(asm)
+	# 两块盾合拢时尖端会互相重叠 4px（防正中一条缝漏弹），
+	# 所以它们之间必须免碰撞，否则伺服会被自己的几何顶开、尖顶一直抖。
+	if _shield_asms.size() == 2:
+		_shield_asms[0].add_collision_exception_with(_shield_asms[1])
+		_shield_asms[1].add_collision_exception_with(_shield_asms[0])
+
+
+## 场景 16：三台敌方悬浮炮台，围在出生点周围。
+## 它们不移动，只慢慢转向并朝玩家开火；打掉核心（单模块就是整台）即失效。
+func _spawn_enemies() -> void:
+	if not is_instance_valid(player_assembly):
+		return
+	var spots := [
+		Vector2(-520.0, 0.0),
+		Vector2(300.0, -430.0),
+		Vector2(300.0, 430.0),
+	]
+	for p in spots:
+		var asm := bake.spawn_component([{
+			"def": DemoDefs.enemy_turret(),
+			"xform": Transform2D.IDENTITY,
+			"faction": Types.Faction.HOSTILE,
+		}])
+		asm.position = p
+		# 出生就朝向玩家：省掉开场原地转半圈
+		asm.rotation = (player_assembly.global_position - p).angle()
+		asm.controller_module = asm.modules[0]
+		# 原型直接塞玩家引用；正式版应改成雷达锁定 + 链路
+		for a in asm.modules[0].def.abilities:
+			if a is Abilities.TurretAI:
+				a.target = player_assembly
+		assemblies.append(asm)
+
+
+## 开盾/合盾：只改伺服的目标进度，实际滑移由 ShieldRail 按 slide_rate 走完。
+func _toggle_shields() -> void:
+	_shields_closed = not _shields_closed
+	for r in _shield_rails:
+		r.slide_target = 1.0 if _shields_closed else 0.0
+	_hint = "盾：%s（0.33 秒行程）" % ("合拢成尖顶" if _shields_closed else "张开护侧翼")
+
+
+## 场景 16 的测试弹：从玩家右侧 520px 处朝当前质心打一发。
+## 玩家转向即可改变入射角：正对时打尖顶，转过 30°/60° 后会打在斜面上。
+func _test_shot() -> void:
+	if not is_instance_valid(player_assembly):
+		return
+	var com: Vector2 = player_assembly.global_transform * player_assembly.center_of_mass
+	var origin: Vector2 = player_assembly.global_position + Vector2(520.0, 0.0)
+	var dir: Vector2 = (com - origin).normalized()
+	combat.spawn_bullet(origin, dir, 1000.0, DemoDefs.test_slug(), Types.Faction.HOSTILE)
 ## 它是"无核单模块"装配体，所以天然在对接候选里。
 func _spawn_gun(pos: Vector2) -> void:
 	var asm := bake.spawn_component([{
@@ -697,6 +793,14 @@ func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float, builtin_wir
 			"xform": Transform2D.IDENTITY,
 			"faction": Types.Faction.PLAYER,
 		})
+	if TEST_STAGE == 16:
+		# 屋顶内朝正前的枪：和车体一起烘焙，位姿完全可控（走对接会歪在某个端口上）。
+		# 枪口 = 模块局部 x 26，模块在整机 x 16 → 枪口在 x 42，正对前方尖顶。
+		specs.append({
+			"def": DemoDefs.weapon_cannon(),
+			"xform": Transform2D(0.0, Vector2(16.0, 0.0)),
+			"faction": Types.Faction.PLAYER,
+		})
 	var asm := bake.spawn_component(specs)
 	asm.position = pos
 	asm.rotation = rot
@@ -735,6 +839,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			_use_ability(KEY_T)
 		KEY_U:
 			_try_wireless_link()
+		KEY_V:
+			_toggle_shields()
+		KEY_B:
+			_test_shot()
 
 
 func _spawn_minotaurs() -> void:
@@ -1139,13 +1247,35 @@ func _update_hud() -> void:
 			asm.modules.size(), asm._shape_to_module.size(), asm.mass,
 			com.x, com.y, asm.inertia, asm.angular_velocity
 		]
-	_label.text = "%s    击杀 %d / %d    析构 %d    [F 对接 · G 解除 · U 无线连接 · 左键开火 · 右键点敌人=雷达锁定 · 右键点地=指挥 · H 打残骸 · Y 修复 · R 助推 · T 悬浮]%s%s" % [
-		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT, destroyed_count, drift_txt, bake_txt
+	var keys := "[F 对接 · G 解除 · U 无线连接 · 左键开火 · 右键点敌人=雷达锁定 · 右键点地=指挥 · H 打残骸 · Y 修复 · R 助推 · T 悬浮]"
+	if TEST_STAGE == 16:
+		keys = "[左键开火 · V 盾开合 · B 测试弹 · U 无线连接 · H 打残骸 · Y 修复]"
+	_label.text = "%s    击杀 %d / %d    析构 %d    %s%s%s%s" % [
+		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT, destroyed_count, keys, drift_txt, bake_txt, _shield_hud_text()
 	]
 	if _hint != "":
 		_label.text += "\n> " + _hint
 	if DEBUG_MODE:
 		_label.text += "\n[DEBUG] 碰撞伤害关闭"
+
+
+## 场景 16 的盾状态：两块盾的功能血量 + 当前开/闭。走"独立刚体"的模块血量，
+## 所以打到盾上扣的是盾自己的血，不经过主体。
+func _shield_hud_text() -> String:
+	if _shield_asms.is_empty():
+		return ""
+	var names := ["盾L", "盾R"]
+	var parts: Array = []
+	for i in _shield_asms.size():
+		var a = _shield_asms[i]
+		var nm: String = names[i] if i < names.size() else "盾%d" % i
+		if not is_instance_valid(a) or a.modules.is_empty():
+			parts.append("%s 已毁" % nm)
+			continue
+		var m = a.modules[0]
+		var st := "残骸" if m.state != Types.State.ACTIVE else ("闭" if _shields_closed else "开")
+		parts.append("%s %.0f/%.0f %s" % [nm, m.hp, m.def.hp, st])
+	return "\n" + "    ".join(parts)
 
 
 func _on_assembly_destroyed(assembly) -> void:

@@ -838,6 +838,69 @@ static func floater(bearing_deg := -35.0, spin_deg := 0.0, surface_offset := 14.
 	return d
 
 
+# ---------------------------------------------------------------- 实体盾（场景 16）
+
+## 盾牌几何：一块长条，长度 84、厚 9。开态盾心在宿主两侧（局部 y = ±64），
+## 闭态沿"盾心 → 前方尖顶"这条斜线滑过去，两块盾的尖端在 (72, 0) 附近重叠 4px。
+## 倾角由这条线唯一确定（约 41.6°），所以滑动全程不需要旋转，尖顶形状天然成立。
+## 选 41.6° 而不是更缓的 30°：太缓的话屋顶内那门枪打上去总是掠射（跳弹只扣半伤），
+## "合盾走火"的惩罚会小到看不出来；41.6° 刚好让走火变成正面命中。
+const SHIELD_LEN := 84.0
+const SHIELD_APEX := Vector2(72.0, 0.0)
+const SHIELD_SIDE_Y := 64.0
+const SHIELD_OVERLAP := 4.0
+
+
+## 实体悬浮盾：独立刚体（不是玩家身上的模块），装甲高于主体、无抓地、无核心。
+## side = -1 是上方（屏幕左）那块，+1 是下方那块；两块镜像，倾角相反。
+## 它靠 ShieldRail 伺服挂在宿主旁边：开态护侧翼，闭态合拢成尖顶挡住正前。
+static func shield(side: float) -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"sh1_shield"
+	d.polygon = ModuleDef.make_rect(SHIELD_LEN, 9.0)
+	d.mass = 1.2
+	d.grip = 0.0
+	# 无抓地：物理解算整段跳过摩擦与低速死区，伺服才能做慢速保持
+	d.fallback_grip = 0.0
+	d.hp = 30.0
+	# 装甲明显高于主体（主体 20）：正面硬接时盾先扛，软的一方扛大头
+	d.armor = 35.0
+	d.color = Color(0.60, 0.80, 1.0)
+	var open_c := Vector2(0.0, SHIELD_SIDE_Y * side)
+	var u := (SHIELD_APEX - open_c).normalized()
+	var rail := Abilities.ShieldRail.new()
+	rail.open_offset = open_c
+	rail.closed_offset = SHIELD_APEX - u * (SHIELD_LEN * 0.5 - SHIELD_OVERLAP)
+	# 盾的长轴就是这条滑移线：倾角固定，滑移只是沿它平移
+	rail.tilt_deg = rad_to_deg(u.angle())
+	d.abilities.append(rail)
+	return d
+
+
+## 场景 16 的测试弹：比机炮重，单发就能看出盾的血量变化。
+## 不爆炸——爆炸是范围伤害，会穿进间隙，污染"间隙未闭合主体 0 伤害"的判读。
+static func test_slug() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"test_slug"
+	d.polygon = ModuleDef.make_rect(12.0, 9.0)
+	d.mass = 0.02
+	d.armor = 40.0
+	d.hp = 1.5
+	d.grip_scale = 0.0
+	d.ricochet_limit_deg = 40.0
+	d.ricochet_speed_keep = 0.98
+	# 跳弹不扣盾血：斜面跳弹是纯收益，这是设计里"浅角反射不吃伤害"的验收点。
+	# 玩家机炮的弹仍保留 0.5，所以"合盾走火"依旧能扣盾血。
+	d.ricochet_damage_scale = 0.0
+	d.pierce_ratio = 2.0
+	d.pierce_speed_keep = 0.97
+	d.ballistic = true
+	d.projectile_lifetime = 3.0
+	d.min_speed = 20.0
+	d.color = Color(0.95, 0.35, 0.30)
+	return d
+
+
 # ---------------------------------------------------------------- UAV 杂兵
 
 ## UAV 脚本模块：核心兼行为脚本。
@@ -905,6 +968,30 @@ static func uav_shuttle() -> ModuleDef:
 	d.add_input_port(&"lift", &"throttle")
 	d.add_output_port(&"lift", &"throttle", &"level")
 	attach_pose_report(d)
+	return d
+
+
+# ---------------------------------------------------------------- 敌方炮台
+
+## 敌方悬浮炮台：单模块 + 核心（打掉即整台失效），没有推进器，只原地转向并开火。
+## 武器原本走 input_frame.fire，无人驾驶的炮台永远按不了扳机，
+## 所以它用 TurretAI 直接发弹；子弹派系固定 HOSTILE。
+static func enemy_turret() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"enemy_turret"
+	d.polygon = ModuleDef.make_rect(40.0, 40.0)
+	d.mass = 2.5
+	# 悬浮：无抓地，被弹丸推动了会飘一点，伺服/角阻尼由 TurretAI 自己管
+	d.grip = 0.0
+	d.fallback_grip = 0.0
+	d.hp = 45.0
+	d.armor = 20.0
+	d.is_core = true
+	d.color = Color(0.85, 0.32, 0.26)
+	var ai := Abilities.TurretAI.new()
+	ai.bullet_def = bullet()
+	ai.bullet_speed = 800.0
+	d.abilities.append(ai)
 	return d
 
 
