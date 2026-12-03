@@ -496,6 +496,144 @@ static func weapon_cannon_aa() -> ModuleDef:
 	return d
 
 
+## 弹种：CIWS 拦截弹。快（1200）、短寿命（0.8s ≈ 960px）。
+## 质量 0.012：比榴弹（0.03）/穿甲弹（0.05）轻，但已经能在撞上时把动量推回去——
+## 之前 0.004 太轻，打在 700 速度的加农炮弹上只掉血、不改轨迹，弹照样飞到脸上。
+## 装甲 40：撞上去自己不被啃掉，同时按反比分摊把更多伤害压到对方身上。
+static func ciws_bullet(air := false) -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"ciws_bullet_air" if air else &"ciws_bullet"
+	d.polygon = ModuleDef.make_rect(4.0, 4.0)
+	d.mass = 0.012
+	# 硬芯：能钻穿榴弹壳（armor 10），但撞硬装甲照样没戏——拦截弹只对"软目标"有效
+	d.armor = 40.0
+	d.hp = 0.3
+	d.grip_scale = 0.0
+	d.ricochet_limit_deg = 10.0
+	d.pierce_ratio = 1.2
+	d.pierce_speed_keep = 0.9
+	d.ballistic = true
+	d.air_plane = air
+	d.projectile_lifetime = 0.8
+	d.min_speed = 8.0
+	d.color = Color(0.55, 0.95, 1.0) if air else Color(0.8, 1.0, 0.95)
+	return d
+
+
+## W-2 近防炮（CIWS）：22 发/秒、TTL 0.55 秒、弹重只有机炮的一半。
+## 打静止装甲基本挠不动，专职在半路把抛射榴弹打掉；带对空模式（X 切）。
+static func weapon_ciws() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"w2_ciws"
+	d.polygon = ModuleDef.make_rect(34.0, 26.0)
+	d.mass = 0.5
+	d.armor = 10.0
+	d.hp = 30.0
+	d.color = Color(0.55, 0.95, 0.85)
+	var w := Abilities.Weapon.new(ciws_bullet(), 0.045, 1200.0)
+	w.spread_deg = 2.0
+	w.muzzle_offset = Vector2(22.0, 0.0)
+	w.can_aa = true
+	w.bullet_def_aa = ciws_bullet(true)
+	d.abilities.append(w)
+	d.add_input_port(&"trigger", &"fire")
+	d.add_output_port(&"muzzle", &"muzzle_speed", &"point")
+	d.add_output_port(&"damaged", &"damaged")
+	d.add_output_port(&"destroyed", &"destroyed")
+	return d
+
+
+## 自动拦截塔：近防炮 + "只认榴弹"的火控，合成一个模块。
+## 不扫雷达（不看阵营、不看视野），只抓飞行中的 grenade 弹体，转到就开火。
+## 自动连发不制造噪声——否则玩家一装上它，每次拦截都等于自己暴露位置。
+static func ciws_turret() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"w3_ciws_turret"
+	d.polygon = ModuleDef.make_rect(26.0, 26.0)
+	d.mass = 0.6
+	d.armor = 10.0
+	d.hp = 28.0
+	d.color = Color(0.50, 0.90, 0.80)
+	var t := Abilities.TurretAI.new()
+	t.projectile_only = true
+	t.turret_mount = true
+	t.turret_rate_deg = 720.0
+	t.bullet_def = ciws_bullet(false)
+	t.bullet_def_air = ciws_bullet(true)
+	t.bullet_speed = 1200.0
+	t.bullet_faction = Types.Faction.PLAYER
+	t.makes_noise = false
+	t.fire_interval = 0.05
+	# 探测范围要大于拦截弹的射程：先看见、先转头，才有时间打。
+	# 之前 420 太短——敌人 900 外就开火，塔要等弹飞到眼前才反应，必然来不及。
+	t.scan_radius = 900.0
+	t.scan_interval = 0.05
+	t.range_max = 900.0
+	t.muzzle_offset = Vector2(18.0, 0.0)
+	# 散布不能大：900 外 1.5° 就是 24 像素的横向误差，等于整发打空。
+	# 近防靠连发密度补命中率，不靠散布。
+	t.spread_deg = 0.5
+	t.aim_tolerance_deg = 8.0
+	# 只拦朝玩家飞来的、够快的：远离的与落地打滚的残骸一律不管。
+	t.min_target_speed = 120.0
+	t.turn_kp = 18.0
+	t.turn_kd = 4.0
+	t.max_alpha = 900.0
+	d.abilities.append(t)
+	d.add_output_port(&"damaged", &"damaged")
+	d.add_output_port(&"destroyed", &"destroyed")
+	return d
+
+
+## 半自动炮：低频（0.55 秒）、弹重高、初速 1000。玩家的轴向主武器——
+## 一炮一个节奏，打的是"瞄准 + 时机"，把连发压制的活交给近防塔。
+## 弹种：半自动炮的穿甲弹。重、硬、初速 1000。
+## air 版只换平面（进 AIR 层，打空中单位），弹道参数完全一致——
+## 对空/对地是"换一个平面"，不是换一种炮，这一点必须和手持武器一致。
+static func shell_semiauto(air := false) -> ModuleDef:
+	var b := ModuleDef.new()
+	b.id = &"shell_semiauto_air" if air else &"shell_semiauto"
+	b.polygon = ModuleDef.make_rect(10.0, 8.0)
+	b.mass = 0.03
+	b.armor = 70.0
+	b.hp = 1.6
+	b.grip_scale = 0.0
+	b.ricochet_limit_deg = 15.0
+	b.ricochet_speed_keep = 0.95
+	b.pierce_ratio = 2.5
+	b.pierce_speed_keep = 0.98
+	b.ballistic = true
+	b.air_plane = air
+	b.projectile_lifetime = 1.6
+	b.min_speed = 8.0
+	b.color = Color(0.75, 0.90, 1.00) if air else Color(1.0, 0.80, 0.40)
+	return b
+
+
+static func weapon_semiauto() -> ModuleDef:
+	var b := shell_semiauto(false)
+
+	var d := ModuleDef.new()
+	d.id = &"w4_semiauto"
+	d.polygon = ModuleDef.make_rect(42.0, 30.0)
+	d.mass = 1.6
+	d.armor = 14.0
+	d.hp = 45.0
+	d.color = Color(0.98, 0.82, 0.35)
+	var w := Abilities.Weapon.new(b, 0.55, 1000.0)
+	w.spread_deg = 0.6
+	w.muzzle_offset = Vector2(26.0, 0.0)
+	# 主武器自己带对空档：X 只切这一门炮的弹种平面，不影响车尾近防塔
+	w.can_aa = true
+	w.bullet_def_aa = shell_semiauto(true)
+	d.abilities.append(w)
+	d.add_input_port(&"trigger", &"fire")
+	d.add_output_port(&"muzzle", &"muzzle_speed", &"point")
+	d.add_output_port(&"damaged", &"damaged")
+	d.add_output_port(&"destroyed", &"destroyed")
+	return d
+
+
 ## W-10 高抛榴弹炮：只有榴弹模式，够不着自动退化为直射。
 ## 初速决定射程上限（R_max = v0²/g ≈ 528 @ v0=650, g=800）。
 ## 初速刻意压低：初速越高，弹道越平、越容易越过近墙，"被墙吃掉"的分界就推到射程边缘，
@@ -1017,6 +1155,24 @@ static func shield(side: float) -> ModuleDef:
 	# 盾的长轴就是这条滑移线：倾角固定，滑移只是沿它平移
 	rail.tilt_deg = rad_to_deg(u.angle())
 	d.abilities.append(rail)
+	return d
+
+
+## 场景 23 的铰接臂：单模块、无核、无推进器，只靠自己身上的 HingeArm 被宿主摆着走。
+## 做成细长条（76×12）：摆动时扫过的弧线肉眼可见，撞到东西也一眼能看出是"臂"在撞。
+## 装甲/血量都比主体低——它是可动部件，挨打扣的是它自己的血，不转嫁给车体。
+static func hinge_arm() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"a1_arm"
+	d.polygon = ModuleDef.make_rect(76.0, 12.0)
+	d.mass = 0.8
+	d.grip = 0.0
+	# 无抓地：摩擦与低速死区整段跳过，伺服才能做慢速保持（与盾同一条）
+	d.fallback_grip = 0.0
+	d.hp = 30.0
+	d.armor = 8.0
+	d.color = Color(0.92, 0.78, 0.35)
+	d.abilities.append(Abilities.HingeArm.new())
 	return d
 
 

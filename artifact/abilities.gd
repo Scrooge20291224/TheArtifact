@@ -1298,6 +1298,68 @@ class ShieldRail extends ModuleAbility:
 		body.apply_torque(alpha * body.inertia)
 
 
+## 铰接臂（场景 23）：可动部件是**独立刚体**，由宿主身上的一个铰链角摆着走。
+## 与盾同一种机制（目标位姿 + 伺服力），差别只在目标位姿的算法：
+## 盾是沿一条固定斜线平移，臂是绕挂载点转一段圆弧。
+## 不做关节：Godot 2D 没有焊接关节，多刚体会软、抖、穿模（DESIGN §H 的结论），
+## 这里仍然是"给目标位姿，让伺服自己出力"，只是把目标从直线换成圆弧。
+## 力不回传：冲击先由伺服吸收，吸不完才推动臂、去撞谁算谁的（与盾同一套取舍）。
+class HingeArm extends ModuleAbility:
+	## 宿主装配体。原型直接拿引用；正式版应把这个位姿走 pos/fwd 无线链路。
+	var host = null
+	## 挂载点（宿主局部坐标）= 铰链位置
+	var mount := Vector2(34.0, 0.0)
+	## 铰链角：0° = 顺宿主车头伸出，+90° = 转到宿主右侧
+	var angle_deg := 0.0
+	var angle_target := 0.0
+	## 摆角速度（度/秒）：225 ≈ 0.33 秒走完 75°
+	var rate_deg := 225.0
+	## 铰链到**臂质心**的距离。臂是对称件，所以就是半个身长 + 铰链间隙
+	var reach := 44.0
+	## 伺服参数：与盾同一套口径（kp/kd 管位移，k_theta/k_omega 管姿态）
+	var kp := 320.0
+	var kd := 46.0
+	var max_accel := 16000.0
+	var k_theta := 200.0
+	var k_omega := 36.0
+	var max_alpha := 140.0
+	## 探针/调试用：本帧的目标点与跟靶误差
+	var last_target := Vector2.INF
+	var last_error := INF
+
+	func tick(body, _module, delta: float) -> void:
+		if body == null or host == null or not is_instance_valid(host):
+			return
+		# 角先动，目标点由角算出来：摆的是"指令"，不是位置
+		angle_deg = move_toward(angle_deg, angle_target, rate_deg * delta)
+		var hx: Transform2D = host.global_transform
+		var pivot: Vector2 = hx * mount
+		var ang: float = hx.get_rotation() + deg_to_rad(angle_deg)
+		var target: Vector2 = pivot + Vector2.RIGHT.rotated(ang) * reach
+		var self_com: Vector2 = body.global_transform * body.center_of_mass
+		var host_com: Vector2 = hx * host.center_of_mass
+		# 目标点锁在宿主上：它的速度 = 宿主质心速度 + ω × r（r 从宿主质心量到目标点）
+		var r: Vector2 = target - host_com
+		var w: float = host.angular_velocity
+		var v_target: Vector2 = host.linear_velocity + Vector2(-w * r.y, w * r.x)
+		# 再叠一层"摆臂自身"的切向速度：目标点绕铰链转，速度 = ω_摆 × reach。
+		# 不补这一项时，纯 P 控制器要靠稳定误差去撑速度（e = kd·v/kp），
+		# 225°/s 摆臂会稳定落后 22px，看起来像"臂被甩在后面"。
+		var w_swing: float = deg_to_rad(rate_deg) * signf(angle_target - angle_deg)
+		var radial: Vector2 = target - pivot
+		v_target += Vector2(-radial.y, radial.x) * w_swing
+		var a_cmd: Vector2 = (target - self_com) * kp + (v_target - body.linear_velocity) * kd
+		a_cmd = a_cmd.limit_length(max_accel)
+		body.apply_central_force(a_cmd * body.mass)
+		last_target = target
+		last_error = (target - self_com).length()
+		# 姿态：臂始终顺着铰链角指向，不额外加扭转
+		var err: float = wrapf(ang - body.rotation, -PI, PI)
+		var alpha: float = k_theta * err + k_omega * (w - body.angular_velocity)
+		alpha = clampf(alpha, -max_alpha, max_alpha)
+		body.apply_torque(alpha * body.inertia)
+
+
 ## 敌方炮台：不读输入，自己锁着目标开火。
 ## 武器走的是 input_frame.fire，无人驾驶的炮台永远按不了扳机，所以这里直接发弹。
 ## use_radar = true 时不再接受外部直塞目标，而是自己按哨戒雷达扫描：
@@ -1326,34 +1388,174 @@ class TurretAI extends ModuleAbility:
 	var scan_half_angle_deg := 180.0
 	## 没锁定时缓慢巡逻转向（度/秒）；0 = 保持朝向
 	var patrol_speed_deg := 0.0
+	## 抛射模式：弹种是 grenade 时按距离解高低角，越过墙砸落点；够不着才退化直射。
+	## 这是"隔墙炮击"的来源——没有它，炮台只会平射，掩体就永远有效。
+	var lob := false
+	var lob_gravity: float = Types.GRAVITY
+	var lob_min_elevation_deg := 20.0
+	## 近防模式：不扫雷达（不看阵营、不看视野），只抓飞行中的 grenade 弹体。
+	## 和 lob 是两种完全不同的用法：lob 打人，projectile_only 打弹。
+	var projectile_only := false
+	## 炮塔模式：只转自己的模块，不动整车。姿态留给玩家瞄轴向武器。
+	var turret_mount := false
+	var turret_rate_deg := 540.0
+	## 自动换平面：目标高度超过这个值就用对空弹，落回地面就用对地弹。
+	## 近防塔不需要玩家按 X——它自己按目标高度切。
+	var bullet_def_air = null
+	var air_threshold := 60.0
+	## 近防模式锁定的是"装配体"而不是模块：弹体血量归零后模块会从列表里消失，
+	## 只剩一个还在飞的残骸——这正是要继续打的东西，不能因为模块没了就丢锁。
+	var _proj = null
+	## 开火归属：近防塔属于玩家时必须改，否则会打自己人。
+	var bullet_faction: int = Types.Faction.HOSTILE
+	## 自动连发不制造噪声：不然玩家一装近防塔，开火就等于永久暴露。
+	var makes_noise := true
+	## 近防门槛：低于这个速度的目标当残骸/漂移物处理，不拦。
+	## 判"接近"用的是速度在"弹→我"方向上的投影——远离的、横着飞的都不算威胁。
+	var min_target_speed := 90.0
+	## 威胁半径：把相对速度算进"最近接近点"，命中线离我超过这么远就不算打得到。
+	## 贴着侧面飞过去的弹就是被这一条剔掉的——之前只判"在接近"，于是一发擦身而过
+	## 的加农炮弹会一直占着炮口，真正的榴弹趁这个空档落到身上。
+	## 取 80：机甲半身宽的量级。偏到这个距离以外的弹已经打不中，继续追它只会
+	## 让炮口被占住——真正的下一发（比如榴弹）就趁这个空档落到身上。
+	var threat_radius := 80.0
 	var _scan_cd := 0.0
 	var _locked = null
 
 	## 探针/调试用：现在有没有锁
 	func is_locked() -> bool:
+		if projectile_only:
+			return is_instance_valid(_proj)
 		return _locked != null and is_instance_valid(_locked)
 
-	func _locked_point() -> Vector2:
+	## 近防目标点：解"相遇点"，不是"当前点 + 一倍提前量"。
+	## 对撞速度 = 弹速 + 目标朝我飞的分量，所以只按弹速算会系统性偏后——
+	## 加农炮弹快到打在身上才拦得住，就是这个偏差造成的。迭代三次收敛。
+	func _proj_point(body, module) -> Vector2:
+		if not is_instance_valid(_proj):
+			return Vector2.INF
+		var xf: Transform2D = body.global_transform * module.local_xform
+		var muzzle: Vector2 = xf * muzzle_offset
+		var base: Vector2 = _proj.global_transform * _proj.center_of_mass
+		var p := base
+		for i in 3:
+			var t: float = maxf(p.distance_to(muzzle), 1.0) / maxf(bullet_speed, 1.0)
+			p = base + _proj.linear_velocity * t
+		return p
+
+	## 高抛高低角：v0 固定时，距离决定抬多高。ratio > 1 = 射程不够，返回 -1 走直射。
+	func _lob_elevation(dist: float) -> float:
+		if bullet_speed <= 0.0 or lob_gravity <= 0.0 or dist <= 0.0:
+			return -1.0
+		var ratio: float = lob_gravity * dist / (bullet_speed * bullet_speed)
+		if ratio > 1.0:
+			return -1.0
+		var theta: float = PI * 0.5 - 0.5 * asin(ratio)
+		if rad_to_deg(theta) < lob_min_elevation_deg:
+			return -1.0
+		return theta
+
+	## 这条弹到底会不会打到我？返回 Vector2(最近接近时刻, 最近接近距离)。
+	## 相对速度把玩家自己的移动也抵掉，所以"我从侧面让开"会立刻让时刻变负——
+	## 那一刻起它就不再是威胁，炮口应该转去下一发。
+	## 已经远离（时刻 <= 0）返回 INF。
+	func _threat(body, asm) -> Vector2:
+		if not is_instance_valid(asm):
+			return Vector2(INF, INF)
+		var me: Vector2 = body.global_transform * body.center_of_mass
+		var p: Vector2 = asm.global_transform * asm.center_of_mass
+		var rel: Vector2 = p - me
+		var v: Vector2 = asm.linear_velocity - body.linear_velocity
+		var vv: float = v.length_squared()
+		if vv < 1.0:
+			return Vector2(INF, INF)
+		var t: float = -rel.dot(v) / vv
+		if t <= 0.0:
+			return Vector2(INF, INF)
+		return Vector2(t, (rel + v * t).length())
+
+	## 近防专用：只找"朝我飞来、够快、而且真的会打到我"的弹体。
+	## 命中顺序按最近接近时刻排，不按距离：加农炮弹比榴弹快得多，
+	## 按距离挑会被慢榴弹占住炮口，快弹飞到脸上才轮到它。
+	func _find_incoming(body, faction: int, radius: float):
+		var origin: Vector2 = body.global_transform * body.center_of_mass
+		var space: PhysicsDirectSpaceState2D = body.get_world_2d().direct_space_state
+		var circle := CircleShape2D.new()
+		circle.radius = radius
+		var q := PhysicsShapeQueryParameters2D.new()
+		q.shape = circle
+		q.transform = Transform2D(0.0, origin)
+		# 必须同时含 AIR 层：榴弹一升空整块就切到 LAYER_AIR，
+		# 只查 ARTIFACT 的话它在天上根本看不见——等它落回地面层时已经贴脸了，
+		# 这就是"榴弹没拦住、人先被炸死"的成因。
+		q.collision_mask = Types.LAYER_ARTIFACT | Types.LAYER_AIR
+		q.collide_with_bodies = true
+		var best = null
+		var best_t := INF
+		for h in space.intersect_shape(q, 32):
+			var asm = h.get("collider")
+			# 不要求 is_ballistic：榴弹血被打到 0 之后会退化成残骸，ballistic 会翻掉，
+			# 但它在落地前仍然是"朝你飞来的东西"——近防塔的职责是继续打，直到它消失。
+			if not is_instance_valid(asm) or asm == body:
+				continue
+			if asm.modules.is_empty() or asm.modules[0].faction == faction:
+				continue
+			# 地面弹丸（机炮/穿甲弹）和对空榴弹都算：只要朝我飞来就拦
+			if not (asm.modules[0].def.grenade or asm.is_ballistic):
+				continue
+			if asm.linear_velocity.length() < min_target_speed:
+				continue
+			var th := _threat(body, asm)
+			if th.x == INF or th.y > threat_radius:
+				continue
+			if th.x < best_t:
+				best_t = th.x
+				best = asm
+		return best
+
+	func _locked_point(body) -> Vector2:
 		if not is_locked():
 			return Vector2.INF
 		var asm = _locked.assembly
 		if not is_instance_valid(asm):
 			return Vector2.INF
-		return asm.global_transform * _locked.centroid_local()
+		var p: Vector2 = asm.global_transform * _locked.centroid_local()
+		# 近防打的是高速榴弹，不提前量会永远打在尾迹上：按飞行时间补一段速度
+		if projectile_only:
+			var d := p.distance_to(body.global_transform * body.center_of_mass)
+			p += asm.linear_velocity * (d / maxf(bullet_speed, 1.0))
+		return p
 
 	func tick(body, module, delta: float) -> void:
 		_cd = maxf(_cd - delta, 0.0)
 		if body.bus == null:
 			return
 		var aim := Vector2.INF
-		if use_radar:
+		if projectile_only:
+			_scan_cd = maxf(_scan_cd - delta, 0.0)
+			if _scan_cd <= 0.0:
+				_scan_cd = scan_interval
+				var found = _find_incoming(body, module.faction, scan_radius)
+				if found != null:
+					_proj = found
+				elif not is_instance_valid(_proj):
+					_proj = null
+			# 已锁的弹一旦飞过头、被弹开、或者本来就从侧面擦过去，就立刻释放：
+			# 继续朝它开火等于背对着下一发，玩家正是这么死的。
+			if is_instance_valid(_proj):
+				var pv: Vector2 = _proj.linear_velocity
+				var th := _threat(body, _proj)
+				if pv.length() < min_target_speed or th.x == INF or th.y > threat_radius:
+					_proj = null
+			aim = _proj_point(body, module)
+		elif use_radar:
 			_scan_cd = maxf(_scan_cd - delta, 0.0)
 			if _scan_cd <= 0.0:
 				_scan_cd = scan_interval
 				_locked = Radar.scan_for(
 					body, module.faction, scan_radius, noise_window, scan_half_angle_deg
 				)
-			aim = _locked_point()
+			aim = _locked_point(body)
 		elif target != null and is_instance_valid(target):
 			aim = target.global_transform * target.center_of_mass
 		if not aim.is_finite():
@@ -1367,20 +1569,49 @@ class TurretAI extends ModuleAbility:
 		var to_aim := aim - origin
 		if to_aim.length() > range_max or to_aim.length() < 1.0:
 			return
-		var err := angle_difference(body.get_control_forward().angle(), to_aim.angle())
-		var alpha: float = turn_kp * err - turn_kd * body.angular_velocity
-		body.apply_torque(clampf(alpha, -max_alpha, max_alpha) * body.inertia)
+		var err := 0.0
+		if turret_mount:
+			# 只转炮塔模块：局部朝向按转速上限追目标，车体姿态完全不动
+			var want: float = to_aim.angle() - body.global_rotation
+			var cur: float = module.local_xform.get_rotation()
+			var step: float = deg_to_rad(turret_rate_deg) * delta
+			var err_m := angle_difference(cur, want)
+			var new_rot: float = cur + clampf(err_m, -step, step)
+			module.local_xform = Transform2D(new_rot, module.local_xform.origin)
+			err = err_m
+		else:
+			err = angle_difference(body.get_control_forward().angle(), to_aim.angle())
+			var alpha: float = turn_kp * err - turn_kd * body.angular_velocity
+			body.apply_torque(clampf(alpha, -max_alpha, max_alpha) * body.inertia)
 		if absf(err) > deg_to_rad(aim_tolerance_deg) or _cd > 0.0:
 			return
 		_cd = fire_interval
 		# 开火有声：被这发子弹惊动的雷达，下一轮扫描可以隔着墙锁定
-		body.mark_noise()
+		if makes_noise:
+			body.mark_noise()
 		var xf: Transform2D = body.global_transform * module.local_xform
 		var muzzle: Vector2 = xf * muzzle_offset
 		var dir: Vector2 = (aim - muzzle).normalized()
+		# 按目标当前高度自动选弹种：高飞用对空弹，贴地/落地用对地弹。
+		# 近防塔因此不用玩家切 X，抛射弹飞到哪一段它就跟哪一段。
+		var shot_def = bullet_def
+		if projectile_only and bullet_def_air != null and is_instance_valid(_proj):
+			if _proj.altitude > air_threshold:
+				shot_def = bullet_def_air
+		# 抛射：按水平距离解高低角，竖直初速交给弹体自己积分高度。
+		# 解不出来（太远/太近）才落到下面的直射分支。
+		if lob and bullet_def != null and bullet_def.grenade:
+			var theta := _lob_elevation((aim - muzzle).length())
+			if theta > 0.0:
+				var v_h: float = bullet_speed * cos(theta)
+				var v_z: float = bullet_speed * sin(theta)
+				body.bus.bullet_requested.emit(
+					muzzle, dir, v_h, shot_def, bullet_faction, body, v_z
+				)
+				return
 		dir = dir.rotated(deg_to_rad(randf_range(-spread_deg, spread_deg)))
 		body.bus.bullet_requested.emit(
-			muzzle, dir, bullet_speed, bullet_def, Types.Faction.HOSTILE, body, 0.0
+			muzzle, dir, bullet_speed, shot_def, bullet_faction, body, 0.0
 		)
 
 

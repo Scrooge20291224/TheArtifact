@@ -73,6 +73,13 @@ var max_reverse_speed := 0.0
 var _net_thrust_dir := Vector2.ZERO
 var _reversing := false
 
+## 对接后的短时速度护栏（帧数）。合并会瞬间改写碰撞形状与质心，
+## 解算器偶尔会把"新形状与场景的重叠"当成穿透，给整车一个巨大的分离速度。
+## 护栏只在合并后的 20 帧内生效，把速度钳回合并前的量级，避免"对接被甩飞并解体"。
+var dock_guard_frames := 0
+var dock_guard_speed := 0.0
+var dock_guard_spin := 0.0
+
 
 func _ready() -> void:
 	gravity_scale = 0.0
@@ -87,6 +94,20 @@ func _ready() -> void:
 	max_contacts_reported = 8
 	body_shape_entered.connect(_on_body_shape_entered)
 	body_shape_exited.connect(_on_body_shape_exited)
+
+
+## 对接护栏：合并后的若干帧把速度/角速度钳在合并前的量级。
+## 只在解算器给出异常冲量时起作用，正常驾驶碰不到上限。
+func _integrate_forces(state: PhysicsDirectBodyState2D) -> void:
+	if dock_guard_frames <= 0:
+		return
+	dock_guard_frames -= 1
+	var v := state.linear_velocity
+	if dock_guard_speed > 0.0 and v.length() > dock_guard_speed:
+		state.linear_velocity = v.normalized() * dock_guard_speed
+	var w := state.angular_velocity
+	if dock_guard_spin > 0.0 and absf(w) > dock_guard_spin:
+		state.angular_velocity = signf(w) * dock_guard_spin
 
 
 ## 烘焙用的质量：统一缩放，抛射体除外（见 MASS_SCALE）。

@@ -85,11 +85,26 @@ func merge(host_body, other_body) -> bool:
 	if _has_active_core(other_body):
 		return false
 
-	# 先摆正：把对方的对接边转到与宿主对接边共线、法线反向，再平移贴合
+	# 合并前的运动状态：对接护栏要用它当速度上限的基准
+	var v_host_before: Vector2 = host_body.linear_velocity
+
+	# 先摆正：把对方的对接边转到与宿主对接边共线、法线反向，再平移贴合。
+	# 但散件常常就摆在墙根：直接摆正会把对方整体转/推进墙里，那一帧的重叠会被
+	# 解算器当成穿透，给宿主一个巨大冲量——现象是"一对接就被甩飞并解体"。
+	# 所以先预演摆正后的位姿：会插进墙里就放弃摆正，就地并进来（散件本来就在手边）。
 	var seam := _best_edge_pair(host_body, other_body)
 	if seam.is_empty():
 		return false
-	_align_for_seam(other_body, seam)
+	var target_xf: Transform2D = _aligned_xform(other_body, seam)
+	if _xform_blocked(host_body, other_body, target_xf):
+		target_xf = other_body.global_transform
+	# 对齐会把对方瞬间摆到"边贴边"，两块刚体的碰撞体在这一帧必然重叠。
+	# 若对方还留在碰撞层里，解算器会把重叠当成穿透，给宿主一个巨大的分离冲量。
+	# 对接是"并成一块"不是"撞在一起"，从这一刻起它就不该再参与碰撞；
+	# 它会在本次调用末尾被释放。
+	other_body.collision_layer = 0
+	other_body.collision_mask = 0
+	other_body.global_transform = target_xf
 
 	var items: Array = []
 	for m in host_body.modules:
@@ -135,6 +150,13 @@ func merge(host_body, other_body) -> bool:
 
 	host_body.linear_velocity = v_new
 	host_body.angular_velocity = w_new
+	# 护栏：合并瞬间碰撞形状与质心同时改写，解算器偶尔会把"新形状与场景的重叠"
+	# 当成穿透，回敬一个巨大的分离速度（现象：按 F 后整车被甩飞并解体）。
+	# 接下来 20 帧把速度/角速度钳在合并前的量级（留 80 px/s 余量），
+	# 正常驾驶碰不到这个上限，只有异常冲量会被截断。
+	host_body.dock_guard_speed = maxf(v_new.length(), v_host_before.length()) + 80.0
+	host_body.dock_guard_spin = 4.0
+	host_body.dock_guard_frames = 45
 	for m in incoming:
 		m.local_xform = inv * world_xfs[m]
 		host_body.modules.append(m)
@@ -209,17 +231,32 @@ func _best_edge_pair(host_body, other_body) -> Dictionary:
 	return res
 
 
-## 把 other 整体转到位：以它那条对接边的中点为轴心旋转，
-## 使两条边的外法线反向（面对面），再把中点平移到重合。
-func _align_for_seam(other_body, seam: Dictionary) -> void:
+## 预演摆正后的位姿：以 donor 那条对接边的中点为轴心旋转，使两条边面对面，
+## 再把中点平移到与 host 中点重合。（只算，不写回刚体）
+func _aligned_xform(other_body, seam: Dictionary) -> Transform2D:
 	var p: Vector2 = seam["donor_mid"]
 	var rot: float = wrapf((-seam["host_norm"]).angle() - seam["donor_norm"].angle(), -PI, PI)
-	# 绕 p 旋转：p 保持不动，其余点跟着转
 	var rb := Transform2D(rot, Vector2.ZERO)
 	var pivot := Transform2D(rot, p - rb.basis_xform(p))
-	other_body.global_transform = pivot * other_body.global_transform
-	# 旋转后 donor 中点仍在 p，直接平移到 host 中点即可
-	other_body.global_position = other_body.global_position + (seam["host_mid"] - p)
+	var t: Transform2D = pivot * other_body.global_transform
+	return Transform2D(t.get_rotation(), t.origin + (seam["host_mid"] - p))
+
+
+## 摆正后的位姿会不会插进静态地形（墙）。只查墙层：矮障碍本来就允许压过。
+## 命中就说明"摆正会把自己塞进墙里"，这时宁可不对齐，就地合并。
+func _xform_blocked(host_body, other_body, xf: Transform2D) -> bool:
+	var space: PhysicsDirectSpaceState2D = host_body.get_world_2d().direct_space_state
+	var params := PhysicsShapeQueryParameters2D.new()
+	params.collision_mask = Types.LAYER_NATURE
+	params.exclude = [host_body.get_rid(), other_body.get_rid()]
+	for m in other_body.modules:
+		var shape := ConvexPolygonShape2D.new()
+		shape.points = m.def.polygon
+		params.shape = shape
+		params.transform = xf * m.local_xform
+		if not space.intersect_shape(params, 1).is_empty():
+			return true
+	return false
 
 
 ## 两组模块之间最近的一对（按质心距离），用于接缝补边

@@ -46,6 +46,13 @@ var _plane_targets: Array = []
 var _howitzer_aim := {}
 ## 场景 9 的环绕 UAV：HUD 只读它模块状态里的"模式 + 距离"，不参与决策
 var _orbit_uav = null
+## 场景 23 的铰接臂：独立刚体 + 宿主上的 HingeArm。_arm_open 只是"当前要哪档"
+var _hinge_arm = null
+var _hinge = null
+var _arm_open := false
+## 场景 24 的多段链：每段一条记录 {asm, hinge}，链式语义靠"宿主是上一段"实现
+var _chain: Array = []
+var _chain_curled := false
 
 ## 测试场固定一个载具。当前切回机甲（6）验收环绕跟随；要坦克改成 0。
 var _current_model := 6
@@ -60,6 +67,9 @@ const SignalPanelScript = preload("res://ui/signal_panel.gd")
 var signal_panel = null
 var destroyed_count := 0
 var _hint := ""
+## 内容层：概念示例关。用 preload 而不是 class_name（headless 不扫全局类）。
+const DockDemoScript = preload("res://levels/dock_demo.gd")
+var _demo = null
 
 ## 测试阶段：按 TESTPLAN.md 逐条推进，改这个常量就是切换场景配置。
 ## 1 对接资格 · 2 打断后捡零件 · 3 UAV 会动 · 4 打掉核心后可捡 · 5 雷达自动瞄准
@@ -74,7 +84,11 @@ var _hint := ""
 ## 20 = W-10 高抛榴弹炮（高度标量 → 越墙 / 切层 / 落地引爆；白红瞄准预览）。
 ## 21 = 矮障碍 + 四档通行（轮式过不去 / 履带 0.35 / 机甲 0.6 / 悬浮 1.0）。
 ## 22 = 爆炸伤害按整机结算一次（多模块长条吃一发只掉一块的血）。
-const TEST_STAGE := 9
+## 23 = 可动部件（铰接）：机械臂是独立刚体，绕宿主上的铰链角摆，自己吃伤害。
+## 24 = 可动部件（多段链）：三段串联，每段的宿主是上一段，角度逐段累加。
+## 25 = 内容层：「第七码头」概念示例关（一关三区、四条路线）。场景装配在 levels/dock_demo.gd，
+##      这里只负责挂节点、每帧驱动与 HUD 拼接；不新增任何机制。
+const TEST_STAGE := 25
 
 ## 调试模式：测试期间关掉碰撞伤害（碰撞本身仍在，只是不结算伤害）。
 ## 目的是保护无线模块这类一撞就碎的测试件；正式内容前改回 false。
@@ -222,6 +236,22 @@ func _apply_test_stage() -> void:
 			_install_on_player(DemoDefs.howitzer(), Vector2(0.0, -52.0))
 			_spawn_blast_field()
 			_hint = "原地站着打：B 在长条正中定点引爆一发（最干净的验证）· 左键开炮也可，但直击靶子会多一笔撞击伤害"
+		24:
+			# 场景 24：多段链。三段串联挂在车头，每段的宿主是上一段；
+			# V 在"平直"与"折起"之间切，折起时第 2、3 段各扭 60°，整条卷起来。
+			_install_on_player(DemoDefs.weapon_cannon(), Vector2(0.0, -52.0))
+			_spawn_chain_arm(3)
+			_hint = "V 卷起/展开（第 2、3 段各扭 60°）· 开起来看整条链跟不跟得上 · 左键打哪段掉哪段的血"
+		23:
+			# 场景 23：可动部件（铰接）。车头前方挂一条机械臂，V 在前伸 0° / 横扫 75° 之间摆；
+			# 它是独立刚体，挨打扣自己的血，不会把伤害转给车体。
+			_install_on_player(DemoDefs.weapon_cannon(), Vector2(0.0, -52.0))
+			_spawn_hinge_arm()
+			_hint = "V 摆臂（0° ↔ 75°）· 开起来看它跟不跟得上 · 左键打臂：掉的是臂自己的血"
+		25:
+			# 内容层：概念示例关。双盾跟着玩家进场，场地/敌人/目标全交给 level 脚本。
+			_spawn_shields()
+			_spawn_demo_level()
 		_:
 			pass
 	# 每个阶段都补一把枪：射击是通用手段，不该因为换场景就缺席
@@ -518,11 +548,124 @@ func _spawn_shields() -> void:
 		_shield_asms.append(asm)
 		_shield_rails.append(rail)
 		assemblies.append(asm)
+		# 自己身上的盾不跟自己的车体碰撞：盾是挂在滑轨上的部件，
+		# 一旦车体因为对接变长/变宽伸进盾里，解算器会把"重叠"当成穿透，
+		# 给整车一个巨大的分离冲量（现象：对接后被甩飞并解体）。
+		asm.add_collision_exception_with(player_assembly)
 	# 两块盾合拢时尖端会互相重叠 4px（防正中一条缝漏弹），
 	# 所以它们之间必须免碰撞，否则伺服会被自己的几何顶开、尖顶一直抖。
 	if _shield_asms.size() == 2:
 		_shield_asms[0].add_collision_exception_with(_shield_asms[1])
 		_shield_asms[1].add_collision_exception_with(_shield_asms[0])
+
+
+## 场景 23：铰接臂。独立刚体（单模块、无核、无推进器），由挂在自己身上的
+## HingeArm 按"宿主位姿 + 铰链角"驱动——和盾同一套机制，只是目标从直线换成圆弧。
+## 初始位姿必须直接摆到伺服的目标上，否则开场会自己"飞过去"。
+func _spawn_hinge_arm() -> void:
+	_hinge_arm = null
+	_hinge = null
+	_arm_open = false
+	if not is_instance_valid(player_assembly):
+		return
+	var asm := bake.spawn_component([{
+		"def": DemoDefs.hinge_arm(),
+		"xform": Transform2D.IDENTITY,
+		"faction": Types.Faction.PLAYER,
+	}])
+	var arm = null
+	for m in asm.modules:
+		for a in m.def.abilities:
+			if a is Abilities.HingeArm:
+				arm = a
+	if arm == null:
+		return
+	arm.host = player_assembly
+	arm.angle_deg = 0.0
+	arm.angle_target = 0.0
+	asm.global_position = player_assembly.global_transform * (arm.mount + Vector2(arm.reach, 0.0))
+	asm.rotation = player_assembly.rotation
+	# 臂与宿主免碰撞：铰链就在车头外侧，摆臂时伺服有几十毫秒的滞后，
+	# 那一瞬间臂根会扫进车体，不豁免就变成"自己的车把自己的臂磨掉"（探针实测两边都在掉血）。
+	# 只豁免宿主；子弹照常打得到臂。
+	asm.add_collision_exception_with(player_assembly)
+	_hinge_arm = asm
+	_hinge = arm
+	assemblies.append(asm)
+
+
+## 场景 24：多段链。复用同一个 HingeArm——链式语义不靠新类，靠"**宿主是上一段**"：
+## 第 1 段的宿主是车，第 2 段的宿主是第 1 段，于是每段的基准方向自动变成上一段当前朝向，
+## 角度逐段累加（各扭 60° → 总弯 120°）。整条链因此是"一串各自独立、各自跟上一段"的刚体，
+## 和阶段 23 的单段完全同一套物理，只是接力了两次。
+##
+## 两个必须做的手工活：
+## 1. **初始位姿要直接摆到目标上**，否则开场整条链会自己"飞"过去；
+## 2. **相邻段免碰撞**：铰链就在上一段末端，伺服滞后时两段会互啃，不豁免就是自己磨自己。
+func _spawn_chain_arm(count: int) -> void:
+	_chain.clear()
+	_chain_curled = false
+	if not is_instance_valid(player_assembly):
+		return
+	var prev = player_assembly
+	var mount := Vector2(34.0, 0.0)
+	for i in count:
+		var asm := bake.spawn_component([{
+			"def": DemoDefs.hinge_arm(),
+			"xform": Transform2D.IDENTITY,
+			"faction": Types.Faction.PLAYER,
+		}])
+		var hinge = null
+		for m in asm.modules:
+			for a in m.def.abilities:
+				if a is Abilities.HingeArm:
+					hinge = a
+		if hinge == null:
+			return
+		hinge.host = prev
+		hinge.mount = mount
+		hinge.angle_deg = 0.0
+		hinge.angle_target = 0.0
+		asm.global_position = prev.global_transform * (mount + Vector2(hinge.reach, 0.0))
+		asm.rotation = prev.global_rotation
+		# 越靠外的段颜色越深，肉眼能分清是哪一段在动
+		asm.modules[0].def.color = Color(0.92 - 0.16 * float(i), 0.78 - 0.14 * float(i), 0.35)
+		asm.add_collision_exception_with(player_assembly)
+		if prev != player_assembly:
+			asm.add_collision_exception_with(prev)
+		_chain.append({"asm": asm, "hinge": hinge})
+		# 必须进主循环的 assemblies：step_physics 只遍历这个表，漏了就整条链"不 tick"，
+		# 角度永远停在 0、误差永远是 INF（探针实测踩过）。
+		assemblies.append(asm)
+		prev = asm
+		# 下一段的挂点 = 本段的远端（本段质心在挂点前方 reach 处，半长 38）
+		mount = Vector2(38.0, 0.0)
+
+
+## 场景 24：V 在两档之间卷/展。第 1 段保持 0°（贴着车头），第 2、3 段各扭 60°，
+## 于是整条链在"一条直线"和"卷成 120° 的钩子"之间来回。
+func _toggle_chain() -> void:
+	if _chain.is_empty():
+		_hint = "没有多段链"
+		return
+	_chain_curled = not _chain_curled
+	var target := 60.0 if _chain_curled else 0.0
+	for i in _chain.size():
+		var hinge = _chain[i]["hinge"]
+		# 第 1 段不扭：贴着车头当根，卷的只有外面两段
+		hinge.angle_target = 0.0 if i == 0 else target
+	_hint = "多段链 → %s" % ("卷起" if _chain_curled else "展开")
+
+
+## 场景 23：V 在两档之间摆臂。只改目标角，摆多快由 HingeArm.rate_deg 决定——
+## 玩家下的是"指令"，不是"位置"，中间那段圆弧由伺服走出来。
+func _toggle_arm() -> void:
+	if _hinge == null or not is_instance_valid(_hinge):
+		_hint = "没有铰接臂"
+		return
+	_arm_open = not _arm_open
+	_hinge.angle_target = 75.0 if _arm_open else 0.0
+	_hint = "铰接臂 → %.0f°" % _hinge.angle_target
 
 
 ## 场景 16：三台敌方悬浮炮台，围在出生点周围。
@@ -616,6 +759,14 @@ func _add_stealth_walls() -> void:
 	_add_wall(Vector2(560.0, 0.0), Vector2(56.0, 280.0))
 	_add_wall(Vector2(800.0, -190.0), Vector2(300.0, 56.0))
 	_add_wall(Vector2(800.0, 190.0), Vector2(300.0, 56.0))
+
+
+## 内容层：概念示例关。场地、敌人、目标、撤离判定都在 levels/dock_demo.gd 里，
+## 这里只把它挂成子节点并交给它 host 引用；不往这个文件里塞关卡内容。
+func _spawn_demo_level() -> void:
+	_demo = DockDemoScript.new()
+	add_child(_demo)
+	_demo.setup(self)
 
 
 ## 场景 19：两套射击平面的对照场。
@@ -953,8 +1104,9 @@ func _ready() -> void:
 	_build_services()
 	_spawn_nature()
 	_spawn_player()
-	# 火控测试要完全无遮挡的场地：网格保留（纯视觉），标柱与参照墙都不放
-	if TEST_STAGE != 8:
+	# 火控测试要完全无遮挡的场地：网格保留（纯视觉），标柱与参照墙都不放。
+	# 概念示例关自己布场，参照标柱会挡在堆场里，也一并跳过。
+	if TEST_STAGE != 8 and TEST_STAGE != 25:
 		_spawn_reference()
 	_apply_test_stage()
 	_build_hud()
@@ -1116,7 +1268,10 @@ func _draw_stealth() -> void:
 
 
 func _spawn_player() -> void:
-	# 测试场固定出生在网格原点、朝向 +X，这样参照物与坐标读数才对得上
+	# 测试场固定出生在网格原点、朝向 +X，这样参照物与坐标读数才对得上。
+	# 概念示例关从履带起步：矮障碍是它要教的第一件事，抓地高、转向稳，不会一进场就滑。
+	if TEST_STAGE == 25:
+		_current_model = 0
 	player_assembly = _make_player_assembly(
 		DemoDefs.model_def(_current_model, _player_needs_pose()),
 		Vector2.ZERO,
@@ -1144,8 +1299,9 @@ func _player_source(index: int):
 func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float, builtin_wireless := false) -> AssemblyBody:
 	def.sprite_path = "res://mech.png"
 	def.input_group = &"player"
-	# 玩家载具的装甲：比默认散件硬，用来观察"打不同部位伤害不同"
-	def.armor = 20.0
+	# 玩家载具的装甲：比默认散件硬，用来观察"打不同部位伤害不同"。
+	# 概念示例关是教学局，再加一档：第一次玩的人要能挨几下才学会看锥形视野。
+	def.armor = 30.0 if TEST_STAGE == 25 else 20.0
 	var specs := [{
 		"def": def,
 		"xform": Transform2D.IDENTITY,
@@ -1159,13 +1315,15 @@ func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float, builtin_wir
 			"xform": Transform2D.IDENTITY,
 			"faction": Types.Faction.PLAYER,
 		})
-	if TEST_STAGE == 16 or TEST_STAGE == 19 or TEST_STAGE == 21:
+	if TEST_STAGE == 16 or TEST_STAGE == 19 or TEST_STAGE == 21 or TEST_STAGE == 25:
 		# 屋顶内朝正前的枪：和车体一起烘焙，位姿完全可控（走对接会歪在某个端口上）。
 		# 枪口 = 模块局部 x 26，模块在整机 x 16 → 枪口在 x 42，正对前方尖顶。
 		# 阶段 19 是"对空机炮"场景，必须带枪；阶段 20 不带——
 		# 多一把自动开火的机枪会盖住榴弹炮的落点，干扰"这一炮打没打中"的判断。
 		# 阶段 21 带枪：子弹能不能穿过矮障碍，要能当场打一发看出来。
-		var gun: ModuleDef = DemoDefs.weapon_cannon_aa() if TEST_STAGE == 19 else DemoDefs.weapon_cannon()
+		# 阶段 25 带对空机炮：概念示例关里有一架空中无人机，X 必须能切。
+		# 阶段 25：轴向主武器换成低频半自动炮，连发压制的活交给自动拦截塔。
+		var gun: ModuleDef = DemoDefs.weapon_semiauto() if TEST_STAGE == 25 else DemoDefs.weapon_cannon_aa() if TEST_STAGE == 19 else DemoDefs.weapon_cannon()
 		specs.append({
 			"def": gun,
 			"xform": Transform2D(0.0, Vector2(16.0, 0.0)),
@@ -1189,10 +1347,19 @@ func _unhandled_input(event: InputEvent) -> void:
 	# 不能放在左键上——左键是开火，一开枪就会点到自己锁定的目标，顺手把自己解锁了。
 	# 面板（Control）会先吃掉点到它上面的点击，所以这里只会收到战场上的点击。
 	if event is InputEventMouseButton:
+		# 左键：只有"没被界面吃掉"的按下才算开火。走 _unhandled_input 而不是轮询——
+		# 面板、按钮、下拉弹窗吃掉的点击，这里根本收不到，从源头杜绝点 UI 走火。
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			InputSources.mouse_fire_held = event.pressed
 		if event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
 			_try_right_click(get_global_mouse_position())
 		return
 	if not (event is InputEventKey) or not event.pressed or event.echo:
+		return
+	# 概念示例关：Enter 整局重开。整场重建比逐项复位可靠——墙、Nature 层、
+	# 控制器、相机都在 _ready 里一次性装配，重载场景不会留下半截状态。
+	if TEST_STAGE == 25 and (event.physical_keycode == KEY_ENTER or event.physical_keycode == KEY_KP_ENTER):
+		get_tree().reload_current_scene()
 		return
 	match event.physical_keycode:
 		KEY_F:
@@ -1210,7 +1377,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_U:
 			_try_wireless_link()
 		KEY_V:
-			_toggle_shields()
+			if TEST_STAGE == 23:
+				_toggle_arm()
+			elif TEST_STAGE == 24:
+				_toggle_chain()
+			else:
+				_toggle_shields()
 		KEY_B:
 			if TEST_STAGE == 22:
 				_test_blast()
@@ -1225,6 +1397,8 @@ func _unhandled_input(event: InputEvent) -> void:
 ## 阶段 21 专用：就地换一台底盘。推力布局、质量、抓地全在定义里，
 ## 所以只能重建刚体，不能只改字段。位置与朝向沿用，控制器/相机/面板一起换过去。
 func _switch_chassis(model_index: int) -> void:
+	# 概念示例关不允许就地换底盘：换底盘会重建刚体，已经捡到手的模块会一起丢，
+	# 而"带着战利品被强制换车"是最难解释的失败。装载差异留给出生前的装载界面。
 	if TEST_STAGE != 21 or not is_instance_valid(player_assembly):
 		return
 	var pos: Vector2 = player_assembly.global_position
@@ -1373,11 +1547,17 @@ func _try_dock() -> void:
 		_hint = "合并被拒绝"
 
 
-## 可对接候选：有模块、没有活跃核心、且不是玩家自己的装配体
+## 可对接候选：有模块、没有活跃核心、不是玩家自己、不是自己身上的盾、
+## 且没有被无线配对占用。配对是独占的：已被别人遥控的装配体（敌方僚机等）
+## 在信号层不属于"自由件"，既不能对接、也不能被第三方配对。
 func _docking_candidates() -> Array:
 	var out: Array = []
 	for a in assemblies:
 		if not is_instance_valid(a) or a == player_assembly:
+			continue
+		if _shield_asms.has(a):
+			continue
+		if a.remote_host != null:
 			continue
 		if a.modules.is_empty():
 			continue
@@ -1665,7 +1845,15 @@ func _physics_process(delta: float) -> void:
 		_refresh_howitzer_preview()
 		queue_redraw()
 
+	# 概念示例关：关卡自己推进暴露/增援/胜负，并在自绘层画撤离圈与目标标记
+	if _demo != null:
+		_demo.tick(delta)
+
 	if is_instance_valid(player_assembly):
+		_update_hud()
+	elif _demo != null:
+		# 载具被打毁后 player_assembly 会被置空，正常分支就不再刷 HUD；
+		# 但失败结算还得显示，所以这里补一次。
 		_update_hud()
 
 
@@ -1980,13 +2168,64 @@ func _update_hud() -> void:
 		keys = "[WASD 移动 · B 定点引爆一发 · 左键开炮（鼠标沿炮管装定距离）· H 打残骸 · Y 修复]"
 	if TEST_STAGE == 9:
 		keys = "[WASD 移动 · 左键开火 · H 打 UAV 核心 · Y 修复]"
-	_label.text = "%s    击杀 %d / %d    析构 %d    %s%s%s%s%s%s%s%s%s%s" % [
-		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT, destroyed_count, keys, drift_txt, bake_txt, _shield_hud_text(), _stealth_hud_text(), _plane_hud_text(), _howitzer_hud_text(), _low_obstacle_hud_text(), _blast_settle_hud_text(), _orbit_hud_text()
+	if TEST_STAGE == 23:
+		keys = "[WASD 移动 · V 摆臂 · 左键开火 · H 打残骸 · Y 修复]"
+	if TEST_STAGE == 24:
+		keys = "[WASD 移动 · V 卷起/展开 · 左键开火 · H 打残骸 · Y 修复]"
+	if TEST_STAGE == 25:
+		keys = "[WASD 移动 · 左键开火 · X 切对空/对地 · F 对接 · V 盾开合 · Enter 重开]"
+	_label.text = "%s    击杀 %d / %d    析构 %d    %s%s%s%s%s%s%s%s%s%s%s%s" % [
+		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT, destroyed_count, keys, drift_txt, bake_txt, _shield_hud_text(), _stealth_hud_text(), _plane_hud_text(), _howitzer_hud_text(), _low_obstacle_hud_text(), _blast_settle_hud_text(), _orbit_hud_text(), _hinge_hud_text(), _chain_hud_text()
 	]
+	# 概念示例关的任务指引由 level 自己的独立标签显示（不跟这串读数抢位置、不会被覆盖）
 	if _hint != "":
 		_label.text += "\n> " + _hint
 	if DEBUG_MODE:
 		_label.text += "\n[DEBUG] 碰撞伤害关闭"
+
+
+## 场景 24：整条链的角度、最大跟靶误差、以及各段血量。
+## 误差取"最差那一段"——链式伺服的问题总是从最外段开始放大，
+## 看平均值会把末段的抖掩盖掉。
+func _chain_hud_text() -> String:
+	if TEST_STAGE != 24:
+		return ""
+	if _chain.is_empty():
+		return "\n多段链：无"
+	var angles := PackedStringArray()
+	var hp := PackedStringArray()
+	var worst := 0.0
+	for rec in _chain:
+		var asm = rec["asm"]
+		var hinge = rec["hinge"]
+		if not is_instance_valid(asm) or asm.modules.is_empty():
+			angles.append("--")
+			hp.append("--")
+			continue
+		var m = asm.modules[0]
+		angles.append("%.0f" % hinge.angle_deg)
+		hp.append("%.0f" % maxf(m.hp, 0.0) if m.state == Types.State.ACTIVE else "残")
+		if hinge.last_error < INF:
+			worst = maxf(worst, hinge.last_error)
+	return "\n多段链：%d 段  角 %s  最大误差 %.1fpx  血 %s" % [
+		_chain.size(), "/".join(angles), worst, "/".join(hp)
+	]
+
+
+## 场景 23：铰接臂的角度、目标与跟靶误差，外加它自己的血。
+## 角度是"指令已执行到哪"，误差是"伺服跟不跟得上"——两件事分开显示，
+## 摆得慢（rate_deg）和跟不住（kp 太小）一眼就能区分。
+func _hinge_hud_text() -> String:
+	if TEST_STAGE != 23:
+		return ""
+	if _hinge_arm == null or not is_instance_valid(_hinge_arm) or _hinge_arm.modules.is_empty():
+		return "\n铰接臂：已毁"
+	var m = _hinge_arm.modules[0]
+	var st := "残骸" if m.state != Types.State.ACTIVE else "%.0f/%.0f" % [maxf(m.hp, 0.0), m.def.hp]
+	return "\n铰接臂：角 %.0f° → %.0f°    误差 %.1fpx    血 %s" % [
+		_hinge.angle_deg, _hinge.angle_target,
+		float(_hinge.last_error) if _hinge.last_error < INF else 0.0, st
+	]
 
 
 ## 场景 16 的盾状态：两块盾的功能血量 + 当前开/闭。走"独立刚体"的模块血量，

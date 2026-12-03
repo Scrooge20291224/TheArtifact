@@ -3,6 +3,30 @@ extends RefCounted
 
 ## 内置输入来源。
 
+## 左键开火按下状态：由 game.gd 的 _unhandled_input 维护。
+## 界面吃掉的点击不会传到那里，所以"点 UI 走火"在源头就被挡掉。
+static var mouse_fire_held := false
+
+
+## 鼠标是否停在 UI 上（右下角信号面板等）。点界面不该走火：
+## 开火是"按住持续"的，只靠 _unhandled_input 拦不住，必须在轮询这一层判掉。
+static func ui_hovered() -> bool:
+	var loop := Engine.get_main_loop()
+	if not (loop is SceneTree):
+		return false
+	var root: Window = (loop as SceneTree).root
+	# 普通控件（面板、按钮）
+	if root.gui_get_hovered_control() != null:
+		return true
+	# 下拉菜单是独立的弹出窗口，不在主视口里，得按屏幕坐标判一次
+	var mp := DisplayServer.mouse_get_position()
+	for w in root.get_children():
+		if w is Window and (w as Window).visible:
+			if Rect2i((w as Window).position, (w as Window).size).has_point(mp):
+				return true
+	return false
+
+
 ## 人类：W/S 前进后退，A/D 转向，Q/E 横移，左键开火，空格手刹。
 class Human extends InputSource:
 	func poll(_delta: float) -> InputFrame:
@@ -10,7 +34,7 @@ class Human extends InputSource:
 		f.throttle = Input.get_axis("down", "up")
 		f.steer = Input.get_axis("left", "right")
 		f.strafe = Input.get_axis("strafe_left", "strafe_right")
-		f.fire = Input.is_action_pressed("shoot")
+		f.fire = InputSources.mouse_fire_held and not InputSources.ui_hovered()
 		f.handbrake = Input.is_key_pressed(KEY_SPACE)
 		return f
 
@@ -24,7 +48,7 @@ class HumanMech extends InputSource:
 		f.throttle = Input.get_axis("down", "up")
 		f.strafe = Input.get_axis("left", "right")
 		f.steer = Input.get_axis("strafe_left", "strafe_right")
-		f.fire = Input.is_action_pressed("shoot")
+		f.fire = InputSources.mouse_fire_held and not InputSources.ui_hovered()
 		f.handbrake = Input.is_key_pressed(KEY_SPACE)
 		return f
 
