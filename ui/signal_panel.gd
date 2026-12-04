@@ -6,9 +6,9 @@ extends CanvasLayer
 ## 不管连给了谁——输出是扇出的，运行时不记录去向（那只是后台日志，不是机制）。
 ## 面板只读：不提供连线，也不参与物理。
 
-## 被观察的刚体列表，由主循环每帧设置成"玩家所在的整棵逻辑树"。
-## 面板看的是**树的范围**，不是单个刚体：配对把另一台车挂进同一棵树之后，
-## 它的模块信号也应当出现在这里——这才是右下角面板正确的数据源。
+## 被观察的**逻辑树**：每一项 `{body, modules}`——刚体 + 这棵树上属于它的那些模块。
+## 不能只列"本刚体 + 无线配对"：电子战夺下来的模块还嵌在对方刚体里，
+## 但写入者已经是我方核心，它就在这棵树上，必须列出来（同刚体的其他模块不能跟着列）。
 var targets: Array = []
 
 var _panel: PanelContainer
@@ -86,7 +86,7 @@ func _process(delta: float) -> void:
 func refresh() -> void:
 	var live: Array = []
 	for t in targets:
-		if is_instance_valid(t):
+		if is_instance_valid(t["body"]):
 			live.append(t)
 	if live.is_empty():
 		_title.text = "装配体信号（无）"
@@ -98,14 +98,16 @@ func refresh() -> void:
 	var out_total := 0
 	var mod_total := 0
 	for t in live:
-		var rep: Dictionary = t.signal_report()
+		var body = t["body"]
+		var mods: Array = t["modules"]
+		var rep: Dictionary = body.signal_report(mods)
 		reps.append(rep)
 		in_total += rep["inputs"].size()
 		out_total += rep["outputs"].size()
-		mod_total += t.modules.size()
+		mod_total += mods.size()
 		sig += "%d/%d/%d/%s|" % [
 			rep["inputs"].size(), rep["outputs"].size(),
-			t.modules.size(), str(t.controlled)
+			mods.size(), str(body.controlled)
 		]
 	sig += _override_sig(live)
 	if sig == _sig:
@@ -134,11 +136,12 @@ func _short(m) -> String:
 
 
 ## 覆盖表签名：绑定变了面板要立刻重画，否则点完下拉框界面还是旧的。
-func _override_sig(bodies: Array) -> String:
+func _override_sig(groups: Array) -> String:
 	var s := ""
-	for b in bodies:
-		for k in b.signal_overrides.keys():
-			s += "%s=%s;" % [k, String(b.signal_overrides[k]["semantic"])]
+	for t in groups:
+		var body = t["body"]
+		for k in body.signal_overrides.keys():
+			s += "%s=%s;" % [k, String(body.signal_overrides[k]["semantic"])]
 	return s
 
 

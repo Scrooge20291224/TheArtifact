@@ -91,8 +91,6 @@ var hijack_sel: Array = []
 ## 玩家给每台车定过的"战利品清单"（key = 对手装配体）。这条入侵重开时沿用它，
 ## 不用每一轮重新点一遍。**空数组 = 这场只求打退，不抢东西**（见 `_duel_win`）。
 var _loot_pref := {}
-## 被夺模块替敌人出力的相位（一个完整前后周期 3.2 秒）
-var _captured_phase := 0.0
 ## 敌方登舰者每秒敲几下（0 = 没有人在敲你）。焊上来的核心不需要无线链路，
 ## 所以它的速率不从入侵关系里查，单独记一份。
 var foe_tap_hz := 0.0
@@ -129,7 +127,7 @@ var _demo = null
 ##      验 P0-b / T4：打掉中间模块，物理分量应分裂，逻辑指针不应被改写。
 const TEST_STAGE := 52
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
-const STAGE52_VARIANT := 5
+const STAGE52_VARIANT := 7
 
 ## 调试模式：测试期间关掉碰撞伤害（碰撞本身仍在，只是不结算伤害）。
 ## 目的是保护无线模块这类一撞就碎的测试件；正式内容前改回 false。
@@ -155,11 +153,6 @@ const HIJACK_SHRUG := 0.6
 const HIJACK_DECAY := 1.3
 ## 被夺走之后，对方把你的车开走的速度（只用于"战败有后果"，不参与对抗计算）
 const HIJACK_TOW_SPEED := 220.0
-## 被夺模块替敌人出力时的推力倍数。等于机甲步态的峰值（`Gait.peak`）：
-## 被夺的行走模块不再登记本车的步态能力，只按裸推力走会慢到看不出在动，
-## 这里补回"一个活着的行走模块本来就有的劲"。
-const CAPTURED_DRIVE_SCALE := 2.4
-
 ## 阶段 21 的换底盘快捷键 1/2/3/4 → 型号下标（履带 / 轮式 / 步行 / 悬浮）。
 ## 四档各一台，按一下就地重建，位置与朝向沿用。
 const CHASSIS_KEYS := [0, 5, 6, 2]
@@ -351,6 +344,8 @@ func _def_by_name(id: StringName) -> ModuleDef:
 			return DemoDefs.weapon_cannon()
 		&"wireless":
 			return DemoDefs.wireless(2)
+		&"hack_unit":
+			return DemoDefs.hack_unit()
 	return null
 
 
@@ -530,12 +525,40 @@ func _apply_test_stage() -> void:
 				bake.link(far.modules[1], far.modules[2])
 				assemblies.append(far)
 				_hint = "U 配对右侧三模块散件 · 右下角面板应列出整棵树的全部模块（撤链后缩回本车）"
-			else:
+			elif STAGE52_VARIANT == 5:
 				# 52-5：EMP 打枢纽（T5/T6）。链式车 = 核心—机身—装甲—炮，
 				# 装甲就是枢纽：把它打满，炮那一段应当失去写入者；干扰归零后自动恢复。
 				# B 是测试脚手架（给鼠标下的模块灌满干扰），不是正式机制。
 				_spawn_chain_car(Vector2(300.0, 0.0))
 				_hint = "悬停中间装甲按 B 灌满干扰 · 再看末端炮的标签：应从『敌方』变成『无写入者』· 干扰衰减后自动恢复"
+			elif STAGE52_VARIANT == 6:
+				# 52-6：电子战夺叶（T9/T10）。车上多一块黑客模块：
+				# 右键点敌车最末那门炮 → 连打 K 争夺 → 赢了它就该挂到你这边，
+				# 并且能朝原车开火（同树豁免不成立）。
+				_spawn_chain_car(Vector2(300.0, 0.0))
+				var has_hack := false
+				for m in player_assembly.modules:
+					for ab in m.def.abilities:
+						if ab is Abilities.Hacker:
+							has_hack = true
+				if has_hack:
+					_hint = "右键点敌车末端那门炮选中它 · 连打 K 争夺 · 赢了悬停看标签变『受控』，再朝原车开火"
+				else:
+					_hint = "场景错误：黑客模块没装上（争夺不会推进）"
+			else:
+				# 52-7：攻根（T11 / D6）。目标换成**会自己开、并且带无线**的敌车：
+				# U 建入侵链路 → 右键点它的核心（整棵树的根）→ 连打 K。
+				# 赢了核心自废，整台车同时失去控制源（不是只掉一门炮），按 F 可整块捡走。
+				_spawn_forced_dock_car(Vector2(320.0, 0.0), true)
+				var has_hack7 := false
+				for m in player_assembly.modules:
+					for ab in m.def.abilities:
+						if ab is Abilities.Hacker:
+							has_hack7 = true
+				if has_hack7:
+					_hint = "靠近敌车按 U 建入侵链 · 右键点它的核心（树根）选中 · 连打 K：核心自废后整车停摆，再按 F 整块捡走"
+				else:
+					_hint = "场景错误：黑客模块没装上（争夺不会推进）"
 		_:
 			pass
 	# 每个阶段都补一把枪：射击是通用手段，不该因为换场景就缺席
@@ -1436,6 +1459,8 @@ func _build_services() -> void:
 	bake.bus = bus
 	bake.nature = nature
 	bake.lifecycle = lifecycle
+	# 新刚体要能沿逻辑树查"根核心绑了哪个玩家槽位"，默认输入源就取那个帧
+	bake.players = players
 	# 解体要新建刚体，生命周期只做判定，建节点交给烘焙服务（弱引用避免引用环）
 	lifecycle.bake_ref = weakref(bake)
 	# 子弹也是装配体：由战斗系统烘焙生成，主循环要把它纳入逐帧驱动
@@ -1566,8 +1591,27 @@ func _draw_duel_bars() -> void:
 		draw_rect(box, Color(1.0, 1.0, 1.0, 0.35), false, 1.0)
 
 
+## 有没有链路要画（绿 = 无线配对，橙 = 我方发起的入侵链路）。
+## **不能只看 `linked_bodies()`**：它只算无线配对，按 U 建的入侵链路不增加刚体数，
+## 用它驱动重绘就会出现"日志说链路已建立，但箭头永远不画"。
+func _has_drawable_links() -> bool:
+	if not is_instance_valid(player_assembly):
+		return false
+	if player_assembly.linked_bodies().size() > 1:
+		return true
+	for b in assemblies:
+		if not is_instance_valid(b) or b == player_assembly:
+			continue
+		for e in b.intrusions:
+			if e.get("by") == player_assembly:
+				return true
+	return false
+
+
 ## 链路可视化：活着的无线配对画绿箭头；我方发起的入侵链路画橙箭头。
-## 测试期靠它确认"到底连没连上"，正式内容里属于调试层。
+## **线是带方向的一段段小箭头（虚线）**：配对与对接都是单向契约，只有发起方能主动解除，
+## 被发起方要解只能夺下对方的捕获 / 电子战模块。所以箭头永远从**发起方**指向**被发起方**，
+## 谁先伸手一眼看得出来。测试期靠它确认"到底连没连上"，正式内容里属于调试层。
 func _draw_link_arrows() -> void:
 	if not is_instance_valid(player_assembly):
 		return
@@ -1590,8 +1634,15 @@ func _draw_link_arrows() -> void:
 			if seen.has(key):
 				continue
 			seen[key] = true
-			_arrow(b.global_transform * m.local_xform.origin,
-				other.global_transform * peer.local_xform.origin,
+			# 方向取发起方；没有标记的老配对按"玩家这一侧发起"处理（玩家是唯一能按 U 的人）
+			var from_m = m
+			var to_m = peer
+			if not bool(m.get_state(&"peer_initiator", true)):
+				from_m = peer
+				to_m = m
+			_dashed_arrow(
+				from_m.assembly.global_transform * from_m.local_xform.origin,
+				to_m.assembly.global_transform * to_m.local_xform.origin,
 				Color(0.45, 0.95, 0.60, 0.80))
 	# 我方发起的入侵链路（只画与自己有关的，场地大了也不至于满屏线）
 	for b in assemblies:
@@ -1605,20 +1656,50 @@ func _draw_link_arrows() -> void:
 			var anchor = tgt if tgt != null and is_instance_valid(tgt) else b.controller_module
 			if host_wl == null or anchor == null or anchor.assembly == null:
 				continue
-			_arrow(player_assembly.global_transform * host_wl.local_xform.origin,
+			_dashed_arrow(player_assembly.global_transform * host_wl.local_xform.origin,
 				anchor.assembly.global_transform * anchor.local_xform.origin,
 				Color(1.0, 0.62, 0.20, 0.85))
 
 
-func _arrow(a: Vector2, b: Vector2, col: Color) -> void:
+## 方向虚线：沿 a→b 排一串小箭头。不画实线连接——
+## 两个模块"有没有连上"由箭头存在与否表达，"谁发起"由箭头朝向表达。
+func _dashed_arrow(a: Vector2, b: Vector2, col: Color) -> void:
 	var d := b - a
-	if d.length() < 1.0:
+	var dist := d.length()
+	if dist < 10.0:
 		return
-	draw_line(a, b, col, 2.0)
-	var dir := d.normalized()
-	var n := dir.orthogonal() * 5.0
-	draw_line(b, b - dir * 12.0 + n, col, 2.0)
-	draw_line(b, b - dir * 12.0 - n, col, 2.0)
+	var dir := d / dist
+	var n := dir.orthogonal()
+	var t := 10.0
+	while t <= dist - 2.0:
+		var tip: Vector2 = a + dir * t
+		var back: Vector2 = tip - dir * 7.0
+		draw_line(back + n * 4.0, tip, col, 2.0)
+		draw_line(back - n * 4.0, tip, col, 2.0)
+		t += 22.0
+
+
+## 面板的数据源：**整棵逻辑树上的模块**（按写入者溯源到本车核心）。
+## 被电子战夺下来的模块还嵌在对方的刚体上，但 `signal_source` 已经是我方核心，
+## 它就在这棵树上，必须列出来；同一刚体上还在听对方的模块不能跟着列。
+## 返回 [{body, modules}]：面板按刚体分组渲染，绑定仍写在那块模块自己的刚体上。
+func _signal_tree_groups() -> Array:
+	var out: Array = []
+	if not is_instance_valid(player_assembly):
+		return out
+	var my_core = player_assembly.controller_module
+	if my_core == null:
+		return out
+	for a in assemblies:
+		if not is_instance_valid(a):
+			continue
+		var mods: Array = []
+		for m in a.modules:
+			if a.signal_source(m) == my_core:
+				mods.append(m)
+		if not mods.is_empty():
+			out.append({"body": a, "modules": mods})
+	return out
 
 
 ## 鼠标指示：悬停到模块时在指针旁写“模块名 + 状态”。
@@ -1696,6 +1777,9 @@ func _spawn_player() -> void:
 	controllers.append(ctrl)
 
 	player_slot = slot
+	# 核心 ↔ 玩家 Hub 的绑定：这颗核心这一组的默认输入（player.throttle / player.steer …）
+	# 从此读这个槽位的帧。被夺到别处的模块沿逻辑树溯源到这颗核心，也就拿到了同一个帧。
+	players.bind_core(player_assembly.controller_module, slot)
 	assemblies.append(player_assembly)
 
 
@@ -1826,7 +1910,7 @@ func _switch_chassis(model_index: int) -> void:
 		ctrl.source = _player_source(model_index)
 		ctrl.assemblies = [asm]
 	if signal_panel != null:
-		signal_panel.targets = [asm]
+		signal_panel.targets = []
 	_hint = "底盘：%s · 矮障碍系数 %.2f" % [DemoDefs.model_name(model_index), ModuleDef.chassis_scale(d.chassis)]
 
 
@@ -2420,8 +2504,8 @@ func _duel_lose(d: Duel) -> void:
 		return
 	if is_instance_valid(stake) and stake != me.controller_module and stake.is_live() \
 			and is_instance_valid(winner):
-		# 押上的模块改归赢家：它立刻不听你的（能力登记只认本车控制核心），
-		# 而"替敌人出力"由 `_captured_drive_step` 按新归属接手。
+		# 押上的模块改归赢家：它立刻不听你的（能力登记只认写入者），
+		# 而"替敌人出力"不需要额外驱动——每个模块只解析自己的输入口。
 		stake.owner = winner
 		# 这一注结算完，打进它身上的那条关系也跟着结束：不会立刻用"没押注"的
 		# 状态再推一遍把别的模块也吃掉。想继续打，得由它重新发起。
@@ -2450,48 +2534,11 @@ func _live_core_of(asm):
 	return null
 
 
-## 被夺走的模块替敌人出力：归属指向别的车的核心，就由那颗核心"下指令"。
-## 现在只有一种指令（前后往复），因为对手没有真正的驾驶 AI——
-## 目的不是做驾驶，而是让"归属换了"这件事**看得见**：车会自己来回走，你的输入不再管用。
-## 只处理**本车身上、归别人**的模块；玩家夺来的敌方模块怎么替玩家出力是下一步的事。
-func _captured_drive_step(delta: float) -> void:
-	if not is_instance_valid(player_assembly):
-		return
-	var me = player_assembly
-	var mine = me.controller_module
-	# 归属由拓扑推导（`signal_source`）：写入者不是本车核心、又来自别的装配体，
-	# 就是"这块已经听别人的了"。断链 / 核心被制服之后拓扑自动失效，这里自然清空。
-	var foreign: Array = []
-	for m in me.modules:
-		if not m.is_live() or not m.is_active():
-			continue
-		var src = me.signal_source(m)
-		if src == null or src == mine or src.assembly == me:
-			continue
-		foreign.append(m)
-	if foreign.is_empty():
-		return
-	# 一个完整前后周期 3.2 秒：先前进再后退，往复不止，肉眼一眼看得出来"这车不听你的"
-	_captured_phase = fposmod(_captured_phase + delta / 3.2, 1.0)
-	var wave: float = sin(_captured_phase * TAU)
-	for m in foreign:
-		for spec in m.def.thrusters:
-			if spec.channel != ModuleDef.CH_FORWARD:
-				continue
-			var amount := 0.0
-			if spec.reverse:
-				if wave < 0.0:
-					amount = -wave
-			elif wave > 0.0:
-				amount = wave
-			if amount <= 0.0:
-				continue
-			var point: Vector2 = m.local_xform * spec.offset
-			if spec.scope == Types.Scope.ASSEMBLY:
-				point = me.center_of_mass
-			var dir: Vector2 = m.local_xform.basis_xform(spec.direction).normalized()
-			me.apply_force(me.global_transform.basis_xform(dir * amount * spec.max_force * CAPTURED_DRIVE_SCALE),
-				me.global_transform.basis_xform(point))
+## 被夺走的模块替敌人出力：不需要单独的驱动逻辑。
+## 一块模块归谁，由 `signal_source` 溯源；推进器按**写入者**登记，
+## 每块模块只解析自己的输入口——强制对接进来的敌车因此仍然按它自己核心的输出出力，
+## 和我的输入顶在一起。这里只保留"归属换了会怎样"的那条提示。
+
 
 
 ## 拔河赢了就接手对接契约：原本由败方发起的那几组，改记在赢家的核心名下。
@@ -2521,7 +2568,6 @@ func _captured_gun_step(delta: float) -> void:
 	if not is_instance_valid(my_core):
 		return
 	var aim: Vector2 = get_global_mouse_position()
-	var firing: bool = me.input_frame != null and me.input_frame.fire
 	for a in assemblies:
 		if not is_instance_valid(a) or a == me:
 			continue
@@ -2545,6 +2591,9 @@ func _captured_gun_step(delta: float) -> void:
 			if left > 0.0:
 				m.set_state(&"captured_gun_cd", left)
 				continue
+			# 扳机读**这块炮自己的轴**（写入者是我方核心 → 我的槽位帧），
+			# 不读本车 input_frame：那等于"整块刚体一个扳机"，强制对接时会串。
+			var firing: bool = bool(a.module_axes(m)["fire"])
 			if not firing or absf(err) > deg_to_rad(CAPTURED_GUN_AIM_DEG):
 				continue
 			var xf: Transform2D = a.global_transform * m.local_xform
@@ -3241,7 +3290,7 @@ func _build_hud() -> void:
 	# 右下角的装配体信号面板（只读）：输入口显示当前从哪儿拿输入，输出口只列口
 	signal_panel = SignalPanelScript.new()
 	add_child(signal_panel)
-	signal_panel.targets = [player_assembly]
+	signal_panel.targets = []
 	# 悬停指示必须画在所有车体之上，所以单独挂一个顶层节点
 	_hover_layer = HoverLayer.new()
 	add_child(_hover_layer)
@@ -3258,9 +3307,7 @@ func _physics_process(delta: float) -> void:
 
 	# 强夺读条：必须在装配体步进之后推——候选判定读的是这一帧的控制源与位姿
 	_tick_hijack(delta)
-	# 被夺走的模块替敌人出力：这一帧的力要在下一次 step 里生效
-	_captured_drive_step(delta)
-	# 反向的一半：我夺下的炮留在它的车上，鼠标瞄准、左键开火
+	# 我夺下的炮留在它的车上，鼠标瞄准、左键开火
 	_captured_gun_step(delta)
 	# 敌方登舰：自己开过来强焊，然后反过来敲你的核心
 	_foe_boarding_step(delta)
@@ -3273,12 +3320,10 @@ func _physics_process(delta: float) -> void:
 		queue_redraw()
 		_duels_drawn = not duels.is_empty()
 	# 链路箭头同理：有链就每帧重绘，最后一条断开那一帧再补一次
-	var linked := 0
-	if is_instance_valid(player_assembly):
-		linked = player_assembly.linked_bodies().size() - 1
-	if linked > 0 or _links_drawn:
+	var has_link := _has_drawable_links()
+	if has_link or _links_drawn:
 		queue_redraw()
-		_links_drawn = linked > 0
+		_links_drawn = has_link
 	# 悬停指示：鼠标在动就得每帧刷新（内容在顶层 HoverLayer 上画，不会被车体盖住）
 	_hover_module = _module_at(get_global_mouse_position())
 	_update_hover_layer()
@@ -3293,9 +3338,10 @@ func _physics_process(delta: float) -> void:
 		_demo.tick(delta)
 
 	if is_instance_valid(player_assembly):
-		# 信号面板的数据源是**整棵逻辑树**（本刚体 + 活着的无线配对），不是单个刚体
+		# 信号面板的数据源是**整棵逻辑树**：按写入者溯源到本车核心的模块，
+		# 不管它嵌在哪台刚体上（电子战夺下的模块仍在对方车上，但已经在这棵树上）
 		if signal_panel != null:
-			signal_panel.targets = player_assembly.linked_bodies()
+			signal_panel.targets = _signal_tree_groups()
 		_update_hud()
 	elif _demo != null:
 		# 载具被打毁后 player_assembly 会被置空，正常分支就不再刷 HUD；

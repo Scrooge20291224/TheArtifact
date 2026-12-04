@@ -9,6 +9,8 @@ var host: Node
 var bus = null
 var nature = null
 var lifecycle = null
+## 玩家槽位表：新刚体要能沿逻辑树查"根核心绑了哪个槽位"（默认输入源）。
+var players = null
 
 var _next_uid := 1
 
@@ -30,6 +32,7 @@ func spawn_component(specs: Array) -> AssemblyBody:
 	body.nature = nature
 	body.bus = bus
 	body.lifecycle = lifecycle
+	body.players = players
 	var mods: Array = []
 	for spec in specs:
 		var def: ModuleDef = spec["def"]
@@ -373,6 +376,7 @@ func undock_last(body) -> AssemblyBody:
 	nb.nature = nature
 	nb.bus = bus
 	nb.lifecycle = lifecycle
+	nb.players = players
 	host.add_child(nb)
 	nb.global_transform = new_xf
 	nb.linear_velocity = v
@@ -517,6 +521,7 @@ func _split_components(body, comps: Array) -> void:
 			nb.nature = nature
 			nb.bus = bus
 			nb.lifecycle = lifecycle
+			nb.players = players
 			# 信号绑定跟着模块走：两端在同一分量里才保留，bake 时会自动剪掉跨分量的
 			nb.signal_overrides = body.signal_overrides.duplicate(true)
 			host.add_child(nb)

@@ -48,6 +48,9 @@ var remote_host = null
 ## 进度不存这里：读条是攻方的事（`game.duels`），本体只负责"链路还成不成立"。
 var intrusions: Array = []
 var input_frame = null
+## 本帧原始帧（控制器给的，未经输入槽解析）。能力读输入一律走 `module_axes`，
+## 按模块自己的写入者取默认值——不能直接读 `input_frame`，那是"整块刚体一个帧"的旧口径。
+var _raw_frame: InputFrame = null
 ## 玩家 hub 的鼠标世界坐标（point 信号的默认来源 player.mouse_world）。
 ## INF = 没注入，实际取 get_global_mouse_position()；探针/无鼠标环境靠它注入。
 var mouse_world := Vector2.INF
@@ -64,6 +67,8 @@ var _low_query_shape: ConvexPolygonShape2D = null
 var nature = null
 var lifecycle = null
 var bus = null
+## 玩家槽位表：默认输入源要沿逻辑树找根核心，再取它绑定的槽位帧。
+var players = null
 
 var _baked_nodes: Array = []
 var _shape_to_module := {}
@@ -377,7 +382,10 @@ func _rebuild_abilities(com: Vector2) -> void:
 		# 它还在按自己核心的意志挣扎，这正是"没被制服"和"已制服"的区别。
 		var mine: bool = owns_module(m)
 		# 推进器：模块带 specs 就登记一个 Thruster 能力（缓存在 def 上，避免每次重烘新建）
-		if mine and not m.def.thrusters.is_empty():
+		# **按写入者登记**，不按"本刚体自己的核心"：被夺到别人树上的模块照样出力，
+		# 力加在它所在的刚体上（物理），驱动量取写入者那一侧的帧（逻辑）。
+		# 没有写入者的游离件仍然不登记——没有主人就没有油门。
+		if not m.def.thrusters.is_empty() and (mine or signal_source(m) != null):
 			if m.def._thruster_ability == null:
 				var ta := Abilities.Thruster.new()
 				ta.specs = m.def.thrusters
@@ -713,6 +721,8 @@ func linked_bodies(acc: Array = []) -> Array:
 
 
 ## 配对：双向写 peer。只写运行时状态，不改拓扑。
+## 同时记**方向**（`peer_initiator`）：这套配对是谁先伸手的。
+## 配对是一份单向契约——只有发起方能主动断开；被发起方想解，只能夺下对方的无线模块。
 func pair_wireless(other_module) -> bool:
 	var mine = wireless_module()
 	if mine == null or not is_instance_valid(other_module):
@@ -721,6 +731,8 @@ func pair_wireless(other_module) -> bool:
 		return false
 	mine.set_state(&"peer", other_module)
 	other_module.set_state(&"peer", mine)
+	mine.set_state(&"peer_initiator", true)
+	other_module.set_state(&"peer_initiator", false)
 	return true
 
 
@@ -730,17 +742,22 @@ func unpair_wireless() -> void:
 		var peer = m.get_state(&"peer", null)
 		if is_instance_valid(peer) and peer.get_state(&"peer", null) == m:
 			peer.set_state(&"peer", null)
+			peer.set_state(&"peer_initiator", false)
 		m.set_state(&"peer", null)
+		m.set_state(&"peer_initiator", false)
 
 
 ## 信号接口清单（P1 只读，不做任何执行）。
 ## 输入口带"当前解析到哪个来源"：本阶段还没有绑定表，所以只有两种结果——
 ## 默认来源（player.<semantic>），或者"未接入"（模块没接输入组 / 分量失控 / 模块已成残骸）。
 ## 输出口只列口本身，不记录它连给了谁：输出是扇出的，去向只是后台日志，不是机制。
-func signal_report() -> Dictionary:
+## `subset` 传了模块清单就只列这些模块：面板列的是**逻辑树上的模块**，
+## 而被夺取的模块可能嵌在别人的刚体里，不能把同刚体的其他模块一起列出来。
+func signal_report(subset = null) -> Dictionary:
 	var inputs: Array = []
 	var outputs: Array = []
-	for m in modules:
+	var list: Array = modules if subset == null else subset
+	for m in list:
 		if m.state == Types.State.DESTROYED:
 			continue
 		for p in m.def.input_ports:
@@ -925,7 +942,54 @@ func _port_value(m, p, raw: InputFrame) -> float:
 		# 源失效 → 回落到默认，而不是把这一路掐死
 	if not controlled:
 		return 0.0
-	return _raw_channel(raw, p.semantic)
+	return _raw_channel(_default_frame(m, raw), p.semantic)
+
+
+## 共享的全零帧：写入者没有绑定槽位（无人兵器、敌方核心）时，默认输入就是零。
+## 每帧每模块都 new 一个 InputFrame 纯属浪费，这里复用一个常量帧。
+static var _ZERO_FRAME: InputFrame = null
+func _zero_frame() -> InputFrame:
+	if _ZERO_FRAME == null:
+		_ZERO_FRAME = InputFrame.new()
+	return _ZERO_FRAME
+
+
+## 默认源的输入帧：沿逻辑树找到写这块模块的**根核心**，取它绑定的玩家槽位帧。
+## 这就是"夺取之后被夺模块的默认输入听我的"那条链：模块 → 写入者核心 → 该核心的槽位。
+## 没有绑定（无人兵器 / 敌方核心）就是**零帧**，绝不回落到本刚体的帧——
+## 强制对接时同一刚体上挂着两套输入，回落等于把敌人的模块接到我的油门上。
+func _default_frame(m, raw: InputFrame) -> InputFrame:
+	if players == null:
+		return raw
+	var src = signal_source(m)
+	var f = players.frame_of_core(src) if is_instance_valid(src) else null
+	return f if f != null else _zero_frame()
+
+
+## 对外：一块模块这一帧的三个轴 + 扳机。能力（推进 / 武器 / 激光）**只能**从这里读输入，
+## 读 `body.input_frame` 等于把整块刚体的输入混成一锅——强制对接时就会串到别人的油门上。
+func module_axes(m) -> Dictionary:
+	return _module_axes(m, _raw_frame if _raw_frame != null else InputFrame.new())
+
+
+## 一块模块自己这一帧的三个轴：**只解析它自己的输入口**。
+## 没有任何口声明某一路时，用它的写入者核心绑定的槽位帧（不是本刚体的帧）。
+func _module_axes(m, raw: InputFrame) -> Dictionary:
+	var acc := {}
+	var seen := {}
+	for p in m.def.input_ports:
+		if p.shape == &"point" or p.shape == &"generic":
+			continue
+		var sem := port_semantic(m, p)
+		seen[sem] = true
+		acc[sem] = float(acc.get(sem, 0.0)) + _port_value(m, p, raw)
+	var base := _default_frame(m, raw)
+	return {
+		"throttle": _pick(acc, seen, &"throttle", base.throttle),
+		"steer": _pick(acc, seen, &"steer", base.steer),
+		"strafe": _pick(acc, seen, &"strafe", base.strafe),
+		"fire": _pick(acc, seen, &"fire", 1.0 if base.fire else 0.0) > 0.5,
+	}
 
 
 ## 某模块在指定语义上的输出总和。同语义的多个口按求和聚合，
@@ -1600,8 +1664,12 @@ func step_physics(delta: float) -> void:
 	# 武器/激光读的是 body.input_frame，必须在它们 tick 之前就换成解析后的结果。
 	# 没有操作者的装配体（UAV、自动炮台）也要按全零帧解析一遍：
 	# 它们的动作全部来自零件信号，不能因为没人开车就整条信号链不跑。
+	# 原始帧留一份：每个模块的默认源要按**自己的写入者**去查，
+	# 不能共用"本刚体一个帧"——强制对接的车里同时挂着两套输入。
+	var raw: InputFrame = input_frame if input_frame != null else InputFrame.new()
+	_raw_frame = raw
 	if controlled:
-		input_frame = _resolve_input(input_frame if input_frame != null else InputFrame.new())
+		input_frame = _resolve_input(raw)
 	else:
 		# 失控时输入归零：不能留下上一帧的油门/舵量被外部读到（断链当场"没信号"）。
 		input_frame = InputFrame.new()
@@ -1631,7 +1699,7 @@ func step_physics(delta: float) -> void:
 		strafe /= mag
 	_reversing = throttle < -0.01
 	_thrusting = false
-	_apply_thrust(steer, throttle, strafe)
+	_apply_thrust(raw)
 	var terrain := 1.0
 	if nature != null:
 		terrain = nature.friction_multiplier_at(global_position)
@@ -1680,47 +1748,56 @@ func _thrust_scale(spec: ModuleDef.ThrusterSpec) -> float:
 	return maxf(s, 0.0)
 
 
-func _apply_thrust(steer: float, throttle: float, strafe: float) -> void:
+func _apply_thrust(raw: InputFrame) -> void:
 	var applied: Array = []
 	var net_torque := 0.0
+	var steer_active := false
 	_net_thrust_dir = Vector2.ZERO
 	for t in _thrusters:
 		# 干扰条打满的推进器不出力：EMP 打瘫一台引擎，车就会偏着走
 		if not t["module"].is_active():
 			continue
 		var spec: ModuleDef.ThrusterSpec = t.spec
+		# **每个模块自己的轴**：同一刚体上可能同时挂着两棵树的模块，
+		# 敌人焊上来的发动机按它自己核心的输出出力，和我的力顶着干。
+		var ax := _module_axes(t["module"], raw)
+		var mthr: float = ax["throttle"]
+		var msteer: float = ax["steer"]
+		var mstrafe: float = ax["strafe"]
+		if absf(msteer) >= STEER_INPUT_EPS:
+			steer_active = true
 		# 只看控制权：失控的装配体整块不响应输入，受控的照样解析（UAV 没有输入组也能跑）
 		var dir: Vector2 = t.dir
 		var demand := 0.0
 		match spec.channel:
 			ModuleDef.CH_TVC:
 				# 前进矢量：正油门给推力，转向轴给偏转
-				demand = maxf(throttle, 0.0)
-				dir = dir.rotated(-steer * deg_to_rad(spec.gimbal_deg))
+				demand = maxf(mthr, 0.0)
+				dir = dir.rotated(-msteer * deg_to_rad(spec.gimbal_deg))
 			ModuleDef.CH_TVC_REV:
 				# 倒车矢量：负油门给推力。偏转取正号，因为推力本身朝车尾，
 				# 反号后正好得到与前进相反的阿克曼转向（按 D 车头左转）。
-				demand = maxf(-throttle, 0.0)
-				dir = dir.rotated(steer * deg_to_rad(spec.gimbal_deg))
+				demand = maxf(-mthr, 0.0)
+				dir = dir.rotated(msteer * deg_to_rad(spec.gimbal_deg))
 			ModuleDef.CH_FORWARD:
 				# 线性推进组：成对同开，不参与左右舷差速
-				demand = throttle
+				demand = mthr
 			ModuleDef.CH_STRAFE:
-				demand = strafe
+				demand = mstrafe
 			ModuleDef.CH_TURN:
 				# 纯转向：左舷吃转向轴、右舷吃反号，油门完全不参与。
 				# 这样"脉冲前进"和"平滑转向"用的是两组独立喷口，互不污染。
 				# 转向轴同样按模块增益缩放，重甲/高抓地载具可以单独调沉。
 				var sg: float = t.module.def.steer_gain
-				demand = (steer if spec.side == Types.Side.LEFT else -steer) * sg
+				demand = (msteer if spec.side == Types.Side.LEFT else -msteer) * sg
 			_:
 				# 差速：左右舷 = 油门 ± 转向轴 × 模块增益，再钳位。
 				# 增益按模块取，重车可以把转向调沉而不牺牲直线推力。
-				var b: float = steer * t.module.def.steer_gain
+				var b: float = msteer * t.module.def.steer_gain
 				if spec.side == Types.Side.LEFT:
-					demand = clampf(throttle + b, -1.0, 1.0)
+					demand = clampf(mthr + b, -1.0, 1.0)
 				else:
-					demand = clampf(throttle - b, -1.0, 1.0)
+					demand = clampf(mthr - b, -1.0, 1.0)
 		var amount := 0.0
 		if spec.reverse:
 			if demand < 0.0:
@@ -1743,7 +1820,7 @@ func _apply_thrust(steer: float, throttle: float, strafe: float) -> void:
 
 	# 力矩死区：只在无转向输入、且净力矩小于"最大可用转向力矩 × 比例"时掐断
 	var cancel := 0.0
-	if absf(steer) < STEER_INPUT_EPS and _torque_capacity > 0.0:
+	if not steer_active and _torque_capacity > 0.0:
 		if absf(net_torque) < _torque_capacity * TORQUE_DEADZONE_RATIO:
 			cancel = net_torque
 

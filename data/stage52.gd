@@ -30,4 +30,14 @@ const SCENES := {
 		"extras": [],
 		"turn_to_steer": false,
 	},
+	6: {
+		"builtin_wireless": true,
+		"extras": [{"def": &"hack_unit", "at": Vector2(0.0, 56.0)}],
+		"turn_to_steer": false,
+	},
+	7: {
+		"builtin_wireless": true,
+		"extras": [{"def": &"hack_unit", "at": Vector2(0.0, 56.0)}],
+		"turn_to_steer": false,
+	},
 }

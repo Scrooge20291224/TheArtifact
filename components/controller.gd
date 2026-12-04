@@ -18,3 +18,9 @@ func tick(delta: float) -> void:
 	for a in assemblies:
 		if is_instance_valid(a):
 			a.input_frame = f
+			# 核心与槽位的绑定在这里补：任何被控制器驱动的装配体，它的核心都属于这个槽位。
+			# 一块模块的默认输入沿逻辑树找到自己的写入者核心，再取这颗核心的槽位帧。
+			# 控制器没登记 `controller_module` 的车（很多 AI 车只摆了核心）也要绑上，
+			# 否则它们的默认输入会被判成"没有槽位"而整台不动。
+			var core = a.controller_module if a.controller_module != null else a.control_core()
+			players.bind_core(core, slot)

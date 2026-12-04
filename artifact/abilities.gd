@@ -81,11 +81,10 @@ class Gait extends ModuleAbility:
 	func tick(body, _module, delta: float) -> void:
 		if body == null or not body.controlled:
 			return
-		var f = body.input_frame
-		if f == null:
-			return
+		# 步态相位只看**这块模块自己的**平移轴
+		var ax: Dictionary = body.module_axes(_module)
 		# 只有真的在平移时才推进相位：停住时相位不动，等于"记住蹬到哪一步了"
-		if absf(f.throttle) > 0.05 or absf(f.strafe) > 0.05:
+		if absf(ax["throttle"]) > 0.05 or absf(ax["strafe"]) > 0.05:
 			phase = fposmod(phase + delta / maxf(period, 0.01), 1.0)
 
 	func thrust_multiplier(_body, _module, spec) -> float:
@@ -238,9 +237,10 @@ class Weapon extends ModuleAbility:
 		var bdef: ModuleDef = current_bullet()
 		if bdef == null or body.bus == null:
 			return
-		if not body.controlled or body.input_frame == null:
+		if not body.controlled:
 			return
-		if not body.input_frame.fire or left > 0.0:
+		# 扳机按**这块模块自己的写入者**读：夺取来的炮用的是夺取者的扳机
+		if not bool(body.module_axes(module)["fire"]) or left > 0.0:
 			return
 		var xf: Transform2D = body.global_transform * module.local_xform
 		var muzzle: Vector2 = xf * muzzle_offset
@@ -373,9 +373,9 @@ class Laser extends ModuleAbility:
 	var _beam = null
 
 	func tick(body, module, _delta: float) -> void:
-		var f = body.input_frame
-		var firing: bool = f != null and f.fire and body.controlled \
-			and body.get_parent() != null
+		# 扳机同样按这块模块自己的写入者读
+		var firing: bool = body.controlled and body.get_parent() != null \
+			and bool(body.module_axes(module)["fire"])
 		if not firing:
 			_clear()
 			return
