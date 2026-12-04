@@ -14,6 +14,54 @@ class Thruster extends ModuleAbility:
 		return specs
 
 
+## 往复震荡：不看任何输入，按自己的节律在某根轴上正负交替施力（一个周期净冲量为零，
+## 所以它只是原地来回，不会把自己推走）。用来表达"还在挣扎"——
+## 焊在你车上但没被制服的敌人会带着整车晃；它挂在核心模块上，
+## 核心一被制服（模块不再活跃）这条能力自动停摆，不需要任何额外判断。
+class Oscillate extends ModuleAbility:
+	## 世界坐标下的施力轴。默认屏幕上下（±Y）
+	var axis := Vector2.UP
+	## 峰值力（一个周期内按正弦切换正负）
+	var force := 1400.0
+	## 一个完整来回的时长（秒）
+	var period := 2.2
+	var phase := 0.0
+
+	func _init() -> void:
+		self_driven = true
+
+	func tick(body, _module, delta: float) -> void:
+		phase = fposmod(phase + delta / maxf(period, 0.01), 1.0)
+		var wave: float = sin(phase * TAU)
+		body.apply_central_force(axis.normalized() * force * wave)
+
+
+## 黑客模块的能力：只提供一个"反制强度"，不施力、不发射。
+## 装配体里只要有它，被别人入侵时就多一层抵抗；把它打掉/打瘫，抵抗立刻变弱。
+## 这是"有黑客模块的敌人"和"没有的敌人"之间唯一的区别来源——不是给装配体打类别标记。
+class Hacker extends ModuleAbility:
+	## 反制强度：叠在守方基础回拽之上（0.6 基础 + 0.8 = 满血时净推进为负，硬推必输）
+	var power := 0.8
+
+	func _init() -> void:
+		# 它不是"吃你输入"的装置：焊进别人车里也照常为它的主人防守，
+		# 所以必须放行，否则一被强制对接，敌人反而失去了反制能力。
+		self_driven = true
+
+
+## 登舰 AI 的参数牌：行为在 `game._foe_boarding_step` 里（它才看得到场上所有装配体），
+## 这个能力只说明"这台车会主动来焊你，并按 tap_hz 敲你的核心"。
+## 之所以放在模块上而不是写死成敌人类型：把它打掉/打瘫，登舰行为就没了。
+class BoardingAI extends ModuleAbility:
+	## 接近玩家的巡航速度（px/s）
+	var speed := 240.0
+	## 焊上来之后，它每秒"敲"多少下（换算成和玩家一样的离散冲量）
+	var tap_hz := 4.0
+
+	func _init() -> void:
+		self_driven = true
+
+
 ## 步态：行走式机动的"锯齿脉冲"发力。
 ## 平移通道的推力不再恒定，而是每 period 秒一次蹬地：瞬间到 peak，
 ## 然后线性回落到 trough，再瞬间跳回 peak。转向通道不脉冲，仍是平滑匀加速。

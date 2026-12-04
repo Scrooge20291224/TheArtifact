@@ -36,6 +36,17 @@ var controller_module = null
 ## 它不改变拓扑——不合并、不共享刚体，只把"控制权"从核心换成一条无线链路，
 ## 所以无核浮动件也能被驱动；链路一断就自然失速飘走。
 var remote_host = null
+## 入侵链路：攻方装配体（由攻方的无线模块对上本体的无线模块建立）。
+## 它**不转移控制权**，只给"强夺/入侵读条"提供物理依据——有链路才推得动进度，
+## 链路一断（超距 / 任一无线模块被打瘫 / 本体核心没了）就当帧断开。
+## 与 peer 的区别：peer 传的是控制量，入侵链路传的是"我要把你的核心弄停"。
+##
+## 阶段 41：**可以同时有多条**——敌方每个黑客单位各盯本体的一块模块，互不相干。
+## 每条 = {by 攻方装配体, target 被指定的模块（空 = 核心）, share 该攻方摊给这条的份额}。
+## 份额是"一台车同时打几块"的摊薄系数：不摊的话多开一路等于凭空多一份算力。
+## 拔河是"双方各押一块"：发起方押自己的核心，被攻击方押被指定的这块。
+## 进度不存这里：读条是攻方的事（`game.duels`），本体只负责"链路还成不成立"。
+var intrusions: Array = []
 var input_frame = null
 ## 玩家 hub 的鼠标世界坐标（point 信号的默认来源 player.mouse_world）。
 ## INF = 没注入，实际取 get_global_mouse_position()；探针/无鼠标环境靠它注入。
@@ -195,6 +206,10 @@ var dock_order: Array = []
 ## 合并历史：每次合并记录"当时并进来的那整组模块"。
 ## 单模块装配体就是长度为 1 的组，所以解除对接只有一种实现——整组拆出去。
 var dock_groups: Array = []
+## 每次合并的**发起方**（按了对接键的那台装配体），与 `dock_groups` 一一对应。
+## 对接是一份契约：只有发起方能主动解除，被并进来的一方解不开；
+## 发起方的核心一旦被 disable，这份契约就锁死了（拆不开，也接不上新的）。
+var dock_by: Array = []
 ## 载具级能力登记表：[{ability, module}]。推进器、被动、主动技能全部走这一条通道，
 ## 每次烘焙时按当前活跃模块重建，所以模块解除或打瘫后能力自动失效。
 var abilities: Array = []
@@ -241,6 +256,9 @@ var ricochet_limit_deg := 0.0
 var ricochet_speed_keep := 0.98
 var ricochet_damage_scale := 0.5
 var pierce_ratio := 0.0
+## EMP：命中时给被打的模块累加这么多干扰条，**不结算实体伤害**。
+## 与穿透/跳弹互不干扰——干扰看的是"打没打到"，不是"打进去多深"。
+var emp_charge := 0.0
 var pierce_speed_keep := 0.97
 var _age := 0.0
 
@@ -325,6 +343,9 @@ func _rebuild_friction() -> void:
 func _apply_ability_friction() -> void:
 	var scale := 1.0
 	for e in abilities:
+		# 干扰中的模块不该再贡献抓地乘数（悬浮被打瘫就该掉回地面）
+		if not e["module"].is_active():
+			continue
 		scale *= e["ability"].grip_multiplier(self, e["module"])
 	friction_authority = _base_friction * scale
 	# 角摩擦同样由摩擦权威提供：转矩 = 力 × 回转半径
@@ -342,14 +363,20 @@ func _rebuild_abilities(com: Vector2) -> void:
 	for m in modules:
 		if not m.is_active():
 			continue
+		# 归属别人的模块（强制焊上来的敌方件）不吃本车输入：
+		# 推进器与武器、被动一律不登记。放行的只有"自带动力源"的能力——
+		# 它还在按自己核心的意志挣扎，这正是"没被制服"和"已制服"的区别。
+		var mine: bool = owns_module(m)
 		# 推进器：模块带 specs 就登记一个 Thruster 能力（缓存在 def 上，避免每次重烘新建）
-		if not m.def.thrusters.is_empty():
+		if mine and not m.def.thrusters.is_empty():
 			if m.def._thruster_ability == null:
 				var ta := Abilities.Thruster.new()
 				ta.specs = m.def.thrusters
 				m.def._thruster_ability = ta
 			abilities.append({"ability": m.def._thruster_ability, "module": m})
 		for a in m.def.abilities:
+			if not mine and not a.self_driven:
+				continue
 			abilities.append({"ability": a, "module": m})
 
 	for e in abilities:
@@ -370,6 +397,8 @@ func _rebuild_abilities(com: Vector2) -> void:
 func try_abilities(key: int) -> int:
 	var n := 0
 	for e in abilities:
+		if not e["module"].is_active():
+			continue
 		if e["ability"].trigger(self, e["module"], key):
 			n += 1
 	return n
@@ -380,6 +409,8 @@ func try_abilities(key: int) -> int:
 func handle_click(hit) -> bool:
 	var used := false
 	for e in abilities:
+		if not e["module"].is_active():
+			continue
 		if e["ability"].on_click(self, e["module"], hit):
 			used = true
 	return used
@@ -404,6 +435,20 @@ func has_active_core() -> bool:
 		if m.has_active_core():
 			return true
 	return false
+
+
+## 这块模块在本刚体里听不听本车的控制核心。
+## 默认（owner == null）听；强制对接进来的敌方模块听它自己的核心，所以不听。
+## 两种"自动归本车"的情形：owner 就是本车控制核心（并进来的自己的件），
+## 或者 owner 已经不活了（核心被禁用/打掉）——**制服之后不需要再写一次归属**。
+func owns_module(m) -> bool:
+	# 别家的核心永远不听本车的：它只服从自己（自己给自己写 owner 会形成
+	# 引用环，让这块模块永远无法释放——所以靠这条规则，而不是靠 owner 指自己）。
+	if m.def.is_core and m != controller_module:
+		return false
+	if m.owner == null or m.owner == controller_module:
+		return true
+	return not m.owner.is_live()
 
 
 ## 是否有任何控制源：内部分量里的活跃核心，或者一条仍然有效的无线链路。
@@ -441,6 +486,61 @@ func _link_host():
 ## 下一帧自动失速，不依赖谁记得来关。
 func _refresh_control() -> void:
 	controlled = has_control_source()
+	# 控制核心死了就不受控：焊在车上的敌方核心还活着，不代表**你**有控制源。
+	# 这正是网络对抗输掉的后果——车还在，但你已经开不动它了。
+	if controller_module == null or not controller_module.is_live():
+		controlled = false
+
+
+## 入侵链路的成立条件（每帧现算，和 peer 一样不存"已连上"这种布尔量）：
+## 两端都得有活跃核心（攻方自己是根，本体是目标）、两端无线模块都活着且空闲、
+## 且仍在链路半径内。任一条件掉了就当帧断开。
+func intrusion_live(attacker) -> bool:
+	if not is_instance_valid(attacker) or attacker == self:
+		return false
+	if not has_active_core() or not attacker.has_active_core():
+		return false
+	var mine = wireless_module()
+	var theirs = attacker.wireless_module()
+	if mine == null or theirs == null:
+		return false
+	if not mine.is_active() or not theirs.is_active():
+		return false
+	# 已经拿去遥控别人的无线模块不能再当入侵通道：通道是独占的
+	if mine.get_state(&"peer", null) != null or theirs.get_state(&"peer", null) != null:
+		return false
+	return wireless_in_range(mine, theirs)
+
+
+## 某台车对本体的入侵关系（没有就 null）。同一台车可能挂了多条（各盯一块）。
+func intrusion_from(attacker):
+	for e in intrusions:
+		if e["by"] == attacker:
+			return e
+	return null
+
+
+## 某台车是不是正在（链路仍然成立地）入侵本体。
+func has_intrusion_from(attacker) -> bool:
+	return intrusion_from(attacker) != null and intrusion_live(attacker)
+
+
+## 登记一条入侵关系。`target` 是对方要押走的本体模块，空 = 核心。
+## `share` 由攻方分配：一台车同时打几块时，每条分到的份额加起来不超过 1。
+func add_intrusion(by, target = null, share := 1.0) -> void:
+	intrusions.append({"by": by, "target": target, "share": share})
+
+
+## 链路失效就当帧断开关系。进度本身不在这里：它是攻方推的，回落也归攻方
+## （`game._advance_duel` 在没有推手时按速率清），本体只负责"这条关系还成不成立"。
+func _tick_intrusion(_delta: float) -> void:
+	if intrusions.is_empty():
+		return
+	var keep: Array = []
+	for e in intrusions:
+		if intrusion_live(e["by"]):
+			keep.append(e)
+	intrusions = keep
 
 
 ## 配对自动解除：链路成立的判据是"**只有一端有活跃核心**"（见 `Wireless._link_live`）。
@@ -450,7 +550,8 @@ func _refresh_control() -> void:
 func _prune_dead_peers() -> void:
 	var mine := has_active_core()
 	for m in modules:
-		if not m.is_active() or m.def.bank_size <= 0:
+		# 只看结构性存活：被打干扰的无线模块不该触发"配对解除"
+		if not m.is_live() or m.def.bank_size <= 0:
 			continue
 		var peer = m.get_state(&"peer", null)
 		if peer == null:
@@ -994,6 +1095,8 @@ func _record_impact(o: AssemblyBody, other_shape: int, local_shape: int) -> void
 	elif kind == "ricochet":
 		my_damage *= ricochet_damage_scale
 		other_damage *= ricochet_damage_scale
+	# 干扰弹的物理伤害不特殊处理：它质量与装甲都很低，`ImpactRules.split` 自然给出很小的数。
+	# 系统里没有"预设伤害值"，所以也不该为干扰弹写一条"伤害清零"的特例。
 	_pending_impacts.append({
 		"kind": kind,
 		"other": o,
@@ -1002,6 +1105,7 @@ func _record_impact(o: AssemblyBody, other_shape: int, local_shape: int) -> void
 		"normal": normal,
 		"my_damage": my_damage,
 		"other_damage": other_damage,
+		"emp": emp_charge,
 	})
 	# 爆炸：弹头正面命中时炸开一片寿命极短的伤害性 Nature
 	# （跳弹与穿透不炸，只有真正"打在东西上"才炸）
@@ -1066,6 +1170,8 @@ func _resolve_impacts() -> void:
 		# 上面可能已经把本体重烘焙（甚至析构），对方仍要独立结算
 		if collision_damage_enabled and is_instance_valid(o) and e["other_damage"] > 0.0 and o.lifecycle != null:
 			o.lifecycle.damage(o, e["other_module"], e["other_damage"])
+		if collision_damage_enabled and e["emp"] > 0.0 and is_instance_valid(o) and o.lifecycle != null:
+			o.lifecycle.jam(o, e["other_module"], e["emp"])
 		if is_queued_for_deletion() or not is_instance_valid(o):
 			continue
 		if e["kind"] == "ricochet":
@@ -1126,6 +1232,7 @@ func _rebuild_projectile() -> void:
 	ricochet_damage_scale = 0.5
 	pierce_ratio = 0.0
 	pierce_speed_keep = 0.97
+	emp_charge = 0.0
 	has_altitude = false
 	gravity = 0.0
 	for m in modules:
@@ -1150,6 +1257,7 @@ func _rebuild_projectile() -> void:
 		if d.pierce_ratio > pierce_ratio:
 			pierce_ratio = d.pierce_ratio
 			pierce_speed_keep = d.pierce_speed_keep
+		emp_charge = maxf(emp_charge, d.emp_charge)
 	# 抛射体不吃引擎的全局线性阻尼：它的减速只应该来自碰撞
 	if is_ballistic:
 		linear_damp_mode = RigidBody2D.DAMP_MODE_REPLACE
@@ -1337,8 +1445,13 @@ func _update_drift() -> void:
 func step_physics(delta: float) -> void:
 	if modules.is_empty():
 		return
+	# 干扰条回落：只有真被打过的模块才走这段，正常模块零开销
+	for m in modules:
+		m.tick_jam(delta)
 	# 配对自动解除：根一死链路就永远不可能再成立，先把 peer 清掉再算控制源
 	_prune_dead_peers()
+	# 入侵链路同一套哲学：条件不成立就当场断开，进度按速率回落
+	_tick_intrusion(delta)
 	# 链路超距/端点失效要当帧就生效：失控立刻停出力，不等谁发事件
 	_refresh_control()
 	_resolve_impacts()
@@ -1372,8 +1485,12 @@ func step_physics(delta: float) -> void:
 	else:
 		# 失控时输入归零：不能留下上一帧的油门/舵量被外部读到（断链当场"没信号"）。
 		input_frame = InputFrame.new()
-	# 能力按帧推进（冷却等），并刷新能力带来的抓地乘数
+	# 能力按帧推进（冷却等），并刷新能力带来的抓地乘数。
+	# 干扰条打满的模块整条能力链停摆——不需要给每种能力单独写"被打瘫"的特例，
+	# 因为能力唯一的入口就是这里（外加推力/触发/点击三个派发口）。
 	for e in abilities:
+		if not e["module"].is_active():
+			continue
 		e["ability"].tick(self, e["module"], delta)
 	_apply_ability_friction()
 	_refresh_low_obstacle()
@@ -1448,6 +1565,9 @@ func _apply_thrust(steer: float, throttle: float, strafe: float) -> void:
 	var net_torque := 0.0
 	_net_thrust_dir = Vector2.ZERO
 	for t in _thrusters:
+		# 干扰条打满的推进器不出力：EMP 打瘫一台引擎，车就会偏着走
+		if not t["module"].is_active():
+			continue
 		var spec: ModuleDef.ThrusterSpec = t.spec
 		# 只看控制权：失控的装配体整块不响应输入，受控的照样解析（UAV 没有输入组也能跑）
 		var dir: Vector2 = t.dir

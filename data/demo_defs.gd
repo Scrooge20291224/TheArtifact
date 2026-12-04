@@ -16,6 +16,86 @@ const MODEL_NAMES := [
 	"T-008 步行机甲",
 ]
 
+## 模块显示名：id → 玩家看得懂的名字。**内容数据，不是机制**——
+## 机制只认 id，名字只影响"鼠标指上去看到什么"。没登记的退回 id。
+const NAMES := {
+	&"t001_tank": "履带底盘",
+	&"t002_single": "单推进底盘",
+	&"t004_slip": "滑移底盘",
+	&"t005_rcs": "姿控底盘",
+	&"t006_tvc": "矢量底盘",
+	&"t007_wheel": "轮式底盘",
+	&"t008_walker": "步行底盘",
+	&"s1_aim": "瞄准模块",
+	&"r1_radar": "雷达",
+	&"r2_radar_lead": "提前量雷达",
+	&"wl1_link": "无线模块",
+	&"wg1_hull": "车身",
+	&"cmd1_command": "指挥核心",
+	&"wg2_nav": "导航模块",
+	&"pose_rx": "姿态接收器",
+	&"p1_floater": "浮游组件",
+	&"sh1_shield": "护盾",
+	&"a1_arm": "机械臂",
+	&"armor_plate": "装甲板",
+	&"thruster_pod": "推进器",
+	&"hack_unit": "黑客模块",
+	&"boarder_core": "登舰核心",
+	&"hostile_osc": "敌方核心",
+	&"spar_core": "哑铃核心",
+	&"spar_weight": "配重",
+	&"spar_rod": "哑铃杆",
+	&"spar_jet_up": "上推喷口",
+	&"spar_jet_down": "下推喷口",
+	&"m1_missile": "导弹（挂载）",
+	&"m1_missile_fly": "导弹",
+	&"m1_ram": "冲撞杆",
+	&"m2_plate": "装甲板",
+	&"m3_ballast": "配重块",
+	&"m4_grip": "抓地轮",
+	&"m5_pod": "推进器",
+	&"test_slug": "配重块",
+	&"uav_script": "无人机核心",
+	&"uav_body": "无人机机身",
+	&"uav_shuttle": "无人机舱",
+	&"enemy_turret": "敌方炮台",
+	&"enemy_sentry": "哨戒塔",
+	&"enemy_watcher": "守望塔",
+	&"air_drone": "空中无人机",
+	&"w1_cannon": "机炮",
+	&"w1a_cannon_fast": "速射炮",
+	&"w1_cannon_aa": "对空机炮",
+	&"w2_ciws": "近防炮",
+	&"w3_ciws_turret": "车尾近防塔",
+	&"w4_semiauto": "半自动炮",
+	&"w10_howitzer": "榴弹炮",
+	&"w2_shotgun": "霰弹炮",
+	&"w3_heavy": "重炮",
+	&"w4_bouncer": "跳弹炮",
+	&"w5_laser_pierce": "穿墙激光",
+	&"w5_laser_block": "激光",
+	&"shell_pellet": "小口径弹",
+	&"shell_heavy": "穿甲弹",
+	&"shell_bouncer": "跳弹",
+	&"shell_grenade": "榴弹",
+	&"shell_grenade_flat": "平射榴弹",
+	&"emp_round": "干扰弹",
+	&"ciws_bullet": "近防弹",
+	&"ciws_bullet_air": "近防弹",
+	&"bullet_recoil_test": "后坐测试弹",
+	&"debris_core": "残骸（带核）",
+	&"debris_nocore": "残骸",
+	&"minotaur": "巨型载具",
+	&"t009_legs": "行走模块",
+}
+
+
+## 模块叫什么：优先内容里登记的名字，没登记就用 id。
+static func name_of(def) -> String:
+	if def == null:
+		return ""
+	return String(NAMES.get(def.id, String(def.id)))
+
 const PLAYER_THRUST := 620.0
 const MINOTAUR_THRUST := 260.0
 
@@ -83,6 +163,35 @@ static func _attach_mouse_aim(d: ModuleDef) -> void:
 	d.add_input_port(&"aim", &"aim_point", &"point")
 	d.add_output_port(&"cw", &"steer", &"level")
 	d.add_output_port(&"ccw", &"steer", &"level")
+
+
+## 阶段 40：独立的**行走模块**（不是核心）。玩家车上的位移全部由它出力，
+## 核心不带推进器——这样"被夺走"才有分量：整台车立刻不听你，只能被对方开着走。
+## 参数照抄机甲底盘的平移/转向组，只是不带 `is_core`。
+static func walker_unit() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"t009_legs"
+	d.polygon = ModuleDef.make_rect(52.0, 34.0)
+	d.mass = 2.0
+	d.grip = 3200.0
+	d.hp = 80.0
+	d.chassis = ModuleDef.CHASSIS_WALKER
+	d.color = Color(0.48, 0.66, 0.58)
+	d.abilities.append(Abilities.Gait.new())
+	d.add_channel_thruster(Vector2(0, -8), Vector2.RIGHT, 1350.0, ModuleDef.CH_FORWARD, false, Types.Scope.ASSEMBLY)
+	d.add_channel_thruster(Vector2(0, 8), Vector2.RIGHT, 1350.0, ModuleDef.CH_FORWARD, false, Types.Scope.ASSEMBLY)
+	d.add_channel_thruster(Vector2(0, -8), Vector2.LEFT, 1250.0, ModuleDef.CH_FORWARD, true, Types.Scope.ASSEMBLY)
+	d.add_channel_thruster(Vector2(0, 8), Vector2.LEFT, 1250.0, ModuleDef.CH_FORWARD, true, Types.Scope.ASSEMBLY)
+	d.add_channel_thruster(Vector2(-20, -6), Vector2.DOWN, 1350.0, ModuleDef.CH_STRAFE, false, Types.Scope.ASSEMBLY)
+	d.add_channel_thruster(Vector2(20, -6), Vector2.DOWN, 1350.0, ModuleDef.CH_STRAFE, false, Types.Scope.ASSEMBLY)
+	d.add_channel_thruster(Vector2(-20, 6), Vector2.UP, 1350.0, ModuleDef.CH_STRAFE, true, Types.Scope.ASSEMBLY)
+	d.add_channel_thruster(Vector2(20, 6), Vector2.UP, 1350.0, ModuleDef.CH_STRAFE, true, Types.Scope.ASSEMBLY)
+	d.add_turn_thruster(Vector2(0, -16), Vector2.RIGHT, 1900.0, Types.Side.LEFT)
+	d.add_turn_thruster(Vector2(0, -16), Vector2.LEFT, 1900.0, Types.Side.LEFT, true)
+	d.add_turn_thruster(Vector2(0, 16), Vector2.RIGHT, 1900.0, Types.Side.RIGHT)
+	d.add_turn_thruster(Vector2(0, 16), Vector2.LEFT, 1900.0, Types.Side.RIGHT, true)
+	d.steer_gain = 0.18
+	return d
 
 
 ## 行走式机动用的是另一套按键（WASD 全移动、Q/E 转向），主循环按型号挑输入源。
@@ -610,6 +719,25 @@ static func shell_semiauto(air := false) -> ModuleDef:
 	return b
 
 
+## EMP 干扰弹：靠 `emp_charge` 加干扰条。**没有预设伤害值**——
+## 它的物理伤害完全由质量 0.02 / 装甲 30 / 弹速 520 经 `ImpactRules.split` 推出，
+## 天然就很小，不需要额外写"不打伤害"的特例。弹速压到 520 也是为了看清"贴上去"的过程。
+static func emp_bullet() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"emp_round"
+	d.polygon = ModuleDef.make_rect(8.0, 6.0)
+	d.mass = 0.02
+	d.armor = 30.0
+	d.hp = 0.6
+	d.grip_scale = 0.0
+	d.ballistic = true
+	d.emp_charge = 0.34
+	d.projectile_lifetime = 2.0
+	d.min_speed = 8.0
+	d.color = Color(0.55, 0.85, 1.00)
+	return d
+
+
 static func weapon_semiauto() -> ModuleDef:
 	var b := shell_semiauto(false)
 
@@ -836,6 +964,59 @@ static func _recoil_test_bullet(bullet_mass: float) -> ModuleDef:
 ## 转向输入同时点火 → 净力为零、力偶不为零 → 整块原地打转，不平移。
 ## 长杆没有任何功能、血量极低，被打没 → 连接图断开成两段：
 ## 核心端（核+左喷口）受控、喷口照常工作；配重端（右喷口+配重）没有核心 → 失控，喷口作废。
+## 登舰者核心：自己会开过来强焊你，焊上之后开始敲你的核心。
+## 没有黑客模块 → 它的反制只有基础档，所以"你手速够快就能反过来制服它"。
+static func boarder_core() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"boarder_core"
+	d.polygon = ModuleDef.make_rect(34.0, 34.0)
+	d.mass = 2.2
+	d.grip = 240.0
+	d.hp = 30.0
+	d.armor = 12.0
+	d.is_core = true
+	d.color = Color(0.92, 0.44, 0.30)
+	d.abilities.append(Abilities.BoardingAI.new())
+	return d
+
+
+## 黑客模块：不推进、不开火，只提供网络反制强度。
+## 装在有核装配体上 = "这台车有人会反入侵"，强夺它会被反过来压制。
+static func hack_unit() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"hack_unit"
+	d.polygon = ModuleDef.make_rect(30.0, 30.0)
+	d.mass = 1.0
+	d.grip = 60.0
+	d.fallback_grip = 0.0
+	d.hp = 12.0
+	d.armor = 6.0
+	d.color = Color(0.55, 0.45, 0.95)
+	d.abilities.append(Abilities.Hacker.new())
+	return d
+
+
+## 阶段 29 的"还在挣扎"核心：带着一个往复震荡能力，原地上下摆动。
+## 它没有输入口，所以完全不听任何人的油门——这正是"没被制服"的样子：
+## 狠焊到你车上之后它会带着整车晃；核心被制服后能力随模块一起停摆。
+static func hostile_oscillator() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"hostile_osc"
+	d.polygon = ModuleDef.make_rect(34.0, 34.0)
+	d.mass = 2.0
+	d.grip = 200.0
+	d.hp = 30.0
+	d.armor = 12.0
+	d.is_core = true
+	d.color = Color(0.86, 0.36, 0.34)
+	var osc := Abilities.Oscillate.new()
+	osc.axis = Vector2.UP
+	osc.force = 1400.0
+	osc.period = 2.2
+	d.abilities.append(osc)
+	return d
+
+
 static func spar_core() -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"spar_core"
@@ -1097,6 +1278,9 @@ static func floater(bearing_deg := -35.0, spin_deg := 0.0, surface_offset := 14.
 	d.fallback_grip = 0.0
 	d.hp = 26.0
 	d.armor = 4.0
+	# 浮游件免疫 EMP：它靠位姿伺服跟主体保持力矩关系，
+	# 一旦被干扰掉线，伺服力消失而主体还在动，两边会互相甩
+	d.emp_immune = true
 	d.color = Color(0.98, 0.78, 0.32)
 	var servo := Abilities.PoseServo.new()
 	servo.bearing_deg = bearing_deg
@@ -1146,6 +1330,8 @@ static func shield(side: float) -> ModuleDef:
 	d.hp = 30.0
 	# 装甲明显高于主体（主体 20）：正面硬接时盾先扛，软的一方扛大头
 	d.armor = 35.0
+	# 盾是独立浮动刚体，理由同浮游件：被打瘫会让它跟本体的相对位姿失控
+	d.emp_immune = true
 	d.color = Color(0.60, 0.80, 1.0)
 	var open_c := Vector2(0.0, SHIELD_SIDE_Y * side)
 	var u := (SHIELD_APEX - open_c).normalized()

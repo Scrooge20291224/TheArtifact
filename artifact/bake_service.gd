@@ -56,6 +56,14 @@ func _has_active_core(body) -> bool:
 	return false
 
 
+## 分量里第一个活跃核心（强制对接时它就是那一组的"主人"）。没有就 null。
+func _active_core_of(body):
+	for m in body.modules:
+		if m.def.is_core and m.is_live():
+			return m
+	return null
+
+
 func _poly_centroid(poly: PackedVector2Array) -> Vector2:
 	var c := Vector2.ZERO
 	if poly.is_empty():
@@ -71,19 +79,31 @@ func _poly_centroid(poly: PackedVector2Array) -> Vector2:
 
 
 ## 合并两个装配体（集合运算 S₁ ∪ S₂）。
-## host 是宿主，必须有活跃核心；other 必须没有活跃核心——
+## host 是宿主，必须有活跃核心；other 默认必须没有活跃核心——
 ## 两边各有活跃核心就是两台还在开的车，不能并成一台。
+##
+## `forced = true` 是**强制对接**（非合作对接）：允许对方还开着车，直接焊上来。
+## 焊上来之后那一组模块的 `owner` 指向对方的核心 → 它们在你的车里但**不听你的**，
+## 直到那个核心被禁用/打掉（`AssemblyBody.owns_module` 自动把它们算回本车）。
 ## 双方内部的相对几何与连接边全部保留，只在接缝处补一条边。
 ## 动量守恒在合并瞬间一次算完：线速度取质量加权，角速度取总角动量 / 合并后惯量。
-func merge(host_body, other_body) -> bool:
+func merge(host_body, other_body, forced := false, initiator = null) -> bool:
 	if not is_instance_valid(host_body) or not is_instance_valid(other_body):
 		return false
 	if host_body == other_body or other_body.modules.is_empty():
 		return false
 	if not _has_active_core(host_body):
 		return false
-	if _has_active_core(other_body):
+	if not forced and _has_active_core(other_body):
 		return false
+	# 强制对接的"主人"：对方那个还活着的核心。它跟着这一组一起被焊进来。
+	var usurper = _active_core_of(other_body)
+	if forced and usurper == null:
+		return false
+	# 发起方核心必须**现在**取：下面会清空对方 modules，等 append 的时候已经取不到了
+	var initiator_core = host_body.controller_module
+	if initiator != null:
+		initiator_core = _active_core_of(initiator)
 
 	# 合并前的运动状态：对接护栏要用它当速度上限的基准
 	var v_host_before: Vector2 = host_body.linear_velocity
@@ -160,6 +180,13 @@ func merge(host_body, other_body) -> bool:
 	for m in incoming:
 		m.local_xform = inv * world_xfs[m]
 		host_body.modules.append(m)
+		# 强制对接：整组（含对方核心自己）都归那个核心管 → 本车控制核心管不到它们。
+		# 那个核心自己不写 owner：`owns_module` 用"别家的核心不听本车"这条规则认它，
+		# 写自引用会变成引用环，模块永远释放不掉。
+		if forced:
+			if m != usurper:
+				m.owner = usurper
+			continue
 		# 接入后继承载具的输入组：野外散件初始不接输入，接上控制 hub 才开始读键
 		if m.def.input_group == &"":
 			var ref = host_body.get_reference_module()
@@ -175,8 +202,11 @@ func merge(host_body, other_body) -> bool:
 	var pair: Array = _nearest_pair(rest, incoming)
 	if pair.size() == 2:
 		link(pair[0], pair[1])
-	# 记下这次并进来的是"一整个集合"，解除时原样整组拆出去
+	# 记下这次并进来的是"一整个集合"，解除时原样整组拆出去；
+	# 同时记下发起方**核心模块**（不是刚体——发起方的刚体会在合并里被释放）。
+	# 只有发起方能解掉这份对接；发起方核心被 disable 之后契约锁死。
 	host_body.dock_groups.append(incoming.duplicate())
+	host_body.dock_by.append(initiator_core)
 	return true
 
 
@@ -288,6 +318,8 @@ func undock_last(body) -> AssemblyBody:
 		return null
 	var group: Array = body.dock_groups.back()
 	body.dock_groups.pop_back()
+	if not body.dock_by.is_empty():
+		body.dock_by.pop_back()
 	# 组内成员可能已经有被打没的，只拆还在本刚体里的那些
 	group = group.filter(func(m): return is_instance_valid(m) and body.modules.has(m))
 	if group.is_empty() or body.modules.size() <= group.size():
@@ -328,6 +360,15 @@ func undock_last(body) -> AssemblyBody:
 	nb.global_transform = new_xf
 	nb.linear_velocity = v
 	nb.angular_velocity = w
+	# 拆出去的那一组如果自己带核心（强制对接进来的敌方件），它就得听自己的核心：
+	# 否则 `controller_module` 会退化成"uid 最小的那块"，整组在脱离后全是"不受控"。
+	# 必须在 bake 之前设，bake 只在它为 null 时才兜底。
+	var own_core = null
+	for m in group:
+		if m.is_live() and m.def.is_core:
+			own_core = m
+			break
+	nb.controller_module = own_core
 	nb.bake(group)
 	return nb
 

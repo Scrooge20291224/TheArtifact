@@ -23,8 +23,8 @@ func damage(assembly, module, amount: float) -> void:
 		return
 	if module.state == Types.State.DESTROYED or amount <= 0.0:
 		return
-	if module.state == Types.State.WRECK:
-		# 第二段血量：残骸被打到耐久归零才真正消失
+	if module.state == Types.State.WRECK or module.state == Types.State.DISABLED:
+		# 第二段血量：残骸/被禁用的核心被打到耐久归零才真正消失
 		module.wreck_hp -= amount
 		if module.wreck_hp <= 0.0:
 			module.wreck_hp = 0.0
@@ -34,6 +34,29 @@ func damage(assembly, module, amount: float) -> void:
 	if module.hp <= 0.0:
 		module.hp = 0.0
 		_wreck(assembly, module)
+
+
+## EMP 干扰：只累加干扰条，**不改血量**。与伤害是两条独立通道——
+## 打满 1.0 该模块就 offline（`is_active()` 自动为假），停火后回落归零才复活。
+func jam(assembly, module, amount: float) -> void:
+	if not is_instance_valid(assembly) or module == null or amount <= 0.0:
+		return
+	if module.state != Types.State.ACTIVE:
+		return
+	module.add_jam(amount)
+
+
+## 强夺成功：核心被**禁用**，不摧毁也不掉血。
+## 它和残骸走同一个控制权出口（`is_live()` 只认 ACTIVE），区别只在血量：
+## 禁用件的 hp 原封不动，所以它不是"被打烂了"，而是"被制服了"。
+func disable_core(assembly, module) -> void:
+	if module == null or module.state != Types.State.ACTIVE:
+		return
+	module.state = Types.State.DISABLED
+	if bus != null:
+		bus.module_disabled.emit(module)
+	if is_instance_valid(assembly):
+		assembly.refresh_after_damage()
 
 
 ## 功能血量归零：变成残骸。连接不断，只有核心归属会变。

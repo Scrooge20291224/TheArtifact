@@ -149,6 +149,13 @@ var ricochet_damage_scale := 0.5
 var pierce_ratio := 2.5
 ## 穿透后的速度保留：损失要小，保证穿出去还有威力
 var pierce_speed_keep := 0.97
+## EMP：命中时给被打的模块累加的干扰条（0..1）。大于 0 就是干扰弹——
+## 只加条、不打实体伤害，打满即该模块 offline，回落归零才复活。
+var emp_charge := 0.0
+## EMP 免疫：被打干扰时完全不加条。
+## 没有"浮游组件"这个类别——浮游件也是普通装配体，没有任何字段能标出它的用途，
+## 所以免疫只能逐个模块定义来设：真的会拿来当浮动件的那些，由数据作者自己声明。
+var emp_immune := false
 
 ## 抛射体：靠初速飞行的 Artifact（子弹、炮弹）。不受抓地摩擦与低速死区影响。
 var ballistic := false

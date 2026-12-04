@@ -25,9 +25,11 @@ var _reinforced := false
 var _pulse := 0.0
 
 var _task_label: Label = null   # 任务指引单独一行，永远不被其它提示覆盖
+var _tip_label: Label = null    # 鼠标指到模块时显示它的名字
 
 ## 阶段 26 调试场景的样本引用与自检状态
 var _dock_paired = null
+var _remote_foe = null          # 阶段 39：远程入侵的敌件
 var _dock_free = null
 var _dock_last := ""
 
@@ -43,7 +45,30 @@ const DEBUG_HOWITZER_TEST := false
 ## 调试开关：阶段 26「无线配对与对接豁免」。
 ## 三个样本并排：已配对件 / 自由散件 / 玩家自带的盾，
 ## 用来自检"配对成功 ⇔ 链路占用 ⇔ 不可对接"这三条是否同步。
-const DEBUG_DOCK_TEST := true
+const DEBUG_DOCK_TEST := false
+
+## 调试开关：阶段 27「EMP 干扰条」。
+## 一台只会打干扰弹的炮台在 (620,0)，命中累加干扰条，打满即模块 offline。
+const DEBUG_EMP_TEST := false
+
+## 调试开关：阶段 34「敌方登舰」。
+## 一台会自己开过来的登舰者：贴上强制对接（发起方是它，你解不开），然后反过来敲你的核心。
+const DEBUG_BOARDING_TEST := false
+## 调试开关：阶段 37「模块级入侵」。
+## 沿用阶段 31 的两台敌件：用 U 连上，鼠标指着 B 的紫色黑客模块连打 K 先把它黑掉。
+const DEBUG_HOSTILE_DOCK_TEST := false
+## 调试开关：阶段 39「远程入侵」。
+## 敌件站在 (460,0)，**不接触**，靠无线链路敲你的核心。单条入侵＝单场对抗的基准。
+const DEBUG_REMOTE_HACK_TEST := false
+## 调试开关：阶段 41「多目标均摊」。
+## 同一台敌件挂 4 块黑客，**分别**盯我两块模块：两条入侵关系、两场对抗同时开打。
+## 判据：① 场上同时有两条读条；② 两场各自推进/结算；③ 连打 K 每场只分到一半推进量。
+const DEBUG_MULTI_HACK_TEST := true
+
+## 调试开关：阶段 28「强夺对接第一段」。
+## 一台有核的敌件 + 一台挂在它无线链路上的僚机：贴上去连打 K 读条，
+## 读满只禁用核心（不摧毁、不掉血），两块都变成普通可对接件。
+## 阶段 31/32/35/37 都复用这个场景（A 无黑客 / B 带黑客模块）。
 
 ## 调试场景里两台重炮的探测/射程：**必须一致**。
 ## 加农炮弹速 700，比榴弹的 650 更快，同样的距离下留给近防塔的提前量更少——
@@ -57,8 +82,11 @@ func setup(h) -> void:
 	_build_task_label()
 	# 自动拦截塔：近防炮 + 只认榴弹的火控合成一体，装在车尾。
 	# 它只打飞行中的榴弹，玩家只管用半自动炮打点目标。
-	if host._install_on_player(DemoDefs.ciws_turret(), Vector2(-46.0, 0.0)) == null:
-		print("[ciws] 车尾装不上，检查车身几何")
+	# 测 EMP 时不能带车尾近防塔：它会把这些慢速干扰弹全打下来，测出来的是近防不是干扰条
+	# 测远程入侵时也不要：它正好装在行走模块的位置上，两块叠在一起，读条看起来像挂在近防塔上
+	if not (DEBUG_EMP_TEST or DEBUG_HOSTILE_DOCK_TEST or DEBUG_REMOTE_HACK_TEST or DEBUG_MULTI_HACK_TEST):
+		if host._install_on_player(DemoDefs.ciws_turret(), Vector2(-46.0, 0.0)) == null:
+			print("[ciws] 车尾装不上，检查车身几何")
 	if DEBUG_HOWITZER_TEST:
 		# 调试期先拆掉盾：盾挂在车身两侧，会挡住近防塔的出弹口
 		for s in host._shield_asms:
@@ -70,6 +98,20 @@ func setup(h) -> void:
 	elif DEBUG_DOCK_TEST:
 		_test_player_tough()
 		_build_dock_test()
+	elif DEBUG_EMP_TEST:
+		_test_player_tough()
+		_build_emp_test()
+	elif DEBUG_BOARDING_TEST:
+		_test_player_tough()
+		_build_boarding_test()
+	elif DEBUG_HOSTILE_DOCK_TEST:
+		_build_hostile_dock_test()
+	elif DEBUG_REMOTE_HACK_TEST:
+		_test_player_tough()
+		_build_remote_hack_test()
+	elif DEBUG_MULTI_HACK_TEST:
+		_test_player_tough()
+		_build_multi_hack_test()
 	else:
 		_build_terrain()
 		_spawn_enemies()
@@ -77,7 +119,7 @@ func setup(h) -> void:
 		_spawn_air()
 		# 目标件放在调试场景里正好挡在炮口前面，所以只在正式关卡里生成
 		_spawn_target()
-	host._hint = "WASD 移动 · 左键开火 · X 切对空 · F 对接 · U 配对 · V 盾 · Enter 重开"
+	host._hint = "WASD 移动 · 左键开火 · X 切对空 · F 对接 · U 配对 · V 盾 · 右键选入侵目标 · Enter 重开"
 	_refresh_task()
 
 
@@ -88,6 +130,7 @@ func _test_player_tough() -> void:
 		return
 	for m in p.modules:
 		m.def.hp = 1.0e6
+		m.hp = 1.0e6
 
 
 ## 调试场景：玩家右侧远处并排两台紫炮（没有掩体）——
@@ -139,6 +182,43 @@ func _dock_selfcheck() -> void:
 		print(line)
 
 
+# ---------------------------------------------------------------- 阶段 27 调试场景
+
+## 一台只打干扰弹的炮台。干扰条累加/回落/复活全部由模块自己管，
+## 这里只需要"打得中、打得慢"，让玩家看清条子在涨、满了以后车失控。
+func _build_emp_test() -> void:
+	var t = _spawn_heavy(Vector2(620.0, 0.0), PI)
+	if t == null:
+		print("[emp] 炮台没生成出来")
+		return
+	_tune_vision(t, 900.0)
+	for ab in t.modules[0].def.abilities:
+		if ab is Abilities.TurretAI:
+			ab.bullet_def = DemoDefs.emp_bullet()
+			ab.bullet_speed = 520.0
+			ab.fire_interval = 0.55
+			ab.lob = false
+			ab.aim_tolerance_deg = 4.0
+	_heavies.append(t)
+
+
+## 干扰条画在模块正上方：黄色是还在累加，满条转红并加一圈红环（= offline）。
+func _draw_jam() -> void:
+	for a in host.assemblies:
+		if not is_instance_valid(a) or a.modules.is_empty():
+			continue
+		for m in a.modules:
+			if m.jam <= 0.0:
+				continue
+			var p: Vector2 = a.module_world_position(m) + Vector2(0.0, -26.0)
+			var w := 36.0
+			draw_rect(Rect2(p - Vector2(w * 0.5, 3.0), Vector2(w, 6.0)), Color(0.08, 0.08, 0.10, 0.85))
+			var fill: Color = Color(0.95, 0.75, 0.2) if m.jam < 1.0 else Color(0.95, 0.28, 0.22)
+			draw_rect(Rect2(p - Vector2(w * 0.5, 3.0), Vector2(w * m.jam, 6.0)), fill)
+			if m.jam >= 1.0:
+				draw_circle(a.module_world_position(m), 22.0, Color(0.95, 0.28, 0.22, 0.9), false, 2.0)
+
+
 # ---------------------------------------------------------------- 阶段 26 调试场景
 
 ## 三样本并排 + 一台低血"上游核心"。判据只有一条：
@@ -185,6 +265,393 @@ func _spawn_wireless_sample(pos: Vector2):
 	return asm
 
 
+# ---------------------------------------------------------------- 阶段 34 调试场景
+
+## 判据：**敌方也能发起对接，而且发起方才能解除**。
+## 登舰者从 (620,0) 自己开过来 → 贴上就强焊你（`dock_by` 是它的核心，你按 G 解不开）
+## → 它开始按 5 下/秒敲你的核心。你唯一的出路是连打 K 制服它的核心（手速够快就赢）。
+var _boarder = null
+
+
+func _build_boarding_test() -> void:
+	var b = bake.spawn_component([
+		{"def": DemoDefs.boarder_core(), "xform": Transform2D(0.0, Vector2(-40.0, 0.0)), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.thruster_pod(), "xform": Transform2D(0.0, Vector2.ZERO), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(45.0, 0.0)), "faction": Types.Faction.HOSTILE},
+	])
+	b.position = Vector2(620.0, 0.0)
+	host.assemblies.append(b)
+	_boarder = b
+
+
+# ---------------------------------------------------------------- 阶段 29 调试场景
+
+## 判据：**强制对接 = 焊得上、但先不听你的**，而且"制服前后"必须看得出来。
+## 判据：**网络攻防是双向的**——没有黑客模块的敌人只能被慢慢夺，有黑客模块的会反过来夺你。
+##   A（300, −90）：无黑客（挣扎核心 + 推进器 + 装甲）→ 安全的单向强夺。
+##   B（300,  90）：带 `hack_unit`（黑客模块）→ 满血时它的反制压过你的推进：
+##      硬按住 K 只会一路推到 −1，你的核心被反制瘫痪；先打掉黑客模块/打虚核心才反过来赢。
+var _hostile_piece = null
+var _hostile_hacker = null
+var _hostile_last := ""
+
+
+func _build_hostile_dock_test() -> void:
+	# A 不放推进器：它的推进器在这台不动的敌件上本来就是死重，
+	# 留着只会在"黑哪块模块"的测试里当诱饵——上下浮动来自核心的自主震荡，不是推进器。
+	var piece = bake.spawn_component([
+		{"def": DemoDefs.hostile_oscillator(), "xform": Transform2D(0.0, Vector2(-45.0, 0.0)), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(40.0, 0.0)), "faction": Types.Faction.HOSTILE},
+	])
+	piece.position = Vector2(300.0, -90.0)
+	host.assemblies.append(piece)
+
+	var hacker = bake.spawn_component([
+		{"def": DemoDefs.hostile_oscillator(), "xform": Transform2D(0.0, Vector2(-50.0, 0.0)), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.hack_unit(), "xform": Transform2D(0.0, Vector2.ZERO), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(40.0, 0.0)), "faction": Types.Faction.HOSTILE},
+	])
+	hacker.position = Vector2(300.0, 90.0)
+	host.assemblies.append(hacker)
+
+	_hostile_piece = piece
+	_hostile_hacker = hacker
+
+
+## 阶段 39：远程入侵。敌件站在 (460,0)，自己带两块黑客模块（强度 0.8 × 2），
+## 靠无线链路**不接触**敲你的核心：4 × 1.6 = 6.4 下/秒 = 0.576/秒，
+## 减掉你满血核心的 0.333 抵抗，净 −0.243/秒——站着不动约 4 秒就丢车。
+## 三条解法：打掉它的无线模块 / 把车开出 620 / 顺着同一条链路反黑它的核心。
+func _build_remote_hack_test() -> void:
+	var c := DemoDefs.spar_core()
+	c.hp = 40.0
+	c.armor = 6.0
+	var foe = bake.spawn_component([
+		{"def": c, "xform": Transform2D(0.0, Vector2(-110.0, 0.0)), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.wireless(), "xform": Transform2D(0.0, Vector2(-55.0, 0.0)), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.hack_unit(), "xform": Transform2D(0.0, Vector2(0.0, -22.0)), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.hack_unit(), "xform": Transform2D(0.0, Vector2(0.0, 22.0)), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(70.0, 0.0)), "faction": Types.Faction.HOSTILE},
+	])
+	foe.position = Vector2(460.0, 0.0)
+	host.assemblies.append(foe)
+	_remote_foe = foe
+
+	# 阶段 40：玩家车上只有**一块行走模块**出力——核心的推进器关掉。
+	# 这样"敌人要夺你的行走模块"才是有分量的押注：丢了它，整车立刻不听使唤。
+	var me = host.player_assembly
+	var core = me.controller_module
+	if core != null:
+		core.def.thrusters.clear()
+	var legs = host._install_on_player(DemoDefs.walker_unit(), Vector2(-58.0, 0.0))
+	if is_instance_valid(legs):
+		me.bake(me.modules)
+	# 关系写在**被入侵者**身上：谁在推我、它要押走我哪一块。链路成不成立每帧现算。
+	me.add_intrusion(foe, legs)
+
+
+## 阶段 41：**一个键 + 均摊**。
+## 同一台敌件挂 4 块黑客（强度合计 3.2），分两条入侵关系盯我两块模块，
+## 每条只摊到一半（`share` 0.5）：
+##   每条 = 3 × 3.2 × 0.5 = 4.8 下/秒 = 0.432/秒。
+## **裸手是打不过两场的**：我方算力 1.0 时每下只有 0.09/2 = 0.045，
+## 要顶住 0.432/秒 得敲 9.6 下/秒——人类按不出来，所以条子只会往下走。
+## 这不是 bug，是 capacity 的用处：车上每块黑客模块都给"这一下"加算力。
+## 本场景给你装 2 块（+1.6）→ 算力 2.6 → 每场每下 0.117，约 3.7 下/秒就能顶回来。
+func _build_multi_hack_test() -> void:
+	var c := DemoDefs.spar_core()
+	c.hp = 40.0
+	c.armor = 6.0
+	var foe = bake.spawn_component([
+		{"def": c, "xform": Transform2D(0.0, Vector2(-110.0, 0.0)), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.wireless(), "xform": Transform2D(0.0, Vector2(-55.0, 0.0)), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.hack_unit(), "xform": Transform2D(0.0, Vector2(0.0, -46.0)), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.hack_unit(), "xform": Transform2D(0.0, Vector2(0.0, -14.0)), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.hack_unit(), "xform": Transform2D(0.0, Vector2(0.0, 18.0)), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.hack_unit(), "xform": Transform2D(0.0, Vector2(0.0, 50.0)), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(70.0, 0.0)), "faction": Types.Faction.HOSTILE},
+	])
+	foe.position = Vector2(460.0, 0.0)
+	host.assemblies.append(foe)
+	_remote_foe = foe
+
+	# 玩家：核心的推进器关掉，两块模块各管一件事——丢了哪一块都一眼看得出来
+	var me = host.player_assembly
+	var core = me.controller_module
+	if core != null:
+		core.def.thrusters.clear()
+	var legs = host._install_on_player(DemoDefs.walker_unit(), Vector2(-58.0, 0.0))
+	if is_instance_valid(legs):
+		me.bake(me.modules)
+	var plate = host._install_on_player(DemoDefs.armor_plate(), Vector2(0.0, -52.0))
+	if is_instance_valid(plate):
+		me.bake(me.modules)
+	else:
+		print("[multi] 第二块模块装不上，检查车身几何")
+	# 两块自己的黑客模块：**这就是"多目标要带黑客"的教学**。没有它们，两条一起开必输。
+	var h1 = host._install_on_player(DemoDefs.hack_unit(), Vector2(0.0, 52.0))
+	if is_instance_valid(h1):
+		me.bake(me.modules)
+	var h2 = host._install_on_player(DemoDefs.hack_unit(), Vector2(0.0, 86.0))
+	if is_instance_valid(h2):
+		me.bake(me.modules)
+	print("[multi] 我方算力=%.2f · 两场时每下=%.3f · 单场时每下=%.3f" % [
+		host._hack_capacity(), host.HIJACK_TAP * host._hack_capacity() / 2.0,
+		host.HIJACK_TAP * host._hack_capacity(),
+	])
+	# 两条入侵关系，各摊一半：同一台敌件的算力被两块分掉
+	me.add_intrusion(foe, legs, 0.5)
+	me.add_intrusion(foe, plate, 0.5)
+
+
+## 还在替原主人干活、而且**不需要输入**的模块（自主能力）。
+## 这类模块自己就有动力源：你黑掉推进器/装甲不会让它停下，
+## 只能黑掉它本身（模块级）或者它那颗核心（整组）——这条提示就是解释"为什么还在晃"。
+func _foreign_active_modules() -> Array:
+	var out: Array = []
+	var me = host.player_assembly
+	if not is_instance_valid(me):
+		return out
+	for a in host.assemblies:
+		if not is_instance_valid(a):
+			continue
+		for m in a.modules:
+			if not m.is_live():
+				continue
+			if a == me and (m.owner == null or m.owner == me.controller_module):
+				continue
+			for ab in m.def.abilities:
+				if ab.self_driven:
+					out.append(m)
+					break
+	return out
+
+
+func _core_of(asm):
+	for m in asm.modules:
+		if m.def.is_core:
+			return m
+	return null
+
+
+## 这一块是不是**已经被我方夺取**：归属指向我方的核心（不要求那颗核心还活着——
+## 打完仗车瘫了，"谁拿了这块"这个事实不会因此消失）。
+## 用"归属的车是不是我方"判断，而不是"owner == 当前控制核心"：
+## 核心一旦 DISABLED，`controller_module` 会变 null，标记就会凭空消失。
+func _captured_by_player(m) -> bool:
+	if m.owner == null or not is_instance_valid(m.owner):
+		return false
+	if not is_instance_valid(host.player_assembly):
+		return false
+	if not m.owner.def.is_core:
+		return false
+	return m.owner.assembly == host.player_assembly
+
+
+func _state_name(m) -> String:
+	if not is_instance_valid(m):
+		return "无"
+	return ["ACTIVE", "WRECK", "DESTROYED", "DISABLED"][int(m.state)]
+
+
+## 每帧自检：只在结果变化时打印，headless 冒烟直接看这一行。
+func _hostile_selfcheck() -> void:
+	if not is_instance_valid(_hostile_piece) or not is_instance_valid(_hostile_hacker):
+		return
+	var a_core = _core_of(_hostile_piece)
+	var b_core = _core_of(_hostile_hacker)
+	if a_core == null or b_core == null:
+		return
+	var me = host.player_assembly
+	var line := "[hijackcheck] 无黑客核=%s 回拽%.2f · 黑客核=%s 血%.0f%% 回拽%.2f · 我方核=%s · 对抗%d 场 %s" % [
+		_state_name(a_core), host._hijack_pull(a_core),
+		_state_name(b_core), b_core.hp / maxf(b_core.def.hp, 0.001) * 100.0,
+		host._hijack_pull(b_core),
+		_state_name(me.controller_module) if is_instance_valid(me) else "无",
+		host.duels.size(), _duel_lines(),
+	]
+	if line != _hostile_last:
+		_hostile_last = line
+		print(line)
+
+
+## 每场对抗一行："谁押什么 · 进度"。抢核心、多目标两条调试分支共用。
+func _duel_lines() -> String:
+	var lines: Array = []
+	for d in host.duels:
+		var mine = d.mine
+		if not is_instance_valid(mine):
+			continue
+		var tag := "你押【%s】↔ 对方押【%s】" % [host.module_name(mine), host._loot_text(d)]
+		if _captured_by_foe(mine):
+			tag += " · 已被夺走"
+		lines.append("%s %+.0f%%" % [tag, d.progress * 100.0])
+	if lines.is_empty():
+		lines.append("场上没有对抗")
+	return " | ".join(lines)
+
+
+## 入侵链路画成暗红虚线：两端分别是两台车的无线模块。
+## **双向都画**——你在黑它、它在黑你，用的是同一条通道，视觉上就该长得一样。
+## 阶段 41 起可以有多条：敌方每个黑客单位各画一条，谁在推谁一眼分明。
+## 链路断了（超距 / 无线模块被打瘫 / 某端没核）就不画，玩家一眼知道"现在没人在推"。
+func _draw_intrusion_links() -> void:
+	var seen := {}
+	for a in host.assemblies:
+		if not is_instance_valid(a):
+			continue
+		for e in a.intrusions:
+			var attacker = e["by"]
+			if not is_instance_valid(attacker) or not a.intrusion_live(attacker):
+				continue
+			var mine = a.wireless_module()
+			var theirs = attacker.wireless_module()
+			if mine == null or theirs == null:
+				continue
+			var key := "%d-%d" % [mini(mine.uid, theirs.uid), maxi(mine.uid, theirs.uid)]
+			if seen.has(key):
+				continue
+			seen[key] = true
+			var p0: Vector2 = a.module_world_position(mine)
+			var p1: Vector2 = attacker.module_world_position(theirs)
+			var n := int(p0.distance_to(p1) / 14.0)
+			for i in n:
+				if i % 2 == 0:
+					continue
+				draw_line(p0.lerp(p1, float(i) / maxf(float(n), 1.0)),
+					p0.lerp(p1, float(i + 1) / maxf(float(n), 1.0)),
+					Color(0.95, 0.32, 0.28, 0.55), 2.0)
+
+
+## 不受控的模块打红斜线（焊在你车上，但不听你的）；目标核心头顶画**双向**读条：
+## 中间刻度 = 平手，右侧橙 = 你在夺它，左侧红 = 它在夺你。
+func _draw_hijack() -> void:
+	_draw_intrusion_links()
+	for a in host.assemblies:
+		if not is_instance_valid(a):
+			continue
+		for m in a.modules:
+			if m.state == Types.State.DISABLED:
+				draw_rect(Rect2(a.module_world_position(m) - Vector2(13.0, 13.0), Vector2(26.0, 26.0)),
+					Color(0.55, 0.92, 1.0, 0.75), false, 2.0)
+			# 已经被你夺取的那一块（归属指向你方核心）：蓝框 + 头顶插一面小旗。
+			# 只描边不够用——边框跟"禁用"的青框、跟选中框都太像，远处根本分不出；
+			# 旗是"占领"的通用记号，扫一眼就知道这块已经易主，而不是坏在原车主手里。
+			if _captured_by_player(m):
+				var cp: Vector2 = a.module_world_position(m)
+				draw_rect(Rect2(cp - Vector2(16.0, 16.0), Vector2(32.0, 32.0)),
+					Color(0.35, 0.78, 1.0, 0.9), false, 2.0)
+				var foot := cp + Vector2(13.0, -13.0)
+				var head := foot + Vector2(0.0, -17.0)
+				# 杆先画深色打底，旗面再压上去，压在敌方底色上也不会糊成一团
+				draw_line(foot, head, Color(0.08, 0.13, 0.18, 0.95), 3.0)
+				draw_colored_polygon(PackedVector2Array([
+					head, head + Vector2(15.0, 5.0), head + Vector2(0.0, 10.0),
+				]), Color(0.35, 0.78, 1.0, 0.98))
+			if _captured_by_foe(m):
+				# 被敌人夺走的：红框 + 红旗。与你夺来的蓝旗正好一对，
+				# 玩家扫一眼就能分清"这块归谁"。
+				var ep: Vector2 = a.module_world_position(m)
+				draw_rect(Rect2(ep - Vector2(16.0, 16.0), Vector2(32.0, 32.0)),
+					Color(0.95, 0.42, 0.32, 0.9), false, 2.0)
+				var efoot := ep + Vector2(13.0, -13.0)
+				var ehead := efoot + Vector2(0.0, -17.0)
+				draw_line(efoot, ehead, Color(0.10, 0.08, 0.08, 0.95), 3.0)
+				draw_colored_polygon(PackedVector2Array([
+					ehead, ehead + Vector2(15.0, 5.0), ehead + Vector2(0.0, 10.0),
+				]), Color(0.95, 0.42, 0.32, 0.98))
+			if m.owner == null or m.owner == a.controller_module or not m.owner.is_live():
+				continue
+			var p: Vector2 = a.module_world_position(m)
+			var r := 18.0
+			draw_line(p + Vector2(-r, -r), p + Vector2(r, r), Color(0.95, 0.42, 0.32, 0.85), 2.0)
+			draw_line(p + Vector2(-r, r), p + Vector2(r, -r), Color(0.95, 0.42, 0.32, 0.85), 2.0)
+	# 自主运作中的敌方模块：脉动圈说明"它自己有动力源，黑别处不会停"
+	var pulse_r := 20.0 + 2.0 * sin(_pulse * 6.0)
+	for m in _foreign_active_modules():
+		draw_arc(m.assembly.module_world_position(m), pulse_r, 0.0, TAU, 28,
+			Color(0.98, 0.62, 0.25, 0.85), 2.0)
+	# 右键选中的下手目标：黄框，**多选**就画好几个。它只是"下一拳打谁"，还没开打，
+	# 所以画得比读条轻——一旦按 K 建场，这圈就换成两条读条，并且再也取消不了。
+	for sel in host.hijack_sel:
+		if not is_instance_valid(sel) or not is_instance_valid(sel.assembly):
+			continue
+		var sp: Vector2 = sel.assembly.module_world_position(sel)
+		draw_rect(Rect2(sp - Vector2(22.0, 22.0), Vector2(44.0, 44.0)),
+			Color(0.98, 0.85, 0.35, 0.95), false, 2.0)
+	# 反过来：**敌人也在我车上选目标**（`intrusions[].target`），一样要画出来。
+	# 用"四角括号"而不是实心框：实心框在这套画里已经是"归属/夺走"的记号，
+	# 角标才是"瞄准了、还没结算"，和我的黄框天然区分得开。
+	if is_instance_valid(host.player_assembly):
+		for e in host.player_assembly.intrusions:
+			var attacker = e["by"]
+			if not is_instance_valid(attacker) or not host.player_assembly.intrusion_live(attacker):
+				continue
+			var tgt = e["target"] if is_instance_valid(e["target"]) else host.player_assembly.controller_module
+			if not is_instance_valid(tgt) or not is_instance_valid(tgt.assembly):
+				continue
+			var tp: Vector2 = tgt.assembly.module_world_position(tgt)
+			var c := Color(0.95, 0.42, 0.32, 0.95)
+			for corner in [Vector2(-28.0, -28.0), Vector2(28.0, -28.0),
+					Vector2(-28.0, 28.0), Vector2(28.0, 28.0)]:
+				draw_line(tp + corner, tp + corner - Vector2(signf(corner.x) * 12.0, 0.0), c, 3.0)
+				draw_line(tp + corner, tp + corner - Vector2(0.0, signf(corner.y) * 12.0), c, 3.0)
+	# 拔河是**双方各押一块**：发起方押自己的核心，被攻击方押被指定的那块。
+	# 每场对抗画两条读条（对方押的、你押的）加一条配对虚线——
+	# "我输会丢什么 / 我赢能拿什么"开打前就看得到；几场同时开，就画几组。
+	for d in host.duels:
+		var my_stake = d.mine
+		if not is_instance_valid(my_stake) or not is_instance_valid(my_stake.assembly):
+			continue
+		var mb: Vector2 = my_stake.assembly.module_world_position(my_stake)
+		_draw_tug_bar(mb, d.progress)
+		# 对方押的是**一份清单**（可能好几块）：每一块都画一条读条，再各拉一条配对虚线，
+		# 一眼看得出"赢了会连拿这几件"。
+		for foe_stake in d.loot:
+			if not is_instance_valid(foe_stake) or not is_instance_valid(foe_stake.assembly):
+				continue
+			var fa: Vector2 = foe_stake.assembly.module_world_position(foe_stake)
+			_draw_tug_bar(fa, d.progress)
+			# 守方回拽强度：红条越长顶得越狠（满血 + 黑客模块时会超过 1.0 = 净推进为负）
+			var rel: float = clampf(host._hijack_pull(foe_stake) * host.HIJACK_TIME, 0.0, 1.0)
+			draw_rect(Rect2(fa - Vector2(32.0, 25.0), Vector2(64.0 * rel, 4.0)),
+				Color(0.95, 0.32, 0.28, 0.9))
+			var n := int(fa.distance_to(mb) / 16.0)
+			for i in n:
+				if i % 2 == 0:
+					continue
+				draw_line(fa.lerp(mb, float(i) / maxf(float(n), 1.0)),
+					fa.lerp(mb, float(i + 1) / maxf(float(n), 1.0)),
+					Color(0.95, 0.55, 0.30, 0.5), 2.0)
+
+
+## 一条拔河条：中间刻度 = 平手，右侧橙 = 你在赢，左侧红 = 你在输。
+## 两条同时画（对方押的、你押的），内容完全一致——它表达的是同一场对抗的两端。
+func _draw_tug_bar(c: Vector2, prog: float) -> void:
+	var w := 64.0
+	var half := w * 0.5
+	draw_rect(Rect2(c - Vector2(half, 34.0), Vector2(w, 7.0)), Color(0.06, 0.07, 0.09, 0.85))
+	if prog > 0.0:
+		draw_rect(Rect2(c - Vector2(0.0, 34.0), Vector2(half * prog, 7.0)), Color(0.95, 0.55, 0.30))
+	else:
+		draw_rect(Rect2(c - Vector2(half * -prog, 34.0), Vector2(half * -prog, 7.0)),
+			Color(0.95, 0.32, 0.28))
+	draw_line(c + Vector2(0.0, 32.0), c + Vector2(0.0, 43.0), Color(0.85, 0.9, 1.0, 0.8), 1.0)
+
+
+## 被敌人夺走的模块：还挂在**你的车**上，但归属是别的车的活核心。
+## 和 `_captured_by_player` 正好相反，所以画成红旗——一眼分得清是谁的。
+func _captured_by_foe(m) -> bool:
+	if m.owner == null or not is_instance_valid(m.owner):
+		return false
+	if not m.owner.def.is_core or not m.owner.is_live():
+		return false
+	var me = host.player_assembly
+	if not is_instance_valid(me):
+		return false
+	return m.owner.assembly != me
+
+
 # ---------------------------------------------------------------- HUD
 
 ## 任务指引独立成一个标签：主 HUD 那串读数每帧重写、提示行也会被增援之类的消息顶掉，
@@ -201,6 +668,58 @@ func _build_task_label() -> void:
 	_task_label.add_theme_constant_override("shadow_offset_x", 1)
 	_task_label.add_theme_constant_override("shadow_offset_y", 1)
 	layer.add_child(_task_label)
+	# 悬停提示：跟着鼠标走，指到哪块模块就显示它叫什么
+	_tip_label = Label.new()
+	_tip_label.visible = false
+	_tip_label.add_theme_font_size_override("font_size", 15)
+	_tip_label.add_theme_color_override("font_color", Color(0.98, 0.99, 1.0, 0.96))
+	_tip_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
+	_tip_label.add_theme_constant_override("outline_size", 4)
+	layer.add_child(_tip_label)
+
+
+## 每帧更新悬停提示：鼠标在哪个模块多边形里就显示哪个名字。
+func _refresh_tip() -> void:
+	if _tip_label == null:
+		return
+	var m = host.module_at(host.get_global_mouse_position())
+	if m == null:
+		_tip_label.visible = false
+		return
+	_tip_label.visible = true
+	_tip_label.text = host.module_name(m)
+	# 已被夺取的模块：名字后直接写清楚归属，别让人以为"它只是坏了"
+	if _captured_by_player(m):
+		_tip_label.text += "（已被夺取）"
+	elif _captured_by_foe(m):
+		_tip_label.text += "（已被敌方夺取）"
+	# 入侵交互：悬停只负责"告诉你这是什么"，选中必须靠右键点一下——
+	# 悬停选目标太容易误操作，而第一次按 K 是不可逆的。
+	if _is_enemy_target(m):
+		_tip_label.text += "（敌方选为目标 · 右键放弃这一场，把算力让给别处）"
+	elif host._module_in_duel(m):
+		_tip_label.text += "（已在对抗中，不能取消）"
+	elif not host._defense_duels_from(m).is_empty():
+		_tip_label.text += "（右键：加入/移出这场战利品）"
+	elif host._is_hijackable(m):
+		_tip_label.text += "（右键选为入侵目标）"
+
+
+## 这块模块是不是正被敌人选中（它的一条入侵关系指定了我这一块）。
+func _is_enemy_target(m) -> bool:
+	var me = host.player_assembly
+	if not is_instance_valid(me) or not is_instance_valid(m):
+		return false
+	for e in me.intrusions:
+		if e["target"] == m and is_instance_valid(e["by"]) and me.intrusion_live(e["by"]):
+			return true
+	return false
+	# 悬停时直接说清"它为什么不听你的"：这类模块自己有动力源，黑掉别的模块不会让它停
+	for busy in _foreign_active_modules():
+		if busy == m:
+			_tip_label.text += "（自主运作中）"
+			break
+	_tip_label.position = get_viewport().get_mouse_position() + Vector2(16.0, 10.0)
 
 
 func _refresh_task() -> void:
@@ -211,6 +730,52 @@ func _refresh_task() -> void:
 		return
 	if DEBUG_DOCK_TEST:
 		_task_label.text = "阶段 26：样本在 (150,±90) · 上游核心 (520,0) 血 6\nF 对接 / U 配对 · 判据：已配对件不能出现在对接候选里"
+		return
+	if DEBUG_EMP_TEST:
+		_task_label.text = "阶段 27：EMP 炮台 (620,0) 连射干扰弹 · 命中 3 发打满干扰条\n打满后该模块整条能力链停摆 · 停火 0.6s 后回落，归零才复活"
+		return
+	if DEBUG_BOARDING_TEST:
+		var head := "阶段 36：敌方登舰 · 它会自己开过来强焊你（按 G 解不开）"
+		if is_instance_valid(host.player_assembly) and host.player_assembly.controller_module != null \
+				and not host.player_assembly.controller_module.is_live():
+			head = "✕ 你的核心被夺走 · 它正开着你的车离开（Enter 重开）"
+		_task_label.text = "%s\n一条拔河条：右橙 = 你在夺它的核心 · 左红 = 它在夺你的核心\n连打 K 把它往右推 · 推满左端车就归它了\n%s" % [
+			head, _duel_lines(),
+		]
+		return
+	if DEBUG_HOSTILE_DOCK_TEST:
+		var head := "阶段 37：模块级入侵 · 右键选目标，连打 K 才开打 · A(300,−90) 无黑客 · B(300,90) 带黑客模块"
+		if is_instance_valid(host.player_assembly) and host.player_assembly.controller_module != null \
+				and not host.player_assembly.controller_module.is_live():
+			head = "✕ 对抗失败 · 你的核心被反制瘫痪（Enter 重开）"
+		var busy: Array = []
+		for m in _foreign_active_modules():
+			busy.append(host.module_name(m))
+		var live_line := ""
+		if not busy.is_empty():
+			live_line = "\n⚠ 仍在自主运作（不听输入、只能黑它本身或它的核心）：%s" % "、".join(busy)
+		_task_label.text = "%s\n① F 强焊 B → 右键点紫色黑客模块选中 → 连打 K 黑掉它（它的回拽会降）\n② 再右键选举它的核心 → 连打 K → 整组归你 · 黑掉的模块会插蓝旗\n%s%s" % [
+			head, _duel_lines(), live_line,
+		]
+		return
+	if DEBUG_REMOTE_HACK_TEST:
+		var head := "阶段 40：双向押注 · 敌件在 (460,0)，不接触就来夺你的行走模块"
+		var rate: float = host._remote_tap_hz()
+		var state := "链路有效 · 入侵速率 %.1f 下/秒" % rate
+		if rate <= 0.0:
+			state = "链路已断 —— 条子会自己回落"
+		_task_label.text = "%s\n两条读条 = 双方押注：你输丢【你押的那块】· 你赢拿【对方押的那块】\n%s · %s\n连打 K 推条子 · 右键点它的模块选中 = 改成你发起（那时押你自己的核心）" % [
+			head, state, _duel_lines(),
+		]
+		return
+	if DEBUG_MULTI_HACK_TEST:
+		var n: int = maxi(host.duels.size(), 1)
+		var cap: float = host._hack_capacity()
+		var head := "阶段 41：多目标均摊 · 敌件在 (460,0)，4 块黑客分两条链路盯你的行走模块与装甲"
+		_task_label.text = "%s\n%d 场同时开打 · 我方算力 %.1f（1.0 手 + 2 块黑客）· 每下均摊 %.3f（单场 %.3f）· 已选 %d 块\n%s\n右键它的一块 = 加入/移出这场战利品（可多选，先夺黑客它推得就慢）；右键自己被打的块 = 放弃这场，算力让给别处" % [
+			head, host.duels.size(), cap, host.HIJACK_TAP * cap / float(n),
+			host.HIJACK_TAP * cap, host.hijack_sel.size(), _duel_lines(),
+		]
 		return
 	if _state == 1:
 		_task_label.text = "★ 任务完成 · 评级 %s · 暴露 %.1fs · 用时 %.0fs\n按 Enter 重开" % [
@@ -390,6 +955,7 @@ func _spawn_target() -> void:
 
 func tick(delta: float) -> void:
 	_pulse += delta
+	_refresh_tip()
 	if _state != 0:
 		_refresh_task()
 		queue_redraw()
@@ -398,8 +964,10 @@ func tick(delta: float) -> void:
 	_tick_exposure(delta)
 	if DEBUG_DOCK_TEST:
 		_dock_selfcheck()
+	if DEBUG_HOSTILE_DOCK_TEST:
+		_hostile_selfcheck()
 	# 调试场景只测单一机制：不派增援、不判胜负，免得弹窗和第三台炮打断观察
-	if not (DEBUG_HOWITZER_TEST or DEBUG_DOCK_TEST):
+	if not (DEBUG_HOWITZER_TEST or DEBUG_DOCK_TEST or DEBUG_EMP_TEST or DEBUG_HOSTILE_DOCK_TEST):
 		_tick_reinforce()
 		_check_result()
 	_refresh_task()
@@ -488,6 +1056,8 @@ func _draw() -> void:
 	_draw_exit()
 	_draw_cones()
 	_draw_links()
+	_draw_jam()
+	_draw_hijack()
 	_draw_target()
 	_draw_hint_arrow()
 

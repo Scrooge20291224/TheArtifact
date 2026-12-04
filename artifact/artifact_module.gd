@@ -14,6 +14,11 @@ var hp := 0.0
 var wreck_hp := 0.0
 var faction := Types.Faction.NEUTRAL
 var assembly = null
+## 控制归属：null = 听所在装配体的 `controller_module`（默认，行为与以前完全一致）。
+## 强制对接进来的敌方模块，owner 指向**它自己的那个核心**——它被焊在你的车上，
+## 但你的油门/扳机不属于它，所以整组"不受控"。核心被禁用或被打掉之后，
+## `AssemblyBody.owns_module()` 自动把它算回本车，不需要再写一次归属。
+var owner = null
 ## 连接图（邻接表）。对接时建立，只有模块被彻底打没才断开；
 ## 它是"割点"玩法的依据：打掉枢纽模块，分量会沿连接图分裂成几块。
 var links: Array = []
@@ -25,6 +30,33 @@ var state_data: Dictionary = {}
 ## 断链/换源时再退回 generic。这是**运行时状态**，绝不写回 ModuleDef——
 ## 定义可以被多个模块实例共享，写回去会串成一份。
 var live_ports: Dictionary = {}
+## 信号干扰（EMP）：0..1 的"干扰条"。没打满不生效，满条即 offline；
+## 停火一段时间后按速率回落，归零才恢复。它是**临时**状态，不改 `state`——
+## 所以残骸判定、割点分裂、配对关系这些结构性逻辑完全不受它影响。
+var jam := 0.0
+## 干扰条回落前的静默时间（秒）与回落速率（条/秒）
+var jam_hold := 0.6
+var jam_decay := 0.45
+var _jam_quiet := 0.0
+
+
+## 打一发干扰：累加干扰条并重置静默计时（持续受击时不会回落）。
+## 免疫是模块定义上的属性，在这里统一拦掉——不需要每个调用点各判一次。
+func add_jam(x: float) -> void:
+	if def.emp_immune or jam >= 1.0:
+		return
+	jam = minf(1.0, jam + x)
+	_jam_quiet = jam_hold
+
+
+## 每个物理帧推进一次干扰条。没受过干扰的模块不进这段逻辑。
+func tick_jam(delta: float) -> void:
+	if jam <= 0.0:
+		return
+	if _jam_quiet > 0.0:
+		_jam_quiet = maxf(0.0, _jam_quiet - delta)
+		return
+	jam = maxf(0.0, jam - jam_decay * delta)
 
 
 func _init(p_def: ModuleDef, p_uid: int) -> void:
@@ -44,6 +76,13 @@ func set_state(key: StringName, value) -> void:
 
 
 func is_active() -> bool:
+	return state == Types.State.ACTIVE and jam < 1.0
+
+
+## 结构上是否活着：只认 state，**不认干扰条**。
+## 配对判定、"有没有核"这类结构性语义必须走它——否则一次 EMP 就会把配对关系拆掉，
+## 而干扰只是暂时的，关系不该被临时状态改写。
+func is_live() -> bool:
 	return state == Types.State.ACTIVE
 
 
@@ -52,7 +91,7 @@ func is_wreck() -> bool:
 
 
 func has_active_core() -> bool:
-	return def.is_core and is_active()
+	return def.is_core and is_live()
 
 
 func centroid_local() -> Vector2:
