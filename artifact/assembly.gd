@@ -250,6 +250,9 @@ var crush_cooldown := {}
 ## 抛射体：整块由"靠初速飞行的模块"构成（子弹、炮弹）。
 ## 它同样是 Artifact，只是不吃抓地摩擦，并多了跳弹/穿透/寿命这些飞行规则。
 var is_ballistic := false
+## 抛射体的"己方"判据：这一发子弹不伤**写入者是 ignore_core** 的模块。
+## 不豁免整块刚体——强制对接后敌我同体，整块豁免会让焊上来的东西变成无敌。
+var ignore_core = null
 var projectile_lifetime := 0.0
 var min_speed := 0.0
 var ricochet_limit_deg := 0.0
@@ -354,11 +357,17 @@ func _apply_ability_friction() -> void:
 
 
 ## 统一收集能力：推进器规格也作为一种能力登记，和被动/主动技能走同一条通道。
+##
+## **测试专用**：`TEST_FAKE_CONTROLLER` 允许无核刚体把第一块模块当成控制核心。
+## 正式规则是"没有核 = 没有控制源"，绝不能自动指认——否则"打断连接后失控"会变成
+## "看模块数组顺序"。测试场里真需要控制核心的件，请显式写 `asm.controller_module = ...`。
+const TEST_FAKE_CONTROLLER := false
+
 func _rebuild_abilities(com: Vector2) -> void:
 	abilities.clear()
 	_thrusters.clear()
 	_torque_capacity = 0.0
-	if controller_module == null and modules.size() > 0:
+	if TEST_FAKE_CONTROLLER and controller_module == null and modules.size() > 0:
 		controller_module = modules[0]
 	for m in modules:
 		if not m.is_active():
@@ -437,18 +446,98 @@ func has_active_core() -> bool:
 	return false
 
 
-## 这块模块在本刚体里听不听本车的控制核心。
-## 默认（owner == null）听；强制对接进来的敌方模块听它自己的核心，所以不听。
-## 两种"自动归本车"的情形：owner 就是本车控制核心（并进来的自己的件），
-## 或者 owner 已经不活了（核心被禁用/打掉）——**制服之后不需要再写一次归属**。
-func owns_module(m) -> bool:
-	# 别家的核心永远不听本车的：它只服从自己（自己给自己写 owner 会形成
-	# 引用环，让这块模块永远无法释放——所以靠这条规则，而不是靠 owner 指自己）。
-	if m.def.is_core and m != controller_module:
-		return false
-	if m.owner == null or m.owner == controller_module:
+## 本分量的控制核心：优先登记的 controller（控制器绑定的那一颗），
+## 否则退到第一颗活核心。核心是拓扑的一部分——只要它活着，"同一连通分量的模块由它写"
+## 就成立，不要求它被登记成 controller（战场上很多 AI 车只摆了核心、没接玩家输入）。
+func control_core():
+	if is_instance_valid(controller_module) and controller_module.def.is_core and controller_module.is_live():
+		return controller_module
+	for m in modules:
+		if m.def.is_core and m.is_live():
+			return m
+	return null
+
+
+## 归属权（= "这块模块的信号能由谁写"）：**由拓扑推导，不是存储字段**。
+## 它同时回答两件事：信号从哪来、谁能改它。判据按优先级每帧现算，
+## 所以断链 / 断连接 / 核心被制服都会自动失效，不需要谁来"记得清除归属"：
+##   ① 核心模块自己就是信号源，永远不听别的核心；
+##   ② 已登记的夺取结果（`owner`）——只有拓扑仍把它连上时才算数：
+##      同一连通分量（物理连接），或者一条还活着的入侵 / 无线链路；
+##   ③ 否则由本分量的活跃核心写（同一刚体 = 同一装配体 = 同一个归属）；
+##   ④ 本分量没有核心时，由无线链路对端的核心写（伺服浮动件、无线僚机）；
+##   ⑤ 都没有 → null：没有写入者，游离件可以自由对接。
+func signal_source(m):
+	if not is_instance_valid(m) or not modules.has(m):
+		return null
+	if m.def.is_core:
+		return m
+	if _writer_reaches(m, m.owner):
+		return m.owner
+	var core = _reachable_core(m)
+	if core != null:
+		return core
+	var host = _link_host()
+	if host != null:
+		return host.control_core()
+	return null
+
+
+## 从 m 沿连接图走，能找到的**活核心**。走过的边不穿过被 EMP 打满 / 已成残骸的模块——
+## 一块被打瘫的枢纽，物理上还在，逻辑上已经把两侧切开了（C1）。
+func _reachable_core(m):
+	for c in modules:
+		if c.def.is_core and c.is_live() and _connected_through(m, c):
+			return c
+	return null
+
+
+## 两块模块是否还被一条"活着的"路径连着。只看当前状态，不写任何标记：
+## EMP 归零后 `is_active()` 恢复，这条路径自动重新成立。
+func _connected_through(a, b) -> bool:
+	if a == b:
 		return true
-	return not m.owner.is_live()
+	var seen := {a: true}
+	var q: Array = [a]
+	while not q.is_empty():
+		var cur = q.pop_front()
+		for e in cur.links:
+			var n = e.get_ref() if e is WeakRef else e
+			if n == null or seen.has(n) or not n.is_active():
+				continue
+			if n == b:
+				return true
+			seen[n] = true
+			q.append(n)
+	return false
+
+
+## 这颗核心能不能把信号送到本体：同分量（物理连接），或者一条活链路。
+## `owner` 只是"夺取的结果"，没有拓扑支撑就不成立——这正是"断链即失控"的由来。
+## 同刚体也要真的连得通：中间夹一块被打瘫的枢纽，信号一样过不去。
+func _writer_reaches(m, core) -> bool:
+	if not is_instance_valid(core) or not core.def.is_core or not core.is_live():
+		return false
+	if core.assembly == self:
+		return _connected_through(m, core)
+	var other = core.assembly
+	if not is_instance_valid(other):
+		return false
+	if _link_host() == other:
+		return true
+	# 入侵关系记在**被入侵者**身上（`by` = 攻方），两个方向都认：
+	# 我打进去、或者它打进来，只要关系还在且链路仍成立，写入权就成立。
+	return has_intrusion_from(other) or other.has_intrusion_from(self)
+
+
+## 这块模块在本刚体里听不听本车的控制核心。直接问 `signal_source`：
+## 默认（没有写入者）听；写入者是本车核心听；
+## 本车没有核心（链路驱动的浮动件 / 无线僚机）时，写入者来自链路对端，也算本侧。
+func owns_module(m) -> bool:
+	var src = signal_source(m)
+	if src == null:
+		return true
+	return src == controller_module or controller_module == null
 
 
 ## 是否有任何控制源：内部分量里的活跃核心，或者一条仍然有效的无线链路。
@@ -486,9 +575,11 @@ func _link_host():
 ## 下一帧自动失速，不依赖谁记得来关。
 func _refresh_control() -> void:
 	controlled = has_control_source()
-	# 控制核心死了就不受控：焊在车上的敌方核心还活着，不代表**你**有控制源。
+	# 本车的控制核心死了就不受控：焊在车上的敌方核心还活着，不代表**你**有控制源。
 	# 这正是网络对抗输掉的后果——车还在，但你已经开不动它了。
-	if controller_module == null or not controller_module.is_live():
+	# 注意判的是"有核且死了"，不是"没有核"：没有核的件由链路驱动（伺服浮动件、
+	# 无线僚机）本来就该受控，此前靠"拿第一块模块冒充核心"才跑起来，那是测试遗留。
+	if controller_module != null and not controller_module.is_live():
 		controlled = false
 
 
@@ -1106,6 +1197,7 @@ func _record_impact(o: AssemblyBody, other_shape: int, local_shape: int) -> void
 		"my_damage": my_damage,
 		"other_damage": other_damage,
 		"emp": emp_charge,
+		"ignore_core": ignore_core if is_ballistic else null,
 	})
 	# 爆炸：弹头正面命中时炸开一片寿命极短的伤害性 Nature
 	# （跳弹与穿透不炸，只有真正"打在东西上"才炸）
@@ -1164,6 +1256,11 @@ func _resolve_impacts() -> void:
 
 		var o = e["other"]
 		if not is_instance_valid(o):
+			continue
+		# 己方模块不吃这一发的伤害：判据是"谁写得动这块"，不是"在不在同一个刚体"。
+		# 强制对接后敌我同体，按刚体整块豁免会把焊上来的敌件变成无敌。
+		var ig = e.get("ignore_core")
+		if ig != null and e["other_module"] != null and o.signal_source(e["other_module"]) == ig:
 			continue
 		if collision_damage_enabled and e["my_damage"] > 0.0 and lifecycle != null:
 			lifecycle.damage(self, e["my_module"], e["my_damage"])

@@ -165,6 +165,10 @@ func merge(host_body, other_body, forced := false, initiator = null) -> bool:
 	for m in incoming:
 		world_xfs[m] = other_body.global_transform * m.local_xform
 		m.assembly = null
+	# 对方车的接线不能丢：覆盖按模块 uid 记，整体搬过来。
+	# 少了这一步，强制对接会把对方的信号源全部剪断（现象：焊上来/拆下去之后它不自己动了）。
+	# 两端是否还在场交给 bake 末尾的 _prune_overrides 决定。
+	var incoming_overrides: Dictionary = other_body.signal_overrides.duplicate()
 	other_body.modules.clear()
 	other_body.queue_free()
 
@@ -192,6 +196,9 @@ func merge(host_body, other_body, forced := false, initiator = null) -> bool:
 			var ref = host_body.get_reference_module()
 			if ref != null:
 				m.def.input_group = ref.def.input_group
+	for k in incoming_overrides.keys():
+		if not host_body.signal_overrides.has(k):
+			host_body.signal_overrides[k] = incoming_overrides[k]
 	host_body.bake(host_body.modules)
 
 	# 接缝只补一条边（最近的一对模块），保证断口唯一
@@ -343,6 +350,16 @@ func undock_last(body) -> AssemblyBody:
 	var new_xf := Transform2D(body.global_transform.get_rotation(), gc)
 	var inv: Transform2D = new_xf.affine_inverse()
 
+	# 覆盖表要跟着这一组走：否则拆出去的自驱件会突然失去信号源（现象：解除对接后它不动了）。
+	# 必须在这里抓，下面 body.bake 会把"源已经不在本体"的覆盖全剪掉。
+	var group_uids := {}
+	for m in group:
+		group_uids[m.uid] = true
+	var group_overrides := {}
+	for k in body.signal_overrides.keys():
+		var uid := int(String(k).split(":")[0])
+		if group_uids.has(uid):
+			group_overrides[k] = body.signal_overrides[k]
 	for m in group:
 		body.modules.erase(m)
 		body.dock_order.erase(m)
@@ -369,6 +386,7 @@ func undock_last(body) -> AssemblyBody:
 			own_core = m
 			break
 	nb.controller_module = own_core
+	nb.signal_overrides = group_overrides
 	nb.bake(group)
 	return nb
 

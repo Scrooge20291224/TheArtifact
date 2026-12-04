@@ -68,7 +68,13 @@ const DEBUG_MULTI_HACK_TEST := false
 ## 两台敌车各带「核心 + 无线 + 2 块黑客」，**关系一条都不手写**，全靠敌方 AI 自己挂（阶段 47）。
 ## 判据：① 两条读条分属两台车、押两块不同的模块；② 不管它 → 各夺各的、夺完自动换下一块；
 ##       ③ 把一台开出链路 → 只剩一条，剩下的每下回到 0.234。
-const DEBUG_MULTI_FOE_HACK_TEST := true
+const DEBUG_MULTI_FOE_HACK_TEST := false
+
+## 调试开关：阶段 50「夺来的炮归你」。
+## 复用阶段 48 的两台电子战车，另给每台焊一门炮：赢下那门炮所在的一场，
+## 它就归你——鼠标瞄准、左键开火，和本车武器同一套操作（只是炮塔挂在别人的车壳上）。
+## 判据：① 夺下后炮塔朝鼠标转；② 按住左键按它自己的射速连发；③ 被抢回立刻停火。
+const DEBUG_TURNCOAT_TEST := true
 
 ## 调试开关：阶段 28「强夺对接第一段」。
 ## 一台有核的敌件 + 一台挂在它无线链路上的僚机：贴上去连打 K 读条，
@@ -90,7 +96,7 @@ func setup(h) -> void:
 	# 测 EMP 时不能带车尾近防塔：它会把这些慢速干扰弹全打下来，测出来的是近防不是干扰条
 	# 测远程入侵时也不要：它正好装在行走模块的位置上，两块叠在一起，读条看起来像挂在近防塔上
 	if not (DEBUG_EMP_TEST or DEBUG_HOSTILE_DOCK_TEST or DEBUG_REMOTE_HACK_TEST \
-			or DEBUG_MULTI_HACK_TEST or DEBUG_MULTI_FOE_HACK_TEST):
+			or DEBUG_MULTI_HACK_TEST or DEBUG_MULTI_FOE_HACK_TEST or DEBUG_TURNCOAT_TEST):
 		if host._install_on_player(DemoDefs.ciws_turret(), Vector2(-46.0, 0.0)) == null:
 			print("[ciws] 车尾装不上，检查车身几何")
 	if DEBUG_HOWITZER_TEST:
@@ -118,7 +124,7 @@ func setup(h) -> void:
 	elif DEBUG_MULTI_HACK_TEST:
 		_test_player_tough()
 		_build_multi_hack_test()
-	elif DEBUG_MULTI_FOE_HACK_TEST:
+	elif DEBUG_MULTI_FOE_HACK_TEST or DEBUG_TURNCOAT_TEST:
 		_test_player_tough()
 		_build_multi_foe_hack_test()
 	else:
@@ -444,13 +450,18 @@ func _spawn_hacker_foe(pos: Vector2):
 	var c := DemoDefs.spar_core()
 	c.hp = 40.0
 	c.armor = 6.0
-	var foe = bake.spawn_component([
+	var parts := [
 		{"def": c, "xform": Transform2D(0.0, Vector2(-110.0, 0.0)), "faction": Types.Faction.HOSTILE},
 		{"def": DemoDefs.wireless(), "xform": Transform2D(0.0, Vector2(-55.0, 0.0)), "faction": Types.Faction.HOSTILE},
 		{"def": DemoDefs.hack_unit(), "xform": Transform2D(0.0, Vector2(0.0, -22.0)), "faction": Types.Faction.HOSTILE},
 		{"def": DemoDefs.hack_unit(), "xform": Transform2D(0.0, Vector2(0.0, 22.0)), "faction": Types.Faction.HOSTILE},
 		{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(70.0, 0.0)), "faction": Types.Faction.HOSTILE},
-	])
+	]
+	if DEBUG_TURNCOAT_TEST:
+		# 车头焊一门炮：敌车自己没有输入，所以它本来一炮不放——它是**奖品**。
+		# 赢下它那一场以后，这门炮归你：鼠标瞄准、左键开火（`_captured_gun_step`）。
+		parts.append({"def": DemoDefs.weapon_cannon(), "xform": Transform2D(0.0, Vector2(140.0, 0.0)), "faction": Types.Faction.HOSTILE})
+	var foe = bake.spawn_component(parts)
 	foe.position = pos
 	host.assemblies.append(foe)
 	return foe
@@ -544,11 +555,13 @@ func _duel_lines() -> String:
 
 
 ## 入侵链路画成暗红虚线：两端分别是两台车的无线模块。
-## **双向都画**——你在黑它、它在黑你，用的是同一条通道，视觉上就该长得一样。
+## **每一段虚线都是一支箭头，箭头指向被入侵的那一方**——所以"这条链是谁发起的"不用猜：
+## 箭头朝谁，谁就在挨打。同一对车互相打时画两条（各偏 5px），两串箭头方向相反。
 ## 阶段 41 起可以有多条：敌方每个黑客单位各画一条，谁在推谁一眼分明。
 ## 链路断了（超距 / 无线模块被打瘫 / 某端没核）就不画，玩家一眼知道"现在没人在推"。
 func _draw_intrusion_links() -> void:
-	var seen := {}
+	# 先按"无线模块对"分组：同一条链可能只画一次，也可能正反各一条
+	var groups := {}
 	for a in host.assemblies:
 		if not is_instance_valid(a):
 			continue
@@ -561,18 +574,39 @@ func _draw_intrusion_links() -> void:
 			if mine == null or theirs == null:
 				continue
 			var key := "%d-%d" % [mini(mine.uid, theirs.uid), maxi(mine.uid, theirs.uid)]
-			if seen.has(key):
-				continue
-			seen[key] = true
-			var p0: Vector2 = a.module_world_position(mine)
-			var p1: Vector2 = attacker.module_world_position(theirs)
-			var n := int(p0.distance_to(p1) / 14.0)
-			for i in n:
-				if i % 2 == 0:
-					continue
-				draw_line(p0.lerp(p1, float(i) / maxf(float(n), 1.0)),
-					p0.lerp(p1, float(i + 1) / maxf(float(n), 1.0)),
-					Color(0.95, 0.32, 0.28, 0.55), 2.0)
+			if not groups.has(key):
+				groups[key] = []
+			# [被入侵方无线, 攻方无线, 偏移方向]；方向符号由 uid 决定，正反两条必然相反
+			groups[key].append([
+				a.module_world_position(mine),
+				attacker.module_world_position(theirs),
+				1.0 if theirs.uid < mine.uid else -1.0,
+			])
+	var col := Color(0.95, 0.32, 0.28, 0.55)
+	for key in groups:
+		var list: Array = groups[key]
+		var side := 0.0 if list.size() == 1 else 5.0
+		for item in list:
+			var p0: Vector2 = item[0]
+			var p1: Vector2 = item[1]
+			# 整条链平移开，两条反向链就不会叠在一起；箭头仍然指向 p0
+			var nrm: Vector2 = (p1 - p0).normalized().orthogonal() * side * float(item[2])
+			_draw_arrow_chain(p0 + nrm, p1 + nrm, col)
+
+
+## 把一段"虚线"画成一串小箭头：箭头尖落在 `to` 那一端。
+func _draw_arrow_chain(to: Vector2, from: Vector2, col: Color) -> void:
+	var n := int(to.distance_to(from) / 14.0)
+	for i in n:
+		if i % 2 == 0:
+			continue
+		var a0: Vector2 = to.lerp(from, float(i) / maxf(float(n), 1.0))
+		var a1: Vector2 = to.lerp(from, float(i + 1) / maxf(float(n), 1.0))
+		draw_line(a0, a1, col, 2.0)
+		# 箭头尖在靠目标的那一端，两臂朝来源方向张开
+		var back := (a1 - a0).normalized()
+		draw_line(a0, a0 + back.rotated(0.5) * 6.0, col, 2.0)
+		draw_line(a0, a0 + back.rotated(-0.5) * 6.0, col, 2.0)
 
 
 ## 不受控的模块打红斜线（焊在你车上，但不听你的）；目标核心头顶画**双向**读条：
@@ -829,6 +863,28 @@ func _refresh_task() -> void:
 			host.HIJACK_TAP * cap, host.hijack_sel.size(), _duel_lines(),
 		]
 		return
+	if DEBUG_MULTI_FOE_HACK_TEST or DEBUG_TURNCOAT_TEST:
+		var me = host.player_assembly
+		var lost: Array = []
+		var core_ok := false
+		if is_instance_valid(me):
+			core_ok = me.controller_module != null and me.controller_module.is_live()
+			for m in me.modules:
+				if not me.owns_module(m):
+					lost.append(host.module_name(m))
+		var head := "阶段 48：两台电子战车各自建链（关系一条都没手写）· 连打 K 顶住"
+		var how := "右键自己被打的块 = 放弃这场（算力让给别处）· 右键它的一块 = 改战利品 · 链路箭头指向挨打的一方"
+		if DEBUG_TURNCOAT_TEST:
+			head = "阶段 50：赢下它车头那门炮 → 归你，鼠标瞄准 + 左键开火（炮塔转、车体不动）"
+			how = "右键敌车车头那块炮 = 指定战利品 · 打赢就归你 · 夺下后按住左键朝鼠标打 · 被抢回立刻停火"
+		if not core_ok:
+			head = "✕ 载具被夺 · 核心被反制，它正开着你的车离开（Enter 重开）"
+		_task_label.text = "%s\n对抗 %d 场 · 我方算力 %.1f · 已被夺 %d 块%s\n%s\n%s" % [
+			head, host.duels.size(), host._hack_capacity(), lost.size(),
+			("（%s）" % "、".join(lost)) if not lost.is_empty() else "",
+			_duel_lines(), how,
+		]
+		return
 	if _state == 1:
 		_task_label.text = "★ 任务完成 · 评级 %s · 暴露 %.1fs · 用时 %.0fs\n按 Enter 重开" % [
 			_rating(), _exposed, _elapsed
@@ -1019,7 +1075,8 @@ func tick(delta: float) -> void:
 	if DEBUG_HOSTILE_DOCK_TEST:
 		_hostile_selfcheck()
 	# 调试场景只测单一机制：不派增援、不判胜负，免得弹窗和第三台炮打断观察
-	if not (DEBUG_HOWITZER_TEST or DEBUG_DOCK_TEST or DEBUG_EMP_TEST or DEBUG_HOSTILE_DOCK_TEST):
+	if not (DEBUG_HOWITZER_TEST or DEBUG_DOCK_TEST or DEBUG_EMP_TEST or DEBUG_HOSTILE_DOCK_TEST \
+			or DEBUG_MULTI_FOE_HACK_TEST or DEBUG_TURNCOAT_TEST):
 		_tick_reinforce()
 		_check_result()
 	_refresh_task()
