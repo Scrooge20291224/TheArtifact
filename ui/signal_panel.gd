@@ -6,8 +6,10 @@ extends CanvasLayer
 ## 不管连给了谁——输出是扇出的，运行时不记录去向（那只是后台日志，不是机制）。
 ## 面板只读：不提供连线，也不参与物理。
 
-## 被观察的装配体，由主循环设置；失效时面板自动清空。
-var target = null
+## 被观察的刚体列表，由主循环每帧设置成"玩家所在的整棵逻辑树"。
+## 面板看的是**树的范围**，不是单个刚体：配对把另一台车挂进同一棵树之后，
+## 它的模块信号也应当出现在这里——这才是右下角面板正确的数据源。
+var targets: Array = []
 
 var _panel: PanelContainer
 var _title: Label
@@ -82,33 +84,48 @@ func _process(delta: float) -> void:
 
 
 func refresh() -> void:
-	if not is_instance_valid(target):
+	var live: Array = []
+	for t in targets:
+		if is_instance_valid(t):
+			live.append(t)
+	if live.is_empty():
 		_title.text = "装配体信号（无）"
 		_clear()
 		return
-	var rep: Dictionary = target.signal_report()
-	var sig := "%d|%d|%d|%s|%s" % [
-		rep["inputs"].size(), rep["outputs"].size(),
-		target.modules.size(), str(target.controlled), _override_sig()
-	]
+	var reps: Array = []
+	var sig := ""
+	var in_total := 0
+	var out_total := 0
+	var mod_total := 0
+	for t in live:
+		var rep: Dictionary = t.signal_report()
+		reps.append(rep)
+		in_total += rep["inputs"].size()
+		out_total += rep["outputs"].size()
+		mod_total += t.modules.size()
+		sig += "%d/%d/%d/%s|" % [
+			rep["inputs"].size(), rep["outputs"].size(),
+			t.modules.size(), str(t.controlled)
+		]
+	sig += _override_sig(live)
 	if sig == _sig:
 		return
 	_sig = sig
 
-	_title.text = "装配体信号    %d 模块    %s" % [
-		target.modules.size(), "受控" if target.controlled else "失控"
-	]
+	_title.text = "装配体信号    %d 模块 / %d 体" % [mod_total, live.size()]
 	_clear()
 
-	_in_head.text = "输入 (%d)    点一行改来源" % rep["inputs"].size()
-	for e in rep["inputs"]:
-		_in_box.add_child(_src_button(e))
+	_in_head.text = "输入 (%d)    点一行改来源" % in_total
+	for rep in reps:
+		for e in rep["inputs"]:
+			_in_box.add_child(_src_button(e))
 
-	_out_head.text = "输出 (%d)" % rep["outputs"].size()
-	for e in rep["outputs"]:
-		_out_box.add_child(_line("%s·%s  (%s)" % [
-			_short(e["module"]), String(e["port"]), String(e["shape"])
-		], Color(0.95, 0.85, 0.70)))
+	_out_head.text = "输出 (%d)" % out_total
+	for rep in reps:
+		for e in rep["outputs"]:
+			_out_box.add_child(_line("%s·%s  (%s)" % [
+				_short(e["module"]), String(e["port"]), String(e["shape"])
+			], Color(0.95, 0.85, 0.70)))
 
 
 func _short(m) -> String:
@@ -117,10 +134,11 @@ func _short(m) -> String:
 
 
 ## 覆盖表签名：绑定变了面板要立刻重画，否则点完下拉框界面还是旧的。
-func _override_sig() -> String:
+func _override_sig(bodies: Array) -> String:
 	var s := ""
-	for k in target.signal_overrides.keys():
-		s += "%s=%s;" % [k, String(target.signal_overrides[k]["semantic"])]
+	for b in bodies:
+		for k in b.signal_overrides.keys():
+			s += "%s=%s;" % [k, String(b.signal_overrides[k]["semantic"])]
 	return s
 
 
@@ -153,13 +171,15 @@ func _src_button(e: Dictionary) -> Button:
 
 
 func _open_picker(btn: Button) -> void:
-	if not is_instance_valid(target):
-		return
 	var m = btn.get_meta("m")
 	var pdef = btn.get_meta("pdef")
 	if pdef == null or m == null or not is_instance_valid(m):
 		return
-	var opts: Array = target.signal_source_options(m, pdef)
+	# 选项与绑定都落在**这块模块自己的刚体**上：面板现在跨多体，不能再假设只有一个 target
+	var body = m.assembly
+	if body == null:
+		return
+	var opts: Array = body.signal_source_options(m, pdef)
 
 	var menu := PopupMenu.new()
 	add_child(menu)
@@ -180,15 +200,18 @@ func _open_picker(btn: Button) -> void:
 
 
 func _on_pick(id: int, menu: PopupMenu) -> void:
-	if not is_instance_valid(target):
-		return
 	var m = menu.get_meta("m")
 	var port = menu.get_meta("port")
 	var opts: Array = menu.get_meta("opts")
+	if m == null or not is_instance_valid(m):
+		return
+	var body = m.assembly
+	if body == null:
+		return
 	if id == 0:
-		target.set_signal_override(m, port, null, &"")
+		body.set_signal_override(m, port, null, &"")
 	elif id - 1 < opts.size():
-		target.set_signal_override(m, port, opts[id - 1]["module"], opts[id - 1]["semantic"])
+		body.set_signal_override(m, port, opts[id - 1]["module"], opts[id - 1]["semantic"])
 	_sig = ""
 	refresh()
 

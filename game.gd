@@ -77,6 +77,8 @@ var duels: Array = []
 ## 上一帧有没有画过对抗条。最后一场散场的那一帧也要重绘一次，
 ## 否则画布会留着"已经填满"的旧条不消失。
 var _duels_drawn := false
+## 上一帧有没有画过链路箭头：最后一条链路消失那一帧也要重绘一次，否则旧箭头留在画布上。
+var _links_drawn := false
 ## 右键选中的下手目标，**多选**（再点一次从集合里去掉）。**鼠标悬停不选目标**：
 ## 悬停太容易误操作，而"按下 K 就把整场对抗押上去"是不可逆的，门槛必须是一次明确的点击。
 ## 选了几块，按 K 就同时开几场（每场都押自己的核心，之后每一下按场数均摊）。
@@ -98,6 +100,8 @@ var _hack_ai_cd := {}
 var _hijack_held_prev := false
 ## 内容层：概念示例关。用 preload 而不是 class_name（headless 不扫全局类）。
 const DockDemoScript = preload("res://levels/dock_demo.gd")
+## 阶段 52 的场景声明表（玩家装什么只在那张表里写一次）
+const Stage52Data = preload("res://data/stage52.gd")
 var _demo = null
 
 ## 测试阶段：按 TESTPLAN.md 逐条推进，改这个常量就是切换场景配置。
@@ -121,7 +125,7 @@ var _demo = null
 ##      验 P0-b / T4：打掉中间模块，物理分量应分裂，逻辑指针不应被改写。
 const TEST_STAGE := 52
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
-const STAGE52_VARIANT := 2
+const STAGE52_VARIANT := 4
 
 ## 调试模式：测试期间关掉碰撞伤害（碰撞本身仍在，只是不结算伤害）。
 ## 目的是保护无线模块这类一撞就碎的测试件；正式内容前改回 false。
@@ -171,6 +175,13 @@ class PoseEcho extends Node2D:
 			return
 		var p: Vector2 = host.point_value(recv, &"pos")
 		if not p.is_finite():
+			# 还没收到位姿：画一个暗色的"待配对"十字。
+			# 不画的话场上根本看不到目标在哪，玩家不知道该对谁按 U。
+			var idle := Color(0.55, 0.66, 0.78, 0.60)
+			var h: Vector2 = host.global_position
+			draw_circle(h, 12.0, idle, false, 1.5)
+			draw_line(h - Vector2(14.0, 0.0), h + Vector2(14.0, 0.0), idle, 1.0)
+			draw_line(h - Vector2(0.0, 14.0), h + Vector2(0.0, 14.0), idle, 1.0)
 			return
 		var c := Color(0.45, 0.90, 1.0, 0.95)
 		draw_circle(p, 12.0, c, false, 2.0)
@@ -251,22 +262,44 @@ func _spawn_free_pair(pos: Vector2) -> void:
 ## 阶段 52-2：一台有核、会自己慢慢开的敌车，用来验强制对接（T3）。
 ## 焊上来之后它和本车是同一个刚体，但没有一条控制边——它由**自己的核心**驱动，
 ## 所以焊着的时候还在跑；K 制服核心后能力登记消失，它会当场停下。
-func _spawn_forced_dock_car(pos: Vector2) -> void:
+func _spawn_forced_dock_car(pos: Vector2, with_wireless := false) -> void:
 	var core_def := DemoDefs.uav_script()
 	for ab in core_def.abilities:
 		if ab is Abilities.UavDrive:
 			ab.throttle = 0.40
-	var asm := bake.spawn_component([
+	var specs := [
 		{"def": core_def, "xform": Transform2D(0.0, Vector2(-38.0, 0.0)), "faction": Types.Faction.HOSTILE},
 		{"def": DemoDefs.uav_body(), "xform": Transform2D.IDENTITY, "faction": Types.Faction.HOSTILE},
 		{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(40.0, 0.0)), "faction": Types.Faction.HOSTILE},
 		{"def": DemoDefs.weapon_cannon(), "xform": Transform2D(0.0, Vector2(80.0, 0.0)), "faction": Types.Faction.HOSTILE},
-	])
+	]
+	if with_wireless:
+		# 要测"无线入侵"就必须给它一块无线：没有无线的车按 U 只会提示无可用模块。
+		specs.append({
+			"def": DemoDefs.wireless(2),
+			"xform": Transform2D(0.0, Vector2(0.0, -24.0)),
+			"faction": Types.Faction.HOSTILE,
+		})
+	var asm := bake.spawn_component(specs)
 	asm.position = pos
 	# 朝玩家开，方便靠近后按 F；速度很低，撞上来也不至于把玩家顶飞
 	asm.rotation = PI
+	var wl_mod = null
+	for m in asm.modules:
+		if m.def.bank_size > 0:
+			wl_mod = m
+	# 链式连接：相邻两块接线；无线是外挂件，单独挂到机身上，不打断主链
 	for i in range(asm.modules.size() - 1):
-		bake.link(asm.modules[i], asm.modules[i + 1])
+		var a = asm.modules[i]
+		var b = asm.modules[i + 1]
+		if a == wl_mod or b == wl_mod:
+			continue
+		bake.link(a, b)
+	if wl_mod != null:
+		for m in asm.modules:
+			if m.def.id == &"uav_body":
+				bake.link(m, wl_mod)
+				break
 	var script_mod = null
 	var body_mod = null
 	for m in asm.modules:
@@ -279,6 +312,25 @@ func _spawn_forced_dock_car(pos: Vector2) -> void:
 		asm.set_signal_override(body_mod, &"move_fwd", script_mod, &"throttle")
 		asm.set_signal_override(body_mod, &"turn", script_mod, &"steer")
 	assemblies.append(asm)
+
+
+## 场景声明表里用字符串写模块名，这里做一次转译。
+## 只登记测试场景真正用到的配件，不追求覆盖全部定义。
+func _def_by_name(id: StringName) -> ModuleDef:
+	match id:
+		&"weapon_cannon":
+			return DemoDefs.weapon_cannon()
+		&"wireless":
+			return DemoDefs.wireless(2)
+	return null
+
+
+## 玩家车出厂是否带内置无线。阶段 52 由场景声明表决定，其余阶段沿用老规则。
+func _stage_builtin_wireless() -> bool:
+	if TEST_STAGE == 52:
+		var sc: Dictionary = Stage52Data.SCENES.get(STAGE52_VARIANT, {})
+		return bool(sc.get("builtin_wireless", true))
+	return TEST_STAGE >= 14
 
 
 ## 不同阶段往场上放不同的对照物，玩家一侧的配置始终不动
@@ -403,22 +455,52 @@ func _apply_test_stage() -> void:
 			_spawn_shields()
 			_spawn_demo_level()
 		52:
-			# 阶段 52：控制拓扑重构的验收场地，子场景由 STAGE52_VARIANT 切换。
-			_install_on_player(DemoDefs.weapon_cannon(), Vector2(0.0, -52.0))
-			var hull = player_assembly.controller_module
-			if hull != null:
-				player_assembly.set_signal_override(hull, &"turn", hull, &"steer")
+			# 阶段 52：控制拓扑重构的验收场地。玩家装什么由 data/stage52.gd 的声明表决定，
+			# 这里只负责把表里的 extras 装上去、再按子场景摆场上的东西。
+			var sc: Dictionary = Stage52Data.SCENES.get(STAGE52_VARIANT, {})
+			for e in sc.get("extras", []):
+				var d: ModuleDef = _def_by_name(StringName(e["def"]))
+				if d != null:
+					_install_on_player(d, e["at"])
+			if bool(sc.get("turn_to_steer", false)):
+				var hull = player_assembly.controller_module
+				if hull != null:
+					player_assembly.set_signal_override(hull, &"turn", hull, &"steer")
 			if STAGE52_VARIANT == 1:
 				# 52-1：链式敌车 + 游离双模块。打掉中间那块，物理分量应当分裂，
 				# 逻辑指针不应被改写（P0-b / T4 的实物）。
 				_spawn_chain_car(Vector2(460.0, 0.0))
 				_spawn_free_pair(Vector2(230.0, -170.0))
 				_hint = "链式敌车（核心—装甲—装甲—炮）· 左侧游离双模块可按 F 对接 · 打掉中间模块看分量分裂"
-			else:
+			elif STAGE52_VARIANT == 2:
 				# 52-2：强制对接（T3）。焊上有核敌车后物理同体但不受控，
 				# 再连打 K 制服它的核心。
 				_spawn_forced_dock_car(Vector2(300.0, 0.0))
 				_hint = "F 焊上有核敌车（物理一体但不受控）· K 连打制服敌方核心"
+			elif STAGE52_VARIANT == 3:
+				# 52-3：无线配对（T7/B4）。游离的位姿回显件按 U 配对后跟着你动；
+				# 有核的那台按 U 只会建入侵链路，不会变成"听你的"。
+				_install_stage13_kit()
+				_spawn_pose_marker(Vector2(170.0, -90.0))
+				_spawn_forced_dock_car(Vector2(-200.0, 120.0), true)
+				if player_assembly.wireless_module() == null:
+					# 装不上就没有 U 可谈——这属于场景装配错误，直接亮出来
+					_hint = "场景错误：本车没有无线模块（U 不会起作用）"
+				else:
+					_hint = "U 配对左侧回显件（十字/朝向跟着你动）· 对右侧有核敌车按 U 只建入侵链路（它不会听你）"
+			else:
+				# 52-4：信号面板的数据源。配对之后，右下角应当列出**同一棵逻辑树上**
+				# 全部模块的信号，而不只是本刚体的；撤链后应缩回只剩本车。
+				var far := bake.spawn_component([
+					{"def": DemoDefs.wireless(2), "xform": Transform2D.IDENTITY, "faction": Types.Faction.PLAYER},
+					{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(36.0, 0.0)), "faction": Types.Faction.PLAYER},
+					{"def": DemoDefs.weapon_cannon(), "xform": Transform2D(0.0, Vector2(76.0, 0.0)), "faction": Types.Faction.PLAYER},
+				])
+				far.position = Vector2(160.0, -90.0)
+				bake.link(far.modules[0], far.modules[1])
+				bake.link(far.modules[1], far.modules[2])
+				assemblies.append(far)
+				_hint = "U 配对右侧三模块散件 · 右下角面板应列出整棵树的全部模块（撤链后缩回本车）"
 		_:
 			pass
 	# 每个阶段都补一把枪：射击是通用手段，不该因为换场景就缺席
@@ -624,7 +706,12 @@ func _spawn_wingman_nav(pos: Vector2) -> void:
 ## 阶段 13 套装：玩家装一块 2 槽无线模块，把核心的 pos / fwd 送出去。
 ## 核心本身在 _spawn_player 里用"已解锁位姿上报"的版本生成。
 func _install_stage13_kit() -> void:
-	var wl = _install_on_player(DemoDefs.wireless(2), Vector2(0.0, -56.0))
+	# 阶段 ≥14 的玩家车已经带一块内置无线（烘焙在车体中心），再装一块会变成
+	# "接线接在 A 上、配对却用 B"——U 说配对成功，位姿却永远不来。
+	# 所以优先复用已有无线，只有没有时才另装一块。
+	var wl = player_assembly.wireless_module()
+	if wl == null:
+		wl = _install_on_player(DemoDefs.wireless(2), Vector2(0.0, -56.0))
 	var core = player_assembly.controller_module
 	if core == null or wl == null:
 		return
@@ -647,6 +734,8 @@ func _spawn_pose_marker(pos: Vector2) -> void:
 			recv = m
 	var wl = asm.wireless_module()
 	if recv != null and wl != null:
+		# 第四个参数是**语义**，不是端口名：无线收端 rx0 的活语义在配对后才会变成 pos，
+		# 这里写 pos/fwd，读取时按语义匹配，配对完成即可生效。
 		asm.set_signal_override(recv, &"pos", wl, &"pos")
 		asm.set_signal_override(recv, &"fwd", wl, &"fwd")
 	var echo := PoseEcho.new()
@@ -1400,6 +1489,7 @@ func _draw() -> void:
 		_draw_stealth()
 	if not duels.is_empty():
 		_draw_duel_bars()
+	_draw_link_arrows()
 	if TEST_STAGE == 20 or TEST_STAGE == 22:
 		_draw_grenades()
 		_draw_howitzer()
@@ -1426,6 +1516,61 @@ func _draw_duel_bars() -> void:
 			draw_rect(Rect2(Vector2(base.x + fill, base.y - h * 0.5), Vector2(-fill, h)), col, true)
 		draw_line(Vector2(base.x, base.y - h), Vector2(base.x, base.y + h), Color(1.0, 1.0, 1.0, 0.8), 1.0)
 		draw_rect(box, Color(1.0, 1.0, 1.0, 0.35), false, 1.0)
+
+
+## 链路可视化：活着的无线配对画绿箭头；我方发起的入侵链路画橙箭头。
+## 测试期靠它确认"到底连没连上"，正式内容里属于调试层。
+func _draw_link_arrows() -> void:
+	if not is_instance_valid(player_assembly):
+		return
+	var seen := {}
+	for b in player_assembly.linked_bodies():
+		for m in b.modules:
+			if not m.is_active():
+				continue
+			var peer = m.get_state(&"peer", null)
+			if not is_instance_valid(peer) or not peer.is_active():
+				continue
+			var other = peer.assembly
+			if other == null or other == b:
+				continue
+			if not b.wireless_in_range(m, peer):
+				continue
+			var ka := int(m.get_instance_id())
+			var kb := int(peer.get_instance_id())
+			var key := "%d|%d" % [mini(ka, kb), maxi(ka, kb)]
+			if seen.has(key):
+				continue
+			seen[key] = true
+			_arrow(b.global_transform * m.local_xform.origin,
+				other.global_transform * peer.local_xform.origin,
+				Color(0.45, 0.95, 0.60, 0.80))
+	# 我方发起的入侵链路（只画与自己有关的，场地大了也不至于满屏线）
+	for b in assemblies:
+		if not is_instance_valid(b) or b == player_assembly:
+			continue
+		for e in b.intrusions:
+			if e.get("by") != player_assembly:
+				continue
+			var host_wl = player_assembly.wireless_module()
+			var tgt = e.get("target")
+			var anchor = tgt if tgt != null and is_instance_valid(tgt) else b.controller_module
+			if host_wl == null or anchor == null or anchor.assembly == null:
+				continue
+			_arrow(player_assembly.global_transform * host_wl.local_xform.origin,
+				anchor.assembly.global_transform * anchor.local_xform.origin,
+				Color(1.0, 0.62, 0.20, 0.85))
+
+
+func _arrow(a: Vector2, b: Vector2, col: Color) -> void:
+	var d := b - a
+	if d.length() < 1.0:
+		return
+	draw_line(a, b, col, 2.0)
+	var dir := d.normalized()
+	var n := dir.orthogonal() * 5.0
+	draw_line(b, b - dir * 12.0 + n, col, 2.0)
+	draw_line(b, b - dir * 12.0 - n, col, 2.0)
 
 
 ## 潜行可视化：撤离点画绿圈；360° 雷达画整圆，扇形雷达画视野锥，锁定后变红。
@@ -1468,7 +1613,7 @@ func _spawn_player() -> void:
 		DemoDefs.model_def(_current_model, _player_needs_pose()),
 		Vector2.ZERO,
 		0.0,
-		TEST_STAGE >= 14
+		_stage_builtin_wireless()
 	)
 
 	var slot := players.claim_slot()
@@ -1608,7 +1753,7 @@ func _switch_chassis(model_index: int) -> void:
 		ctrl.source = _player_source(model_index)
 		ctrl.assemblies = [asm]
 	if signal_panel != null:
-		signal_panel.target = asm
+		signal_panel.targets = [asm]
 	_hint = "底盘：%s · 矮障碍系数 %.2f" % [DemoDefs.model_name(model_index), ModuleDef.chassis_scale(d.chassis)]
 
 
@@ -3023,7 +3168,7 @@ func _build_hud() -> void:
 	# 右下角的装配体信号面板（只读）：输入口显示当前从哪儿拿输入，输出口只列口
 	signal_panel = SignalPanelScript.new()
 	add_child(signal_panel)
-	signal_panel.target = player_assembly
+	signal_panel.targets = [player_assembly]
 	_update_hud()
 
 
@@ -3051,6 +3196,13 @@ func _physics_process(delta: float) -> void:
 	if not duels.is_empty() or _duels_drawn:
 		queue_redraw()
 		_duels_drawn = not duels.is_empty()
+	# 链路箭头同理：有链就每帧重绘，最后一条断开那一帧再补一次
+	var linked := 0
+	if is_instance_valid(player_assembly):
+		linked = player_assembly.linked_bodies().size() - 1
+	if linked > 0 or _links_drawn:
+		queue_redraw()
+		_links_drawn = linked > 0
 
 	# 场景 20/22：每帧重算瞄准预览（弹道随鼠标与车身朝向变），并重绘白/红线与榴弹高度
 	if TEST_STAGE == 20 or TEST_STAGE == 22:
@@ -3062,6 +3214,9 @@ func _physics_process(delta: float) -> void:
 		_demo.tick(delta)
 
 	if is_instance_valid(player_assembly):
+		# 信号面板的数据源是**整棵逻辑树**（本刚体 + 活着的无线配对），不是单个刚体
+		if signal_panel != null:
+			signal_panel.targets = player_assembly.linked_bodies()
 		_update_hud()
 	elif _demo != null:
 		# 载具被打毁后 player_assembly 会被置空，正常分支就不再刷 HUD；

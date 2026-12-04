@@ -689,6 +689,29 @@ func wireless_module():
 	return null
 
 
+## 逻辑树范围：本刚体 + 沿活着的无线配对可达的其他刚体。
+## 这是 §16 的 connected_by 森林落地前的临时等价物——只给信号面板/调试这类
+## “看范围”的读取用，不参与控制判定（控制仍由 controlled / 核心派生）。
+## 不缓存：配对随时可能断，按需现算。
+func linked_bodies(acc: Array = []) -> Array:
+	if acc.has(self):
+		return acc
+	acc.append(self)
+	for m in modules:
+		if not m.is_active():
+			continue
+		var peer = m.get_state(&"peer", null)
+		if not is_instance_valid(peer) or not peer.is_active():
+			continue
+		var other = peer.assembly
+		if other == null or other == self:
+			continue
+		if not wireless_in_range(m, peer):
+			continue
+		other.linked_bodies(acc)
+	return acc
+
+
 ## 配对：双向写 peer。只写运行时状态，不改拓扑。
 func pair_wireless(other_module) -> bool:
 	var mine = wireless_module()
