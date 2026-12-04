@@ -79,6 +79,10 @@ var duels: Array = []
 var _duels_drawn := false
 ## 上一帧有没有画过链路箭头：最后一条链路消失那一帧也要重绘一次，否则旧箭头留在画布上。
 var _links_drawn := false
+## 鼠标悬停命中的模块（_process 里算一次，_draw 只读），以及"上一帧画过名字"标记。
+var _hover_module = null
+## 悬停指示的顶层绘制层（见 HoverLayer）
+var _hover_layer = null
 ## 右键选中的下手目标，**多选**（再点一次从集合里去掉）。**鼠标悬停不选目标**：
 ## 悬停太容易误操作，而"按下 K 就把整场对抗押上去"是不可逆的，门槛必须是一次明确的点击。
 ## 选了几块，按 K 就同时开几场（每场都押自己的核心，之后每一下按场数均摊）。
@@ -125,7 +129,7 @@ var _demo = null
 ##      验 P0-b / T4：打掉中间模块，物理分量应分裂，逻辑指针不应被改写。
 const TEST_STAGE := 52
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
-const STAGE52_VARIANT := 4
+const STAGE52_VARIANT := 5
 
 ## 调试模式：测试期间关掉碰撞伤害（碰撞本身仍在，只是不结算伤害）。
 ## 目的是保护无线模块这类一撞就碎的测试件；正式内容前改回 false。
@@ -190,6 +194,31 @@ class PoseEcho extends Node2D:
 		var f: Vector2 = host.point_value(recv, &"fwd")
 		if f.is_finite() and f.length() > 0.001:
 			draw_line(p, p + f.normalized() * 48.0, c, 3.0)
+
+
+## 悬停指示画在**独立的顶层节点**上：game 自己的 `_draw` 在子节点之前执行，
+## 直接画会被车体贴图盖住（用户看到的就是"名字被模块遮了一半"）。
+class HoverLayer extends Node2D:
+	var text := ""
+	var jam := 0.0
+
+	func _ready() -> void:
+		z_index = 100
+
+	func _draw() -> void:
+		if text == "":
+			return
+		var font := ThemeDB.fallback_font
+		var p := get_global_mouse_position() + Vector2(16.0, -8.0)
+		var sz := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13)
+		draw_rect(Rect2(p + Vector2(-5.0, -13.0), Vector2(sz.x + 10.0, 20.0)),
+			Color(0.0, 0.0, 0.0, 0.72), true)
+		draw_string(font, p, text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.95, 0.95, 0.90))
+		if jam > 0.0:
+			var bar := Rect2(p + Vector2(0.0, 8.0), Vector2(72.0, 4.0))
+			draw_rect(bar, Color(0.0, 0.0, 0.0, 0.65), true)
+			draw_rect(Rect2(bar.position, Vector2(bar.size.x * jam, bar.size.y)),
+				Color(1.0, 0.86, 0.30) if jam < 0.999 else Color(1.0, 0.35, 0.30), true)
 
 
 ## 一场对抗。字段就是全部状态，不再用字符串键字典：
@@ -488,8 +517,8 @@ func _apply_test_stage() -> void:
 					_hint = "场景错误：本车没有无线模块（U 不会起作用）"
 				else:
 					_hint = "U 配对左侧回显件（十字/朝向跟着你动）· 对右侧有核敌车按 U 只建入侵链路（它不会听你）"
-			else:
-				# 52-4：信号面板的数据源。配对之后，右下角应当列出**同一棵逻辑树上**
+			elif STAGE52_VARIANT == 4:
+				# 52-4：信号面板的数据源。配对之后，右下角应列出**同一棵逻辑树上**
 				# 全部模块的信号，而不只是本刚体的；撤链后应缩回只剩本车。
 				var far := bake.spawn_component([
 					{"def": DemoDefs.wireless(2), "xform": Transform2D.IDENTITY, "faction": Types.Faction.PLAYER},
@@ -501,6 +530,12 @@ func _apply_test_stage() -> void:
 				bake.link(far.modules[1], far.modules[2])
 				assemblies.append(far)
 				_hint = "U 配对右侧三模块散件 · 右下角面板应列出整棵树的全部模块（撤链后缩回本车）"
+			else:
+				# 52-5：EMP 打枢纽（T5/T6）。链式车 = 核心—机身—装甲—炮，
+				# 装甲就是枢纽：把它打满，炮那一段应当失去写入者；干扰归零后自动恢复。
+				# B 是测试脚手架（给鼠标下的模块灌满干扰），不是正式机制。
+				_spawn_chain_car(Vector2(300.0, 0.0))
+				_hint = "悬停中间装甲按 B 灌满干扰 · 再看末端炮的标签：应从『敌方』变成『无写入者』· 干扰衰减后自动恢复"
 		_:
 			pass
 	# 每个阶段都补一把枪：射击是通用手段，不该因为换场景就缺席
@@ -1165,6 +1200,19 @@ func _spawn_blast_field() -> void:
 	_plane_targets.append({"asm": single, "name": "S-1"})
 
 
+## 52-5 的测试脚手架：给鼠标下那块模块灌满干扰条（等价于被一发 EMP 直击）。
+## 这是**测试工具**，不进正式规则——正式内容里干扰条只由 emp_charge 弹体累加。
+func _test_jam_hovered() -> void:
+	if _hover_module == null or not is_instance_valid(_hover_module):
+		_hint = "把鼠标悬到一块模块上再按 B"
+		return
+	var a = _hover_module.assembly
+	if a == null or lifecycle == null:
+		return
+	lifecycle.jam(a, _hover_module, 1.0)
+	_hint = "已打满 %s 的干扰条 · 看它下游模块的悬停标签" % String(_hover_module.def.id)
+
+
 ## 场景 22 的定点引爆：在长条正中放一发和榴弹同参数的爆炸。
 ## 玩家自己开炮时，弹着点会随车身与鼠标漂，还可能**直接砸在靶上**（撞击伤害 + 爆炸伤害两笔），
 ## 这一键给"线伤害模型"一个可重复、无干扰的检查：
@@ -1573,6 +1621,29 @@ func _arrow(a: Vector2, b: Vector2, col: Color) -> void:
 	draw_line(b, b - dir * 12.0 - n, col, 2.0)
 
 
+## 鼠标指示：悬停到模块时在指针旁写“模块名 + 状态”。
+## 只在 `_process` 里更新内容，真正的绘制在 `HoverLayer`（顶层节点）上。
+func _update_hover_layer() -> void:
+	if _hover_layer == null:
+		return
+	var m = _hover_module
+	if m == null or not is_instance_valid(m) or m.def == null:
+		if _hover_layer.text != "":
+			_hover_layer.text = ""
+			_hover_layer.queue_redraw()
+		return
+	var tag := "受控"
+	if not m.is_active():
+		tag = "已失效"
+	elif m.assembly == null or m.assembly.signal_source(m) == null:
+		tag = "无写入者"
+	elif m.faction != Types.Faction.PLAYER:
+		tag = "敌方"
+	_hover_layer.text = "%s  ·  %s" % [String(m.def.id), tag]
+	_hover_layer.jam = clampf(float(m.jam), 0.0, 1.0)
+	_hover_layer.queue_redraw()
+
+
 ## 潜行可视化：撤离点画绿圈；360° 雷达画整圆，扇形雷达画视野锥，锁定后变红。
 ## 这是测试期的读图辅助，正式内容应改成"被发现时才闪一下"。
 func _draw_stealth() -> void:
@@ -1723,6 +1794,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_B:
 			if TEST_STAGE == 22:
 				_test_blast()
+			elif TEST_STAGE == 52 and STAGE52_VARIANT == 5:
+				_test_jam_hovered()
 			else:
 				_test_shot()
 		KEY_X:
@@ -3169,6 +3242,9 @@ func _build_hud() -> void:
 	signal_panel = SignalPanelScript.new()
 	add_child(signal_panel)
 	signal_panel.targets = [player_assembly]
+	# 悬停指示必须画在所有车体之上，所以单独挂一个顶层节点
+	_hover_layer = HoverLayer.new()
+	add_child(_hover_layer)
 	_update_hud()
 
 
@@ -3203,6 +3279,9 @@ func _physics_process(delta: float) -> void:
 	if linked > 0 or _links_drawn:
 		queue_redraw()
 		_links_drawn = linked > 0
+	# 悬停指示：鼠标在动就得每帧刷新（内容在顶层 HoverLayer 上画，不会被车体盖住）
+	_hover_module = _module_at(get_global_mouse_position())
+	_update_hover_layer()
 
 	# 场景 20/22：每帧重算瞄准预览（弹道随鼠标与车身朝向变），并重绘白/红线与榴弹高度
 	if TEST_STAGE == 20 or TEST_STAGE == 22:

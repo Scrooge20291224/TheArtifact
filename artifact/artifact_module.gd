@@ -38,6 +38,10 @@ var jam := 0.0
 var jam_hold := 0.6
 var jam_decay := 0.45
 var _jam_quiet := 0.0
+## 打满之后是否处于"停机"状态：**置位在打满那一刻，清位在干扰条归零那一刻**。
+## 不能只看 `jam < 1.0`——那样一开始回落就立刻恢复，停机只持续静默期（0.6 秒），
+## 与"干扰条降回 0 才恢复连接"这条规则不符。
+var _jam_offline := false
 
 
 ## 打一发干扰：累加干扰条并重置静默计时（持续受击时不会回落）。
@@ -46,17 +50,22 @@ func add_jam(x: float) -> void:
 	if def.emp_immune or jam >= 1.0:
 		return
 	jam = minf(1.0, jam + x)
+	if jam >= 1.0:
+		_jam_offline = true
 	_jam_quiet = jam_hold
 
 
 ## 每个物理帧推进一次干扰条。没受过干扰的模块不进这段逻辑。
 func tick_jam(delta: float) -> void:
 	if jam <= 0.0:
+		_jam_offline = false
 		return
 	if _jam_quiet > 0.0:
 		_jam_quiet = maxf(0.0, _jam_quiet - delta)
 		return
 	jam = maxf(0.0, jam - jam_decay * delta)
+	if jam <= 0.0:
+		_jam_offline = false
 
 
 func _init(p_def: ModuleDef, p_uid: int) -> void:
@@ -76,7 +85,7 @@ func set_state(key: StringName, value) -> void:
 
 
 func is_active() -> bool:
-	return state == Types.State.ACTIVE and jam < 1.0
+	return state == Types.State.ACTIVE and not _jam_offline
 
 
 ## 结构上是否活着：只认 state，**不认干扰条**。

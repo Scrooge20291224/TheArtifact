@@ -25,4 +25,9 @@ const SCENES := {
 		"extras": [],
 		"turn_to_steer": false,
 	},
+	5: {
+		"builtin_wireless": true,
+		"extras": [],
+		"turn_to_steer": false,
+	},
 }
