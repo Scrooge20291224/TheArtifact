@@ -63,7 +63,12 @@ const DEBUG_REMOTE_HACK_TEST := false
 ## 调试开关：阶段 41「多目标均摊」。
 ## 同一台敌件挂 4 块黑客，**分别**盯我两块模块：两条入侵关系、两场对抗同时开打。
 ## 判据：① 场上同时有两条读条；② 两场各自推进/结算；③ 连打 K 每场只分到一半推进量。
-const DEBUG_MULTI_HACK_TEST := true
+const DEBUG_MULTI_HACK_TEST := false
+## 调试开关：阶段 48「多台敌车同时入侵」。
+## 两台敌车各带「核心 + 无线 + 2 块黑客」，**关系一条都不手写**，全靠敌方 AI 自己挂（阶段 47）。
+## 判据：① 两条读条分属两台车、押两块不同的模块；② 不管它 → 各夺各的、夺完自动换下一块；
+##       ③ 把一台开出链路 → 只剩一条，剩下的每下回到 0.234。
+const DEBUG_MULTI_FOE_HACK_TEST := true
 
 ## 调试开关：阶段 28「强夺对接第一段」。
 ## 一台有核的敌件 + 一台挂在它无线链路上的僚机：贴上去连打 K 读条，
@@ -84,7 +89,8 @@ func setup(h) -> void:
 	# 它只打飞行中的榴弹，玩家只管用半自动炮打点目标。
 	# 测 EMP 时不能带车尾近防塔：它会把这些慢速干扰弹全打下来，测出来的是近防不是干扰条
 	# 测远程入侵时也不要：它正好装在行走模块的位置上，两块叠在一起，读条看起来像挂在近防塔上
-	if not (DEBUG_EMP_TEST or DEBUG_HOSTILE_DOCK_TEST or DEBUG_REMOTE_HACK_TEST or DEBUG_MULTI_HACK_TEST):
+	if not (DEBUG_EMP_TEST or DEBUG_HOSTILE_DOCK_TEST or DEBUG_REMOTE_HACK_TEST \
+			or DEBUG_MULTI_HACK_TEST or DEBUG_MULTI_FOE_HACK_TEST):
 		if host._install_on_player(DemoDefs.ciws_turret(), Vector2(-46.0, 0.0)) == null:
 			print("[ciws] 车尾装不上，检查车身几何")
 	if DEBUG_HOWITZER_TEST:
@@ -112,6 +118,9 @@ func setup(h) -> void:
 	elif DEBUG_MULTI_HACK_TEST:
 		_test_player_tough()
 		_build_multi_hack_test()
+	elif DEBUG_MULTI_FOE_HACK_TEST:
+		_test_player_tough()
+		_build_multi_foe_hack_test()
 	else:
 		_build_terrain()
 		_spawn_enemies()
@@ -402,6 +411,49 @@ func _build_multi_hack_test() -> void:
 	# 两条入侵关系，各摊一半：同一台敌件的算力被两块分掉
 	me.add_intrusion(foe, legs, 0.5)
 	me.add_intrusion(foe, plate, 0.5)
+
+
+## 阶段 48：**多台敌车同时入侵**。两台敌车各自带「核心 + 无线 + 2 块黑客」，
+## 谁盯我哪一块不由脚本指定——由敌方 AI 自己挑（非核心优先、两块不重复）。
+## 每台推力 = 3.0 × 1.6 = 4.8 下/秒 = 0.432/秒；两场并行时我方每下只有 0.117，
+## 想两边同时顶住要 7.4 下/秒——所以正确解法还是"先集中结算一路"。
+func _build_multi_foe_hack_test() -> void:
+	_spawn_hacker_foe(Vector2(430.0, -150.0))
+	_spawn_hacker_foe(Vector2(430.0, 150.0))
+	# 玩家：核心无推进器，行走模块 + 装甲 + 2 块黑客（算力 2.6）
+	var me = host.player_assembly
+	var core = me.controller_module
+	if core != null:
+		core.def.thrusters.clear()
+	if is_instance_valid(host._install_on_player(DemoDefs.walker_unit(), Vector2(-58.0, 0.0))):
+		me.bake(me.modules)
+	if is_instance_valid(host._install_on_player(DemoDefs.armor_plate(), Vector2(0.0, -52.0))):
+		me.bake(me.modules)
+	for off in [Vector2(0.0, 52.0), Vector2(0.0, 86.0)]:
+		if is_instance_valid(host._install_on_player(DemoDefs.hack_unit(), off)):
+			me.bake(me.modules)
+	print("[multi2] 我方算力=%.2f · 两台各 %.3f/秒 · 两场时每下=%.3f · 单场时每下=%.3f" % [
+		host._hack_capacity(), host.HIJACK_TAP * host.REMOTE_TAP_PER_POWER * 1.6,
+		host.HIJACK_TAP * host._hack_capacity() / 2.0, host.HIJACK_TAP * host._hack_capacity(),
+	])
+	# **不写任何 add_intrusion**：两条关系由敌方 AI 自己挂（阶段 47）
+
+
+## 一台会自己发起入侵的敌车（核心 + 无线 + 2 块黑客 + 装甲）。
+func _spawn_hacker_foe(pos: Vector2):
+	var c := DemoDefs.spar_core()
+	c.hp = 40.0
+	c.armor = 6.0
+	var foe = bake.spawn_component([
+		{"def": c, "xform": Transform2D(0.0, Vector2(-110.0, 0.0)), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.wireless(), "xform": Transform2D(0.0, Vector2(-55.0, 0.0)), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.hack_unit(), "xform": Transform2D(0.0, Vector2(0.0, -22.0)), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.hack_unit(), "xform": Transform2D(0.0, Vector2(0.0, 22.0)), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(70.0, 0.0)), "faction": Types.Faction.HOSTILE},
+	])
+	foe.position = pos
+	host.assemblies.append(foe)
+	return foe
 
 
 ## 还在替原主人干活、而且**不需要输入**的模块（自主能力）。
