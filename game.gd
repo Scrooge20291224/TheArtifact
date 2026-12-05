@@ -129,7 +129,7 @@ const TEST_STAGE := 53
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
 const STAGE52_VARIANT := 2
 ## 阶段 53 = 控制拓扑**定版**验收（DESIGN §16.6 定版）。子场景按 TESTPLAN 阶段 53 逐条推进。
-const STAGE53_VARIANT := 1
+const STAGE53_VARIANT := 2
 
 ## 调试模式：测试期间关掉碰撞伤害（碰撞本身仍在，只是不结算伤害）。
 ## 目的是保护无线模块这类一撞就碎的测试件；正式内容前改回 false。
@@ -276,6 +276,18 @@ func _spawn_chain_car(pos: Vector2) -> void:
 func _spawn_free_pair(pos: Vector2) -> void:
 	var asm := bake.spawn_component([
 		{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2.ZERO), "faction": Types.Faction.NEUTRAL},
+		{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(40.0, 0.0)), "faction": Types.Faction.NEUTRAL},
+	])
+	asm.position = pos
+	bake.link(asm.modules[0], asm.modules[1])
+	assemblies.append(asm)
+
+
+## 阶段 53-2 的无主游离体（无线 + 装甲）：无核，配对即把整块挂到玩家树上。
+## 两块模块链接成一体，验证"配对改 parent 是整块生效，不是只动无线那一块"。
+func _spawn_free_drone(pos: Vector2) -> void:
+	var asm := bake.spawn_component([
+		{"def": DemoDefs.wireless(2), "xform": Transform2D.IDENTITY, "faction": Types.Faction.NEUTRAL},
 		{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(40.0, 0.0)), "faction": Types.Faction.NEUTRAL},
 	])
 	asm.position = pos
@@ -578,15 +590,21 @@ func _apply_test_stage() -> void:
 				else:
 					_hint = "场景错误：黑客模块没装上（争夺不会推进）"
 		53:
-			# 阶段 53-1（B1 普通对接 + 单树约束）：只把"接触的那一块"接进来。
-			# 右边那块没被碰到的游离件不该跟着走——它连"顺带"都不该发生。
-			_spawn_free_pair(Vector2(210.0, -150.0))
-			var lone := bake.spawn_component([
-				{"def": DemoDefs.armor_plate(), "xform": Transform2D.IDENTITY, "faction": Types.Faction.NEUTRAL},
-			])
-			lone.position = Vector2(170.0, 160.0)
-			assemblies.append(lone)
-			_hint = "F 对接左上那块双模块 · 右下单独那块不该被带走（没被接触）· 悬停看标签、面板看模块数"
+			if STAGE53_VARIANT == 2:
+				# 阶段 53-2（B3 / D11.0 正常配对）：玩家车（内置无线）+ 无主游离体（无线 + 装甲）。
+				# 靠近按 U 配对 → 配对即改写 parent，游离体整块直接听我（§16 树落地）。
+				_spawn_free_drone(Vector2(220.0, -120.0))
+				_hint = "靠近无线游离体按 U 配对 · 悬停它两块标签应变『受控』· 面板应列出无线+装甲 · 再按 U 断开标签回『无写入者』"
+			else:
+				# 阶段 53-1（B1 普通对接 + 单树约束）：只把"接触的那一块"接进来。
+				# 右边那块没被碰到的游离件不该跟着走——它连"顺带"都不该发生。
+				_spawn_free_pair(Vector2(210.0, -150.0))
+				var lone := bake.spawn_component([
+					{"def": DemoDefs.armor_plate(), "xform": Transform2D.IDENTITY, "faction": Types.Faction.NEUTRAL},
+				])
+				lone.position = Vector2(170.0, 160.0)
+				assemblies.append(lone)
+				_hint = "F 对接左上那块双模块 · 右下单独那块不该被带走（没被接触）· 悬停看标签、面板看模块数"
 		_:
 			pass
 	# 每个阶段都补一把枪：射击是通用手段，不该因为换场景就缺席

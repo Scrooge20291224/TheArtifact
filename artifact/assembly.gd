@@ -184,6 +184,9 @@ func bake(p_modules: Array) -> void:
 	center_of_mass = com
 	inertia = maxf(inertia_sum, 0.001)
 
+	# 逻辑树（connected_by）必须赶在 _rebuild_abilities 之前重建：
+	# 能力登记会问 owns_module / signal_source，它们沿 connected_by 上溯。
+	_rebuild_connected_by()
 	_rebuild_abilities(com)
 	# 链路两端都在本刚体上（外部控制器被并进本刚体）时自动失效：
 	# 控制源永远派生自"另一块刚体上的某个模块"，同体不算。
@@ -480,6 +483,11 @@ func signal_source(m):
 		return null
 	if m.def.is_core:
 		return m
+	# 新模型（§16）：沿 connected_by 上溯，校验每条边导电，到活核心返回它。
+	var root = owner_root(m)
+	if root != null:
+		return root
+	# 旧模型兜底：owner / 连接图 / 无线链路（尚未迁到 connected_by 的夺取、入侵路径）
 	if _writer_reaches(m, m.owner):
 		return m.owner
 	var core = _reachable_core(m)
@@ -489,6 +497,78 @@ func signal_source(m):
 	if host != null:
 		return host.control_core()
 	return null
+
+
+## 沿 connected_by 上溯，找到这块模块的根核心（主人）。导电边才会被穿过：
+## 走到活核心返回它；走到无父 / 断链返回 null（无写入者）。
+func owner_root(m):
+	if m == null or not is_instance_valid(m):
+		return null
+	var cur = m
+	var guard := 0
+	while guard < 256:
+		guard += 1
+		if cur.def.is_core and cur.is_live():
+			return cur
+		var p = cur.connected_by
+		if p == null or not is_instance_valid(p):
+			return null
+		if not conducts(cur, p):
+			return null
+		cur = p
+	return null
+
+
+## 逻辑边 u → p 是否导电（§16.2）：两端都没被 EMP 打满，且物理上还连通。
+## 同刚体 = 同一物理分量（一块 RigidBody2D 就是一个分量）直接导通；
+## 跨刚体 = 活着的无线配对（双向 peer 互指、在半径内）。
+func conducts(u, p) -> bool:
+	if u == null or p == null or not is_instance_valid(u) or not is_instance_valid(p):
+		return false
+	if not u.is_active() or not p.is_active():
+		return false
+	if u.assembly == p.assembly:
+		return true
+	return _wireless_edge_live(u, p)
+
+
+## 跨刚体的无线边：两端都是无线模块、双向 peer 互指、且在半径内。
+func _wireless_edge_live(a, b) -> bool:
+	if a.def.bank_size <= 0 or b.def.bank_size <= 0:
+		return false
+	if a.get_state(&"peer", null) != b:
+		return false
+	if b.get_state(&"peer", null) != a:
+		return false
+	return wireless_in_range(a, b)
+
+
+## 重烘焙时重建本刚体内部的逻辑树（connected_by）。跨刚体的无线 parent（pair_wireless 写的）
+## 不在这里重建——那是一条跨体的边，重烘焙本刚体不该把它剪断。
+## 本刚体内部：活核心是根（connected_by = null）；有核时其余模块挂到 control_core()；
+## 无核时以无线模块（否则首块活模块）为游离根，其余挂到它上面。
+func _rebuild_connected_by() -> void:
+	var core = control_core()
+	var free_root = null
+	if core == null:
+		free_root = wireless_module()
+		if free_root == null:
+			for m in modules:
+				if m.is_live():
+					free_root = m
+					break
+	for m in modules:
+		var p = m.connected_by
+		if p != null and is_instance_valid(p) and p.assembly != null and p.assembly != self:
+			continue  # 跨刚体边（无线配对写的），重烘焙不重建
+		if core != null and m.def.is_core and m.is_live():
+			m.connected_by = null
+		elif core != null:
+			m.connected_by = core
+		elif free_root != null and m == free_root:
+			m.connected_by = null
+		else:
+			m.connected_by = free_root
 
 
 ## 从 m 沿连接图走，能找到的**活核心**。走过的边不穿过被 EMP 打满 / 已成残骸的模块——
@@ -733,6 +813,15 @@ func pair_wireless(other_module) -> bool:
 	other_module.set_state(&"peer", mine)
 	mine.set_state(&"peer_initiator", true)
 	other_module.set_state(&"peer_initiator", false)
+	# B3 / D11.0：只有"正常配对"（目标是无主游离体）才写父指针——把对方根（它的无线模块）
+	# 挂到己方无线模块下；己方无线模块若还没有父，挂到己方核心（保证上溯能到根核心）。
+	var other_body = other_module.assembly
+	if other_body != null and not other_body.has_active_core():
+		other_module.connected_by = mine
+	if mine.connected_by == null and not mine.def.is_core:
+		var my_core = control_core()
+		if my_core != null:
+			mine.connected_by = my_core
 	return true
 
 
