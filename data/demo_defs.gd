@@ -593,6 +593,27 @@ static func weapon_cannon_fast() -> ModuleDef:
 	return d
 
 
+## EMP 枪（阶段 53-9）：发 emp_bullet 的武器，命中模块加干扰条。
+## 没有预设实体伤害（emp_bullet 质量 0.02 / 装甲 30 / 弹速 520 推出的伤害约 1.5/发，可忽略）。
+static func emp_gun() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"emp_gun"
+	d.polygon = ModuleDef.make_rect(40.0, 30.0)
+	d.mass = 1.2
+	d.armor = 12.0
+	d.hp = 40.0
+	d.color = Color(0.55, 0.85, 1.00)
+	var w := Abilities.Weapon.new(emp_bullet(), 0.55, 520.0)
+	w.spread_deg = 1.5
+	w.muzzle_offset = Vector2(26.0, 0.0)
+	d.abilities.append(w)
+	d.add_input_port(&"trigger", &"fire")
+	d.add_output_port(&"muzzle", &"muzzle_speed", &"point")
+	d.add_output_port(&"damaged", &"damaged")
+	d.add_output_port(&"destroyed", &"destroyed")
+	return d
+
+
 ## 对空机炮（场景 19）：同一门 W-1，多一个对空模式与一份对空弹种。
 ## 对空是武器能力：同一套冷却、散布与弹速，只在发射瞬间换平面，不是换弹。
 static func weapon_cannon_aa() -> ModuleDef:

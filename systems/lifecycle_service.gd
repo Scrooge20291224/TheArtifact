@@ -44,6 +44,9 @@ func jam(assembly, module, amount: float) -> void:
 	if module.state != Types.State.ACTIVE:
 		return
 	module.add_jam(amount)
+	# C1：EMP 打满核心 → 核心自废（DISABLED，永久），不走 EmpEffect 的临时恢复
+	if module.def.is_core and module.jam >= 1.0:
+		disable_core(assembly, module)
 
 
 ## 强夺成功：核心被**禁用**，不摧毁也不掉血。
@@ -52,6 +55,7 @@ func jam(assembly, module, amount: float) -> void:
 func disable_core(assembly, module) -> void:
 	if module == null or module.state != Types.State.ACTIVE:
 		return
+	module.release_buffs()
 	module.state = Types.State.DISABLED
 	if bus != null:
 		bus.module_disabled.emit(module)
@@ -63,6 +67,7 @@ func disable_core(assembly, module) -> void:
 func _wreck(assembly, module) -> void:
 	if module.state != Types.State.ACTIVE:
 		return
+	module.release_buffs()
 	module.state = Types.State.WRECK
 	if bus != null:
 		bus.module_disabled.emit(module)
@@ -73,6 +78,7 @@ func _wreck(assembly, module) -> void:
 
 
 func _destroy_module(assembly, module) -> void:
+	module.release_buffs()
 	module.state = Types.State.DESTROYED
 	if bus != null:
 		bus.module_destroyed.emit(module)

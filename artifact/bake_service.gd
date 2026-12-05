@@ -86,8 +86,8 @@ func _poly_centroid(poly: PackedVector2Array) -> Vector2:
 ## 两边各有活跃核心就是两台还在开的车，不能并成一台。
 ##
 ## `forced = true` 是**强制对接**（非合作对接）：允许对方还开着车，直接焊上来。
-## 焊上来之后那一组模块的 `owner` 指向对方的核心 → 它们在你的车里但**不听你的**，
-## 直到那个核心被禁用/打掉（`AssemblyBody.owns_module` 自动把它们算回本车）。
+## 焊上来之后那一组模块仍沿 links 挂它自己的核心（B2 不建逻辑边）→ 它们在你车里但**不听你的**，
+## 直到那个核心被禁用/打掉（`owner_root` 自动把它们算回本车）。
 ## 双方内部的相对几何与连接边全部保留，只在接缝处补一条边。
 ## 动量守恒在合并瞬间一次算完：线速度取质量加权，角速度取总角动量 / 合并后惯量。
 func merge(host_body, other_body, forced := false, initiator = null) -> bool:
@@ -99,7 +99,7 @@ func merge(host_body, other_body, forced := false, initiator = null) -> bool:
 		return false
 	if not forced and _has_active_core(other_body):
 		return false
-	# 强制对接的"主人"：对方那个还活着的核心。它跟着这一组一起被焊进来。
+	# 强制对接要求对方有活核心：焊上来后它仍按 B2 做自己那棵树的根（不建逻辑边）。
 	var usurper = _active_core_of(other_body)
 	if forced and usurper == null:
 		return false
@@ -187,12 +187,9 @@ func merge(host_body, other_body, forced := false, initiator = null) -> bool:
 	for m in incoming:
 		m.local_xform = inv * world_xfs[m]
 		host_body.modules.append(m)
-		# 强制对接：整组（含对方核心自己）都归那个核心管 → 本车控制核心管不到它们。
-		# 那个核心自己不写 owner：`owns_module` 用"别家的核心不听本车"这条规则认它，
-		# 写自引用会变成引用环，模块永远释放不掉。
+		# B2：强制对接只做物理并入，不写任何逻辑指针——敌方核心仍是自己那棵树的根，
+		# 组内模块沿 links 挂它下面（多源 BFS 现算），本车控制核心管不到它们。
 		if forced:
-			if m != usurper:
-				m.owner = usurper
 			continue
 		# 接入后继承载具的输入组：野外散件初始不接输入，接上控制 hub 才开始读键
 		if m.def.input_group == &"":

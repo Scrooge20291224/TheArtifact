@@ -474,33 +474,15 @@ func control_core():
 
 
 ## 归属权（= "这块模块的信号能由谁写"）：**由拓扑推导，不是存储字段**。
-## 它同时回答两件事：信号从哪来、谁能改它。判据按优先级每帧现算，
-## 所以断链 / 断连接 / 核心被制服都会自动失效，不需要谁来"记得清除归属"：
-##   ① 核心模块自己就是信号源，永远不听别的核心；
-##   ② 已登记的夺取结果（`owner`）——只有拓扑仍把它连上时才算数：
-##      同一连通分量（物理连接），或者一条还活着的入侵 / 无线链路；
-##   ③ 否则由本分量的活跃核心写（同一刚体 = 同一装配体 = 同一个归属）；
-##   ④ 本分量没有核心时，由无线链路对端的核心写（伺服浮动件、无线僚机）；
-##   ⑤ 都没有 → null：没有写入者，游离件可以自由对接。
+## 唯一判据是 `owner_root`：沿 `connected_by` 上溯、逐边校验导电（§16 F4）。
+## 核心模块自己是信号源；普通模块上溯到活核心就是它的写入者；
+## 无父 / 断链（EMP 打满 = 不导电 = 断）返回 null → 游离件可自由对接。
 func signal_source(m):
 	if not is_instance_valid(m) or not modules.has(m):
 		return null
 	if m.def.is_core:
 		return m
-	# 新模型（§16）：沿 connected_by 上溯，校验每条边导电，到活核心返回它。
-	var root = owner_root(m)
-	if root != null:
-		return root
-	# 旧模型兜底：owner / 连接图 / 无线链路（尚未迁到 connected_by 的夺取、入侵路径）
-	if _writer_reaches(m, m.owner):
-		return m.owner
-	var core = _reachable_core(m)
-	if core != null:
-		return core
-	var host = _link_host()
-	if host != null:
-		return host.control_core()
-	return null
+	return owner_root(m)
 
 
 ## 沿 connected_by 上溯，找到这块模块的根核心（主人）。导电边才会被穿过：
@@ -533,7 +515,12 @@ func conducts(u, p) -> bool:
 		return false
 	if u.assembly == p.assembly:
 		return true
-	return _wireless_edge_live(u, p)
+	if _wireless_edge_live(u, p):
+		return true
+	# 跨刚体入侵边（远程夺取 / 入侵链路）：双方装配体之间存在活入侵关系即导电。
+	if is_instance_valid(u.assembly) and is_instance_valid(p.assembly):
+		return u.assembly.has_intrusion_from(p.assembly) or p.assembly.has_intrusion_from(u.assembly)
+	return false
 
 
 ## 跨刚体的无线边：两端都是无线模块、双向 peer 互指、且在半径内。
@@ -547,114 +534,90 @@ func _wireless_edge_live(a, b) -> bool:
 	return wireless_in_range(a, b)
 
 
-## 重烘焙时重建本刚体内部的逻辑树（connected_by）。跨刚体的无线 parent（pair_wireless 写的）
-## 不在这里重建——那是一条跨体的边，重烘焙本刚体不该把它剪断。
-## 树按物理邻接（links）从根做 BFS 生成（链式，非星形）：每颗活核心是各自那棵树的根，
-## 强制对接进来的敌方核心也是根，它管的模块沿 seam 之前的物理边挂它下面（B2 切断 seam）；
-## 无核时以无线模块（否则首块活模块）为游离根。
+## 重烘焙时重建本刚体内部的逻辑树（connected_by）。
+## 显式逻辑边（跨刚体无线边 B3 / 跨树夺取边 D4）是"事件写入"的事实，重建时保留；
+## 只有"物理邻接推导的默认边"（含失效让位 D9）才重算。
+## 树按物理邻接（links）做**多源 BFS**（链式，非星形）：每颗活核心是各自那棵树的根，
+## 每块模块被离它最近的核心划走（Voronoi），强制对接的 seam 边自然在领地中间切断（B2）。
 func _rebuild_connected_by() -> void:
-	for m in modules:
-		var p = m.connected_by
-		if p != null and is_instance_valid(p) and p.assembly != null and p.assembly != self:
-			continue  # 跨刚体边（无线配对写的），重烘焙不重建
-		m.connected_by = null
+	# 物理根：活跃核心们；无核时无线模块（否则首块活模块）为游离根。
 	var roots: Array = []
 	for m in modules:
 		if m.def.is_core and m.is_live():
 			roots.append(m)
+	var free_root = null
+	if roots.is_empty():
+		free_root = wireless_module()
+		if free_root == null:
+			for m in modules:
+				if m.is_live():
+					free_root = m
+					break
+		if free_root != null:
+			roots = [free_root]
+
+	# 物理根 map：每个模块沿 links 能到达的最近根（多源 BFS 领地划分）。
+	var phys_root := {}
 	if not roots.is_empty():
-		for root in roots:
-			_span_chain(root, root)
-		return
-	var free_root = wireless_module()
-	if free_root == null:
-		for m in modules:
-			if m.is_live():
-				free_root = m
-				break
-	if free_root != null:
-		_span_chain(free_root, null)
+		var q: Array = []
+		for r in roots:
+			phys_root[r] = r
+			q.append(r)
+		while not q.is_empty():
+			var cur = q.pop_front()
+			for wr in cur.links:
+				var n = wr.get_ref()
+				if n == null or phys_root.has(n):
+					continue
+				if n.def.is_core:
+					continue
+				phys_root[n] = phys_root[cur]
+				q.append(n)
+
+	# 保留显式边（跨刚体 / 跨物理根），清掉物理默认边。
+	for m in modules:
+		var p = m.connected_by
+		if p == null or not is_instance_valid(p):
+			continue
+		var explicit: bool = p.assembly == null or p.assembly != self
+		if not explicit and phys_root.has(p) and phys_root.has(m) and phys_root[p] != phys_root[m]:
+			explicit = true
+		if not explicit:
+			m.connected_by = null
+
+	_span_chain(roots)
 
 
-## 从 root 沿物理 links 做 BFS，给「归 owner_core 管的模块」建链式 connected_by。
-## 只走活跃模块；遇到别的核心、或归别的核心管的模块就停（切断强制对接的 seam 边）。
-## D9 失效让位：WRECK/DISABLED 的模块退出逻辑树（parent = null），
-## 它的 children 改挂 grandparent；EMP 干扰（离线但没失效）只断自己、children 仍挂它。
-func _span_chain(root, owner_core) -> void:
-	var seen := {root: true}
-	var q: Array = [{"m": root, "parent": null}]
+## 多源 BFS：所有根同时逐层扩展，给每块模块建链式 connected_by。
+## 已有显式边（跨树夺取 / 跨刚体无线）的模块不覆盖其 connected_by，只继续向下扩展。
+## D9 失效让位：WRECK/DISABLED 模块退出逻辑树（parent = null），children 改挂 grandparent。
+## EMP（offline）不写 null——connected_by 照旧，导电性由 conducts() 现算（jam 满 → 断）。
+func _span_chain(roots: Array) -> void:
+	var assigned := {}
+	var q: Array = []
+	for root in roots:
+		assigned[root] = true
+		q.append({"m": root, "parent": null})
 	while not q.is_empty():
 		var e = q.pop_front()
 		var cur = e["m"]
 		var parent = e["parent"]
-		var failed: bool = cur != root and not cur.is_live()
-		var offline: bool = not failed and not cur.is_active()
-		cur.connected_by = null if (cur == root or failed or offline) else parent
+		var keep: bool = cur.connected_by != null  # 显式边已保留，不覆盖
+		if not keep:
+			var failed: bool = not cur.is_live()
+			# 根（parent == null）与失效模块退出逻辑树；其余挂父节点。
+			cur.connected_by = null if (parent == null or failed) else parent
 		for wr in cur.links:
 			var n = wr.get_ref()
-			if n == null or seen.has(n):
+			if n == null or assigned.has(n):
 				continue
 			if n.def.is_core:
-				continue
-			if _owner_core(n) != owner_core:
-				continue
-			seen[n] = true
-			q.append({"m": n, "parent": parent if failed else cur})
-
-
-## 这块模块在逻辑上归哪颗核心管。owner 记录强制对接的敌方归属；
-## 没有记录的默认归本车控制核心（无核时返回 null）。
-func _owner_core(m) -> Variant:
-	if m.owner != null and is_instance_valid(m.owner) and m.owner.def.is_core and m.owner.is_live():
-		return m.owner
-	return control_core()
-
-
-## 从 m 沿连接图走，能找到的**活核心**。走过的边不穿过被 EMP 打满 / 已成残骸的模块——
-## 一块被打瘫的枢纽，物理上还在，逻辑上已经把两侧切开了（C1）。
-func _reachable_core(m):
-	for c in modules:
-		if c.def.is_core and c.is_live() and _connected_through(m, c):
-			return c
-	return null
-
-
-## 两块模块是否还被一条"活着的"路径连着。只看当前状态，不写任何标记：
-## EMP 归零后 `is_active()` 恢复，这条路径自动重新成立。
-func _connected_through(a, b) -> bool:
-	if a == b:
-		return true
-	var seen := {a: true}
-	var q: Array = [a]
-	while not q.is_empty():
-		var cur = q.pop_front()
-		for e in cur.links:
-			var n = e.get_ref() if e is WeakRef else e
-			if n == null or seen.has(n) or not n.is_active():
-				continue
-			if n == b:
-				return true
-			seen[n] = true
-			q.append(n)
-	return false
-
-
-## 这颗核心能不能把信号送到本体：同分量（物理连接），或者一条活链路。
-## `owner` 只是"夺取的结果"，没有拓扑支撑就不成立——这正是"断链即失控"的由来。
-## 同刚体也要真的连得通：中间夹一块被打瘫的枢纽，信号一样过不去。
-func _writer_reaches(m, core) -> bool:
-	if not is_instance_valid(core) or not core.def.is_core or not core.is_live():
-		return false
-	if core.assembly == self:
-		return _connected_through(m, core)
-	var other = core.assembly
-	if not is_instance_valid(other):
-		return false
-	if _link_host() == other:
-		return true
-	# 入侵关系记在**被入侵者**身上（`by` = 攻方），两个方向都认：
-	# 我打进去、或者它打进来，只要关系还在且链路仍成立，写入权就成立。
-	return has_intrusion_from(other) or other.has_intrusion_from(self)
+				continue  # 别的核心：不跨，它是自己领地的根
+			assigned[n] = true
+			var next_parent: Variant = cur
+			if not keep and not cur.is_live() and parent != null:
+				next_parent = parent  # 失效让位：children 挂 grandparent
+			q.append({"m": n, "parent": next_parent})
 
 
 ## 这块模块在本刚体里听不听本车的控制核心。直接问 `signal_source`：

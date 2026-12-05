@@ -481,7 +481,8 @@ func _foreign_active_modules() -> Array:
 		for m in a.modules:
 			if not m.is_live():
 				continue
-			if a == me and (m.owner == null or m.owner == me.controller_module):
+			var _r0 = a.owner_root(m)
+			if a == me and (_r0 == null or _r0 == me.controller_module):
 				continue
 			for ab in m.def.abilities:
 				if ab.self_driven:
@@ -499,16 +500,13 @@ func _core_of(asm):
 
 ## 这一块是不是**已经被我方夺取**：归属指向我方的核心（不要求那颗核心还活着——
 ## 打完仗车瘫了，"谁拿了这块"这个事实不会因此消失）。
-## 用"归属的车是不是我方"判断，而不是"owner == 当前控制核心"：
+## 用"owner_root 落在我方哪台车"判断，而不是"归属 == 当前控制核心"：
 ## 核心一旦 DISABLED，`controller_module` 会变 null，标记就会凭空消失。
 func _captured_by_player(m) -> bool:
-	if m.owner == null or not is_instance_valid(m.owner):
+	if not is_instance_valid(host.player_assembly) or not is_instance_valid(m) or not is_instance_valid(m.assembly):
 		return false
-	if not is_instance_valid(host.player_assembly):
-		return false
-	if not m.owner.def.is_core:
-		return false
-	return m.owner.assembly == host.player_assembly
+	var root = m.assembly.owner_root(m)
+	return root != null and root.def.is_core and root.assembly == host.player_assembly
 
 
 func _state_name(m) -> String:
@@ -646,7 +644,8 @@ func _draw_hijack() -> void:
 				draw_colored_polygon(PackedVector2Array([
 					ehead, ehead + Vector2(15.0, 5.0), ehead + Vector2(0.0, 10.0),
 				]), Color(0.95, 0.42, 0.32, 0.98))
-			if m.owner == null or m.owner == a.controller_module or not m.owner.is_live():
+			var _r1 = a.owner_root(m)
+			if _r1 == null or _r1 == a.controller_module or not _r1.is_live():
 				continue
 			var p: Vector2 = a.module_world_position(m)
 			var r := 18.0
@@ -728,14 +727,11 @@ func _draw_tug_bar(c: Vector2, prog: float) -> void:
 ## 被敌人夺走的模块：还挂在**你的车**上，但归属是别的车的活核心。
 ## 和 `_captured_by_player` 正好相反，所以画成红旗——一眼分得清是谁的。
 func _captured_by_foe(m) -> bool:
-	if m.owner == null or not is_instance_valid(m.owner):
-		return false
-	if not m.owner.def.is_core or not m.owner.is_live():
-		return false
 	var me = host.player_assembly
-	if not is_instance_valid(me):
+	if not is_instance_valid(me) or not is_instance_valid(m) or not is_instance_valid(m.assembly):
 		return false
-	return m.owner.assembly != me
+	var root = m.assembly.owner_root(m)
+	return root != null and root.def.is_core and root.is_live() and root.assembly != me
 
 
 # ---------------------------------------------------------------- HUD

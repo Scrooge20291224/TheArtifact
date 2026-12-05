@@ -129,7 +129,7 @@ const TEST_STAGE := 53
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
 const STAGE52_VARIANT := 2
 ## 阶段 53 = 控制拓扑**定版**验收（DESIGN §16.6 定版）。子场景按 TESTPLAN 阶段 53 逐条推进。
-const STAGE53_VARIANT := 8
+const STAGE53_VARIANT := 9
 
 ## 调试模式：测试期间关掉碰撞伤害（碰撞本身仍在，只是不结算伤害）。
 ## 目的是保护无线模块这类一撞就碎的测试件；正式内容前改回 false。
@@ -199,6 +199,16 @@ class HoverLayer extends Node2D:
 	var text := ""
 	var jam := 0.0
 	var game = null
+	## 逻辑树箭头的固定高对比色板：和车体/靶子的 HSV 散列 tint 刻意错开，避免撞色。
+	const ARROW_COLORS := [
+		Color(1.0, 0.30, 0.30),
+		Color(1.0, 0.62, 0.18),
+		Color(0.95, 0.85, 0.20),
+		Color(0.28, 0.90, 0.40),
+		Color(0.25, 0.80, 1.0),
+		Color(0.55, 0.45, 1.0),
+		Color(1.0, 0.35, 0.90),
+	]
 
 	func _ready() -> void:
 		z_index = 100
@@ -230,7 +240,7 @@ class HoverLayer extends Node2D:
 				var p = m.connected_by
 				if p == null or not is_instance_valid(p) or p.assembly != a:
 					continue
-				var col := Color.from_hsv(fmod(float(p.uid) * 0.6180339887498949, 1.0), 0.85, 0.95, 0.95)
+				var col: Color = ARROW_COLORS[posmod(p.uid, ARROW_COLORS.size())]
 				var from: Vector2 = a.global_transform * p.local_xform.origin
 				var to: Vector2 = a.global_transform * m.local_xform.origin
 				var d := to - from
@@ -677,6 +687,22 @@ func _apply_test_stage() -> void:
 				_install_on_player(DemoDefs.weapon_cannon(), Vector2(20.0, 0.0))
 				_spawn_chain_car(Vector2(300.0, 0.0))
 				_hint = "开火打瘫链车最左边的核心（一枪变残骸）→ 长兄（右邻装甲）接管成根、整块无主 → 贴上去按 F 普通对接整块归你"
+			elif STAGE53_VARIANT == 9:
+				# 阶段 53-9（C1/C1′ EMP）：玩家 EMP 枪 + 无武器链式靶子。
+				# 判据：打满写 null；没碰原样恢复；打核心永久自废；期间被对接不写回。
+				_install_on_player(DemoDefs.emp_gun(), Vector2(46.0, 0.0))
+				var chain := bake.spawn_component([
+					{"def": DemoDefs.spar_core(), "xform": Transform2D(0.0, Vector2(0.0, -60.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.spar_weight(), "xform": Transform2D(0.0, Vector2(0.0, -30.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.spar_weight(), "xform": Transform2D(0.0, Vector2(0.0, 0.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.spar_weight(), "xform": Transform2D(0.0, Vector2(0.0, 30.0)), "faction": Types.Faction.HOSTILE},
+				])
+				chain.position = Vector2(320.0, 0.0)
+				chain.controller_module = chain.modules[0]
+				for i in range(chain.modules.size() - 1):
+					bake.link(chain.modules[i], chain.modules[i + 1])
+				assemblies.append(chain)
+				_hint = "EMP 枪（鼠标左键）打满某块配重→写 null(无写入者)、下游仍挂它→等回落恢复；打满核心→永久自废+长兄接管；打满某块→F 对接→回落不写回"
 			else:
 				# 阶段 53-1（B1 普通对接 + 单树约束）：只把"接触的那一块"接进来。
 				# 右边那块没被碰到的游离件不该跟着走——它连"顺带"都不该发生。
@@ -2157,7 +2183,7 @@ func _surface_gap(a, b) -> float:
 ## 候选分两档，**先礼后兵**：
 ##   ① 常规对接：场上「没有活跃核心」的装配体——野外散件、被切断的分量、残骸车；
 ##   ② 强制对接：贴着的是**别人还在开的车**（有活跃核心），F 直接把它焊上来。
-##      焊上来那一组 `owner` 指向它自己的核心 → 整组不受控，直到按 K 制服那颗核心。
+##      焊上来那组仍按 B2 自成逻辑树（敌核心仍是根）→ 整组不受控，直到按 K 制服那颗核心。
 ## 先找①是为了不改变原有手感：旁边既有散件又有敌车时，F 还是捡散件。
 func _try_dock() -> void:
 	if not is_instance_valid(player_assembly):
@@ -2612,12 +2638,10 @@ func _hijack_pull(core) -> float:
 			var ab = e["ability"]
 			if not (ab is Abilities.Hacker):
 				continue
-			# 已经被你黑掉的模块不再替原主人防守
-			if e["module"].owner != null and e["module"].owner == player_assembly.controller_module:
-				continue
-			# 只算**守方那一组**的黑客：强制对接时它是焊在你车里的一组，
-			# 不能把你自己车上的黑客模块算成敌人的抵抗力。
-			if core.owner != null and e["module"].owner != core.owner:
+			# 只算守方那一组的黑客：它的 owner_root 必须是守方核心 core。
+			# 被攻方黑掉的模块 owner_root 已是攻方核心，天然被排除；
+			# 强制对接时焊在你车里的敌方黑客 owner_root = 敌核心，也一并排除。
+			if asm.owner_root(e["module"]) != core:
 				continue
 			hacker += float(ab.power)
 	return (HIJACK_SHRUG * float(_subtree_size(core)) + hacker * HACKER_RESIST_K) / HIJACK_TIME * clampf(core.hp / core.def.hp, 0.0, 1.0)
@@ -2663,7 +2687,7 @@ func _duel_lose(d: Duel) -> void:
 	var entry = d.entry
 	var stake = d.mine
 	# 赢家得是**一颗核心**：对方押的可能只是它车上的某块模块，
-	# 但输赢是"车对车"的，战利品的 owner 必须指向那颗核心。
+	# 但输赢是"车对车"的，战利品的父指针必须指向那颗核心（owner_root 上溯即归敌方）。
 	var anchor = _foe_core(d)
 	var winner = _live_core_of(anchor.assembly) if is_instance_valid(anchor) else null
 	_close_duel(d)
@@ -2671,9 +2695,9 @@ func _duel_lose(d: Duel) -> void:
 		return
 	if is_instance_valid(stake) and stake != me.controller_module and stake.is_live() \
 			and is_instance_valid(winner):
-		# 押上的模块改归赢家：它立刻不听你的（能力登记只认写入者），
-		# 而"替敌人出力"不需要额外驱动——每个模块只解析自己的输入口。
-		stake.owner = winner
+		# 押上的模块改归赢家（D4）：写父指针 = 攻方核心，owner_root 上溯即归敌方。
+		# 它立刻不听你的（能力登记只认写入者），"替敌人出力"由模块自解析输入口实现。
+		stake.connected_by = winner
 		# 这一注结算完，打进它身上的那条关系也跟着结束：不会立刻用"没押注"的
 		# 状态再推一遍把别的模块也吃掉。想继续打，得由它重新发起。
 		if entry != null:
@@ -2722,7 +2746,7 @@ func _transfer_dock_contract(from_core, to_core) -> void:
 ## 被夺下来的炮**归你了**：和本车武器同一套操作——鼠标瞄准、左键开火，
 ## 唯一的差别是它焊在别人的车壳上，所以炮塔按那台车的姿态转、车体不动。
 ##
-## `owner` 指向我方核心、却还挂在别人车上，就是这套逻辑接手的条件。
+## `connected_by` 指向我方核心、却还挂在别人车上，就是这套逻辑接手的条件。
 ## 归属一回到原车主、或那台车核心被废 / 被夺，立刻停手。
 const CAPTURED_GUN_RATE_DEG := 240.0
 const CAPTURED_GUN_AIM_DEG := 4.0
@@ -2740,7 +2764,7 @@ func _captured_gun_step(delta: float) -> void:
 			continue
 		for m in a.modules:
 			# 归属权由拓扑推导：写入者必须是我方核心，且那条链路 / 物理连接仍成立。
-			# 有核心不等于有无线，光有 owner 也不会响——`signal_source` 会把没有通道的夺取判成无效。
+			# 有核心不等于有无线，光有父指针也不会响——`signal_source`（owner_root）会把断链的夺取判成无效。
 			if not m.is_active() or a.signal_source(m) != my_core:
 				continue
 			var w = _weapon_ability(m)
@@ -3011,7 +3035,7 @@ func _abandon_duel(d: Duel) -> void:
 	var entry = d.entry
 	_close_duel(d)
 	if is_instance_valid(stake) and is_instance_valid(winner):
-		stake.owner = winner
+		stake.connected_by = winner
 		if entry != null:
 			player_assembly.intrusions.erase(entry)
 		player_assembly.bake(player_assembly.modules)
@@ -3020,44 +3044,24 @@ func _abandon_duel(d: Duel) -> void:
 	_hint = "放弃失败：找不到接手的核心"
 
 
-## D4：收集 root 的下游子树（connected_by 指向 root 的后代，含 root 自己）。
-## 只在夺取前调用——那时 connected_by 还是敌方原来的链式结构。
-func _collect_descendants(root, acc: Array) -> void:
-	var asm = root.assembly
-	if not is_instance_valid(asm):
-		return
-	for m in asm.modules:
-		if m != root and m.connected_by == root:
-			acc.append(m)
-			_collect_descendants(m, acc)
-
-
 ## 读条满：核心被**禁用**（不摧毁、不掉血）。
-## - 强制对接组：这一组模块的 owner 交还给本车控制核心 → 当场受控，不用再对接一次；
+## - 强制对接组：敌核心一 disable，它那棵逻辑树自动失根 → 本车控制核心接管，不用再对接一次；
 ## - 无线链路目标：整块失去控制源 → 变成普通无核件，按 F 可整块捡走。
 func _capture(core) -> void:
 	var asm = core.assembly
 	if not core.def.is_core:
-		# 模块级入侵：只把**这一块**的归属交给你。它在原车上立刻停摆——
-		# 能力登记只认"属于本车控制核心"的模块，所以炮口/推进/黑客一起哑掉。
+		# 模块级入侵（D4）：只改写**这一块**的父指针，它下游的整棵子树随之一并归攻方
+		# （子树仍沿 connected_by 挂它下面，它换根，整棵自动跟着换）。
 		# D2′ Scope 推进：夺取前快照这块的逻辑父节点，作为下一个可夺目标（逐格向根）。
 		var parent_before = core.connected_by
-		# D4 子树连带：夺下 core，它下游的整棵子树（沿 connected_by 的后代）一并归攻方。
-		# 先收集后代（夺取前的链式结构），再统一改 owner；父节点与兄弟子树不动。
-		var subtree: Array = [core]
-		_collect_descendants(core, subtree)
-		for m in subtree:
-			m.owner = player_assembly.controller_module
+		core.connected_by = player_assembly.controller_module
 		asm.bake(asm.modules)
 		asm.capture_entry = parent_before if is_instance_valid(parent_before) and parent_before.is_live() else null
-		_hint = "已入侵模块 %s（连同下游 %d 块）· 它不再听原车主的" % [core.def.id, subtree.size()]
+		_hint = "已入侵模块 %s（连同下游子树）· 它不再听原车主的" % core.def.id
 		return
 	var n := 1
 	if asm == player_assembly:
-		# 先解归属再禁用：disable_core 里那次 bake 就能一次算对"谁听谁的"
-		for m in asm.modules:
-			if m.owner == core:
-				m.owner = null
+		# D10：核心被夺（disable）后它那棵树自动失根（失效让位），无需手动清归属。
 		lifecycle.disable_core(asm, core)
 		# 契约跟着胜利走：它发起的对接现在记在你名下（否则你制服了它却拆不下来）
 		_transfer_dock_contract(core, asm.controller_module)
@@ -3429,12 +3433,12 @@ func _is_hijackable(m) -> bool:
 		return false
 	if m == mine:
 		return false
-	# 归我方核心的（含默认归属）都不是目标——自己黑自己毫无意义。
-	# 例外：强夺进来的敌方核心自己不写 owner（写自引用会成环），
-	# 但它是这一组唯一的争夺对象，按阵营认它，不能当成自己人。
-	if m.owner != null and m.owner == mine:
+	# 归我方核心的都不是目标——自己黑自己毫无意义。
+	# 例外：强夺进来的敌方核心按阵营认它（faction 不同），不能当成自己人。
+	var mr = m.assembly.owner_root(m) if is_instance_valid(m.assembly) else null
+	if mr == mine:
 		return false
-	if m.owner == null and m.assembly == player_assembly:
+	if mr == null and m.assembly == player_assembly:
 		if not (m.def.is_core and m.faction != mine.faction):
 			return false
 	# §16 D2 起手点不许跳：强制对接进来的敌对组，只能夺「被对接的那一块」。

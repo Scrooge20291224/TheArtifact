@@ -14,15 +14,10 @@ var hp := 0.0
 var wreck_hp := 0.0
 var faction := Types.Faction.NEUTRAL
 var assembly = null
-## 控制归属：null = 听所在装配体的 `controller_module`（默认，行为与以前完全一致）。
-## 强制对接进来的敌方模块，owner 指向**它自己的那个核心**——它被焊在你的车上，
-## 但你的油门/扳机不属于它，所以整组"不受控"。核心被禁用或被打掉之后，
-## `AssemblyBody.owns_module()` 自动把它算回本车，不需要再写一次归属。
-var owner = null
 ## 逻辑父指针（§16 唯一事实源，F4）：非核心指向它的逻辑父模块；核心为 null（无父）。
 ## 根判断 = is_core（核心即根）；无主游离体 = 非核心且 connected_by == null。
-## 归属 / 导电 / 子树一律从这里上溯现算，不另存派生状态。
-## 核心不自引用（RefCounted 自引用会泄漏）；`owner` 是旧字段，落地后删除。
+## 归属 / 导电 / 子树一律从这里上溯现算，不另存派生状态（owner 已删除，F4）。
+## 核心不自引用（RefCounted 自引用会泄漏）。
 var connected_by = null
 ## 连接图（邻接表）。对接时建立，只有模块被彻底打没才断开；
 ## 它是"割点"玩法的依据：打掉枢纽模块，分量会沿连接图分裂成几块。
@@ -71,6 +66,13 @@ func tick_jam(delta: float) -> void:
 	jam = maxf(0.0, jam - jam_decay * delta)
 	if jam <= 0.0:
 		_jam_offline = false
+
+
+## 模块 DISABLED / DESTROYED：递归析构 buff。
+## EMP 不再写 parent null / 写回：jam 打满 → is_active 为假 → conducts() 自然断，
+## 上溯 owner_root 自然返回 null；归零后 is_active 恢复、上溯自动复原，无需额外状态。
+func release_buffs() -> void:
+	pass
 
 
 func _init(p_def: ModuleDef, p_uid: int) -> void:
