@@ -156,10 +156,18 @@ static func _attach_mouse_aim(d: ModuleDef) -> void:
 	if not can_turn:
 		return
 	var aim := Abilities.MouseAim.new()
-	# 跟瞄增益：误差 3.5° 就给满舵、死区 0.6°。
-	# 原来 5°/1° 时车身稳定落后瞄准点一两度，子弹飞出去正好落在目标后面一点。
-	aim.full_deg = 3.5
-	aim.deadzone_deg = 0.6
+	if d.chassis == ModuleDef.CHASSIS_HOVER:
+		# 悬浮没有角摩擦（grip 0 → 角阻尼 0），纯 P 控制必然谐振。
+		# 靠 MouseAim 的 D 项（角速度阻尼）收敛，死区就能回到常规档。
+		aim.full_deg = 12.0
+		aim.deadzone_deg = 2.5
+		aim.min_output = 0.05
+		aim.damping = 0.25
+	else:
+		# 跟瞄增益：误差 3.5° 就给满舵、死区 0.6°。
+		# 原来 5°/1° 时车身稳定落后瞄准点一两度，子弹飞出去正好落在目标后面一点。
+		aim.full_deg = 3.5
+		aim.deadzone_deg = 0.6
 	d.abilities.append(aim)
 	d.add_input_port(&"aim", &"aim_point", &"point")
 	d.add_output_port(&"cw", &"steer", &"level")
@@ -192,6 +200,76 @@ static func walker_unit() -> ModuleDef:
 	d.add_turn_thruster(Vector2(0, 16), Vector2.RIGHT, 1900.0, Types.Side.RIGHT)
 	d.add_turn_thruster(Vector2(0, 16), Vector2.LEFT, 1900.0, Types.Side.RIGHT, true)
 	d.steer_gain = 0.18
+	return d
+
+
+## 阶段 54：悬浮甲板的两块地形。
+## 地板是"可通行模块"——不生成碰撞形状，车能压上去而不是被挡住；
+## 但它仍计入质量与惯性，所以被履带蹬时会缓慢后滑（动量守恒的另一半）。
+static func deck_floor(w: float, h: float, navigable := false) -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"deck_floor"
+	d.polygon = ModuleDef.make_rect(w, h)
+	d.mass = 2.5
+	d.hp = 600.0
+	d.color = Color(0.28, 0.32, 0.40)
+	d.no_collision = true
+	# 魔毯表面比裸地涩：摩擦是接触双方的属性，不写这一项的话踩在魔毯上
+	# 和踩在空地上打滑程度完全一样，平台一转人就飞出去。
+	# 900 ≈ 履带抓地（800）：轮式（260）被抬到 900 不容易甩出去，
+	# 履带/机甲基本不变——不然它们会被"粘"在甲板上推不动自己。
+	d.surface_grip = 900.0
+	if navigable:
+		# 平台自航：Goto 把"右键点地"的目标点换算成油门与舵量。
+		# 目标口默认 none —— 链路没送命令时它是 INF，平台不动；
+		# 否则会回落到鼠标，平台莫名其妙追着光标跑。
+		var nav := Abilities.Goto.new()
+		nav.stop_radius = 40.0
+		nav.cruise_throttle = 0.55
+		# 平台没有抓地摩擦帮忙收舵，靠 P 项会绕着目标角反复甩过头，必须带 D 项。
+		nav.damping = 0.5
+		# 平台很轻、推力很足，几百像素就能冲到数百 px/s；不提前几百像素开始减速，
+		# 到点根本刹不住，只能整段冲过去再掉头回来。区域给足，来得及反推。
+		nav.approach_distance = 320.0
+		nav.cruise_speed = 260.0
+		d.abilities.append(nav)
+		d.add_input_port(&"drive", &"throttle")
+		d.add_input_port(&"turn", &"steer")
+		d.add_input_port(&"target", &"aim_point", &"point", &"none")
+		d.add_output_port(&"cw", &"steer", &"level")
+		d.add_output_port(&"ccw", &"steer", &"level")
+		d.add_output_port(&"thrust", &"throttle", &"level")
+		# 四角 RCS：前后两组平移 + 左右两组差速转向。
+		# 推力按平台质量标定——平台带着车跑，力太小推不动，太大会把车甩出去。
+		var hw: float = w * 0.5 - 26.0
+		var hh: float = h * 0.5 - 26.0
+		# 平移组走**全局作用域**：甲板质心被围墙/无线模块顶偏了，喷口按局部点施力
+		# 会带出寄生偏航——一推油门平台就自己打转，越推越歪。力一律作用在质心上。
+		d.add_channel_thruster(Vector2(0.0, -hh), Vector2.RIGHT, 1400.0, ModuleDef.CH_FORWARD, false, Types.Scope.ASSEMBLY)
+		d.add_channel_thruster(Vector2(0.0, hh), Vector2.RIGHT, 1400.0, ModuleDef.CH_FORWARD, false, Types.Scope.ASSEMBLY)
+		# 反推：负油门点火。没有它平台到点只能收油滑行——地面摩擦只有 150，
+		# 滑几百像素才停，于是"冲过目标 → 掉头 → 再冲过"，在目的地上来回跑。
+		d.add_channel_thruster(Vector2(0.0, -hh), Vector2.LEFT, 900.0, ModuleDef.CH_FORWARD, true, Types.Scope.ASSEMBLY)
+		d.add_channel_thruster(Vector2(0.0, hh), Vector2.LEFT, 900.0, ModuleDef.CH_FORWARD, true, Types.Scope.ASSEMBLY)
+		# 转向：左舷一组推 +X、右舷一组推 -X。**每组两条必须分居上下、
+		# 一条正车一条反车**——转向通道上左舷吃 +steer、右舷吃 -steer，
+		# 所以同一舷的两条永远是一条正车一条反车同时点火，力偶叠加、净力为零。
+		# 两条都设正车（或都设反车）会力矩互相抵消：平台只能直着走，永远转不了向。
+		d.add_turn_thruster(Vector2(-hw, -hh), Vector2.RIGHT, 420.0, Types.Side.LEFT)
+		d.add_turn_thruster(Vector2(-hw, hh), Vector2.RIGHT, 420.0, Types.Side.LEFT, true)
+		d.add_turn_thruster(Vector2(hw, -hh), Vector2.LEFT, 420.0, Types.Side.RIGHT)
+		d.add_turn_thruster(Vector2(hw, hh), Vector2.LEFT, 420.0, Types.Side.RIGHT, true)
+	return d
+
+
+## 甲板的围墙：正常模块，照常挡人。围三面、留一面当入口。
+static func deck_wall(w: float, h: float) -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"deck_wall"
+	d.polygon = ModuleDef.make_rect(w, h)
+	d.mass = 0.3
+	d.hp = 800.0
+	d.color = Color(0.48, 0.52, 0.60)
 	return d
 
 
@@ -288,6 +366,12 @@ static func slipper() -> ModuleDef:
 	d.polygon = ModuleDef.make_rect(52.0, 34.0)
 	d.mass = 2.0
 	d.grip = 0.0
+	# 悬浮没有抓地：兜底摩擦也要置 0，否则会回落到默认 150。
+	# 有摩擦权威的"悬浮"会在地面上被拖停、在甲板上拖动平台——两者都不该发生。
+	d.fallback_grip = 0.0
+	# 平移无摩擦，但保留一档基础自转阻尼：鼠标转向靠 MouseAim 的 D 项收敛，
+	# 这一项兜住 AI 转向和"没有 D 项的输出源"（UavDrive 等）。
+	d.spin_grip = 80.0
 	d.hp = 80.0
 	d.is_core = true
 	# 无抓地 = 气垫式滑行，矮障碍对它只是地面纹理
@@ -1697,5 +1781,7 @@ static func minotaur() -> ModuleDef:
 static func _add_four_thrusters(d: ModuleDef, force: float, half_h: float) -> void:
 	d.add_thruster(Vector2(0, -half_h), Vector2.RIGHT, force, Types.Side.LEFT)
 	d.add_thruster(Vector2(0, half_h), Vector2.RIGHT, force, Types.Side.RIGHT)
+	# 反向推力 0.8 倍：倒车比前进弱，这是设计。差速转向的净余推力是它的自然结果
+	# （无摩擦底盘会因此朝车头方向加速），属于机制而非缺陷，不要抹平。
 	d.add_thruster(Vector2(0, -half_h), Vector2.LEFT, force * 0.8, Types.Side.LEFT, true)
 	d.add_thruster(Vector2(0, half_h), Vector2.LEFT, force * 0.8, Types.Side.RIGHT, true)

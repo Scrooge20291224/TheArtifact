@@ -545,6 +545,11 @@ class MouseAim extends ModuleAbility:
 	## 刚好越过死区时的最小输出（0..1）。死区边缘直接跳到满舵会让轻车一冲一冲；
 	## 留一个小值，接近目标时只给一点点修正，配合物理阻尼自然收住。
 	var min_output := 0.15
+	## D 项增益（角速度阻尼）。转向是"指向控制"，误差变化率就等于 -ω，
+	## 所以直接用 ω 做阻尼前馈，不必再对误差做差分。
+	## 0 = 纯 P（旧行为）；无阻尼底盘（悬浮）必须 > 0，否则永远在目标两侧谐振。
+	## 不做 I 项：指向控制没有稳态误差需求，积分只会带来饱和与滞后。
+	var damping := 0.0
 	var pos_port: StringName = &"cw"
 	var neg_port: StringName = &"ccw"
 	## 瞄准点输入口：默认来源是 player.mouse_world，也可以被雷达的锁定点接管
@@ -572,6 +577,10 @@ class MouseAim extends ModuleAbility:
 		)
 		v = lerpf(min_output, 1.0, v)
 		var s := signf(err) * v
+		# D 项：正在朝目标方向转就收油，转过冲时反向收。
+		# 误差为正（要逆时针）而 ω 也为正（正在逆时针）时，减掉一部分舵量——正是阻尼。
+		if damping > 0.0:
+			s -= body.angular_velocity * damping
 		return maxf(s, 0.0) if port_id == pos_port else minf(s, 0.0)
 
 
@@ -606,30 +615,60 @@ class Goto extends ModuleAbility:
 	var pos_port: StringName = &"cw"
 	var neg_port: StringName = &"ccw"
 	var thrust_port: StringName = &"thrust"
-	## 进入这个距离就收油、松舵，交给摩擦刹停
+	## 进入这个距离、并且速度也压下来了，就算"到了"（见 `_arrived`）
 	var stop_radius := 40.0
+	## 到点时允许残余的速度（px/s）：高速穿过停止圈不算到，会继续滑到能刹住为止
+	var stop_speed := 70.0
 	## 航向误差超过它只转向不推进：先摆正车头，再加速
 	var align_min_deg := 35.0
 	## 巡航油门。低于抓地力对应阈值时车推不动，别往下调
 	var cruise_throttle := 0.42
+	## 终端减速区（像素）：进入这个距离开始把"剩余距离"折算成期望速度，
+	## 超速就反推刹车。区外是全油门巡航——巡航段做速度闭环会让油门高频抖动。
+	var approach_distance := 220.0
+	## 期望速度斜率（1/s）：期望速度 = 剩余距离 × 本系数，上限 cruise_speed
+	var approach_gain := 1.6
+	## 巡航速度（px/s）：把期望速度折算成油门的分母
+	var cruise_speed := 260.0
+	## 刹车增益：超速时反推油门 = clamp(超速 / cruise_speed × 本增益, 0, 1)
+	var speed_gain := 4.0
 	## 与 MouseAim 同一套死区/增益：轻车用小死区会持续震荡
 	var deadzone_deg := 2.5
 	var full_deg := 16.0
 	var min_output := 0.05
+	## D 项（角速度阻尼）。转向是指向控制，误差变化率就等于 -ω，直接用 ω 做阻尼项。
+	## 无抓地的载体（悬浮平台）没有摩擦帮它刹车，纯 P 会在目标角两侧反复甩过头；
+	## 0 = 纯 P（旧行为，有抓地的车靠库仑摩擦收敛）。
+	var damping := 0.0
+	## 到点锁存：**指令是一次性的**。到达后目标点没换新的就完全不出力——
+	## 否则残余速度会把车带出停止圈，控制器又把它追回来，在目标附近来回跑。
+	var _arrived := false
+	var _arrive_point := Vector2.INF
+	## 锁存解除半径：目标点挪开这么远才算"一条新指令"
+	var rearm_radius := 8.0
 
 	func output_value(body, module, port_id: StringName) -> float:
 		var target: Vector2 = body.point_value(module, target_port)
 		if not target.is_finite():
+			_arrived = false
 			return 0.0
+		# 已经到过这一处、目标点也没换：彻底静止（不再追、不再抖）
+		if _arrived and target.distance_to(_arrive_point) < rearm_radius:
+			return 0.0
+		_arrived = false
 		var origin: Vector2 = body.global_transform * body.center_of_mass
 		var to_target := target - origin
 		var dist := to_target.length()
-		# 到位：收油、松舵，剩余速度由库仑摩擦在几像素内吃掉
-		if dist <= stop_radius:
+		# 径向速度（正 = 还在接近）。刹车只看接近速度：横向漂移不该触发反推。
+		var radial: float = body.linear_velocity.dot(to_target / maxf(dist, 0.001))
+		# 到点判定看**全速**：横向还在高速滑过停止圈不算"到了"。
+		if dist <= stop_radius and body.linear_velocity.length() <= stop_speed:
+			_arrived = true
+			_arrive_point = target
 			return 0.0
 		var err := angle_difference(body.get_control_forward().angle(), to_target.angle())
 		if port_id == thrust_port:
-			return cruise_throttle if absf(err) <= deg_to_rad(align_min_deg) else 0.0
+			return _throttle_for(dist, radial, err)
 		if port_id != pos_port and port_id != neg_port:
 			return 0.0
 		var mag := absf(err)
@@ -640,7 +679,24 @@ class Goto extends ModuleAbility:
 		)
 		v = lerpf(min_output, 1.0, v)
 		var s := signf(err) * v
+		if damping > 0.0:
+			s -= body.angular_velocity * damping
 		return maxf(s, 0.0) if port_id == pos_port else minf(s, 0.0)
+
+	## 油门：远处全推，进减速区把"剩余距离"折算成期望速度。
+	## 落后于期望速度就**全推**——库仑摩擦下低于某个油门根本推不动，
+	## 给连续小值只会让车"看起来在努力、其实不动"。
+	## 超前才反推刹车，力度按超速比例；没有反推喷口的载具收不到负油门，
+	## 自然退化成"提前收油 + 滑停"，不会因此变差。
+	func _throttle_for(dist: float, radial: float, err: float) -> float:
+		if absf(err) > deg_to_rad(align_min_deg):
+			return 0.0
+		if dist > stop_radius + approach_distance:
+			return cruise_throttle
+		var want := clampf((dist - stop_radius) * approach_gain, 0.0, cruise_speed)
+		if radial <= want:
+			return cruise_throttle
+		return -clampf((radial - want) / maxf(cruise_speed, 1.0) * speed_gain, 0.0, 1.0) * cruise_throttle
 
 
 ## 雷达：把"瞄准点"变成"锁定目标点"。

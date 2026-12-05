@@ -36,6 +36,24 @@ var controller_module = null
 ## 它不改变拓扑——不合并、不共享刚体，只把"控制权"从核心换成一条无线链路，
 ## 所以无核浮动件也能被驱动；链路一断就自然失速飘走。
 var remote_host = null
+## 支撑：我踩在谁身上（null = 世界）。与 dock / remote_control 并列的第三种关系：
+## 不合并刚体、不转移控制权，只继承运动参考系——摩擦按相对速度算（而不是相对世界），
+## 于是 Platforms 拖着车跑时车不会"被世界刹停"。
+## 由 `_refresh_support` 每帧重算：某个模块的质心落在别人某块可通行模块的多边形内，就算踩上。
+var support = null
+## 支撑参考点（世界坐标）：**本车质心在甲板上的投影**，不是"某一块模块的质心"。
+## 甲板自转时不同位置的甲板速度差是 ω×r，取哪块模块当参考全看遍历顺序，
+## 参考点会随车挪动而跳变；用质心（全车唯一、与顺序无关的点）才稳定。
+## 平台在这个点的速度含 ω×r，是摩擦参考系与动量反作用的共同着力点。
+var _support_point := Vector2.ZERO
+## 本刚体哪些模块正踩在支撑上（模块 → true）。蹬地反作用按模块判：
+## 只有真踩住的那几个模块才给甲板反作用力，悬空的车尾不会凭空蹬地。
+var _on_support := {}
+## 当前踩中的支撑面能提供的摩擦下限（`ModuleDef.surface_grip` 的最大值，没踩=0）。
+## 摩擦是"接触双方"的属性：只用车自己的抓地，甲板表面就没有任何话语权。
+var _support_grip := 0.0
+## 场上所有装配体。支撑判定必须问"还有谁"，否则遍历场景树会更贵且不稳定。
+static var _all_bodies: Array = []
 ## 入侵链路：攻方装配体（由攻方的无线模块对上本体的无线模块建立）。
 ## 它**不转移控制权**，只给"强夺/入侵读条"提供物理依据——有链路才推得动进度，
 ## 链路一断（超距 / 任一无线模块被打瘫 / 本体核心没了）就当帧断开。
@@ -110,6 +128,12 @@ func _ready() -> void:
 	max_contacts_reported = 8
 	body_shape_entered.connect(_on_body_shape_entered)
 	body_shape_exited.connect(_on_body_shape_exited)
+	if not _all_bodies.has(self):
+		_all_bodies.append(self)
+
+
+func _exit_tree() -> void:
+	_all_bodies.erase(self)
 
 
 ## 对接护栏：合并后的若干帧把速度/角速度钳在合并前的量级。
@@ -167,16 +191,21 @@ func bake(p_modules: Array) -> void:
 
 	# 形状先建，再写自定义质量属性，否则引擎会按形状重算覆盖。
 	for m in modules:
-		var cs := CollisionShape2D.new()
-		var shape := ConvexPolygonShape2D.new()
-		# 显式拷贝：形状点必须是模块局部坐标，且不能与 ModuleDef 共用同一份数据
-		shape.points = m.def.polygon.duplicate()
-		cs.shape = shape
-		cs.transform = m.local_xform
-		add_child(cs)
-		_baked_nodes.append(cs)
-		_shape_to_module[cs] = m
 		m.assembly = self
+		# 可通行模块：不建形状。它仍然计入质量与惯性、仍然画出来、仍在逻辑树里，
+		# 只是物理上没有这一块——车和子弹都能穿过去。
+		# 碰撞层是刚体级的，做不到"同一刚体里有的形状挡、有的不挡"，
+		# 所以"通行"只能靠"有没有形状"来落。
+		if not m.def.no_collision:
+			var cs := CollisionShape2D.new()
+			var shape := ConvexPolygonShape2D.new()
+			# 显式拷贝：形状点必须是模块局部坐标，且不能与 ModuleDef 共用同一份数据
+			shape.points = m.def.polygon.duplicate()
+			cs.shape = shape
+			cs.transform = m.local_xform
+			add_child(cs)
+			_baked_nodes.append(cs)
+			_shape_to_module[cs] = m
 		_add_visual(m)
 
 	mass = total_mass
@@ -371,7 +400,13 @@ func _apply_ability_friction() -> void:
 	friction_authority = _base_friction * scale
 	# 角摩擦同样由摩擦权威提供：转矩 = 力 × 回转半径
 	var gyration := sqrt(maxf(inertia, 0.001) / maxf(mass, MASS_EPS))
-	angular_authority = friction_authority * gyration * ANGULAR_GRIP_K
+	# 自转阻尼另走一路：悬浮的平移摩擦为 0，但仍需要一点自转阻尼，
+	# 否则转向喷口只能开环控制，永远在瞄准点两边震荡。
+	var spin_auth := 0.0
+	for m in modules:
+		if m.is_active():
+			spin_auth = maxf(spin_auth, m.def.spin_grip)
+	angular_authority = (friction_authority + spin_auth * scale) * gyration * ANGULAR_GRIP_K
 
 
 ## 统一收集能力：推进器规格也作为一种能力登记，和被动/主动技能走同一条通道。
@@ -1065,7 +1100,9 @@ func resolve_source(m, p) -> Dictionary:
 	var ov = signal_overrides.get(_override_key(m, p.id))
 	if ov != null:
 		var src = ov["module"]
-		if is_instance_valid(src) and modules.has(src) and src.is_active():
+		# 跨刚体源同样成立：无线配对 / 夺取边建立的逻辑链路天然跨刚体，
+		# 只要源模块还活着，绑定就算有效（求值时再切到源所在刚体）。
+		if is_instance_valid(src) and src.is_active():
 			return {
 				"state": &"override",
 				"label": "%s·%s" % [_short_id(src), String(ov["semantic"])],
@@ -1171,8 +1208,13 @@ func _port_value(m, p, raw: InputFrame) -> float:
 	var ov = signal_overrides.get(_override_key(m, p.id))
 	if ov != null:
 		var src = ov["module"]
-		if is_instance_valid(src) and modules.has(src) and src.is_active():
-			return _module_output(src, ov["semantic"])
+		if is_instance_valid(src) and src.is_active():
+			# 跨刚体：输出的"求值主体"必须是源所在的刚体（Goto 之类会读体自身的位姿）。
+			if modules.has(src):
+				return _module_output(src, ov["semantic"])
+			var sasm = src.assembly
+			if sasm != null and is_instance_valid(sasm):
+				return sasm._module_output(src, ov["semantic"])
 		# 源失效 → 回落到默认，而不是把这一路掐死
 	if not controlled:
 		return 0.0
@@ -1262,10 +1304,14 @@ func _port_point(m, p) -> Vector2:
 	var ov = signal_overrides.get(_override_key(m, p.id))
 	if ov != null:
 		var src = ov["module"]
-		if is_instance_valid(src) and modules.has(src) and src.is_active():
-			var v: Vector2 = _module_point_output(m, src, ov["semantic"])
-			if v.is_finite():
-				return v
+		if is_instance_valid(src) and src.is_active():
+			# 同一刚体直接求值；跨刚体（无线配对 / 夺取边建立的逻辑链路）也一样能求，
+			# 只是求值主体要换成源所在的刚体——否则能力里的 global_transform 会用错。
+			if modules.has(src):
+				return _module_point_output(m, src, ov["semantic"])
+			var sasm = src.assembly
+			if sasm != null and is_instance_valid(sasm):
+				return sasm._module_point_output(m, src, ov["semantic"])
 		# 源失效 → 回落到默认，和 level 一样，不把这一路掐死
 	if not controlled:
 		return Vector2.INF
@@ -1305,7 +1351,8 @@ func lock_target(m, port_id: StringName) -> Variant:
 	if ov == null:
 		return null
 	var src = ov["module"]
-	if not is_instance_valid(src) or not modules.has(src) or not src.is_active():
+	# 跨刚体源（无线配对 / 夺取边）同样可以锁：锁在源能力自己身上，与刚体归属无关。
+	if not is_instance_valid(src) or not src.is_active():
 		return null
 	for a in src.def.abilities:
 		var lm = a.get("locked_module")
@@ -1332,13 +1379,16 @@ func _raw_channel(raw: InputFrame, semantic: StringName) -> float:
 var last_released := 0
 
 
-## 覆盖只在两端都还在本装配体里时才有效；分裂/解除对接后自动丢弃跨分量的绑定。
+## 覆盖只在两端都还活着时才有效；分裂/解除对接后自动丢弃跨分量的绑定。
+## **跨刚体合法**：无线配对 / 夺取边建立的逻辑链路天然跨刚体，
+## 只要源模块还在（is_instance_valid + 活跃），绑定就保留。
 func _prune_overrides() -> void:
 	var dropped := 0
 	for k in signal_overrides.keys():
 		var e = signal_overrides[k]
 		var src = e["module"]
-		var keep: bool = is_instance_valid(src) and modules.has(src)
+		# 源允许在别的刚体（逻辑链路跨刚体），只要它还活着；目标端必须仍在本体。
+		var keep: bool = is_instance_valid(src) and src.is_active()
 		if keep:
 			var uid := int(String(k).split(":")[0])
 			keep = false
@@ -1718,6 +1768,56 @@ func _rebuild_chassis() -> void:
 			chassis = m.def.chassis
 
 
+## 每帧刷新支撑关系。判定用**模块级**而不是整车级：
+## 车头悬空时，车尾的腿不该凭空蹬地，也不该吃到甲板的摩擦。
+## 命中规则很简单——某个模块的世界质心落在别人某块"可通行模块"的多边形内。
+## 不做射线、不做接触回调：可通行模块根本没有碰撞形状，物理层看不见它。
+## 简化：同时压在两块甲板上时只认最后命中的那个；现在的关卡不会重叠。
+func _refresh_support() -> void:
+	_on_support.clear()
+	support = null
+	# 支撑面自身能提供的摩擦下限：踩中多个面时取最涩的那个，没踩任何面时为 0。
+	var grip_floor := 0.0
+	for other in _all_bodies:
+		if other == self or not is_instance_valid(other):
+			continue
+		for om in other.modules:
+			if not om.def.no_collision or not om.is_active():
+				continue
+			var inv: Transform2D = (other.global_transform * om.local_xform).affine_inverse()
+			var poly: PackedVector2Array = om.def.polygon
+			var hit := false
+			for m in modules:
+				if _on_support.has(m) or not m.is_active():
+					continue
+				var world_pt: Vector2 = global_transform * m.centroid_local()
+				if Geometry2D.is_point_in_polygon(inv * world_pt, poly):
+					support = other
+					_on_support[m] = true
+					hit = true
+			if hit:
+				grip_floor = maxf(grip_floor, om.def.surface_grip)
+	# 参考点用**整车质心**的世界投影，不是"最后命中的那块模块的质心"。
+	# 甲板在自转时，不同位置上的甲板速度差别是 ω×r；取哪一块当参考全看遍历顺序，
+	# 车一挪动参考点就跳一下，摩擦会把整车往"那一块的甲板速度"上拽——
+	# 表现就是被魔毯甩下去。质心是全车唯一、与遍历顺序无关的点。
+	if support != null:
+		_support_point = global_transform * center_of_mass
+	_support_grip = grip_floor
+
+
+## 世界点在"我的"运动参考系里的速度（含 ω×r）。
+## 摩擦参考系与动量反作用都读这一个函数，保证"平台平移"和"平台旋转"用同一套公式。
+func velocity_at_world(p: Vector2) -> Vector2:
+	var r := p - global_position
+	return linear_velocity + r.orthogonal() * angular_velocity
+
+
+## 本刚体有几块模块正踩在支撑上（HUD 与探针用）。
+func support_count() -> int:
+	return _on_support.size()
+
+
 ## 每帧刷新"当前压在矮障碍上"的系数。
 ## 系数为 0 的底盘（轮式）不进这条：它被掩码挡住，压根不会有重叠。
 ## 重叠用形状查询逐模块判定，而不是让矮障碍和车产生物理接触——
@@ -1916,6 +2016,8 @@ func step_physics(delta: float) -> void:
 		e["ability"].tick(self, e["module"], delta)
 	_apply_ability_friction()
 	_refresh_low_obstacle()
+	# 支撑关系必须在推力与摩擦之前刷新：这一帧的蹬地反作用和摩擦参考系都读它
+	_refresh_support()
 	var throttle := 0.0
 	var steer := 0.0
 	var strafe := 0.0
@@ -2047,7 +2149,7 @@ func _apply_thrust(raw: InputFrame) -> void:
 		var f_local: Vector2 = dir * (amount * spec.max_force)
 		_net_thrust_dir += f_local
 		net_torque += (t.point - center_of_mass).cross(f_local)
-		applied.append({"f": f_local, "p": t.point})
+		applied.append({"f": f_local, "p": t.point, "m": t["module"]})
 	if applied.is_empty():
 		return
 	_thrusting = true
@@ -2059,7 +2161,17 @@ func _apply_thrust(raw: InputFrame) -> void:
 			cancel = net_torque
 
 	for e in applied:
-		apply_force(global_transform.basis_xform(e.f), global_transform.basis_xform(e.p))
+		var world_f: Vector2 = global_transform.basis_xform(e.f)
+		apply_force(world_f, global_transform.basis_xform(e.p))
+		# 蹬地反作用：只有"靠摩擦力做功"的底盘才蹬（轮式 / 履带 / 步行）。
+		# 悬浮不接触地面；纯推进模块的反作用由上面的摩擦耦合自然带走，
+		# 这里不再施力，否则同一股力会被算两遍。
+		# 判定按**模块**：车尾还悬在甲板外时，它的推力不该凭空蹬在甲板上。
+		if support != null and is_instance_valid(support) and _on_support.has(e.m):
+			var ch: StringName = e.m.def.chassis
+			if ch == ModuleDef.CHASSIS_WHEEL or ch == ModuleDef.CHASSIS_TRACK or ch == ModuleDef.CHASSIS_WALKER:
+				var pt: Vector2 = global_transform * e.p
+				support.apply_force(-world_f, pt - support.global_position)
 	if absf(cancel) > 0.0:
 		apply_torque(-cancel)
 
@@ -2068,30 +2180,70 @@ func _apply_friction(delta: float, terrain: float, steer: float) -> void:
 	# 抛射体不吃抓地摩擦：它靠初速飞，减速只来自碰撞与寿命
 	if is_ballistic:
 		return
-	# 摩擦权威为 0（悬浮件）：整段跳过摩擦与低速死区，否则慢速逼近会被每帧写零抹平
+	# 摩擦权威为 0（悬浮件）：不施加摩擦与反作用。
+	# 但「不按就停」这条仍要生效——否则低速归零整段被跳过，
+	# 任何微小残余速度都抹不掉，车会一直自己往前漂。
 	if friction_authority <= 0.0:
+		var b2: Vector2 = support.velocity_at_world(_support_point) if (support != null and is_instance_valid(support)) else Vector2.ZERO
+		var bw2: float = support.angular_velocity if (support != null and is_instance_valid(support)) else 0.0
+		# 没有平移摩擦，但自转阻尼照常生效：悬浮前进仍是滑行，刹车/转向后自转会衰减。
+		# 不施加任何反作用给支撑面——悬浮不接触地面，力不该传下去。
+		var w2 := angular_velocity - bw2
+		if angular_authority > 0.0 and absf(w2) > 0.0001:
+			var mag_a2: float = angular_authority * (1.0 + 0.6 * absf(w2))
+			mag_a2 = minf(mag_a2, inertia * absf(w2) / delta)
+			apply_torque(-signf(w2) * mag_a2)
+		if not _thrusting:
+			if linear_velocity.distance_to(b2) < LOW_SPEED_DEADZONE:
+				linear_velocity = b2
+			if absf(angular_velocity - bw2) < LOW_SPIN_DEADZONE:
+				angular_velocity = bw2
 		return
 	_update_drift()
 	var scale := (DRIFT_FRICTION_SCALE if drifting else 1.0) * low_obstacle_scale
-	var mu := friction_authority * terrain * scale
-	var v := linear_velocity
+	# 支撑参考系：踩在甲板上时，"安静"指的是**相对甲板**不动，而不是相对世界。
+	# 不改这一条，甲板拖着车跑时摩擦会把车按世界坐标刹停——车会从甲板上往后溜。
+	var on_deck: bool = support != null and is_instance_valid(support)
+	# 表面下限：甲板表面很涩，抓地差的车（轮式 260）踩上去也不容易被甩出去。
+	# 用"下限"而不是"乘数"：乘数会把高抓地的车一起放大，履带/机甲反而推不动自己。
+	var surf := 1.0
+	if _support_grip > 0.0 and friction_authority > 0.0:
+		surf = maxf(1.0, _support_grip / friction_authority)
+	var mu := friction_authority * terrain * scale * surf
+	# 甲板受到的切向力 = -(车受到的切向合力)：蹬地给 -F，摩擦反作用给 -f_car。
+	# 稳态时两者相加归零（车匀速、整体无净外力，甲板不该继续加速），
+	# 加速段与"被外力推动"的情况下不为零，甲板就跟着走。
+	var recoil: bool = on_deck
+	var base: Vector2 = support.velocity_at_world(_support_point) if on_deck else Vector2.ZERO
+	var v := linear_velocity - base
 	var speed := v.length()
 	if speed > 0.0001:
 		# 库仑型恒定阻力 + 少量粘性；钳到"本帧最多把速度刹到 0"，不允许反向。
 		var mag := mu + mass * LINEAR_DRAG_K * speed
 		mag = minf(mag, mass * speed / delta)
-		apply_central_force(-v / speed * mag)
+		var f := -v / speed * mag
+		apply_central_force(f)
+		# 摩擦反作用只在"车相对甲板真的在滑"时施加。
+		# 不滑动（静摩擦）时不能算：否则匀速段/顶墙段的蹬地力会被等大反向的摩擦反作用抵消，
+		# 平台永远收不到净力——表现就是"只被推一下就停，不会持续被蹬着走"。
+		if recoil and speed > LOW_SPEED_DEADZONE:
+			support.apply_force(-f, _support_point - support.global_position)
 	# 例外：低速死区归零。库仑摩擦只会无限逼近 0，不写速度就永远停不下来。
+	# 写回的是**相对速度为零**——也就是跟着甲板走，而不是世界静止。
 	if not _thrusting and speed < LOW_SPEED_DEADZONE:
-		linear_velocity = Vector2.ZERO
+		linear_velocity = base
 
-	var w := angular_velocity
+	var base_w: float = support.angular_velocity if on_deck else 0.0
+	var w := angular_velocity - base_w
 	if absf(w) > 0.0001:
-		var mag_a := (angular_authority * terrain + angular_authority * 0.6 * absf(w)) * scale
+		var mag_a := (angular_authority * terrain + angular_authority * 0.6 * absf(w)) * scale * surf
 		mag_a = minf(mag_a, inertia * absf(w) / delta)
 		apply_torque(-signf(w) * mag_a)
+		# 角冲量的反作用同理：只有真在相对打滑时才传。
+		if recoil and absf(w) > LOW_SPIN_DEADZONE:
+			support.apply_torque(signf(w) * mag_a)
 	if absf(steer) < STEER_INPUT_EPS and absf(w) < LOW_SPIN_DEADZONE:
-		angular_velocity = 0.0
+		angular_velocity = base_w
 
 
 # ---------------------------------------------------------------- 查询

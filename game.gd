@@ -63,6 +63,11 @@ var _wall_centers: Array = []
 var _label: Label
 ## 右上角的「可夺取 scope」面板：列出当前 capture_scope 里的候选模块。
 var _scope_label: Label = null
+## 阶段 54：甲板的初始位置框（世界坐标）。甲板滑走后框留在原地，作为位移参照。
+var _deck_ghost := Rect2()
+## 阶段 54 诊断：平台自航链路的运行时状态（每 0.5s 打一行到输出面板）
+var _deck_diag_asm = null
+var _deck_diag_t := 0.0
 ## 右下角的装配体信号面板（只读，P1）。
 ## 用 preload 而不是 class_name：headless 运行不会扫描全局类，class_name 解析不到。
 const SignalPanelScript = preload("res://ui/signal_panel.gd")
@@ -127,7 +132,7 @@ var _demo = null
 ##      这里只负责挂节点、每帧驱动与 HUD 拼接；不新增任何机制。
 ## 52 = 控制拓扑重构验收（DESIGN §16）。第一个场地只摆链式敌车 + 游离双模块，
 ##      验 P0-b / T4：打掉中间模块，物理分量应分裂，逻辑指针不应被改写。
-const TEST_STAGE := 53
+const TEST_STAGE := 54
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
 const STAGE52_VARIANT := 2
 ## 阶段 53 = 控制拓扑**定版**验收（DESIGN §16.6 定版）。子场景按 TESTPLAN 阶段 53 逐条推进。
@@ -219,6 +224,7 @@ class HoverLayer extends Node2D:
 
 	func _draw() -> void:
 		_draw_tree_arrows()
+		_draw_deck_ghost()
 		if text == "":
 			return
 		var font := ThemeDB.fallback_font
@@ -232,6 +238,28 @@ class HoverLayer extends Node2D:
 			draw_rect(bar, Color(0.0, 0.0, 0.0, 0.65), true)
 			draw_rect(Rect2(bar.position, Vector2(bar.size.x * jam, bar.size.y)),
 				Color(1.0, 0.86, 0.30) if jam < 0.999 else Color(1.0, 0.35, 0.30), true)
+
+	## 阶段 54：甲板的"初始位置"虚线框 + 一圈刻度。
+	## 甲板被蹬得滑走时框留在原地，一眼就能量出它跑了多远
+	## （世界网格 200px 太粗，几十像素的位移根本看不出来）。
+	func _draw_deck_ghost() -> void:
+		if game == null or not is_instance_valid(game):
+			return
+		var r: Rect2 = game._deck_ghost
+		if r.size == Vector2.ZERO:
+			return
+		var edge := Color(1.0, 0.62, 0.25, 0.80)
+		var tick := Color(1.0, 0.62, 0.25, 0.22)
+		draw_rect(r, edge, false, 2.0)
+		var step := 70.0
+		var x := r.position.x
+		while x <= r.end.x:
+			draw_line(Vector2(x, r.position.y - 12.0), Vector2(x, r.end.y + 12.0), tick, 1.0)
+			x += step
+		var y := r.position.y
+		while y <= r.end.y:
+			draw_line(Vector2(r.position.x - 12.0, y), Vector2(r.end.x + 12.0, y), tick, 1.0)
+			y += step
 
 	## 逻辑树箭头：从父指向子；每段父子关系按父模块 uid 取不同颜色（确定性散列，不闪烁）。
 	func _draw_tree_arrows() -> void:
@@ -853,6 +881,61 @@ func _apply_test_stage() -> void:
 				lone.position = Vector2(170.0, 160.0)
 				assemblies.append(lone)
 				_hint = "F 对接左上那块双模块 · 右下单独那块不该被带走（没被接触）· 悬停看标签、面板看模块数"
+		54:
+			# 阶段 54（支撑关系 · 悬浮甲板）：甲板的地板是"可通行模块"——不生成碰撞形状，
+			# 所以车能压上去；三面墙照常挡人，下方留口当入口。
+			# 判据：轮式/履带/步行的推力会蹬得甲板反向滑；悬浮完全不影响甲板。
+			# 关掉碰撞伤害，否则撞墙会把测试车打瘫，看不到力学行为。
+			AssemblyBody.collision_damage_enabled = false
+			# 装一把枪：静止开火，后坐力会把车往后推；车相对甲板滑动，
+			# 摩擦把这份动量传给甲板——这就是"外力经摩擦传给平台"的验证入口。
+			# 模块一律挂在**正前方**（屏幕右侧）沿 +X 排成一串：
+			# 挂在侧面会让整车质心偏到一侧，转向和蹬地的左右对称性都看不准。
+			var gun54 = _install_on_player(DemoDefs.weapon_cannon(), Vector2(44.0, 0.0))
+			if gun54 != null:
+				# 标准弹单发冲量只有 0.008 × 950 ≈ 7.6，甲板（2.0）每发只涨 3.8 px/s，
+				# 肉眼追不上。这里把弹重 ×3.75、射速 ×3，只为看清"后坐力 → 摩擦 → 甲板"这条链路。
+				# 只改这一把枪实例的弹种：bullet() 的全局缓存不受影响，其它场景照旧。
+				var w54: Abilities.Weapon = gun54.def.abilities[0]
+				var heavy54 := DemoDefs._make_bullet(&"bullet_heavy_test", false)
+				heavy54.mass = 0.03
+				w54.bullet_def = heavy54
+				w54.cooldown = 0.05
+			var deck := bake.spawn_component([
+				{"def": DemoDefs.deck_floor(300.0, 300.0, true), "xform": Transform2D.IDENTITY, "faction": Types.Faction.NEUTRAL},
+				{"def": DemoDefs.deck_wall(24.0, 300.0), "xform": Transform2D(0.0, Vector2(150.0, 0.0)), "faction": Types.Faction.NEUTRAL},
+				{"def": DemoDefs.wireless(), "xform": Transform2D(0.0, Vector2(0.0, 170.0)), "faction": Types.Faction.NEUTRAL},
+			])
+			deck.position = Vector2(420.0, 0.0)
+			# 甲板压在最底层：它是"地板"，开上去的车必须画在它之上，
+			# 否则整块甲板会把车盖住（视觉上像车消失了）。
+			deck.z_index = -10
+			# 甲板初始位置框：开阔地上唯一的静止参照（场地参照墙已去掉）
+			_deck_ghost = Rect2(270.0, -150.0, 300.0, 300.0)
+			_deck_diag_asm = deck
+			for i in range(1, deck.modules.size()):
+				bake.link(deck.modules[0], deck.modules[i])
+			# 玩家的指挥模块：把它**跨刚体**直接指定为平台 target 的来源。
+			# 无线模块只负责建立物理链路（配对边让 connected_by 跨刚体），
+			# 坐标本身不需要经过 tx/rx 信号槽。
+			# 合并会释放临时刚体，_install_on_player 返回的模块引用随之失效；
+			# 必须回到 player_assembly.modules 里取**合并后**的活对象。
+			_install_on_player(DemoDefs.command_module(), Vector2(72.0, 0.0))
+			var cmd = null
+			for m in player_assembly.modules:
+				if m.def.id == &"cmd1_command":
+					cmd = m
+					break
+			if cmd == null:
+				push_warning("阶段 54：指挥模块没合并进玩家车，平台拿不到目标点")
+			# 平台自航接线：目标 ← 玩家指挥模块（跨刚体）、转向/油门 ← 自己的 Goto。
+			var floor_m = deck.modules[0]
+			if cmd != null:
+				deck.set_signal_override(floor_m, &"target", cmd, &"aim_point")
+			deck.set_signal_override(floor_m, &"turn", floor_m, &"steer")
+			deck.set_signal_override(floor_m, &"drive", floor_m, &"throttle")
+			assemblies.append(deck)
+			_hint = "① U 配对平台 → 右键点地指挥它开过去（看车会不会被一起带走） · ② 履带加速可把甲板蹬得反向滑 · ③ 静止只开火 → 后坐力顶得甲板后退 · ④ 按 4 换悬浮 → 甲板纹丝不动"
 		_:
 			pass
 	# 每个阶段都补一把枪：射击是通用手段，不该因为换场景就缺席
@@ -1727,7 +1810,7 @@ func _ready() -> void:
 	_spawn_player()
 	# 火控测试要完全无遮挡的场地：网格保留（纯视觉），标柱与参照墙都不放。
 	# 概念示例关自己布场，参照标柱会挡在堆场里，也一并跳过。
-	if TEST_STAGE != 8 and TEST_STAGE != 25:
+	if TEST_STAGE != 8 and TEST_STAGE != 25 and TEST_STAGE != 54:
 		_spawn_reference()
 	_apply_test_stage()
 	_build_hud()
@@ -2070,7 +2153,7 @@ func _draw_stealth() -> void:
 func _spawn_player() -> void:
 	# 测试场固定出生在网格原点、朝向 +X，这样参照物与坐标读数才对得上。
 	# 概念示例关从履带起步：矮障碍是它要教的第一件事，抓地高、转向稳，不会一进场就滑。
-	if TEST_STAGE == 25:
+	if TEST_STAGE == 25 or TEST_STAGE == 54:
 		_current_model = 0
 	player_assembly = _make_player_assembly(
 		DemoDefs.model_def(_current_model, _player_needs_pose()),
@@ -2208,7 +2291,7 @@ func _unhandled_input(event: InputEvent) -> void:
 func _switch_chassis(model_index: int) -> void:
 	# 概念示例关不允许就地换底盘：换底盘会重建刚体，已经捡到手的模块会一起丢，
 	# 而"带着战利品被强制换车"是最难解释的失败。装载差异留给出生前的装载界面。
-	if TEST_STAGE != 21 or not is_instance_valid(player_assembly):
+	if (TEST_STAGE != 21 and TEST_STAGE != 54) or not is_instance_valid(player_assembly):
 		return
 	var pos: Vector2 = player_assembly.global_position
 	var rot: float = player_assembly.rotation
@@ -2226,7 +2309,12 @@ func _switch_chassis(model_index: int) -> void:
 		ctrl.assemblies = [asm]
 	if signal_panel != null:
 		signal_panel.targets = []
-	_hint = "底盘：%s · 矮障碍系数 %.2f" % [DemoDefs.model_name(model_index), ModuleDef.chassis_scale(d.chassis)]
+	if TEST_STAGE == 54:
+		_hint = "底盘：%s · %s" % [DemoDefs.model_name(model_index),
+			"悬浮不接触甲板：踩上去甲板纹丝不动" if d.chassis == ModuleDef.CHASSIS_HOVER
+			else "靠摩擦做功：开动时甲板被蹬得反向滑"]
+	else:
+		_hint = "底盘：%s · 矮障碍系数 %.2f" % [DemoDefs.model_name(model_index), ModuleDef.chassis_scale(d.chassis)]
 
 
 func _spawn_minotaurs() -> void:
@@ -3893,6 +3981,21 @@ func _physics_process(delta: float) -> void:
 	for a in assemblies:
 		a.step_physics(delta)
 
+	# 阶段 54 平台自航诊断：一次性回答"是配对没成功、是 target 没值、还是推力没输出"。
+	if TEST_STAGE == 54 and is_instance_valid(_deck_diag_asm):
+		_deck_diag_t += delta
+		if _deck_diag_t >= 0.5:
+			_deck_diag_t = 0.0
+			var dk = _deck_diag_asm
+			var fm = dk.modules[0] if not dk.modules.is_empty() else null
+			if fm != null:
+				var ax: Dictionary = dk.module_axes(fm)
+				print("[deck] controlled=%s vel=%s target=%s throttle=%.2f steer=%.2f thrusters=%d" % [
+					str(dk.controlled), str(dk.linear_velocity.round()),
+					str(dk.point_value(fm, &"target")),
+					float(ax.get("throttle", 0.0)), float(ax.get("steer", 0.0)),
+					dk._thrusters.size()])
+
 	# 强夺读条：必须在装配体步进之后推——候选判定读的是这一帧的控制源与位姿
 	_tick_hijack(delta)
 	# 我夺下的炮留在它的车上，鼠标瞄准、左键开火
@@ -4034,6 +4137,8 @@ func _howitzer_hud_text() -> String:
 ## 场景 21 的 HUD：当前底盘、是否压在矮障碍上、实际系数与速度。
 ## 系数直接读装配体每帧算出来的那个值，所以 HUD 说 0.35 就一定是 0.35 在生效。
 func _low_obstacle_hud_text() -> String:
+	if TEST_STAGE == 54:
+		return _support_hud_text()
 	if TEST_STAGE != 21 or not is_instance_valid(player_assembly):
 		return ""
 	var asm = player_assembly
@@ -4042,6 +4147,23 @@ func _low_obstacle_hud_text() -> String:
 		where = "碎石上 %.2f" % asm.low_obstacle_scale
 	return "\n底盘：%s    %s    速度 %.0f    %s" % [
 		ModuleDef.chassis_name(asm.chassis), where, asm.linear_velocity.length(), _targets_hp_text()
+	]
+
+
+## 阶段 54：把支撑关系的数值摆到台面上。
+## 甲板被蹬着滑时，肉眼追相对位移很慢——没有这行就分不清"没生效"和"太慢"。
+func _support_hud_text() -> String:
+	if not is_instance_valid(player_assembly):
+		return ""
+	var asm = player_assembly
+	var deck = asm.support
+	var head := "底盘：%s · 踩住 %d 块模块" % [
+		ModuleDef.chassis_name(asm.chassis), asm.support_count()
+	]
+	if deck == null or not is_instance_valid(deck):
+		return "\n%s · 未踩上甲板" % head
+	return "\n%s · 甲板速度 %+.1f px/s · 甲板位移 %+.1f px" % [
+		head, deck.linear_velocity.x, deck.global_position.x - 420.0
 	]
 
 

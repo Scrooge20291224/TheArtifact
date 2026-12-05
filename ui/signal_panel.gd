@@ -178,19 +178,22 @@ func _open_picker(btn: Button) -> void:
 	var pdef = btn.get_meta("pdef")
 	if pdef == null or m == null or not is_instance_valid(m):
 		return
-	# 选项与绑定都落在**这块模块自己的刚体**上：面板现在跨多体，不能再假设只有一个 target
-	var body = m.assembly
-	if body == null:
-		return
-	var opts: Array = body.signal_source_options(m, pdef)
+	# 选项跨**整棵逻辑树**：源可以在别的刚体上（无线配对 / 夺取边建立的链路天然跨刚体），
+	# 所以要把面板上所有刚体的候选合起来，而不是只看这块模块自己那一体。
+	var opts: Array = []
+	for t in targets:
+		var b2 = t.get("body")
+		if b2 == null or not is_instance_valid(b2):
+			continue
+		opts.append_array(b2.signal_source_options(m, pdef))
 
 	var menu := PopupMenu.new()
 	add_child(menu)
 	menu.add_item("默认（%s）" % btn.get_meta("default_label"), 0)
 	if opts.is_empty():
 		menu.add_separator()
-		menu.add_item("（没有同语义的输出可接）", 1)
-		menu.set_item_disabled(2, true)
+		menu.add_item("（没有同语义的输出可接）", 999)
+		menu.set_item_disabled(menu.item_count - 1, true)
 	for i in opts.size():
 		menu.add_item("接管 ← %s" % opts[i]["label"], i + 1)
 	menu.set_meta("opts", opts)
