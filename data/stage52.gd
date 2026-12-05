@@ -12,12 +12,15 @@ const SCENES := {
 	},
 	2: {
 		"builtin_wireless": true,
-		"extras": [{"def": &"weapon_cannon", "at": Vector2(0.0, -52.0)}],
+		"extras": [
+			{"def": &"weapon_cannon", "at": Vector2(0.0, -52.0)},
+			{"def": &"capture_unit", "at": Vector2(64.0, 0.0)},
+		],
 		"turn_to_steer": true,
 	},
 	3: {
 		"builtin_wireless": true,
-		"extras": [],
+		"extras": [{"def": &"capture_unit", "at": Vector2(64.0, 0.0)}],
 		"turn_to_steer": false,
 	},
 	4: {
@@ -36,6 +39,14 @@ const SCENES := {
 		"turn_to_steer": false,
 	},
 	7: {
+		"builtin_wireless": true,
+		"extras": [
+			{"def": &"hack_unit", "at": Vector2(0.0, 56.0)},
+			{"def": &"capture_unit", "at": Vector2(64.0, 0.0)},
+		],
+		"turn_to_steer": false,
+	},
+	8: {
 		"builtin_wireless": true,
 		"extras": [{"def": &"hack_unit", "at": Vector2(0.0, 56.0)}],
 		"turn_to_steer": false,

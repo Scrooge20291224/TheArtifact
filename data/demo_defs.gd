@@ -40,6 +40,7 @@ const NAMES := {
 	&"armor_plate": "装甲板",
 	&"thruster_pod": "推进器",
 	&"hack_unit": "黑客模块",
+	&"capture_unit": "捕获模块",
 	&"boarder_core": "登舰核心",
 	&"hostile_osc": "敌方核心",
 	&"spar_core": "哑铃核心",
@@ -993,6 +994,22 @@ static func hack_unit() -> ModuleDef:
 	d.armor = 6.0
 	d.color = Color(0.55, 0.45, 0.95)
 	d.abilities.append(Abilities.Hacker.new())
+	return d
+
+
+## 捕获模块：**强制对接**专用的资格装置（把有核装配体焊上来）。
+## 和黑客模块长得像、机制同构，但用途不同：黑客做远程入侵，捕获只能贴身硬接。
+static func capture_unit() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"capture_unit"
+	d.polygon = ModuleDef.make_rect(30.0, 30.0)
+	d.mass = 1.0
+	d.grip = 60.0
+	d.fallback_grip = 0.0
+	d.hp = 12.0
+	d.armor = 6.0
+	d.color = Color(0.85, 0.55, 0.35)
+	d.abilities.append(Abilities.Capture.new())
 	return d
 
 

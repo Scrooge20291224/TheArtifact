@@ -49,6 +49,14 @@ class Hacker extends ModuleAbility:
 		self_driven = true
 
 
+## 捕获模块：唯一能**强制对接**（把有核装配体焊上来）的装置。
+## 与 `Hacker` 分工不同——它不做远程入侵，只提供"硬接"的资格（DESIGN §16 D1）。
+class Capture extends ModuleAbility:
+	func _init() -> void:
+		# 焊进别人车里也仍然是它主人的资格凭证，不参与任何输入
+		self_driven = true
+
+
 ## 登舰 AI 的参数牌：行为在 `game._foe_boarding_step` 里（它才看得到场上所有装配体），
 ## 这个能力只说明"这台车会主动来焊你，并按 tap_hz 敲你的核心"。
 ## 之所以放在模块上而不是写死成敌人类型：把它打掉/打瘫，登舰行为就没了。

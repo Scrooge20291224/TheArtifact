@@ -265,10 +265,54 @@ func _best_edge_pair(host_body, other_body) -> Dictionary:
 						res = {
 							"host_mid": hmid,
 							"host_norm": hn,
+							"host_module": hm,
 							"donor_mid": dmid,
 							"donor_norm": oxf.basis_xform((op[j] + op[j2]) * 0.5 - oc).normalized(),
 						}
 	return res
+
+
+## 强制对接的资格：**接触边必须落在捕获模块自己的空闲面上**。
+## 接口长在模块表面——车上装了捕获模块，不代表别的模块也能去焊有主刚体：
+## 把机身凑上去是不行的，必须让捕获模块那一面露出来、由它去贴。
+func can_force_dock(host_body, other_body) -> bool:
+	var seam := _best_edge_pair(host_body, other_body)
+	if not seam.is_empty() and _is_capture_module(seam.get("host_module")):
+		return true
+	# 捕获模块不一定是**最靠近**的那条边（比如它装在车顶）：只要它自己贴到了对方，也算对准。
+	return _capture_in_contact(host_body, other_body)
+
+
+func _is_capture_module(m) -> bool:
+	if m == null:
+		return false
+	for ab in m.def.abilities:
+		if ab is Abilities.Capture:
+			return true
+	return false
+
+
+## 捕获模块自己的多边形有没有贴到对方（边中点间距 ≤ 20px，够区分"贴着"和"隔着一块车身"）。
+func _capture_in_contact(host_body, other_body) -> bool:
+	var eps := 20.0
+	for hm in host_body.modules:
+		if not _is_capture_module(hm):
+			continue
+		var hxf: Transform2D = host_body.global_transform * hm.local_xform
+		var hp: PackedVector2Array = hm.def.polygon
+		for i in hp.size():
+			var a: Vector2 = hxf * hp[i]
+			var b: Vector2 = hxf * hp[(i + 1) % hp.size()]
+			var hmid: Vector2 = (a + b) * 0.5
+			for om in other_body.modules:
+				var oxf: Transform2D = other_body.global_transform * om.local_xform
+				var op: PackedVector2Array = om.def.polygon
+				for j in op.size():
+					var c: Vector2 = oxf * op[j]
+					var d: Vector2 = oxf * op[(j + 1) % op.size()]
+					if hmid.distance_to((c + d) * 0.5) <= eps:
+						return true
+	return false
 
 
 ## 预演摆正后的位姿：以 donor 那条对接边的中点为轴心旋转，使两条边面对面，

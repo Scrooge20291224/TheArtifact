@@ -125,9 +125,11 @@ var _demo = null
 ##      这里只负责挂节点、每帧驱动与 HUD 拼接；不新增任何机制。
 ## 52 = 控制拓扑重构验收（DESIGN §16）。第一个场地只摆链式敌车 + 游离双模块，
 ##      验 P0-b / T4：打掉中间模块，物理分量应分裂，逻辑指针不应被改写。
-const TEST_STAGE := 52
+const TEST_STAGE := 53
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
-const STAGE52_VARIANT := 7
+const STAGE52_VARIANT := 2
+## 阶段 53 = 控制拓扑**定版**验收（DESIGN §16.6 定版）。子场景按 TESTPLAN 阶段 53 逐条推进。
+const STAGE53_VARIANT := 1
 
 ## 调试模式：测试期间关掉碰撞伤害（碰撞本身仍在，只是不结算伤害）。
 ## 目的是保护无线模块这类一撞就碎的测试件；正式内容前改回 false。
@@ -346,6 +348,8 @@ func _def_by_name(id: StringName) -> ModuleDef:
 			return DemoDefs.wireless(2)
 		&"hack_unit":
 			return DemoDefs.hack_unit()
+		&"capture_unit":
+			return DemoDefs.capture_unit()
 	return null
 
 
@@ -500,7 +504,7 @@ func _apply_test_stage() -> void:
 				# 52-2：强制对接（T3）。焊上有核敌车后物理同体但不受控，
 				# 再连打 K 制服它的核心。
 				_spawn_forced_dock_car(Vector2(300.0, 0.0))
-				_hint = "F 焊上有核敌车（物理一体但不受控）· K 连打制服敌方核心"
+				_hint = "让捕获模块那一面贴住有核敌车再按 F（物理一体但不受控）· K 连打制服敌方核心"
 			elif STAGE52_VARIANT == 3:
 				# 52-3：无线配对（T7/B4）。游离的位姿回显件按 U 配对后跟着你动；
 				# 有核的那台按 U 只会建入侵链路，不会变成"听你的"。
@@ -545,7 +549,7 @@ func _apply_test_stage() -> void:
 					_hint = "右键点敌车末端那门炮选中它 · 连打 K 争夺 · 赢了悬停看标签变『受控』，再朝原车开火"
 				else:
 					_hint = "场景错误：黑客模块没装上（争夺不会推进）"
-			else:
+			elif STAGE52_VARIANT == 7:
 				# 52-7：攻根（T11 / D6）。目标换成**会自己开、并且带无线**的敌车：
 				# U 建入侵链路 → 右键点它的核心（整棵树的根）→ 连打 K。
 				# 赢了核心自废，整台车同时失去控制源（不是只掉一门炮），按 F 可整块捡走。
@@ -559,6 +563,30 @@ func _apply_test_stage() -> void:
 					_hint = "靠近敌车按 U 建入侵链 · 右键点它的核心（树根）选中 · 连打 K：核心自废后整车停摆，再按 F 整块捡走"
 				else:
 					_hint = "场景错误：黑客模块没装上（争夺不会推进）"
+			else:
+				# 52-8：夺取后断链（T12 / D8）。夺下链车末端那门炮，再按 U 断掉入侵链：
+				# 指针按物理邻接重建，向上溯源回原主核心（没有永久归属）；
+				# 重新建链后要再夺一次，不自动归我。
+				_spawn_chain_car(Vector2(300.0, 0.0))
+				var has_hack8 := false
+				for m in player_assembly.modules:
+					for ab in m.def.abilities:
+						if ab is Abilities.Hacker:
+							has_hack8 = true
+				if has_hack8:
+					_hint = "F 会被拒绝（本车只有黑客模块）· U 建链 · 右键末端那门炮 · 连打 K 拿下 · 再按 U 断链：标签回『敌方』、左键打不出"
+				else:
+					_hint = "场景错误：黑客模块没装上（争夺不会推进）"
+		53:
+			# 阶段 53-1（B1 普通对接 + 单树约束）：只把"接触的那一块"接进来。
+			# 右边那块没被碰到的游离件不该跟着走——它连"顺带"都不该发生。
+			_spawn_free_pair(Vector2(210.0, -150.0))
+			var lone := bake.spawn_component([
+				{"def": DemoDefs.armor_plate(), "xform": Transform2D.IDENTITY, "faction": Types.Faction.NEUTRAL},
+			])
+			lone.position = Vector2(170.0, 160.0)
+			assemblies.append(lone)
+			_hint = "F 对接左上那块双模块 · 右下单独那块不该被带走（没被接触）· 悬停看标签、面板看模块数"
 		_:
 			pass
 	# 每个阶段都补一把枪：射击是通用手段，不该因为换场景就缺席
@@ -2058,6 +2086,14 @@ func _try_dock() -> void:
 	if foe == null:
 		_hint = "附近没有可对接的装配体"
 		return
+	# 强制对接是**捕获模块**的职责；黑客模块只能远程入侵（U），不能硬接。
+	if not _has_capture(player_assembly):
+		_hint = "强制对接需要捕获模块（黑客模块只能远程入侵）"
+		return
+	# 装了捕获模块还不够：接口长在模块表面上，必须让**捕获模块自己那一面**去贴对方。
+	if not bake.can_force_dock(player_assembly, foe):
+		_hint = "换一面：只有捕获模块自己的空闲面对准它，才能强制对接"
+		return
 	var fn: int = foe.modules.size()
 	var foe_core = foe.controller_module
 	if bake.merge(player_assembly, foe, true):
@@ -2164,6 +2200,17 @@ func _next_hack_target(me):
 			continue
 		return m
 	return null
+
+
+## 车上有没有一块还在替它出力的**捕获模块**（强制对接的资格）。
+## 和黑客模块分开问：黑客管远程入侵，捕获管硬接，两者不可互相替代。
+func _has_capture(asm) -> bool:
+	for e in asm.abilities:
+		if not (e["ability"] is Abilities.Capture):
+			continue
+		if e["module"].is_live() and asm.owns_module(e["module"]):
+			return true
+	return false
 
 
 ## 这台车上有没有一块还在替它出力的黑客模块（用来决定"它有没有进攻能力"）。
