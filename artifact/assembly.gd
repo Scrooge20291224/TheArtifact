@@ -784,6 +784,9 @@ func _tick_intrusion(_delta: float) -> void:
 ## children 不动（还挂它，沿它失根）。children 的清 null 是 D9′ 第 3 条
 ## （被配对无线模块 disabled 时的让位特例），由 `_span_chain` 处理。
 func _break_wireless(m, peer) -> void:
+	var other_body = null
+	if is_instance_valid(peer):
+		other_body = peer.assembly
 	if is_instance_valid(peer) and peer.get_state(&"peer", null) == m:
 		peer.set_state(&"peer", null)
 		peer.set_state(&"peer_initiator", false)
@@ -793,6 +796,11 @@ func _break_wireless(m, peer) -> void:
 		peer.connected_by = null
 	m.set_state(&"peer", null)
 	m.set_state(&"peer_initiator", false)
+	# 对端刚体也要重新铺一次：它的子树原本挂在这块无线下面，
+	# 而这次的断链是**我**发起方之一判定出来的，对端自己的 `_prune_dead_peers`
+	# 看到 peer 已被清空就不会再处理，不在这里补一次就永远留在旧父指针上。
+	if is_instance_valid(other_body) and other_body != self:
+		other_body._rebuild_connected_by()
 
 
 ## 配对自动解除：链路成立的判据是"**只有一端有活跃核心**"（见 `Wireless._link_live`）。
@@ -801,6 +809,7 @@ func _break_wireless(m, peer) -> void:
 ## 断开走 D9′ 第 1 条：被配对一方自己的 parent 变 null（children 不动，沿它失根）。
 func _prune_dead_peers() -> void:
 	var mine := has_active_core()
+	var broke := false
 	for m in modules:
 		# 只看结构性存活：被打干扰的无线模块不该触发"配对解除"
 		if not m.is_live() or m.def.bank_size <= 0:
@@ -817,6 +826,12 @@ func _prune_dead_peers() -> void:
 			gone = true
 		if gone:
 			_break_wireless(m, peer)
+			broke = true
+	# 断链后必须重铺一次逻辑树（D9′ 第 2/3 条）：
+	# `_break_wireless` 只清被配对方自己的 parent，它的 children 仍挂在那个已经断掉的
+	# 节点下面，箭头会留在画面上；残骸退出逻辑树、children 重新认父都要靠这次重建。
+	if broke:
+		_rebuild_connected_by()
 
 
 ## 模块在世界里的位置（用质心，不用刚体原点）。
@@ -876,6 +891,55 @@ func linked_bodies(acc: Array = []) -> Array:
 	return acc
 
 
+## 两块模块之间有没有直接物理接缝（links 是双向登记的，查一端即可）。
+func _physically_linked(a, b) -> bool:
+	for wr in a.links:
+		if wr.get_ref() == b:
+			return true
+	return false
+
+
+## 把这颗无线模块顶成整块的**逻辑根**（配对时用，显式旋转，不依赖 bake 的隐式选根）。
+## 做法：
+##   ① 它原来的子节点全部跳过它，改挂到它原来的父节点上；
+##   ② 原来的根反过来挂到它下面。
+## 例：甲(根)→B→C→W→D  ⟹  W→甲→B→C→D（C 的子从 W 换成 D，W 的子变成甲）。
+## 返回 true = 真的旋转了；false = 它本来就是根（或参数非法），无需处理。
+## 边界：
+##   - 它本来就是根 → 直接返回 false，调用方接着写 `connected_by` 即可；
+##   - 它有多个子节点 → 全部改挂到它的父，不会漏；
+##   - 它的父是 null（既不是根又不合法）→ 视为非法，不旋转，交给后续重建兜底。
+func reroot_at(w) -> bool:
+	if not is_instance_valid(w) or not modules.has(w):
+		return false
+	var p = w.connected_by
+	if p == null or not is_instance_valid(p):
+		return false
+	# 沿父指针找旧根（防环：上限保护）。
+	var old_root = w
+	var guard := 0
+	while is_instance_valid(old_root.connected_by) and guard < 256:
+		old_root = old_root.connected_by
+		guard += 1
+	if old_root == w or not modules.has(old_root):
+		return false
+	# 硬约束（DESIGN §16 推论：每条逻辑边两端必须**直接存在物理边**）：
+	# 只有"无线和旧根直接相邻"时才能让旧根挂到它下面。
+	# 中间隔着一串的时候，互换会造出一条物理上不存在的逻辑边（旧根和无线并不相邻），
+	# 那种情况交给物理邻接 BFS —— 结果是 无线 → 物理邻居 → … → 旧根，方向同样翻转，
+	# 但每一步都踩在真实接缝上。
+	if not _physically_linked(w, old_root):
+		return false
+	# ① 子节点跳过它
+	for m in modules:
+		if m != w and m.connected_by == w:
+			m.connected_by = p
+	# ② 旧根挂到它下面
+	w.connected_by = null
+	old_root.connected_by = w
+	return true
+
+
 ## 配对：双向写 peer。只写运行时状态，不改拓扑。
 ## 同时记**方向**（`peer_initiator`）：这套配对是谁先伸手的。
 ## 配对是一份单向契约——只有发起方能主动断开；被发起方想解，只能夺下对方的无线模块。
@@ -893,7 +957,14 @@ func pair_wireless(other_module) -> bool:
 	# 挂到己方无线模块下；己方无线模块若还没有父，挂到己方核心（保证上溯能到根核心）。
 	var other_body = other_module.assembly
 	if other_body != null and not other_body.has_active_core():
+		# 无主游离体：先把它「旋转」成以无线为根，再把这块无线挂到我这边的无线模块下。
+		# 旋转是**显式的拓扑动作**，不靠 bake 的隐式选根：
+		# 无线它原来的子节点跳过它、改挂到它的父节点上；原来的根挂到它下面。
+		# 结果是一条干净链：我的无线 → 对方的无线 → 旧根 → …（原方向整条翻转，正是"我通过它遥控整块"）。
+		other_body.reroot_at(other_module)
 		other_module.connected_by = mine
+		# 收尾重算一次，保证不变量（单根 / D9 失效让位 / 多子节点不漏）。
+		other_body.refresh_links()
 	if mine.connected_by == null and not mine.def.is_core:
 		var my_core = control_core()
 		if my_core != null:

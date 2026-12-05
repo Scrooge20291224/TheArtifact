@@ -131,7 +131,7 @@ const TEST_STAGE := 53
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
 const STAGE52_VARIANT := 2
 ## 阶段 53 = 控制拓扑**定版**验收（DESIGN §16.6 定版）。子场景按 TESTPLAN 阶段 53 逐条推进。
-const STAGE53_VARIANT := 14
+const STAGE53_VARIANT := 8
 
 ## 调试模式：测试期间关掉碰撞伤害（碰撞本身仍在，只是不结算伤害）。
 ## 目的是保护无线模块这类一撞就碎的测试件；正式内容前改回 false。
@@ -640,7 +640,22 @@ func _apply_test_stage() -> void:
 				# 阶段 53-2（B3 / D11.0 正常配对）：玩家车（内置无线）+ 无主游离体（无线 + 装甲）。
 				# 靠近按 U 配对 → 配对即改写 parent，游离体整块直接听我（§16 树落地）。
 				_spawn_free_drone(Vector2(220.0, -120.0))
-				_hint = "靠近无线游离体按 U 配对 · 悬停它两块标签应变『受控』· 面板应列出无线+装甲 · 再按 U 断开标签回『无写入者』"
+				# 附加 case（2026-12-05 用户提出）：核心 → 装甲 → 装甲 → 无线，无线是**叶子**。
+				# 先把核心打掉（无核后游离根必须换成无线），再按 U 配对：
+				# 整串（无线 + 两块装甲）都要变成受控，不能留下"甲自己当根"的孤立逻辑树。
+				_install_on_player(DemoDefs.weapon_cannon(), Vector2(20.0, 0.0))
+				var tangle := bake.spawn_component([
+					{"def": DemoDefs.spar_core(), "xform": Transform2D(0.0, Vector2(0.0, -90.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(0.0, -60.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(0.0, -30.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.wireless(2), "xform": Transform2D(0.0, Vector2(0.0, 0.0)), "faction": Types.Faction.HOSTILE},
+				])
+				tangle.position = Vector2(420.0, 0.0)
+				tangle.controller_module = tangle.modules[0]
+				for i in range(tangle.modules.size() - 1):
+					bake.link(tangle.modules[i], tangle.modules[i + 1])
+				assemblies.append(tangle)
+				_hint = "① 左上无线游离体按 U 配对→整块受控→再 U 断开回『无写入者』 · ② 右侧那台开火打掉核心→它无核后按 U 配对→无线+两块装甲都要变『受控』（不能剩一块自己当根）"
 			elif STAGE53_VARIANT == 3:
 				# 阶段 53-3（D2 起手点不许跳·捕获）：玩家装捕获模块 + 有核敌车（可接触）。
 				# 焊上后右键乱点（核心/别的模块）应被拒，只有贴住的那一块可选中。
@@ -680,11 +695,29 @@ func _apply_test_stage() -> void:
 				assemblies.append(chain)
 				_hint = "开火打瘫中间那块配重（与你同高）→ 逻辑树箭头应跳过残骸：core→上配重→炮"
 			elif STAGE53_VARIANT == 7:
-				# 阶段 53-7（D9′ 无线特例）：无主无线游离体（无线 + 装甲），配对后打瘫无线模块。
-				# 被配对无线模块 disabled → 它 parent = null，下游有线 children 也一律 null（第 2、3 条）。
+				# 阶段 53-7（D9′ 无线特例）：敌方母舰用**正常配对**遥控无人机。
+				# 玩家打瘫无人机的无线模块 → 被配对方 parent = null、无人机整块失根（无写入者）。
+				# 不能拿自己的配对件来测：同一逻辑树上的模块有碰撞无伤害，玩家打不坏它。
 				_install_on_player(DemoDefs.weapon_cannon(), Vector2(20.0, 0.0))
-				_spawn_free_drone(Vector2(220.0, -120.0))
-				_hint = "按 U 配对游离体 → 开火打瘫无线模块（变残骸即停，别打第二段）→ 无线和装甲都无入边箭头、标签『无写入者』"
+				var mother7 := bake.spawn_component([
+					{"def": DemoDefs.spar_core(), "xform": Transform2D(0.0, Vector2(0.0, 0.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(40.0, 0.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.wireless(2), "xform": Transform2D(0.0, Vector2(0.0, -28.0)), "faction": Types.Faction.HOSTILE},
+				])
+				mother7.position = Vector2(480.0, 0.0)
+				mother7.controller_module = mother7.modules[0]
+				bake.link(mother7.modules[0], mother7.modules[1])
+				bake.link(mother7.modules[0], mother7.modules[2])
+				assemblies.append(mother7)
+				var drone7 := bake.spawn_component([
+					{"def": DemoDefs.wireless(2), "xform": Transform2D.IDENTITY, "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(36.0, 0.0)), "faction": Types.Faction.HOSTILE},
+				])
+				drone7.position = Vector2(260.0, 0.0)
+				bake.link(drone7.modules[0], drone7.modules[1])
+				assemblies.append(drone7)
+				mother7.pair_wireless(drone7.wireless_module())
+				_hint = "先看母舰→无人机的绿色配对箭头 · 开火把**无人机那块无线**打成残骸（变残骸即停，别打第二段）→ 无人机的无线和装甲都应变『无写入者』、无入边箭头"
 			elif STAGE53_VARIANT == 8:
 				# 阶段 53-8（D10 核心失效 + 长兄接管）：链式敌车，打瘫核心。
 				# 核心 disabled → 长兄（它唯一的 child 装甲）接管成根 → 整块无主 → 可普通对接。
