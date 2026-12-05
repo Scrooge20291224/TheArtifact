@@ -65,9 +65,6 @@ var _label: Label
 var _scope_label: Label = null
 ## 阶段 54：甲板的初始位置框（世界坐标）。甲板滑走后框留在原地，作为位移参照。
 var _deck_ghost := Rect2()
-## 阶段 54 诊断：平台自航链路的运行时状态（每 0.5s 打一行到输出面板）
-var _deck_diag_asm = null
-var _deck_diag_t := 0.0
 ## 右下角的装配体信号面板（只读，P1）。
 ## 用 preload 而不是 class_name：headless 运行不会扫描全局类，class_name 解析不到。
 const SignalPanelScript = preload("res://ui/signal_panel.gd")
@@ -912,7 +909,6 @@ func _apply_test_stage() -> void:
 			deck.z_index = -10
 			# 甲板初始位置框：开阔地上唯一的静止参照（场地参照墙已去掉）
 			_deck_ghost = Rect2(270.0, -150.0, 300.0, 300.0)
-			_deck_diag_asm = deck
 			for i in range(1, deck.modules.size()):
 				bake.link(deck.modules[0], deck.modules[i])
 			# 玩家的指挥模块：把它**跨刚体**直接指定为平台 target 的来源。
@@ -3980,21 +3976,6 @@ func _physics_process(delta: float) -> void:
 	assemblies = assemblies.filter(func(a): return is_instance_valid(a))
 	for a in assemblies:
 		a.step_physics(delta)
-
-	# 阶段 54 平台自航诊断：一次性回答"是配对没成功、是 target 没值、还是推力没输出"。
-	if TEST_STAGE == 54 and is_instance_valid(_deck_diag_asm):
-		_deck_diag_t += delta
-		if _deck_diag_t >= 0.5:
-			_deck_diag_t = 0.0
-			var dk = _deck_diag_asm
-			var fm = dk.modules[0] if not dk.modules.is_empty() else null
-			if fm != null:
-				var ax: Dictionary = dk.module_axes(fm)
-				print("[deck] controlled=%s vel=%s target=%s throttle=%.2f steer=%.2f thrusters=%d" % [
-					str(dk.controlled), str(dk.linear_velocity.round()),
-					str(dk.point_value(fm, &"target")),
-					float(ax.get("throttle", 0.0)), float(ax.get("steer", 0.0)),
-					dk._thrusters.size()])
 
 	# 强夺读条：必须在装配体步进之后推——候选判定读的是这一帧的控制源与位姿
 	_tick_hijack(delta)
