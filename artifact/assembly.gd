@@ -578,22 +578,28 @@ func _rebuild_connected_by() -> void:
 
 ## 从 root 沿物理 links 做 BFS，给「归 owner_core 管的模块」建链式 connected_by。
 ## 只走活跃模块；遇到别的核心、或归别的核心管的模块就停（切断强制对接的 seam 边）。
+## D9 失效让位：WRECK/DISABLED 的模块退出逻辑树（parent = null），
+## 它的 children 改挂 grandparent；EMP 干扰（离线但没失效）只断自己、children 仍挂它。
 func _span_chain(root, owner_core) -> void:
 	var seen := {root: true}
-	var q: Array = [root]
+	var q: Array = [{"m": root, "parent": null}]
 	while not q.is_empty():
-		var cur = q.pop_front()
+		var e = q.pop_front()
+		var cur = e["m"]
+		var parent = e["parent"]
+		var failed: bool = cur != root and not cur.is_live()
+		var offline: bool = not failed and not cur.is_active()
+		cur.connected_by = null if (cur == root or failed or offline) else parent
 		for wr in cur.links:
 			var n = wr.get_ref()
-			if n == null or seen.has(n) or not n.is_active():
+			if n == null or seen.has(n):
 				continue
 			if n.def.is_core:
 				continue
 			if _owner_core(n) != owner_core:
 				continue
-			n.connected_by = cur
 			seen[n] = true
-			q.append(n)
+			q.append({"m": n, "parent": parent if failed else cur})
 
 
 ## 这块模块在逻辑上归哪颗核心管。owner 记录强制对接的敌方归属；

@@ -129,7 +129,7 @@ const TEST_STAGE := 53
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
 const STAGE52_VARIANT := 2
 ## 阶段 53 = 控制拓扑**定版**验收（DESIGN §16.6 定版）。子场景按 TESTPLAN 阶段 53 逐条推进。
-const STAGE53_VARIANT := 5
+const STAGE53_VARIANT := 6
 
 ## 调试模式：测试期间关掉碰撞伤害（碰撞本身仍在，只是不结算伤害）。
 ## 目的是保护无线模块这类一撞就碎的测试件；正式内容前改回 false。
@@ -194,14 +194,17 @@ class PoseEcho extends Node2D:
 
 ## 悬停指示画在**独立的顶层节点**上：game 自己的 `_draw` 在子节点之前执行，
 ## 直接画会被车体贴图盖住（用户看到的就是"名字被模块遮了一半"）。
+## 逻辑树箭头（§16 验收工具）同样画在这里，保证置顶可见。
 class HoverLayer extends Node2D:
 	var text := ""
 	var jam := 0.0
+	var game = null
 
 	func _ready() -> void:
 		z_index = 100
 
 	func _draw() -> void:
+		_draw_tree_arrows()
 		if text == "":
 			return
 		var font := ThemeDB.fallback_font
@@ -215,6 +218,34 @@ class HoverLayer extends Node2D:
 			draw_rect(bar, Color(0.0, 0.0, 0.0, 0.65), true)
 			draw_rect(Rect2(bar.position, Vector2(bar.size.x * jam, bar.size.y)),
 				Color(1.0, 0.86, 0.30) if jam < 0.999 else Color(1.0, 0.35, 0.30), true)
+
+	## 逻辑树箭头：从父指向子；每段父子关系按父模块 uid 取不同颜色（确定性散列，不闪烁）。
+	func _draw_tree_arrows() -> void:
+		if game == null or not is_instance_valid(game):
+			return
+		for a in game.assemblies:
+			if not is_instance_valid(a):
+				continue
+			for m in a.modules:
+				var p = m.connected_by
+				if p == null or not is_instance_valid(p) or p.assembly != a:
+					continue
+				var col := Color.from_hsv(fmod(float(p.uid) * 0.6180339887498949, 1.0), 0.85, 0.95, 0.95)
+				var from: Vector2 = a.global_transform * p.local_xform.origin
+				var to: Vector2 = a.global_transform * m.local_xform.origin
+				var d := to - from
+				var dist := d.length()
+				if dist < 10.0:
+					continue
+				var dir := d / dist
+				var n := dir.orthogonal()
+				var t := 10.0
+				while t <= dist - 2.0:
+					var tip: Vector2 = from + dir * t
+					var back: Vector2 = tip - dir * 7.0
+					draw_line(back + n * 4.0, tip, col, 2.0)
+					draw_line(back - n * 4.0, tip, col, 2.0)
+					t += 22.0
 
 
 ## 一场对抗。字段就是全部状态，不再用字符串键字典：
@@ -618,6 +649,22 @@ func _apply_test_stage() -> void:
 					bake.link(chain.modules[i], chain.modules[i + 1])
 				assemblies.append(chain)
 				_hint = "贴住中间那块装甲（与你同高）按 F · 夺下它 → 它下游的炮应一起过来 · 越靠根（往上）越难夺"
+			elif STAGE53_VARIANT == 6:
+				# 阶段 53-6（D9 失效让位）：链式敌车，玩家打瘫中间块，观察 children 让位到 grandparent。
+				# 用低甲配重当中间块：一枪能打瘫但不至于当场摧毁（残骸耐久还有第二段）。
+				_install_on_player(DemoDefs.weapon_cannon(), Vector2(20.0, 0.0))
+				var chain := bake.spawn_component([
+					{"def": DemoDefs.spar_core(), "xform": Transform2D(0.0, Vector2(0.0, -60.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.spar_weight(), "xform": Transform2D(0.0, Vector2(0.0, -30.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.spar_weight(), "xform": Transform2D(0.0, Vector2(0.0, 0.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.weapon_cannon(), "xform": Transform2D(0.0, Vector2(0.0, 30.0)), "faction": Types.Faction.HOSTILE},
+				])
+				chain.position = Vector2(320.0, 0.0)
+				chain.controller_module = chain.modules[0]
+				for i in range(chain.modules.size() - 1):
+					bake.link(chain.modules[i], chain.modules[i + 1])
+				assemblies.append(chain)
+				_hint = "开火打瘫中间那块配重（与你同高）→ 逻辑树箭头应跳过残骸：core→上配重→炮"
 			else:
 				# 阶段 53-1（B1 普通对接 + 单树约束）：只把"接触的那一块"接进来。
 				# 右边那块没被碰到的游离件不该跟着走——它连"顺带"都不该发生。
@@ -3427,6 +3474,7 @@ func _build_hud() -> void:
 	signal_panel.targets = []
 	# 悬停指示必须画在所有车体之上，所以单独挂一个顶层节点
 	_hover_layer = HoverLayer.new()
+	_hover_layer.game = self
 	add_child(_hover_layer)
 	_update_hud()
 
@@ -3458,6 +3506,9 @@ func _physics_process(delta: float) -> void:
 	if has_link or _links_drawn:
 		queue_redraw()
 		_links_drawn = has_link
+	# 阶段 53：逻辑树箭头是调试验收工具，每帧重绘（拓扑随夺取/失效实时变）
+	if TEST_STAGE == 53 and _hover_layer != null:
+		_hover_layer.queue_redraw()
 	# 悬停指示：鼠标在动就得每帧刷新（内容在顶层 HoverLayer 上画，不会被车体盖住）
 	_hover_module = _module_at(get_global_mouse_position())
 	_update_hover_layer()
