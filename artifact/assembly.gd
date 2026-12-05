@@ -601,7 +601,10 @@ func _rebuild_connected_by() -> void:
 		if p.assembly != null and p.assembly != self:
 			explicit = _wireless_edge_live(m, p)
 			if not explicit and is_instance_valid(p.assembly):
-				explicit = has_intrusion_from(p.assembly) or p.assembly.has_intrusion_from(self)
+				# 夺取边看**关系还在不在**（结构），不看它还 live 不 live：
+				# 被攻方核心被打掉（D6 攻根）时已经夺下的模块必须继续挂在攻方模块下，
+				# 否则攻根会顺手把之前夺到的两颗也一起吐回去。
+				explicit = intrusion_from(p.assembly) != null or p.assembly.intrusion_from(self) != null
 		elif phys_root.has(p) and phys_root.has(m) and phys_root[p] != phys_root[m]:
 			explicit = true
 		if not explicit:
@@ -750,14 +753,29 @@ func add_intrusion(by, target = null, share := 1.0) -> void:
 	intrusions.append({"by": by, "target": target, "share": share})
 
 
+## 入侵关系的**结构**是否还成立：只问两块无线模块还在不在、还在不在链路半径内。
+## 与 `intrusion_live` 的区别：这里**不问**被攻方是否还有控制源。
+## 已夺取的模块靠这条关系维系跨刚体的父边，被攻方核心被打掉（D6 攻根）
+## 不该让已经归攻方的模块跟着掉线——它们本来就是靠无线配对挂过去的。
+func intrusion_link_alive(attacker) -> bool:
+	if not is_instance_valid(attacker) or attacker == self:
+		return false
+	var mine = wireless_module()
+	var theirs = attacker.wireless_module()
+	if mine == null or theirs == null:
+		return false
+	return wireless_in_range(mine, theirs)
+
+
 ## 链路失效就当帧断开关系。进度本身不在这里：它是攻方推的，回落也归攻方
 ## （`game._advance_duel` 在没有推手时按速率清），本体只负责"这条关系还成不成立"。
+## 注意用**结构**判定：被攻方核心没了不等于这条线断了（见 `intrusion_link_alive`）。
 func _tick_intrusion(_delta: float) -> void:
 	if intrusions.is_empty():
 		return
 	var keep: Array = []
 	for e in intrusions:
-		if intrusion_live(e["by"]):
+		if intrusion_link_alive(e["by"]):
 			keep.append(e)
 	intrusions = keep
 

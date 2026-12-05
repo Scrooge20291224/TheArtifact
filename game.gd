@@ -131,7 +131,7 @@ const TEST_STAGE := 53
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
 const STAGE52_VARIANT := 2
 ## 阶段 53 = 控制拓扑**定版**验收（DESIGN §16.6 定版）。子场景按 TESTPLAN 阶段 53 逐条推进。
-const STAGE53_VARIANT := 10
+const STAGE53_VARIANT := 12
 
 ## 调试模式：测试期间关掉碰撞伤害（碰撞本身仍在，只是不结算伤害）。
 ## 目的是保护无线模块这类一撞就碎的测试件；正式内容前改回 false。
@@ -754,11 +754,21 @@ func _apply_test_stage() -> void:
 				_loot_pref[foe11] = []
 				_hint = "敌车自己入侵你 · 连打 K 反推到读条回满（= 打退）· 左下提示『X 获得 3 秒锁』· 锁期间敌 AI 不再盯那块"
 			elif STAGE53_VARIANT == 12:
-				# 阶段 53-12（D6 攻根）：无线入侵整棵树的根。核心自废 → 整车控制断；
+				# 阶段 53-12（D6 攻根）：一路夺到树根（核心），攻根成功后核心自废 → 整车控制被阻断；
 				# 不自动归我，要重新贴上去按 F 普通对接才吃下。
+				# 起手点照 D2 走：无线 → 装甲 → 核心（不能跳格，所以核心是第三个才可选）。
 				_install_on_player(DemoDefs.hack_unit(), Vector2(20.0, -40.0))
-				_spawn_forced_dock_car(Vector2(320.0, 0.0), true)
-				_hint = "靠近敌车按 U 建入侵链 · 右键点它的核心（树根）· 连打 K：核心自废 → 整车停摆（不自动归我）· 再贴上去按 F 整块捡走"
+				var chain12 := bake.spawn_component([
+					{"def": DemoDefs.spar_core(), "xform": Transform2D(0.0, Vector2(0.0, 0.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(40.0, 0.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.wireless(2), "xform": Transform2D(0.0, Vector2(80.0, 0.0)), "faction": Types.Faction.HOSTILE},
+				])
+				chain12.position = Vector2(240.0, 0.0)
+				chain12.controller_module = chain12.modules[0]
+				for i in range(chain12.modules.size() - 1):
+					bake.link(chain12.modules[i], chain12.modules[i + 1])
+				assemblies.append(chain12)
+				_hint = "靠近敌车按 U 建链 · 只能从最右的无线开始夺（核心在最左，一开始点它会被拒）· 连打 K：无线 → 装甲 → 核心（攻根）· 攻根后核心自废、整车停摆且不归我 · 再贴上去按 F 整块捡走"
 			elif STAGE53_VARIANT == 13:
 				# 阶段 53-13（D8/D11.3 断链回原主）：无线入侵夺下末端无线模块，
 				# 再按 U 断链 → 指针按物理邻接溯回原树（不永久归属）；重新建链要再夺一次。
@@ -2509,8 +2519,12 @@ func _live_hacker_module(asm):
 ## 关系里带着"它要押走我哪一块"（`target`），空就是核心——押注写在开打前。
 func _sync_defense_duels() -> void:
 	var me = player_assembly
-	# 关系没了（被结算 / 被清空）就不用再挂着这一场
-	duels = duels.filter(func(d): return d.is_attack() or me.intrusions.has(d.entry))
+	# 关系没了（被结算 / 被清空）就不用再挂着这一场。
+	# 另外读条只认**还能推进**的链路（live）：对方核心被打掉就攻不动了，
+	# 那条关系还留着（它可能正维系着已经被我夺下的模块的边），但不该继续占着一根条。
+	duels = duels.filter(func(d):
+		return d.is_attack() \
+			or (me.intrusions.has(d.entry) and me.intrusion_live(d.entry["by"])))
 	for e in me.intrusions:
 		var foe = e["by"]
 		if not is_instance_valid(foe) or not me.intrusion_live(foe):
@@ -3356,9 +3370,10 @@ func _capture(core) -> void:
 			if m.has_active_core():
 				lifecycle.disable_core(asm, m)
 				n += 1
-		# 核心没了，链路自然也不成立：把打进本体的关系全清掉，别留一堆不会再活的暗线
-		asm.intrusions.clear()
-		_hint = "核心已禁用 ×%d · 入侵链路解除 · 整块变成可对接件（按 F 捡走）" % n
+		# 不清 intrusions：攻根时核心往往已是光杆司令（子树早被逐格夺走），
+		# 它的 disable 只该摘掉它自己，不该把已经挂在我黑客模块下的模块一起丢掉。
+		# 关系的自然失效交给 `_tick_intrusion`（超距 / 无线模块被打坏才算断）。
+		_hint = "核心已禁用 ×%d（攻根）· 已夺模块仍归你 · 剩余无主块可按 F 捡走" % n
 
 
 ## 可对接候选：有模块、没有活跃核心、不是玩家自己、不是自己身上的盾、
