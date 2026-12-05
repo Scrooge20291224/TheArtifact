@@ -131,7 +131,7 @@ const TEST_STAGE := 53
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
 const STAGE52_VARIANT := 2
 ## 阶段 53 = 控制拓扑**定版**验收（DESIGN §16.6 定版）。子场景按 TESTPLAN 阶段 53 逐条推进。
-const STAGE53_VARIANT := 12
+const STAGE53_VARIANT := 14
 
 ## 调试模式：测试期间关掉碰撞伤害（碰撞本身仍在，只是不结算伤害）。
 ## 目的是保护无线模块这类一撞就碎的测试件；正式内容前改回 false。
@@ -1858,14 +1858,18 @@ func _draw_duel_bars() -> void:
 func _has_drawable_links() -> bool:
 	if not is_instance_valid(player_assembly):
 		return false
-	if player_assembly.linked_bodies().size() > 1:
-		return true
+	# 场上任何一条无线配对都要画（含与玩家无关的母舰 ↔ 无人机）。
 	for b in assemblies:
-		if not is_instance_valid(b) or b == player_assembly:
+		if not is_instance_valid(b):
 			continue
-		for e in b.intrusions:
-			if e.get("by") == player_assembly:
+		for m in b.modules:
+			if m.is_active() and is_instance_valid(m.get_state(&"peer", null)):
 				return true
+			if b == player_assembly:
+				continue
+			for e in b.intrusions:
+				if e.get("by") == player_assembly:
+					return true
 	return false
 
 
@@ -1874,10 +1878,13 @@ func _has_drawable_links() -> bool:
 ## 被发起方要解只能夺下对方的捕获 / 电子战模块。所以箭头永远从**发起方**指向**被发起方**，
 ## 谁先伸手一眼看得出来。测试期靠它确认"到底连没连上"，正式内容里属于调试层。
 func _draw_link_arrows() -> void:
-	if not is_instance_valid(player_assembly):
-		return
 	var seen := {}
-	for b in player_assembly.linked_bodies():
+	# 全场的无线配对都画，不只是玩家可达的那些：
+	# "母舰 ↔ 无人机"这种与自己无关的配对也必须看得见，否则读不出对方是不是靠遥控驱动机
+	# （53-14 跳板场景尤其致命——看不到那条配对就不知道从哪儿跳）。
+	for b in assemblies:
+		if not is_instance_valid(b):
+			continue
 		for m in b.modules:
 			if not m.is_active():
 				continue
@@ -1906,6 +1913,8 @@ func _draw_link_arrows() -> void:
 				to_m.assembly.global_transform * to_m.local_xform.origin,
 				Color(0.45, 0.95, 0.60, 0.80))
 	# 我方发起的入侵链路（只画与自己有关的，场地大了也不至于满屏线）
+	if not is_instance_valid(player_assembly):
+		return
 	for b in assemblies:
 		if not is_instance_valid(b) or b == player_assembly:
 			continue
