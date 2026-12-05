@@ -129,7 +129,7 @@ const TEST_STAGE := 53
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
 const STAGE52_VARIANT := 2
 ## 阶段 53 = 控制拓扑**定版**验收（DESIGN §16.6 定版）。子场景按 TESTPLAN 阶段 53 逐条推进。
-const STAGE53_VARIANT := 7
+const STAGE53_VARIANT := 8
 
 ## 调试模式：测试期间关掉碰撞伤害（碰撞本身仍在，只是不结算伤害）。
 ## 目的是保护无线模块这类一撞就碎的测试件；正式内容前改回 false。
@@ -671,6 +671,12 @@ func _apply_test_stage() -> void:
 				_install_on_player(DemoDefs.weapon_cannon(), Vector2(20.0, 0.0))
 				_spawn_free_drone(Vector2(220.0, -120.0))
 				_hint = "按 U 配对游离体 → 开火打瘫无线模块（变残骸即停，别打第二段）→ 无线和装甲都无入边箭头、标签『无写入者』"
+			elif STAGE53_VARIANT == 8:
+				# 阶段 53-8（D10 核心失效 + 长兄接管）：链式敌车，打瘫核心。
+				# 核心 disabled → 长兄（它唯一的 child 装甲）接管成根 → 整块无主 → 可普通对接。
+				_install_on_player(DemoDefs.weapon_cannon(), Vector2(20.0, 0.0))
+				_spawn_chain_car(Vector2(300.0, 0.0))
+				_hint = "开火打瘫链车最左边的核心（一枪变残骸）→ 长兄（右邻装甲）接管成根、整块无主 → 贴上去按 F 普通对接整块归你"
 			else:
 				# 阶段 53-1（B1 普通对接 + 单树约束）：只把"接触的那一块"接进来。
 				# 右边那块没被碰到的游离件不该跟着走——它连"顺带"都不该发生。
