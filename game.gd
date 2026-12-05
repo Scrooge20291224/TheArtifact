@@ -1744,10 +1744,14 @@ func _update_hover_layer() -> void:
 	var tag := "受控"
 	if not m.is_active():
 		tag = "已失效"
-	elif m.assembly == null or m.assembly.signal_source(m) == null:
+	elif m.assembly == null:
 		tag = "无写入者"
-	elif m.faction != Types.Faction.PLAYER:
-		tag = "敌方"
+	else:
+		var src = m.assembly.signal_source(m)
+		if src == null:
+			tag = "无写入者"
+		elif not is_instance_valid(player_assembly) or src != player_assembly.controller_module:
+			tag = "敌方"
 	_hover_layer.text = "%s  ·  %s" % [String(m.def.id), tag]
 	_hover_layer.jam = clampf(float(m.jam), 0.0, 1.0)
 	_hover_layer.queue_redraw()
