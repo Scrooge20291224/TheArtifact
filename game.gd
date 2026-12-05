@@ -129,7 +129,7 @@ const TEST_STAGE := 53
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
 const STAGE52_VARIANT := 2
 ## 阶段 53 = 控制拓扑**定版**验收（DESIGN §16.6 定版）。子场景按 TESTPLAN 阶段 53 逐条推进。
-const STAGE53_VARIANT := 6
+const STAGE53_VARIANT := 7
 
 ## 调试模式：测试期间关掉碰撞伤害（碰撞本身仍在，只是不结算伤害）。
 ## 目的是保护无线模块这类一撞就碎的测试件；正式内容前改回 false。
@@ -665,6 +665,11 @@ func _apply_test_stage() -> void:
 					bake.link(chain.modules[i], chain.modules[i + 1])
 				assemblies.append(chain)
 				_hint = "开火打瘫中间那块配重（与你同高）→ 逻辑树箭头应跳过残骸：core→上配重→炮"
+			elif STAGE53_VARIANT == 7:
+				# 阶段 53-7（D9′ 无线特例）：无主无线游离体（无线 + 装甲），配对后断开。
+				# 被配对无线模块 parent = null，它下游有线 children 也一律 null（不转给对端）。
+				_spawn_free_drone(Vector2(220.0, -120.0))
+				_hint = "按 U 配对游离体 → 箭头：无线→装甲、标签『受控』· 再按 U 断开 → 无线和装甲都无入边箭头、标签『无写入者』"
 			else:
 				# 阶段 53-1（B1 普通对接 + 单树约束）：只把"接触的那一块"接进来。
 				# 右边那块没被碰到的游离件不该跟着走——它连"顺带"都不该发生。

@@ -761,10 +761,24 @@ func _tick_intrusion(_delta: float) -> void:
 	intrusions = keep
 
 
+## 断开一条无线配对（D9′）：清双向 peer；正常配对挂过来的那一方（connected_by 指向对端）
+## 连同它下游有线 children 一律失根。
+func _break_wireless(m, peer) -> void:
+	if is_instance_valid(peer) and peer.get_state(&"peer", null) == m:
+		peer.set_state(&"peer", null)
+		peer.set_state(&"peer_initiator", false)
+	if m.connected_by == peer:
+		_drop_wireless_subtree(m)
+	elif is_instance_valid(peer) and peer.connected_by == m:
+		_drop_wireless_subtree(peer)
+	m.set_state(&"peer", null)
+	m.set_state(&"peer_initiator", false)
+
+
 ## 配对自动解除：链路成立的判据是"**只有一端有活跃核心**"（见 `Wireless._link_live`）。
 ## 两端核状态一旦相同——根死了（两端都没核），或两端都有核（被并体、长出第二个根）——
-## 这条链路就永远不可能再成立，留着 peer 只会画出一条不会复活的暗线。
-## 超距**不**解除配对：距离是暂时的，把车开回去就该恢复。
+## 这条链路就永远不可能再成立。D9′ 超距同样解除配对（不搞临时失效，语义只有一种）。
+## 断开一律走 D9′ 失根：被配对一方的正常配对父边连同下游有线 children 清 null。
 func _prune_dead_peers() -> void:
 	var mine := has_active_core()
 	for m in modules:
@@ -774,12 +788,13 @@ func _prune_dead_peers() -> void:
 		var peer = m.get_state(&"peer", null)
 		if peer == null:
 			continue
-		# 对端模块被析构、或已被并进本刚体：链路两端不再存在
-		if not is_instance_valid(peer) or peer.assembly == null or peer.assembly == self:
-			m.set_state(&"peer", null)
-			continue
-		if mine == peer.assembly.has_active_core():
-			m.set_state(&"peer", null)
+		var gone: bool = not is_instance_valid(peer) or peer.assembly == null or peer.assembly == self
+		if not gone and mine == peer.assembly.has_active_core():
+			gone = true
+		if not gone and not wireless_in_range(m, peer):
+			gone = true
+		if gone:
+			_break_wireless(m, peer)
 
 
 ## 模块在世界里的位置（用质心，不用刚体原点）。
@@ -865,14 +880,25 @@ func pair_wireless(other_module) -> bool:
 
 
 ## 断开本装配体的全部无线配对（对称清除，不留单边悬挂）。
+## D9′：正常配对挂过来的被配对方，断开时它和它的下游有线 children 一律失根（parent = null）。
 func unpair_wireless() -> void:
 	for m in modules:
 		var peer = m.get_state(&"peer", null)
-		if is_instance_valid(peer) and peer.get_state(&"peer", null) == m:
-			peer.set_state(&"peer", null)
-			peer.set_state(&"peer_initiator", false)
-		m.set_state(&"peer", null)
-		m.set_state(&"peer_initiator", false)
+		if peer != null:
+			_break_wireless(m, peer)
+
+
+## D9′：被配对无线模块 w 及其下游有线 children 的 connected_by 一律清 null（整棵失根）。
+func _drop_wireless_subtree(w) -> void:
+	if w == null or not is_instance_valid(w):
+		return
+	var asm = w.assembly
+	if not is_instance_valid(asm):
+		return
+	w.connected_by = null
+	for m in asm.modules:
+		if m != w and m.connected_by == w:
+			_drop_wireless_subtree(m)
 
 
 ## 信号接口清单（P1 只读，不做任何执行）。
