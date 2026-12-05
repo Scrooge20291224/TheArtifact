@@ -218,13 +218,12 @@ func merge(host_body, other_body, forced := false, initiator = null, emp_dock :=
 		link(pair[0], pair[1])
 
 	# EMP 断链对接：把游离树根（被 EMP 去父的 donor）挂到玩家对接模块（seam host）下，
-	# bake 会按「跨物理根」把它保留为显式边；同时移除 EmpEffect（不回放），
-	# 原始父放进 capture_entry 作为后续 K 连打夺取的上游（scope）。
-	var emp_upstream = null
+	# bake 会按「跨物理根」把它保留为显式边；同时移除去父标记（不回放、不 UpdateParent）。
+	# 可夺取候选（capture_scope）由 game 层在 merge 后按物理邻接 frontier 计算。
 	if emp_dock:
 		var emp_donor = seam.get("donor_module")
 		emp_donor.connected_by = seam.get("host_module")
-		emp_upstream = emp_donor.detach_emp_effect()
+		emp_donor.detach_emp_effect()
 
 	host_body.bake(host_body.modules)
 
@@ -234,12 +233,12 @@ func merge(host_body, other_body, forced := false, initiator = null, emp_dock :=
 	host_body.dock_groups.append(incoming.duplicate())
 	host_body.dock_by.append(initiator_core)
 	if emp_dock:
-		# EMP 断链对接：游离树当场归我，K 连打夺取的目标是「上游」（去父前的父节点）。
-		host_body.capture_entry = emp_upstream
+		# EMP 断链对接：游离树当场归我；可夺取候选（frontier）由 game 层在 merge 后补。
+		host_body.capture_scope = []
 		host_body.capture_anchor = seam.get("host_module")
 	elif forced:
-		# §16 D2 起手点不许跳：记录被对接（贴住）的那块敌方模块，夺取只能从它开始。
-		host_body.capture_entry = seam.get("donor_module")
+		# §16 D2 起手点不许跳：初始可夺候选 = 被贴住的那块敌方模块。
+		host_body.capture_scope = [seam.get("donor_module")]
 		# §16 D4：同时记录攻方锚点（贴住对方的那块捕获模块）。夺取胜利时被夺模块
 		# 挂到这个锚点下，而不是核心——打爆它才能让被夺模块失锚、按 A4 自愈抢回。
 		host_body.capture_anchor = seam.get("host_module")

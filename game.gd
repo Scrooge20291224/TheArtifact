@@ -61,6 +61,8 @@ var score := 0
 var _rng := RandomNumberGenerator.new()
 var _wall_centers: Array = []
 var _label: Label
+## 右上角的「可夺取 scope」面板：列出当前 capture_scope 里的候选模块。
+var _scope_label: Label = null
 ## 右下角的装配体信号面板（只读，P1）。
 ## 用 preload 而不是 class_name：headless 运行不会扫描全局类，class_name 解析不到。
 const SignalPanelScript = preload("res://ui/signal_panel.gd")
@@ -129,7 +131,7 @@ const TEST_STAGE := 53
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
 const STAGE52_VARIANT := 2
 ## 阶段 53 = 控制拓扑**定版**验收（DESIGN §16.6 定版）。子场景按 TESTPLAN 阶段 53 逐条推进。
-const STAGE53_VARIANT := 9
+const STAGE53_VARIANT := 5
 
 ## 调试模式：测试期间关掉碰撞伤害（碰撞本身仍在，只是不结算伤害）。
 ## 目的是保护无线模块这类一撞就碎的测试件；正式内容前改回 false。
@@ -2232,15 +2234,14 @@ func _try_dock() -> void:
 			_hint = "合并被拒绝"
 		return
 	# EMP 断链对接（C1）：贴住「被 EMP 去父」的模块，普通车也能焊上并当场占有游离树；
-	# 游离树的原始上游作为 capture_entry，连打 K 夺取。它不需要捕获模块。
+	# 可夺取候选 = 游离树的物理邻接中尚未夺取的节点（frontier）。它不需要捕获模块。
 	var emp_foe = _emp_dock_target()
 	if emp_foe != null:
 		var en: int = emp_foe.modules.size()
 		if bake.merge(player_assembly, emp_foe, true, null, true):
-			_hint = "EMP 断链对接 %d 个模块 · 游离树已归你 · 连打 K 夺上游" % en
-			var eentry = player_assembly.capture_entry
-			if _is_hijackable(eentry):
-				hijack_sel = [eentry]
+			player_assembly.capture_scope = _capture_frontier(player_assembly)
+			_hint = "EMP 断链对接 %d 个模块 · 游离树已归你 · 连打 K 夺物理邻接的敌方节点" % en
+			hijack_sel = player_assembly.capture_scope.duplicate()
 		else:
 			_hint = "EMP 断链对接被拒绝"
 		return
@@ -2269,11 +2270,9 @@ func _try_dock() -> void:
 	var fn: int = foe.modules.size()
 	if bake.merge(player_assembly, foe, true):
 		_hint = "强制对接 %d 个模块 · 只能夺贴住的那一块（连打 K）" % fn
-		# §16 D2 起手点不许跳：起手点 = 被对接（贴住）的那块敌方模块，不是它的核心。
-		# 物理依据已经成立，直接把起手点放进选中集，下一拳 K 就开打。
-		var entry = player_assembly.capture_entry
-		if _is_hijackable(entry):
-			hijack_sel = [entry]
+		# §16 D2 起手点不许跳：初始可夺候选 = 被贴住的那块敌方模块，不是它的核心。
+		# 物理依据已经成立，直接把候选放进选中集，下一拳 K 就开打。
+		hijack_sel = player_assembly.capture_scope.duplicate()
 	else:
 		_hint = "强制对接被拒绝（附近没有能落边的接缝或对方没有活核心）"
 
@@ -3087,6 +3086,26 @@ func _abandon_duel(d: Duel) -> void:
 	_hint = "放弃失败：找不到接手的核心"
 
 
+## 可夺取候选（frontier）：已归我方节点的物理邻接中、仍属于敌方的节点。
+## 用在强制对接 / EMP 断链 / 夺取推进时计算下一格可夺目标。
+func _capture_frontier(asm) -> Array:
+	var me = player_assembly.controller_module if is_instance_valid(player_assembly) else null
+	if me == null:
+		return []
+	var out := {}
+	for m in asm.modules:
+		if asm.owner_root(m) != me:
+			continue
+		for wr in m.links:
+			var n = wr.get_ref()
+			if n == null or out.has(n):
+				continue
+			if asm.owner_root(n) == me:
+				continue
+			out[n] = true
+	return out.keys()
+
+
 ## 夺取胜利时被夺模块要挂到的「攻方对应模块」（D4），不是直接挂核心：
 ## - 强制对接：贴住它的捕获模块（capture_anchor，seam 的 host_module）；
 ## - 电子战：我方的黑客模块（没有黑客模块退回无线模块）；
@@ -3113,11 +3132,10 @@ func _capture(core) -> void:
 		# （子树仍沿 connected_by 挂它下面，它换根，整棵自动跟着换）。
 		# 定版：挂到「攻方对应模块」（捕获 / 黑客模块），不是核心——挂核心时打爆
 		# 捕获/黑客模块抢不回被夺模块（锚点不是那个可被击毁的模块）。
-		# D2′ Scope 推进：夺取前快照这块的逻辑父节点，作为下一个可夺目标（逐格向根）。
-		var parent_before = core.connected_by
+		# D2′ Scope 推进（frontier）：夺下这一块后，把它物理邻接里仍属敌方的节点补进候选。
 		core.connected_by = _capture_anchor(core)
 		asm.bake(asm.modules)
-		asm.capture_entry = parent_before if is_instance_valid(parent_before) and parent_before.is_live() else null
+		asm.capture_scope = _capture_frontier(asm)
 		_hint = "已入侵模块 %s（连同下游子树）· 它不再听原车主的" % core.def.id
 		return
 	var n := 1
@@ -3502,11 +3520,10 @@ func _is_hijackable(m) -> bool:
 	if mr == null and m.assembly == player_assembly:
 		if not (m.def.is_core and m.faction != mine.faction):
 			return false
-	# §16 D2 起手点不许跳：强制对接进来的敌对组，只能夺「被对接的那一块」。
-	# 敌核与组内其余模块，在起手点被夺下之前都不可选（跳选被拒）。
+	# §16 D2 起手点不许跳（frontier）：强制对接 / EMP 断链进来的敌对组，
+	# 只能夺 capture_scope 里的候选（贴住的那块 / 已夺节点的物理邻接未夺节点）。
 	if m.assembly == player_assembly:
-		var entry = player_assembly.capture_entry
-		if is_instance_valid(entry) and entry != m:
+		if not player_assembly.capture_scope.has(m):
 			return false
 	return _target_reachable(m)
 
@@ -3545,6 +3562,11 @@ func _build_hud() -> void:
 	_label.position = Vector2(16, 12)
 	_label.add_theme_font_size_override("font_size", 18)
 	layer.add_child(_label)
+	# 右上角的可夺取 scope 面板：列出当前可 K 键夺取的候选模块（capture_scope）。
+	_scope_label = Label.new()
+	_scope_label.add_theme_font_size_override("font_size", 15)
+	_scope_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	layer.add_child(_scope_label)
 	# 右下角的装配体信号面板（只读）：输入口显示当前从哪儿拿输入，输出口只列口
 	signal_panel = SignalPanelScript.new()
 	add_child(signal_panel)
@@ -3892,7 +3914,25 @@ func _draw_grenades() -> void:
 		draw_arc(a.global_position + lift, 5.0, 0.0, TAU, 12, Color(0.0, 0.0, 0.0, 0.6), 1.0)
 
 
+## 右上角显示当前可夺取的 scope（capture_scope）。空就清空隐藏。
+func _update_scope_hud() -> void:
+	if _scope_label == null:
+		return
+	if not is_instance_valid(player_assembly) or player_assembly.capture_scope.is_empty():
+		_scope_label.text = ""
+		return
+	var names := PackedStringArray()
+	for m in player_assembly.capture_scope:
+		if is_instance_valid(m):
+			names.append(module_name(m))
+	var vw := get_viewport_rect().size.x
+	_scope_label.text = "可夺取 scope（右键选 · K 连打）\n%s" % "、".join(names)
+	_scope_label.size = Vector2(300, 0)
+	_scope_label.position = Vector2(vw - 316, 12)
+
+
 func _update_hud() -> void:
+	_update_scope_hud()
 	var drift_txt := ""
 	if is_instance_valid(player_assembly) and player_assembly.drifting:
 		drift_txt = "    · 漂移"

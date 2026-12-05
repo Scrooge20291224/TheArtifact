@@ -43,14 +43,14 @@ var _jam_quiet := 0.0
 ## 与"干扰条降回 0 才恢复连接"这条规则不符。
 var _jam_offline := false
 ## EMP 打满时的「去父」效果（C1′）：非核心模块被打满后 connected_by 临时写成 null，
-## 该模块连同下游成为游离树根；归零回放原父，除非已被对接/夺取改写（restore=false）。
+## 该模块连同下游成为游离树根；归零不复原，触发 UpdateParent 自动认物理邻接父。
 var emp_effect = null
 
 
-## EMP 去父的记录：original_parent = 去父前的父节点；restore = 是否在析构时回放。
+## EMP 去父的标记：非 null = 正被 EMP 去父（connected_by 已写成 null）。
+## 析构不再复原 parent，交给 UpdateParent（重建逻辑树）自动认物理邻接父。
 class EmpEffect:
-	var original_parent = null
-	var restore := true
+	pass
 
 
 ## 打一发干扰：累加干扰条并重置静默计时（持续受击时不会回落）。
@@ -64,7 +64,6 @@ func add_jam(x: float) -> void:
 		# C1：打满即去父（写 null + 记原父）。只构造一次，持续受击不新建。
 		if emp_effect == null:
 			emp_effect = EmpEffect.new()
-			emp_effect.original_parent = connected_by
 			connected_by = null
 	_jam_quiet = jam_hold
 
@@ -89,25 +88,23 @@ func release_buffs() -> void:
 	_release_emp(false)
 
 
-## 归零回放 / 失效丢弃的统一出口。do_restore 且仍该回放时才写回原父；
-## 对接挂载前已用 detach_emp_effect() 把 restore 置 false，这里就不会回放（C1′）。
+## 归零 / 失效的统一出口。不复原原父（C1 修订）：保持 connected_by = null，
+## 触发 UpdateParent（重建逻辑树）自动认物理邻接父；失效（disable/destroy）不触发。
 func _release_emp(do_restore: bool) -> void:
 	if emp_effect == null:
 		return
-	var fx = emp_effect
 	emp_effect = null
-	if do_restore and fx.restore and state == Types.State.ACTIVE and connected_by == null:
-		connected_by = fx.original_parent
+	if do_restore and is_instance_valid(assembly):
+		assembly.refresh_links()
 
 
-## 对接挂载时移除 EmpEffect（不回放），返回它记录的原始父——用作 scope 的上游夺取目标。
-func detach_emp_effect():
-	if emp_effect == null:
-		return null
-	var upstream = emp_effect.original_parent
-	emp_effect.restore = false
+## 对接挂载时移除去父标记并清空干扰条：模块已被接管，不再受 EMP 停机影响，
+## 立刻恢复 is_active（否则 owner_root 会被它自己的 is_active=false 拦断，误判成无主）。
+func detach_emp_effect() -> void:
 	emp_effect = null
-	return upstream
+	jam = 0.0
+	_jam_offline = false
+	_jam_quiet = 0.0
 
 
 func _init(p_def: ModuleDef, p_uid: int) -> void:

@@ -218,10 +218,12 @@ var dock_groups: Array = []
 ## 对接是一份契约：只有发起方能主动解除，被并进来的一方解不开；
 ## 发起方的核心一旦被 disable，这份契约就锁死了（拆不开，也接不上新的）。
 var dock_by: Array = []
-## 强制对接 / 捕获的「起手点」：被对接（贴住）的那块敌方模块。§16 D2 起手点不许跳——
-## 夺取只能从这块开始，它被夺下之前，该敌对组的核心与其余模块都不可选。
-## 这是一份事实记录（对接事件里接触的模块），不是派生结果，所以要落下来。
-var capture_entry = null
+## 强制对接 / 捕获的「可夺取候选集合」（scope / frontier）：
+## - 强制对接：初始 = [被贴住的那块敌方模块]（D2 起手点不许跳）；
+## - EMP 断链：游离树已归我，初始 = 游离树的物理邻接中尚未夺取的节点；
+## - 每次夺下一块后，把它物理邻接里仍属敌方的节点补进集合（frontier 推进）。
+## 夺取只能从这些候选里选；不在集合里的模块不可选。
+var capture_scope: Array = []
 ## 强制对接 / 捕获的「攻方锚点」：贴住敌方的那块**捕获模块**（seam 的 host_module）。
 ## §16 D4 夺取胜利时，被夺模块的 connected_by 要挂到这个锚点（不是核心）——
 ## 这样打爆捕获模块，被夺模块就失锚，按 A4 自愈就近重挂、抢回原主。
@@ -591,10 +593,16 @@ func _rebuild_connected_by() -> void:
 		var p = m.connected_by
 		if p == null or not is_instance_valid(p):
 			continue
-		# 显式边只认「父节点在另一块刚体上」；父节点的 assembly 为 null = 已被销毁/摘除，
-		# 这是悬空指针，必须清掉交给 _span_chain 就近重挂（D7/A4 自愈）。
-		var explicit: bool = p.assembly != null and p.assembly != self
-		if not explicit and phys_root.has(p) and phys_root.has(m) and phys_root[p] != phys_root[m]:
+		# 显式边只认两种「跨刚体活边」：无线配对（B3）与入侵（D4 无线夺取）。
+		# 同刚体则认「跨物理根」（强制对接 seam / 夺取）。
+		# undock 残留的夺取边（父在另一刚体，但既非无线也非入侵）必须失效，
+		# 交给 _span_chain 就近重挂（D8/A4 自愈）。
+		var explicit := false
+		if p.assembly != null and p.assembly != self:
+			explicit = _wireless_edge_live(m, p)
+			if not explicit and is_instance_valid(p.assembly):
+				explicit = has_intrusion_from(p.assembly) or p.assembly.has_intrusion_from(self)
+		elif phys_root.has(p) and phys_root.has(m) and phys_root[p] != phys_root[m]:
 			explicit = true
 		if not explicit:
 			m.connected_by = null
