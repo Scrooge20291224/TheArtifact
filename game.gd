@@ -666,10 +666,11 @@ func _apply_test_stage() -> void:
 				assemblies.append(chain)
 				_hint = "开火打瘫中间那块配重（与你同高）→ 逻辑树箭头应跳过残骸：core→上配重→炮"
 			elif STAGE53_VARIANT == 7:
-				# 阶段 53-7（D9′ 无线特例）：无主无线游离体（无线 + 装甲），配对后断开。
-				# 被配对无线模块 parent = null，它下游有线 children 也一律 null（不转给对端）。
+				# 阶段 53-7（D9′ 无线特例）：无主无线游离体（无线 + 装甲），配对后打瘫无线模块。
+				# 被配对无线模块 disabled → 它 parent = null，下游有线 children 也一律 null（第 2、3 条）。
+				_install_on_player(DemoDefs.weapon_cannon(), Vector2(20.0, 0.0))
 				_spawn_free_drone(Vector2(220.0, -120.0))
-				_hint = "按 U 配对游离体 → 箭头：无线→装甲、标签『受控』· 再按 U 断开 → 无线和装甲都无入边箭头、标签『无写入者』"
+				_hint = "按 U 配对游离体 → 开火打瘫无线模块（变残骸即停，别打第二段）→ 无线和装甲都无入边箭头、标签『无写入者』"
 			else:
 				# 阶段 53-1（B1 普通对接 + 单树约束）：只把"接触的那一块"接进来。
 				# 右边那块没被碰到的游离件不该跟着走——它连"顺带"都不该发生。
