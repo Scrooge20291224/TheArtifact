@@ -702,7 +702,7 @@ func _apply_test_stage() -> void:
 				for i in range(chain.modules.size() - 1):
 					bake.link(chain.modules[i], chain.modules[i + 1])
 				assemblies.append(chain)
-				_hint = "EMP 枪（鼠标左键）打满某块配重→写 null(无写入者)、下游仍挂它→等回落恢复；打满核心→永久自废+长兄接管；打满某块→F 对接→回落不写回"
+				_hint = "EMP 枪打满某块配重→该块去父（无写入者）、下游仍挂它→回落恢复；贴住这块按 F→游离树立即归你（无需捕获模块）→连打 K 夺上游；打满核心→核心自废、整车无主按 F 捡走"
 			else:
 				# 阶段 53-1（B1 普通对接 + 单树约束）：只把"接触的那一块"接进来。
 				# 右边那块没被碰到的游离件不该跟着走——它连"顺带"都不该发生。
@@ -2179,6 +2179,31 @@ func _surface_gap(a, b) -> float:
 	return best
 
 
+## EMP 断链对接的目标：贴着玩家、且被 EMP 去父（emp_effect 存在）的那台有核敌车。
+## 返回敌车装配体；没有就 null。贴住的那块必须是游离树根（被去父的模块），
+## 否则它仍有主，只能走捕获模块的强制对接。
+func _emp_dock_target():
+	var best_foe = null
+	var best_d := 60.0
+	for a in assemblies:
+		if not is_instance_valid(a) or a == player_assembly or a.modules.is_empty():
+			continue
+		if _shield_asms.has(a) or not a.has_active_core():
+			continue
+		var gap: float = _surface_gap(player_assembly, a)
+		if gap >= best_d:
+			continue
+		var seam = bake._best_edge_pair(player_assembly, a)
+		if seam.is_empty():
+			continue
+		var donor = seam.get("donor_module")
+		if donor == null or not is_instance_valid(donor) or donor.emp_effect == null:
+			continue
+		best_d = gap
+		best_foe = a
+	return best_foe
+
+
 ## 对接最近的可并装配体。
 ## 候选分两档，**先礼后兵**：
 ##   ① 常规对接：场上「没有活跃核心」的装配体——野外散件、被切断的分量、残骸车；
@@ -2205,6 +2230,19 @@ func _try_dock() -> void:
 			_hint = "已合并 %d 个模块" % n
 		else:
 			_hint = "合并被拒绝"
+		return
+	# EMP 断链对接（C1）：贴住「被 EMP 去父」的模块，普通车也能焊上并当场占有游离树；
+	# 游离树的原始上游作为 capture_entry，连打 K 夺取。它不需要捕获模块。
+	var emp_foe = _emp_dock_target()
+	if emp_foe != null:
+		var en: int = emp_foe.modules.size()
+		if bake.merge(player_assembly, emp_foe, true, null, true):
+			_hint = "EMP 断链对接 %d 个模块 · 游离树已归你 · 连打 K 夺上游" % en
+			var eentry = player_assembly.capture_entry
+			if _is_hijackable(eentry):
+				hijack_sel = [eentry]
+		else:
+			_hint = "EMP 断链对接被拒绝"
 		return
 	var foe = null
 	var foe_d := 60.0
@@ -2349,12 +2387,17 @@ func _has_capture(asm) -> bool:
 
 ## 这台车上有没有一块还在替它出力的黑客模块（用来决定"它有没有进攻能力"）。
 func _has_live_hacker(asm) -> bool:
+	return _live_hacker_module(asm) != null
+
+
+## 本车上第一块还在替它出力的黑客模块（电子战夺取的锚点），没有就 null。
+func _live_hacker_module(asm):
 	for e in asm.abilities:
 		if not (e["ability"] is Abilities.Hacker):
 			continue
 		if e["module"].is_live() and asm.owns_module(e["module"]):
-			return true
-	return false
+			return e["module"]
+	return null
 
 
 ## 敌方链路：每条活着的入侵关系开一场对抗（同一块模块只押一次）。
@@ -3044,6 +3087,22 @@ func _abandon_duel(d: Duel) -> void:
 	_hint = "放弃失败：找不到接手的核心"
 
 
+## 夺取胜利时被夺模块要挂到的「攻方对应模块」（D4），不是直接挂核心：
+## - 强制对接：贴住它的捕获模块（capture_anchor，seam 的 host_module）；
+## - 电子战：我方的黑客模块（没有黑客模块退回无线模块）；
+## - 都拿不到才退回核心（兜底，正常流程走不到）。
+func _capture_anchor(core) -> Variant:
+	if core.assembly == player_assembly and is_instance_valid(player_assembly.capture_anchor):
+		return player_assembly.capture_anchor
+	var hack = _live_hacker_module(player_assembly)
+	if hack != null:
+		return hack
+	var wl = player_assembly.wireless_module()
+	if wl != null:
+		return wl
+	return player_assembly.controller_module
+
+
 ## 读条满：核心被**禁用**（不摧毁、不掉血）。
 ## - 强制对接组：敌核心一 disable，它那棵逻辑树自动失根 → 本车控制核心接管，不用再对接一次；
 ## - 无线链路目标：整块失去控制源 → 变成普通无核件，按 F 可整块捡走。
@@ -3052,9 +3111,11 @@ func _capture(core) -> void:
 	if not core.def.is_core:
 		# 模块级入侵（D4）：只改写**这一块**的父指针，它下游的整棵子树随之一并归攻方
 		# （子树仍沿 connected_by 挂它下面，它换根，整棵自动跟着换）。
+		# 定版：挂到「攻方对应模块」（捕获 / 黑客模块），不是核心——挂核心时打爆
+		# 捕获/黑客模块抢不回被夺模块（锚点不是那个可被击毁的模块）。
 		# D2′ Scope 推进：夺取前快照这块的逻辑父节点，作为下一个可夺目标（逐格向根）。
 		var parent_before = core.connected_by
-		core.connected_by = player_assembly.controller_module
+		core.connected_by = _capture_anchor(core)
 		asm.bake(asm.modules)
 		asm.capture_entry = parent_before if is_instance_valid(parent_before) and parent_before.is_live() else null
 		_hint = "已入侵模块 %s（连同下游子树）· 它不再听原车主的" % core.def.id

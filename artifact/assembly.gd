@@ -222,6 +222,10 @@ var dock_by: Array = []
 ## 夺取只能从这块开始，它被夺下之前，该敌对组的核心与其余模块都不可选。
 ## 这是一份事实记录（对接事件里接触的模块），不是派生结果，所以要落下来。
 var capture_entry = null
+## 强制对接 / 捕获的「攻方锚点」：贴住敌方的那块**捕获模块**（seam 的 host_module）。
+## §16 D4 夺取胜利时，被夺模块的 connected_by 要挂到这个锚点（不是核心）——
+## 这样打爆捕获模块，被夺模块就失锚，按 A4 自愈就近重挂、抢回原主。
+var capture_anchor = null
 ## 载具级能力登记表：[{ability, module}]。推进器、被动、主动技能全部走这一条通道，
 ## 每次烘焙时按当前活跃模块重建，所以模块解除或打瘫后能力自动失效。
 var abilities: Array = []
@@ -534,6 +538,14 @@ func _wireless_edge_live(a, b) -> bool:
 	return wireless_in_range(a, b)
 
 
+## 物理连接图（links）变了之后，只重建逻辑树（connected_by），不重烘焙形状/质量。
+## 场景装配专用：`spawn_component` 先 bake（此刻 links 还是空的），调用方再手动 `link` 边；
+## 不补这一次重建，非核心模块的 connected_by 就停在 null → owner_root 上溯不到核心，
+## 悬停标签误报「无写入者」。
+func refresh_links() -> void:
+	_rebuild_connected_by()
+
+
 ## 重烘焙时重建本刚体内部的逻辑树（connected_by）。
 ## 显式逻辑边（跨刚体无线边 B3 / 跨树夺取边 D4）是"事件写入"的事实，重建时保留；
 ## 只有"物理邻接推导的默认边"（含失效让位 D9）才重算。
@@ -579,7 +591,9 @@ func _rebuild_connected_by() -> void:
 		var p = m.connected_by
 		if p == null or not is_instance_valid(p):
 			continue
-		var explicit: bool = p.assembly == null or p.assembly != self
+		# 显式边只认「父节点在另一块刚体上」；父节点的 assembly 为 null = 已被销毁/摘除，
+		# 这是悬空指针，必须清掉交给 _span_chain 就近重挂（D7/A4 自愈）。
+		var explicit: bool = p.assembly != null and p.assembly != self
 		if not explicit and phys_root.has(p) and phys_root.has(m) and phys_root[p] != phys_root[m]:
 			explicit = true
 		if not explicit:

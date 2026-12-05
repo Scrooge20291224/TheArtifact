@@ -42,6 +42,15 @@ var _jam_quiet := 0.0
 ## 不能只看 `jam < 1.0`——那样一开始回落就立刻恢复，停机只持续静默期（0.6 秒），
 ## 与"干扰条降回 0 才恢复连接"这条规则不符。
 var _jam_offline := false
+## EMP 打满时的「去父」效果（C1′）：非核心模块被打满后 connected_by 临时写成 null，
+## 该模块连同下游成为游离树根；归零回放原父，除非已被对接/夺取改写（restore=false）。
+var emp_effect = null
+
+
+## EMP 去父的记录：original_parent = 去父前的父节点；restore = 是否在析构时回放。
+class EmpEffect:
+	var original_parent = null
+	var restore := true
 
 
 ## 打一发干扰：累加干扰条并重置静默计时（持续受击时不会回落）。
@@ -52,6 +61,11 @@ func add_jam(x: float) -> void:
 	jam = minf(1.0, jam + x)
 	if jam >= 1.0:
 		_jam_offline = true
+		# C1：打满即去父（写 null + 记原父）。只构造一次，持续受击不新建。
+		if emp_effect == null:
+			emp_effect = EmpEffect.new()
+			emp_effect.original_parent = connected_by
+			connected_by = null
 	_jam_quiet = jam_hold
 
 
@@ -59,6 +73,7 @@ func add_jam(x: float) -> void:
 func tick_jam(delta: float) -> void:
 	if jam <= 0.0:
 		_jam_offline = false
+		_release_emp(true)
 		return
 	if _jam_quiet > 0.0:
 		_jam_quiet = maxf(0.0, _jam_quiet - delta)
@@ -66,13 +81,33 @@ func tick_jam(delta: float) -> void:
 	jam = maxf(0.0, jam - jam_decay * delta)
 	if jam <= 0.0:
 		_jam_offline = false
+		_release_emp(true)
 
 
-## 模块 DISABLED / DESTROYED：递归析构 buff。
-## EMP 不再写 parent null / 写回：jam 打满 → is_active 为假 → conducts() 自然断，
-## 上溯 owner_root 自然返回 null；归零后 is_active 恢复、上溯自动复原，无需额外状态。
+## 模块 DISABLED / DESTROYED：递归析构 buff（含 EmpEffect，不回放）。
 func release_buffs() -> void:
-	pass
+	_release_emp(false)
+
+
+## 归零回放 / 失效丢弃的统一出口。do_restore 且仍该回放时才写回原父；
+## 对接挂载前已用 detach_emp_effect() 把 restore 置 false，这里就不会回放（C1′）。
+func _release_emp(do_restore: bool) -> void:
+	if emp_effect == null:
+		return
+	var fx = emp_effect
+	emp_effect = null
+	if do_restore and fx.restore and state == Types.State.ACTIVE and connected_by == null:
+		connected_by = fx.original_parent
+
+
+## 对接挂载时移除 EmpEffect（不回放），返回它记录的原始父——用作 scope 的上游夺取目标。
+func detach_emp_effect():
+	if emp_effect == null:
+		return null
+	var upstream = emp_effect.original_parent
+	emp_effect.restore = false
+	emp_effect = null
+	return upstream
 
 
 func _init(p_def: ModuleDef, p_uid: int) -> void:

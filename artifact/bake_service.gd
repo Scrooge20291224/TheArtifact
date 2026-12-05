@@ -90,7 +90,7 @@ func _poly_centroid(poly: PackedVector2Array) -> Vector2:
 ## 直到那个核心被禁用/打掉（`owner_root` 自动把它们算回本车）。
 ## 双方内部的相对几何与连接边全部保留，只在接缝处补一条边。
 ## 动量守恒在合并瞬间一次算完：线速度取质量加权，角速度取总角动量 / 合并后惯量。
-func merge(host_body, other_body, forced := false, initiator = null) -> bool:
+func merge(host_body, other_body, forced := false, initiator = null, emp_dock := false) -> bool:
 	if not is_instance_valid(host_body) or not is_instance_valid(other_body):
 		return false
 	if host_body == other_body or other_body.modules.is_empty():
@@ -118,6 +118,12 @@ func merge(host_body, other_body, forced := false, initiator = null) -> bool:
 	var seam := _best_edge_pair(host_body, other_body)
 	if seam.is_empty():
 		return false
+	# EMP 断链对接（C1）：被贴住的那块必须是被 EMP 去父的模块（游离树根），
+	# 否则它仍是有主件，只能走捕获模块的强制对接，不能走这条。
+	if emp_dock:
+		var d = seam.get("donor_module")
+		if d == null or not is_instance_valid(d) or d.emp_effect == null:
+			return false
 	var target_xf: Transform2D = _aligned_xform(other_body, seam)
 	if _xform_blocked(host_body, other_body, target_xf):
 		target_xf = other_body.global_transform
@@ -187,6 +193,7 @@ func merge(host_body, other_body, forced := false, initiator = null) -> bool:
 	for m in incoming:
 		m.local_xform = inv * world_xfs[m]
 		host_body.modules.append(m)
+		m.assembly = host_body
 		# B2：强制对接只做物理并入，不写任何逻辑指针——敌方核心仍是自己那棵树的根，
 		# 组内模块沿 links 挂它下面（多源 BFS 现算），本车控制核心管不到它们。
 		if forced:
@@ -199,9 +206,9 @@ func merge(host_body, other_body, forced := false, initiator = null) -> bool:
 	for k in incoming_overrides.keys():
 		if not host_body.signal_overrides.has(k):
 			host_body.signal_overrides[k] = incoming_overrides[k]
-	host_body.bake(host_body.modules)
-
-	# 接缝只补一条边（最近的一对模块），保证断口唯一
+	# 接缝只补一条边（最近的一对模块），保证断口唯一。
+	# 必须在 bake 之前补：逻辑树重建沿 links 走，边补晚了，刚并入的模块
+	# 就赶不上这次重建——owner_root 失联，表现为"对接了却显示无输入信号"。
 	var rest: Array = []
 	for m in host_body.modules:
 		if not incoming.has(m):
@@ -209,14 +216,33 @@ func merge(host_body, other_body, forced := false, initiator = null) -> bool:
 	var pair: Array = _nearest_pair(rest, incoming)
 	if pair.size() == 2:
 		link(pair[0], pair[1])
+
+	# EMP 断链对接：把游离树根（被 EMP 去父的 donor）挂到玩家对接模块（seam host）下，
+	# bake 会按「跨物理根」把它保留为显式边；同时移除 EmpEffect（不回放），
+	# 原始父放进 capture_entry 作为后续 K 连打夺取的上游（scope）。
+	var emp_upstream = null
+	if emp_dock:
+		var emp_donor = seam.get("donor_module")
+		emp_donor.connected_by = seam.get("host_module")
+		emp_upstream = emp_donor.detach_emp_effect()
+
+	host_body.bake(host_body.modules)
+
 	# 记下这次并进来的是"一整个集合"，解除时原样整组拆出去；
 	# 同时记下发起方**核心模块**（不是刚体——发起方的刚体会在合并里被释放）。
 	# 只有发起方能解掉这份对接；发起方核心被 disable 之后契约锁死。
 	host_body.dock_groups.append(incoming.duplicate())
 	host_body.dock_by.append(initiator_core)
-	if forced:
+	if emp_dock:
+		# EMP 断链对接：游离树当场归我，K 连打夺取的目标是「上游」（去父前的父节点）。
+		host_body.capture_entry = emp_upstream
+		host_body.capture_anchor = seam.get("host_module")
+	elif forced:
 		# §16 D2 起手点不许跳：记录被对接（贴住）的那块敌方模块，夺取只能从它开始。
 		host_body.capture_entry = seam.get("donor_module")
+		# §16 D4：同时记录攻方锚点（贴住对方的那块捕获模块）。夺取胜利时被夺模块
+		# 挂到这个锚点下，而不是核心——打爆它才能让被夺模块失锚、按 A4 自愈抢回。
+		host_body.capture_anchor = seam.get("host_module")
 	return true
 
 
@@ -463,6 +489,10 @@ func link(a, b) -> void:
 		return
 	a.links.append(weakref(b))
 	b.links.append(weakref(a))
+	# 连接图变了，逻辑树（connected_by）要跟着重建；只重建逻辑树，不重烘焙。
+	# 两端已在同一块刚体上才需要；跨刚体的边由后续 merge / 无线配对统一处理。
+	if a.assembly != null and a.assembly == b.assembly:
+		a.assembly.refresh_links()
 
 
 func _unlink(a) -> void:
