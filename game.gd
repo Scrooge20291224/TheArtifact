@@ -129,7 +129,7 @@ const TEST_STAGE := 53
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
 const STAGE52_VARIANT := 2
 ## 阶段 53 = 控制拓扑**定版**验收（DESIGN §16.6 定版）。子场景按 TESTPLAN 阶段 53 逐条推进。
-const STAGE53_VARIANT := 3
+const STAGE53_VARIANT := 5
 
 ## 调试模式：测试期间关掉碰撞伤害（碰撞本身仍在，只是不结算伤害）。
 ## 目的是保护无线模块这类一撞就碎的测试件；正式内容前改回 false。
@@ -147,10 +147,11 @@ const HIJACK_KEY := KEY_K
 ## 每敲一次键推进的条量。**连打才推进，按住不算**——按住对抗一旦打输，玩家只能干看着，
 ## 那是最糟的体验；连打把胜负交回到"你按得多快"，快的人能硬吃下更强的守方。
 const HIJACK_TAP := 0.09
-## 守方回拽的口径：满血守方的回拽 = HIJACK_SHRUG / HIJACK_TIME（0.333/秒）
+## 守方每节点回拽：满血叶节点回拽 = HIJACK_SHRUG / HIJACK_TIME（0.167/秒），
+## 越靠根（下游子树越大）按规模乘上去（D3 叶软根难）。
 const HIJACK_TIME := 1.8
-## 守方**基础**回拽（任何活着的核心都会顶一下），按核心剩余血量比例缩放
-const HIJACK_SHRUG := 0.6
+## 每节点守方回拽系数。0.6 时中间块就推不动，调到 0.3：根（4 块）≈0.67/s、中间（2 块）≈0.33/s。
+const HIJACK_SHRUG := 0.3
 ## 目标丢了（链路断、核心死了）之后条子自己的回落速率
 const HIJACK_DECAY := 1.3
 ## 被夺走之后，对方把你的车开走的速度（只用于"战败有后果"，不参与对抗计算）
@@ -601,6 +602,22 @@ func _apply_test_stage() -> void:
 				_install_on_player(DemoDefs.capture_unit(), Vector2(64.0, 0.0))
 				_spawn_forced_dock_car(Vector2(320.0, 0.0))
 				_hint = "让捕获模块那一面贴住敌车按 F 焊上 · 右键乱点核心/别的模块应被拒 · 只有贴住的那一块可选中 · 连打 K 夺下它"
+			elif STAGE53_VARIANT == 5:
+				# 阶段 53-5（D3/D4 子树连带与难度）：垂直链式敌车，捕获模块贴中间块。
+				# 夺下中间块 → 它下游（炮）一起过来；越靠根（子树越大）越难夺。
+				_install_on_player(DemoDefs.capture_unit(), Vector2(64.0, 0.0))
+				var chain := bake.spawn_component([
+					{"def": DemoDefs.spar_core(), "xform": Transform2D(0.0, Vector2(0.0, -80.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(0.0, -40.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(0.0, 0.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.weapon_cannon(), "xform": Transform2D(0.0, Vector2(0.0, 40.0)), "faction": Types.Faction.HOSTILE},
+				])
+				chain.position = Vector2(300.0, 0.0)
+				chain.controller_module = chain.modules[0]
+				for i in range(chain.modules.size() - 1):
+					bake.link(chain.modules[i], chain.modules[i + 1])
+				assemblies.append(chain)
+				_hint = "贴住中间那块装甲（与你同高）按 F · 夺下它 → 它下游的炮应一起过来 · 越靠根（往上）越难夺"
 			else:
 				# 阶段 53-1（B1 普通对接 + 单树约束）：只把"接触的那一块"接进来。
 				# 右边那块没被碰到的游离件不该跟着走——它连"顺带"都不该发生。
@@ -2511,9 +2528,21 @@ func _intrusion_hz(entry) -> float:
 	return REMOTE_TAP_PER_POWER * power * float(entry["share"])
 
 
-## 守方回拽速率：基础 0.6 + 守方黑客模块的强度，按核心剩余血量比例缩放。
-## "有黑客模块的敌人"和"没有的敌人"差别只在这一项——不是给装配体打类别标记，
-## 而是它身上真的有一块 `Abilities.Hacker` 模块；把那块打掉，抵抗立刻掉回基础值。
+## 被夺模块下游子树节点数（含自己）。叶 = 1，越靠根越大（D3 难度基准）。
+func _subtree_size(m) -> int:
+	if not is_instance_valid(m):
+		return 0
+	var n := 1
+	var asm = m.assembly
+	if is_instance_valid(asm):
+		for x in asm.modules:
+			if x != m and x.connected_by == m:
+				n += _subtree_size(x)
+	return n
+
+
+## 守方回拽速率：基础 0.6 按**被夺模块的下游子树规模**缩放 + 守方黑客强度，再按血量比例缩放。
+## D3：叶（子树 = 1）最软，越靠根（子树越大）越难；"有黑客模块"加在规模之上，打掉就掉回规模档。
 func _hijack_pull(core) -> float:
 	if core.def.hp <= 0.0:
 		return 0.0
@@ -2532,7 +2561,7 @@ func _hijack_pull(core) -> float:
 			if core.owner != null and e["module"].owner != core.owner:
 				continue
 			hacker += float(ab.power)
-	return (HIJACK_SHRUG + hacker * HACKER_RESIST_K) / HIJACK_TIME * clampf(core.hp / core.def.hp, 0.0, 1.0)
+	return (HIJACK_SHRUG * float(_subtree_size(core)) + hacker * HACKER_RESIST_K) / HIJACK_TIME * clampf(core.hp / core.def.hp, 0.0, 1.0)
 
 
 ## 这一场赢了：把这一场押的战利品**全部**拿走。
@@ -2932,6 +2961,18 @@ func _abandon_duel(d: Duel) -> void:
 	_hint = "放弃失败：找不到接手的核心"
 
 
+## D4：收集 root 的下游子树（connected_by 指向 root 的后代，含 root 自己）。
+## 只在夺取前调用——那时 connected_by 还是敌方原来的链式结构。
+func _collect_descendants(root, acc: Array) -> void:
+	var asm = root.assembly
+	if not is_instance_valid(asm):
+		return
+	for m in asm.modules:
+		if m != root and m.connected_by == root:
+			acc.append(m)
+			_collect_descendants(m, acc)
+
+
 ## 读条满：核心被**禁用**（不摧毁、不掉血）。
 ## - 强制对接组：这一组模块的 owner 交还给本车控制核心 → 当场受控，不用再对接一次；
 ## - 无线链路目标：整块失去控制源 → 变成普通无核件，按 F 可整块捡走。
@@ -2942,10 +2983,15 @@ func _capture(core) -> void:
 		# 能力登记只认"属于本车控制核心"的模块，所以炮口/推进/黑客一起哑掉。
 		# D2′ Scope 推进：夺取前快照这块的逻辑父节点，作为下一个可夺目标（逐格向根）。
 		var parent_before = core.connected_by
-		core.owner = player_assembly.controller_module
+		# D4 子树连带：夺下 core，它下游的整棵子树（沿 connected_by 的后代）一并归攻方。
+		# 先收集后代（夺取前的链式结构），再统一改 owner；父节点与兄弟子树不动。
+		var subtree: Array = [core]
+		_collect_descendants(core, subtree)
+		for m in subtree:
+			m.owner = player_assembly.controller_module
 		asm.bake(asm.modules)
 		asm.capture_entry = parent_before if is_instance_valid(parent_before) and parent_before.is_live() else null
-		_hint = "已入侵模块 %s · 它不再听原车主的" % core.def.id
+		_hint = "已入侵模块 %s（连同下游 %d 块）· 它不再听原车主的" % [core.def.id, subtree.size()]
 		return
 	var n := 1
 	if asm == player_assembly:
