@@ -217,6 +217,9 @@ func merge(host_body, other_body, forced := false, initiator = null) -> bool:
 	# 只有发起方能解掉这份对接；发起方核心被 disable 之后契约锁死。
 	host_body.dock_groups.append(incoming.duplicate())
 	host_body.dock_by.append(initiator_core)
+	if forced:
+		# §16 D2 起手点不许跳：记录被对接（贴住）的那块敌方模块，夺取只能从它开始。
+		host_body.capture_entry = seam.get("donor_module")
 	return true
 
 
@@ -268,6 +271,7 @@ func _best_edge_pair(host_body, other_body) -> Dictionary:
 							"host_module": hm,
 							"donor_mid": dmid,
 							"donor_norm": oxf.basis_xform((op[j] + op[j2]) * 0.5 - oc).normalized(),
+							"donor_module": om,
 						}
 	return res
 

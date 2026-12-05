@@ -218,6 +218,10 @@ var dock_groups: Array = []
 ## 对接是一份契约：只有发起方能主动解除，被并进来的一方解不开；
 ## 发起方的核心一旦被 disable，这份契约就锁死了（拆不开，也接不上新的）。
 var dock_by: Array = []
+## 强制对接 / 捕获的「起手点」：被对接（贴住）的那块敌方模块。§16 D2 起手点不许跳——
+## 夺取只能从这块开始，它被夺下之前，该敌对组的核心与其余模块都不可选。
+## 这是一份事实记录（对接事件里接触的模块），不是派生结果，所以要落下来。
+var capture_entry = null
 ## 载具级能力登记表：[{ability, module}]。推进器、被动、主动技能全部走这一条通道，
 ## 每次烘焙时按当前活跃模块重建，所以模块解除或打瘫后能力自动失效。
 var abilities: Array = []
@@ -545,30 +549,59 @@ func _wireless_edge_live(a, b) -> bool:
 
 ## 重烘焙时重建本刚体内部的逻辑树（connected_by）。跨刚体的无线 parent（pair_wireless 写的）
 ## 不在这里重建——那是一条跨体的边，重烘焙本刚体不该把它剪断。
-## 本刚体内部：活核心是根（connected_by = null）；有核时其余模块挂到 control_core()；
-## 无核时以无线模块（否则首块活模块）为游离根，其余挂到它上面。
+## 树按物理邻接（links）从根做 BFS 生成（链式，非星形）：每颗活核心是各自那棵树的根，
+## 强制对接进来的敌方核心也是根，它管的模块沿 seam 之前的物理边挂它下面（B2 切断 seam）；
+## 无核时以无线模块（否则首块活模块）为游离根。
 func _rebuild_connected_by() -> void:
-	var core = control_core()
-	var free_root = null
-	if core == null:
-		free_root = wireless_module()
-		if free_root == null:
-			for m in modules:
-				if m.is_live():
-					free_root = m
-					break
 	for m in modules:
 		var p = m.connected_by
 		if p != null and is_instance_valid(p) and p.assembly != null and p.assembly != self:
 			continue  # 跨刚体边（无线配对写的），重烘焙不重建
-		if core != null and m.def.is_core and m.is_live():
-			m.connected_by = null
-		elif core != null:
-			m.connected_by = core
-		elif free_root != null and m == free_root:
-			m.connected_by = null
-		else:
-			m.connected_by = free_root
+		m.connected_by = null
+	var roots: Array = []
+	for m in modules:
+		if m.def.is_core and m.is_live():
+			roots.append(m)
+	if not roots.is_empty():
+		for root in roots:
+			_span_chain(root, root)
+		return
+	var free_root = wireless_module()
+	if free_root == null:
+		for m in modules:
+			if m.is_live():
+				free_root = m
+				break
+	if free_root != null:
+		_span_chain(free_root, null)
+
+
+## 从 root 沿物理 links 做 BFS，给「归 owner_core 管的模块」建链式 connected_by。
+## 只走活跃模块；遇到别的核心、或归别的核心管的模块就停（切断强制对接的 seam 边）。
+func _span_chain(root, owner_core) -> void:
+	var seen := {root: true}
+	var q: Array = [root]
+	while not q.is_empty():
+		var cur = q.pop_front()
+		for wr in cur.links:
+			var n = wr.get_ref()
+			if n == null or seen.has(n) or not n.is_active():
+				continue
+			if n.def.is_core:
+				continue
+			if _owner_core(n) != owner_core:
+				continue
+			n.connected_by = cur
+			seen[n] = true
+			q.append(n)
+
+
+## 这块模块在逻辑上归哪颗核心管。owner 记录强制对接的敌方归属；
+## 没有记录的默认归本车控制核心（无核时返回 null）。
+func _owner_core(m) -> Variant:
+	if m.owner != null and is_instance_valid(m.owner) and m.owner.def.is_core and m.owner.is_live():
+		return m.owner
+	return control_core()
 
 
 ## 从 m 沿连接图走，能找到的**活核心**。走过的边不穿过被 EMP 打满 / 已成残骸的模块——

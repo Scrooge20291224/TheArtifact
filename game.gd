@@ -129,7 +129,7 @@ const TEST_STAGE := 53
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
 const STAGE52_VARIANT := 2
 ## 阶段 53 = 控制拓扑**定版**验收（DESIGN §16.6 定版）。子场景按 TESTPLAN 阶段 53 逐条推进。
-const STAGE53_VARIANT := 2
+const STAGE53_VARIANT := 3
 
 ## 调试模式：测试期间关掉碰撞伤害（碰撞本身仍在，只是不结算伤害）。
 ## 目的是保护无线模块这类一撞就碎的测试件；正式内容前改回 false。
@@ -595,6 +595,12 @@ func _apply_test_stage() -> void:
 				# 靠近按 U 配对 → 配对即改写 parent，游离体整块直接听我（§16 树落地）。
 				_spawn_free_drone(Vector2(220.0, -120.0))
 				_hint = "靠近无线游离体按 U 配对 · 悬停它两块标签应变『受控』· 面板应列出无线+装甲 · 再按 U 断开标签回『无写入者』"
+			elif STAGE53_VARIANT == 3:
+				# 阶段 53-3（D2 起手点不许跳·捕获）：玩家装捕获模块 + 有核敌车（可接触）。
+				# 焊上后右键乱点（核心/别的模块）应被拒，只有贴住的那一块可选中。
+				_install_on_player(DemoDefs.capture_unit(), Vector2(64.0, 0.0))
+				_spawn_forced_dock_car(Vector2(320.0, 0.0))
+				_hint = "让捕获模块那一面贴住敌车按 F 焊上 · 右键乱点核心/别的模块应被拒 · 只有贴住的那一块可选中 · 连打 K 夺下它"
 			else:
 				# 阶段 53-1（B1 普通对接 + 单树约束）：只把"接触的那一块"接进来。
 				# 右边那块没被碰到的游离件不该跟着走——它连"顺带"都不该发生。
@@ -1872,6 +1878,10 @@ func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float, builtin_wir
 			"faction": Types.Faction.PLAYER,
 		})
 	var asm := bake.spawn_component(specs)
+	# 补图：出厂就一起烘焙的模块之间建链式物理边（DESIGN 16.7 第一步）。
+	# 链式 connected_by 重建依赖它；外装模块（capture 等）走 merge 的 seam 边。
+	for i in range(asm.modules.size() - 1):
+		bake.link(asm.modules[i], asm.modules[i + 1])
 	asm.position = pos
 	asm.rotation = rot
 	asm.controller_module = asm.modules[0]
@@ -2117,13 +2127,13 @@ func _try_dock() -> void:
 		_hint = "换一面：只有捕获模块自己的空闲面对准它，才能强制对接"
 		return
 	var fn: int = foe.modules.size()
-	var foe_core = foe.controller_module
 	if bake.merge(player_assembly, foe, true):
-		_hint = "强制对接 %d 个模块 · 这一组不受控，连打 K 入侵它的核心" % fn
-		# 物理依据已经成立：直接把对方核心放进选中集，下一拳 K 就开打。
-		# 它现在已经在车体里，右键很容易点到旁边的模块，多这一步没有意义。
-		if _is_hijackable(foe_core):
-			hijack_sel = [foe_core]
+		_hint = "强制对接 %d 个模块 · 只能夺贴住的那一块（连打 K）" % fn
+		# §16 D2 起手点不许跳：起手点 = 被对接（贴住）的那块敌方模块，不是它的核心。
+		# 物理依据已经成立，直接把起手点放进选中集，下一拳 K 就开打。
+		var entry = player_assembly.capture_entry
+		if _is_hijackable(entry):
+			hijack_sel = [entry]
 	else:
 		_hint = "强制对接被拒绝（附近没有能落边的接缝或对方没有活核心）"
 
@@ -2930,8 +2940,11 @@ func _capture(core) -> void:
 	if not core.def.is_core:
 		# 模块级入侵：只把**这一块**的归属交给你。它在原车上立刻停摆——
 		# 能力登记只认"属于本车控制核心"的模块，所以炮口/推进/黑客一起哑掉。
+		# D2′ Scope 推进：夺取前快照这块的逻辑父节点，作为下一个可夺目标（逐格向根）。
+		var parent_before = core.connected_by
 		core.owner = player_assembly.controller_module
 		asm.bake(asm.modules)
+		asm.capture_entry = parent_before if is_instance_valid(parent_before) and parent_before.is_live() else null
 		_hint = "已入侵模块 %s · 它不再听原车主的" % core.def.id
 		return
 	var n := 1
@@ -3318,6 +3331,12 @@ func _is_hijackable(m) -> bool:
 		return false
 	if m.owner == null and m.assembly == player_assembly:
 		if not (m.def.is_core and m.faction != mine.faction):
+			return false
+	# §16 D2 起手点不许跳：强制对接进来的敌对组，只能夺「被对接的那一块」。
+	# 敌核与组内其余模块，在起手点被夺下之前都不可选（跳选被拒）。
+	if m.assembly == player_assembly:
+		var entry = player_assembly.capture_entry
+		if is_instance_valid(entry) and entry != m:
 			return false
 	return _target_reachable(m)
 
