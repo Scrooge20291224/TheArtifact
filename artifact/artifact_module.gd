@@ -45,6 +45,12 @@ var _jam_offline := false
 ## EMP 打满时的「去父」效果（C1′）：非核心模块被打满后 connected_by 临时写成 null，
 ## 该模块连同下游成为游离树根；归零不复原，触发 UpdateParent 自动认物理邻接父。
 var emp_effect = null
+## D12 目标锁：守方反推满后给该模块（连同子树）一个 k 秒定时锁。
+## 锁期间不能被选作攻击目标；已在攻击中的自动取消。
+## 锁是子树级的：判定时沿 connected_by 上溯，目标或其任一祖先被锁即拒绝。
+## 锁带守方核心引用（引用失效时锁按时间照常到期，退化成普通锁）。
+var hack_lock_remaining := 0.0
+var hack_lock_core = null
 
 
 ## EMP 去父的标记：非 null = 正被 EMP 去父（connected_by 已写成 null）。

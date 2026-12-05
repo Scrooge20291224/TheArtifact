@@ -131,7 +131,7 @@ const TEST_STAGE := 53
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
 const STAGE52_VARIANT := 2
 ## 阶段 53 = 控制拓扑**定版**验收（DESIGN §16.6 定版）。子场景按 TESTPLAN 阶段 53 逐条推进。
-const STAGE53_VARIANT := 5
+const STAGE53_VARIANT := 4
 
 ## 调试模式：测试期间关掉碰撞伤害（碰撞本身仍在，只是不结算伤害）。
 ## 目的是保护无线模块这类一撞就碎的测试件；正式内容前改回 false。
@@ -158,6 +158,8 @@ const HIJACK_SHRUG := 0.3
 const HIJACK_DECAY := 1.3
 ## 被夺走之后，对方把你的车开走的速度（只用于"战败有后果"，不参与对抗计算）
 const HIJACK_TOW_SPEED := 220.0
+## D12 守方反推满后给目标（连同子树）的定时锁时长（秒）。
+const HACK_K_LOCK := 3.0
 ## 阶段 21 的换底盘快捷键 1/2/3/4 → 型号下标（履带 / 轮式 / 步行 / 悬浮）。
 ## 四档各一台，按一下就地重建，位置与朝向沿用。
 const CHASSIS_KEYS := [0, 5, 6, 2]
@@ -705,6 +707,99 @@ func _apply_test_stage() -> void:
 					bake.link(chain.modules[i], chain.modules[i + 1])
 				assemblies.append(chain)
 				_hint = "EMP 枪打满某块配重→该块去父（无写入者）、下游仍挂它→回落恢复；贴住这块按 F→游离树立即归你（无需捕获模块）→连打 K 夺上游；打满核心→核心自废、整车无主按 F 捡走"
+			elif STAGE53_VARIANT == 4:
+				# 阶段 53-4（D2′ Scope 信道·电子战）：玩家黑客模块 + 有核敌车（无线—装甲—核心）。
+				# 只能先夺被配对的无线模块，夺一格 Scope 才前进一格；断配对 → 攻击 fail、Scope 清空。
+				_install_on_player(DemoDefs.hack_unit(), Vector2(20.0, -40.0))
+				var chain4 := bake.spawn_component([
+					{"def": DemoDefs.wireless(2), "xform": Transform2D(0.0, Vector2(0.0, 0.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(40.0, 0.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.spar_core(), "xform": Transform2D(0.0, Vector2(80.0, 0.0)), "faction": Types.Faction.HOSTILE},
+				])
+				chain4.position = Vector2(220.0, 0.0)
+				chain4.controller_module = chain4.modules[2]
+				for i in range(chain4.modules.size() - 1):
+					bake.link(chain4.modules[i], chain4.modules[i + 1])
+				assemblies.append(chain4)
+				_hint = "靠近敌车按 U 入侵 · 只能右键选最左的无线模块（核心/装甲被拒）· 连打 K 夺无线 → scope 前进到装甲 → 再夺 → 到核心；中途按 U 断链 → 攻击失败、scope 清空"
+			elif STAGE53_VARIANT == 10:
+				# 阶段 53-10（D12 攻方失效）：敌方黑客自己入侵你（开始读条），
+				# 用 EMP 枪打满它的黑客模块 → 攻方失效 → 对抗中断、进度清零、锁释放。
+				_install_on_player(DemoDefs.emp_gun(), Vector2(46.0, 0.0))
+				var foe10 := bake.spawn_component([
+					{"def": DemoDefs.spar_core(), "xform": Transform2D(0.0, Vector2(0.0, 0.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.hack_unit(), "xform": Transform2D(0.0, Vector2(40.0, 0.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.wireless(2), "xform": Transform2D(0.0, Vector2(0.0, -30.0)), "faction": Types.Faction.HOSTILE},
+				])
+				foe10.position = Vector2(200.0, 0.0)
+				foe10.controller_module = foe10.modules[0]
+				bake.link(foe10.modules[0], foe10.modules[1])
+				bake.link(foe10.modules[0], foe10.modules[2])
+				assemblies.append(foe10)
+				_hint = "敌车会自己入侵你（右下读条开始）· 用 EMP 枪打满它的黑客模块 → 对抗当场中断、读条清零"
+			elif STAGE53_VARIANT == 11:
+				# 阶段 53-11（D12 守方反推满）：敌方入侵你，你连打 K 反推（打退）后，
+				# 被守模块获得 k 秒锁：锁期间敌 AI 不再盯这块、已在打的自动取消。
+				_install_on_player(DemoDefs.hack_unit(), Vector2(20.0, -40.0))
+				var foe11 := bake.spawn_component([
+					{"def": DemoDefs.spar_core(), "xform": Transform2D(0.0, Vector2(0.0, 0.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.hack_unit(), "xform": Transform2D(0.0, Vector2(40.0, 0.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.wireless(2), "xform": Transform2D(0.0, Vector2(0.0, -30.0)), "faction": Types.Faction.HOSTILE},
+				])
+				foe11.position = Vector2(200.0, 0.0)
+				foe11.controller_module = foe11.modules[0]
+				bake.link(foe11.modules[0], foe11.modules[1])
+				bake.link(foe11.modules[0], foe11.modules[2])
+				assemblies.append(foe11)
+				_loot_pref[foe11] = []
+				_hint = "敌车自己入侵你 · 连打 K 反推到读条回满（= 打退）· 左下提示『X 获得 3 秒锁』· 锁期间敌 AI 不再盯那块"
+			elif STAGE53_VARIANT == 12:
+				# 阶段 53-12（D6 攻根）：无线入侵整棵树的根。核心自废 → 整车控制断；
+				# 不自动归我，要重新贴上去按 F 普通对接才吃下。
+				_install_on_player(DemoDefs.hack_unit(), Vector2(20.0, -40.0))
+				_spawn_forced_dock_car(Vector2(320.0, 0.0), true)
+				_hint = "靠近敌车按 U 建入侵链 · 右键点它的核心（树根）· 连打 K：核心自废 → 整车停摆（不自动归我）· 再贴上去按 F 整块捡走"
+			elif STAGE53_VARIANT == 13:
+				# 阶段 53-13（D8/D11.3 断链回原主）：无线入侵夺下末端无线模块，
+				# 再按 U 断链 → 指针按物理邻接溯回原树（不永久归属）；重新建链要再夺一次。
+				_install_on_player(DemoDefs.hack_unit(), Vector2(20.0, -40.0))
+				var chain13 := bake.spawn_component([
+					{"def": DemoDefs.spar_core(), "xform": Transform2D(0.0, Vector2(0.0, -60.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(0.0, -30.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(0.0, 0.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.weapon_cannon(), "xform": Transform2D(0.0, Vector2(0.0, 30.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.wireless(2), "xform": Transform2D(0.0, Vector2(0.0, 60.0)), "faction": Types.Faction.HOSTILE},
+				])
+				chain13.position = Vector2(300.0, 0.0)
+				chain13.controller_module = chain13.modules[0]
+				for i in range(chain13.modules.size() - 1):
+					bake.link(chain13.modules[i], chain13.modules[i + 1])
+				assemblies.append(chain13)
+				_hint = "靠近敌车按 U 建链 · 右键末端无线模块（最下那块）· 连打 K 拿下 → 标签变『受控』· 再按 U 断链 → 标签回『敌方』（指针回原主）· 重新建链要再夺一次"
+			elif STAGE53_VARIANT == 14:
+				# 阶段 53-14（B3/D2′ 跳板）：母舰（有核）正常配对遥控无人机（无核）。
+				# 玩家强制入侵无人机 → 夺下它 → 经它的正常配对打母舰无线模块；
+				# 母舰断配对 → 攻击 fail、Scope 清空。
+				_install_on_player(DemoDefs.hack_unit(), Vector2(20.0, -40.0))
+				var mother := bake.spawn_component([
+					{"def": DemoDefs.spar_core(), "xform": Transform2D(0.0, Vector2(0.0, 0.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(40.0, 0.0)), "faction": Types.Faction.HOSTILE},
+					{"def": DemoDefs.wireless(2), "xform": Transform2D(0.0, Vector2(0.0, -28.0)), "faction": Types.Faction.HOSTILE},
+				])
+				mother.position = Vector2(360.0, 0.0)
+				mother.controller_module = mother.modules[0]
+				bake.link(mother.modules[0], mother.modules[1])
+				bake.link(mother.modules[0], mother.modules[2])
+				assemblies.append(mother)
+				var drone := bake.spawn_component([
+					{"def": DemoDefs.wireless(2), "xform": Transform2D.IDENTITY, "faction": Types.Faction.NEUTRAL},
+					{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(36.0, 0.0)), "faction": Types.Faction.NEUTRAL},
+				])
+				drone.position = Vector2(200.0, 0.0)
+				bake.link(drone.modules[0], drone.modules[1])
+				assemblies.append(drone)
+				mother.pair_wireless(drone.wireless_module())
+				_hint = "按 U 强制入侵无人机（它在被母舰遥控）· 连打 K 夺下它的无线 → scope 前进到母舰无线 → 右键母舰无线 + 连打 K 经跳板打下 · 中途对无人机按 U 断配对 → 攻击失败"
 			else:
 				# 阶段 53-1（B1 普通对接 + 单树约束）：只把"接触的那一块"接进来。
 				# 右边那块没被碰到的游离件不该跟着走——它连"顺带"都不该发生。
@@ -1809,7 +1904,11 @@ func _draw_link_arrows() -> void:
 				continue
 			var host_wl = player_assembly.wireless_module()
 			var tgt = e.get("target")
-			var anchor = tgt if tgt != null and is_instance_valid(tgt) else b.controller_module
+			# 链路两端都是**无线模块**——入侵是无线对无线建立的物理依据，
+			# 画到核心会把"线从哪来"画错：读者会以为入侵直接接在核心上（D2′ 起手点就看不出来了）。
+			var anchor = b.wireless_module()
+			if anchor == null:
+				anchor = tgt if is_instance_valid(tgt) else b.controller_module
 			if host_wl == null or anchor == null or anchor.assembly == null:
 				continue
 			_dashed_arrow(player_assembly.global_transform * host_wl.local_xform.origin,
@@ -2291,6 +2390,8 @@ func _hijack_step(delta: float, tapped: bool) -> void:
 	if not is_instance_valid(player_assembly):
 		return
 	var me = player_assembly
+	# D12 目标锁每帧递减（守方反推满的 k 秒锁）。
+	_tick_hack_locks(delta)
 	# ① 先让敌方黑客自己发起进攻——它不等玩家按键。
 	_hostile_hack_step(delta)
 	# ② 再理清"这一帧该有哪几场对抗"：
@@ -2307,6 +2408,8 @@ func _hijack_step(delta: float, tapped: bool) -> void:
 	if tapped and not hijack_sel.is_empty():
 		# 选了几块就同时开几场：每场都押自己的核心，之后每一下按场数均摊
 		for m in hijack_sel:
+			# 跳板目标：先把它固化成一条直接入侵（链式信道 → 可落盘的夺取边）。
+			_ensure_attack_channel(m)
 			_open_duel(me.controller_module, m, null)
 		hijack_sel.clear()
 	elif tapped and hijack_sel.is_empty() and duels.is_empty():
@@ -2368,6 +2471,9 @@ func _next_hack_target(me):
 		if not m.is_live() or m == me.controller_module:
 			continue
 		if taken.has(m) or not me.owns_module(m):
+			continue
+		# D12：守方反推满锁住的模块，AI 这一轮不碰（等锁到期）。
+		if _is_hack_locked(m):
 			continue
 		return m
 	return null
@@ -2519,12 +2625,15 @@ func _loot_text(d: Duel) -> String:
 
 
 ## 这一场的通道还在不在：焊在车上的（登舰）永远算，远处的必须还有一条活链路。
+## 跳板时战利品是一块无线模块（不是核心），所以优先问战利品本身还有没有通道。
 func _duel_reachable(d: Duel) -> bool:
 	var mine = d.mine
 	if is_instance_valid(mine) and mine.assembly == player_assembly:
 		var foe = d.foe
 		if not is_instance_valid(foe) or foe == player_assembly:
 			return true
+	if not d.loot.is_empty():
+		return _target_reachable(d.loot[0])
 	return _target_reachable(_foe_core(d))
 
 
@@ -2538,6 +2647,17 @@ func _advance_duel(d: Duel, delta: float, tapped: bool, n: int) -> void:
 	if kept.size() != d.loot.size():
 		d.loot = kept
 	if not is_instance_valid(mine) or not mine.is_live():
+		_close_duel(d)
+		return
+	# D12 攻方失效：攻方电子战/捕获模块被 EMP 打满或 disabled → 中断、进度清零、锁释放。
+	if d.is_attack() and not _attack_anchor_active():
+		_close_duel(d)
+		return
+	if not d.is_attack() and d.entry != null and not _foe_anchor_active(d.entry["by"]):
+		_close_duel(d)
+		return
+	# D12 目标锁：守方反推满后目标（或祖先）已锁 → 已在攻击中的自动取消。
+	if _is_hack_locked(_defended_target(d)):
 		_close_duel(d)
 		return
 	if not _duel_reachable(d):
@@ -2696,13 +2816,18 @@ func _duel_win(d: Duel) -> void:
 	if d.loot.is_empty():
 		var entry = d.entry
 		var foe = d.foe
+		var defended = d.mine
 		_close_duel(d)
 		if entry != null and is_instance_valid(player_assembly):
 			player_assembly.intrusions.erase(entry)
+		# D12 守方反推满：成功守住后，被保护的这块模块得到一个 k 秒锁。
+		_grant_k_lock(defended, _live_core_of(player_assembly) if is_instance_valid(player_assembly) else null)
 		# 打退了就让它喘一会儿：否则下一帧它又把链路挂回来，这场"赢"没有意义。
 		if is_instance_valid(foe):
 			_hack_ai_cd[foe] = HACK_AI_BACKOFF
-		_hint = "已打退这次入侵 · 这场没押战利品，什么也没拿"
+		_hint = "已打退这次入侵 · %s 获得 %.0f 秒锁" % [
+			module_name(defended) if is_instance_valid(defended) else "目标", HACK_K_LOCK,
+		]
 		return
 	var loot: Array = d.loot.duplicate()
 	_close_duel(d)
@@ -2728,6 +2853,9 @@ func _duel_lose(d: Duel) -> void:
 	var me = player_assembly
 	var entry = d.entry
 	var stake = d.mine
+	# D12 守方反推满：进攻场里我输了 = 守方成功反推，它保护的那块目标得到一个 k 秒锁。
+	if d.is_attack() and not d.loot.is_empty():
+		_grant_k_lock(d.loot[0], _live_core_of(d.foe) if is_instance_valid(d.foe) else null)
 	# 赢家得是**一颗核心**：对方押的可能只是它车上的某块模块，
 	# 但输赢是"车对车"的，战利品的父指针必须指向那颗核心（owner_root 上溯即归敌方）。
 	var anchor = _foe_core(d)
@@ -2954,6 +3082,7 @@ func module_name(m) -> String:
 ## 这个目标还有没有"打得到它的通道"：贴身焊着的永远算，远处的必须还有一条活链路。
 ## 链路一断（打掉无线模块 / 开出 620 / 目标死）这场对抗就失去物理依据，
 ## 条子按原规则回落，而不是"对着一条已经断掉的线继续敲"。
+## 无线跳板（B3/D2′）：目标是一块无线模块、且它的正常配对对端已被我夺下，也算有通道。
 func _target_reachable(m) -> bool:
 	if not is_instance_valid(m) or not m.is_live():
 		return false
@@ -2965,7 +3094,37 @@ func _target_reachable(m) -> bool:
 	if asm == player_assembly:
 		return true
 	return asm.has_intrusion_from(player_assembly) \
-		or player_assembly.has_intrusion_from(asm)
+		or player_assembly.has_intrusion_from(asm) \
+		or _springboard_reachable(m)
+
+
+## 跳板通道（B3/D2′）：m 是一块无线模块，它有一条正常配对 peer，
+## 且那个 peer 已被我夺下（owner_root == 我方核心）、且那条入侵链路仍成立。
+func _springboard_reachable(m) -> bool:
+	if not is_instance_valid(m) or m.def.bank_size <= 0:
+		return false
+	var peer = m.get_state(&"peer", null)
+	if not is_instance_valid(peer) or peer == m:
+		return false
+	var pasm = peer.assembly
+	if not is_instance_valid(pasm):
+		return false
+	var my_core = player_assembly.controller_module if is_instance_valid(player_assembly) else null
+	if my_core == null:
+		return false
+	return pasm.owner_root(peer) == my_core and pasm.has_intrusion_from(player_assembly)
+
+
+## 跳板攻击落盘：目标靠链式信道（我的入侵 → 被夺无人机 → 它的正常配对）打得到时，
+## 在开打前把它固化成一条直接入侵，让夺取边的 connected_by 能在 bake 里被保留。
+func _ensure_attack_channel(m) -> void:
+	var asm = m.assembly
+	if not is_instance_valid(asm) or asm == player_assembly:
+		return
+	if asm.has_intrusion_from(player_assembly):
+		return
+	if _springboard_reachable(m):
+		asm.add_intrusion(player_assembly)
 
 
 ## 这块模块是不是**已经被一场对抗押上了**：作为战利品被某一场押着（`loot`），
@@ -3088,6 +3247,7 @@ func _abandon_duel(d: Duel) -> void:
 
 ## 可夺取候选（frontier）：已归我方节点的物理邻接中、仍属于敌方的节点。
 ## 用在强制对接 / EMP 断链 / 夺取推进时计算下一格可夺目标。
+## 无线跳板：被夺下的无线模块若还带着一条正常配对，对端无线模块也补进候选（B3/D2′）。
 func _capture_frontier(asm) -> Array:
 	var me = player_assembly.controller_module if is_instance_valid(player_assembly) else null
 	if me == null:
@@ -3103,6 +3263,11 @@ func _capture_frontier(asm) -> Array:
 			if asm.owner_root(n) == me:
 				continue
 			out[n] = true
+		var peer = m.get_state(&"peer", null)
+		if is_instance_valid(peer) and peer != m and not out.has(peer):
+			var pasm = peer.assembly
+			if is_instance_valid(pasm) and pasm.owner_root(peer) != me:
+				out[peer] = true
 	return out.keys()
 
 
@@ -3122,6 +3287,45 @@ func _capture_anchor(core) -> Variant:
 	return player_assembly.controller_module
 
 
+## D12 攻方是否还有发起能力：捕获锚点 / 黑客模块 / 无线模块（兜底核心）都得 is_active。
+## 被 EMP 打满（is_active 假）或 disabled 即失效，正在进行的对抗要当场中断。
+func _attack_anchor_active() -> bool:
+	if not is_instance_valid(player_assembly):
+		return false
+	if is_instance_valid(player_assembly.capture_anchor):
+		return player_assembly.capture_anchor.is_active()
+	var hack = _live_hacker_module(player_assembly)
+	if hack != null:
+		return hack.is_active()
+	var wl = player_assembly.wireless_module()
+	if wl != null:
+		return wl.is_active()
+	return is_instance_valid(player_assembly.controller_module) \
+		and player_assembly.controller_module.is_active()
+
+
+## D12 攻方失效（对称侧）：敌方黑客/无线模块被 EMP 打满或 disabled 时，
+## 它发起的入侵对抗要当场中断。
+func _foe_anchor_active(foe) -> bool:
+	if not is_instance_valid(foe):
+		return false
+	var hack = _live_hacker_module(foe)
+	if hack != null:
+		return hack.is_active()
+	var wl = foe.wireless_module()
+	if wl != null:
+		return wl.is_active()
+	return foe.has_active_core()
+
+
+## D12 这一场里"被守方保护的那块模块"（目标锁的载体）：
+## 进攻场 = 我要夺的战利品；防守场 = 我押上、正在挨打的那块。
+func _defended_target(d: Duel):
+	if d.is_attack():
+		return d.loot[0] if not d.loot.is_empty() else null
+	return d.mine
+
+
 ## 读条满：核心被**禁用**（不摧毁、不掉血）。
 ## - 强制对接组：敌核心一 disable，它那棵逻辑树自动失根 → 本车控制核心接管，不用再对接一次；
 ## - 无线链路目标：整块失去控制源 → 变成普通无核件，按 F 可整块捡走。
@@ -3135,7 +3339,8 @@ func _capture(core) -> void:
 		# D2′ Scope 推进（frontier）：夺下这一块后，把它物理邻接里仍属敌方的节点补进候选。
 		core.connected_by = _capture_anchor(core)
 		asm.bake(asm.modules)
-		asm.capture_scope = _capture_frontier(asm)
+		# D2′ Scope 统一记在玩家身上（可同时覆盖强制对接组、无线入侵树与跳板目标）。
+		player_assembly.capture_scope = _capture_frontier(asm)
 		_hint = "已入侵模块 %s（连同下游子树）· 它不再听原车主的" % core.def.id
 		return
 	var n := 1
@@ -3241,21 +3446,23 @@ func _toggle_link_with(a, host_wl) -> bool:
 		else:
 			_link_log("配对失败：对方的无线模块不可用")
 		return true
-	# ④ 有核 → 建入侵链（要空通道 + 开进建链半径）
+	# ④ 有控制源（核心 / 正常配对遥控）→ 建强制入侵链（D11，跳板）。
 	if wl == null:
 		_link_log("这台车没有可用的无线模块")
 		return true
-	if not a.has_active_core():
+	if not a.has_control_source():
 		_link_log("这台车没有控制源，也不接受配对")
 		return true
-	if not a.intrusions.is_empty() or wl.get_state(&"peer", null) != null:
-		_link_log("这台车的无线通道已被占用")
+	if not a.intrusions.is_empty():
+		_link_log("这台车已被入侵")
 		return true
 	var d: float = player_assembly.global_position.distance_to(a.global_position)
 	if d > LINK_PICK_RANGE:
 		_link_log("太远了（%.0f / %.0f）：开近一点再按 U" % [d, LINK_PICK_RANGE])
 		return true
 	a.add_intrusion(player_assembly)
+	# D2 起手点：电子战只能先夺被配对的无线模块。
+	player_assembly.capture_scope = [wl]
 	_link_log("入侵链路已建立 · 连打 K 推进 · 再按 U 解除")
 	return true
 
@@ -3266,6 +3473,11 @@ func _erase_my_intrusion(a) -> void:
 	if entry == null:
 		return
 	a.intrusions.erase(entry)
+	# D8/D11.3 断链回原主：夺取边不再有入侵依据，重建时按物理邻接溯回原树。
+	a.refresh_links()
+	# D2′ 信道断 → 攻击 fail、Scope 清空。
+	if is_instance_valid(player_assembly):
+		player_assembly.capture_scope = []
 	_link_log("已解除我方发起的入侵链路")
 
 
@@ -3500,10 +3712,49 @@ func _try_hijack_select(world_pos: Vector2) -> bool:
 	return true
 
 
+## D12 目标锁每帧递减：锁到期的同时清掉守方核心引用。
+func _tick_hack_locks(delta: float) -> void:
+	for a in assemblies:
+		if not is_instance_valid(a):
+			continue
+		for m in a.modules:
+			if m.hack_lock_remaining <= 0.0:
+				continue
+			m.hack_lock_remaining = maxf(0.0, m.hack_lock_remaining - delta)
+			if m.hack_lock_remaining <= 0.0:
+				m.hack_lock_core = null
+
+
+## D12 锁是子树级的：目标或其任一祖先（沿 connected_by 上溯）被锁即拒绝。
+func _is_hack_locked(m) -> bool:
+	if not is_instance_valid(m):
+		return false
+	var cur = m
+	var guard := 0
+	while guard < 256 and is_instance_valid(cur):
+		guard += 1
+		if cur.hack_lock_remaining > 0.0:
+			return true
+		cur = cur.connected_by
+	return false
+
+
+## 守方反推满：给这块模块发一个 k 秒锁（带守方核心引用）。
+func _grant_k_lock(m, core) -> void:
+	if not is_instance_valid(m):
+		return
+	m.hack_lock_remaining = HACK_K_LOCK
+	m.hack_lock_core = core
+
+
 ## 这块模块能不能被我选成入侵目标：活着、不是我自己这一组的、且有一条通道打得到它。
 ## 通道 = 已经焊在本车里（强制对接），或者双方之间有一条活着的入侵链路（按 U 建）。
+## D12：被 EMP 打满（is_active 假）或被 k 锁定的模块不可选。
 func _is_hijackable(m) -> bool:
 	if not is_instance_valid(m) or not m.is_live():
+		return false
+	# D12：被 EMP 打满（is_active 假）或正处 k 锁（自身/祖先）中的模块不可选。
+	if not m.is_active() or _is_hack_locked(m):
 		return false
 	if not is_instance_valid(player_assembly):
 		return false
@@ -3520,11 +3771,10 @@ func _is_hijackable(m) -> bool:
 	if mr == null and m.assembly == player_assembly:
 		if not (m.def.is_core and m.faction != mine.faction):
 			return false
-	# §16 D2 起手点不许跳（frontier）：强制对接 / EMP 断链进来的敌对组，
-	# 只能夺 capture_scope 里的候选（贴住的那块 / 已夺节点的物理邻接未夺节点）。
-	if m.assembly == player_assembly:
-		if not player_assembly.capture_scope.has(m):
-			return false
+	# §16 D2 起手点不许跳 + D2′ Scope 推进（frontier）：统一看玩家身上的候选集合，
+	# 覆盖强制对接组（贴住的那块 / 已夺节点的物理邻接）与无线入侵树 / 跳板目标。
+	if not player_assembly.capture_scope.has(m):
+		return false
 	return _target_reachable(m)
 
 

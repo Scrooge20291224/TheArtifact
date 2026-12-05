@@ -701,7 +701,11 @@ func _refresh_control() -> void:
 func intrusion_live(attacker) -> bool:
 	if not is_instance_valid(attacker) or attacker == self:
 		return false
-	if not has_active_core() or not attacker.has_active_core():
+	# 攻方必须有核心（入侵发起根）；被攻方只要有控制源（核心，或一条正常配对遥控）。
+	# 无核但被遥控（正常配对）的装配体同样能成为强制入侵目标（D11 跳板）。
+	if not attacker.has_active_core():
+		return false
+	if not has_control_source():
 		return false
 	var mine = wireless_module()
 	var theirs = attacker.wireless_module()
@@ -709,10 +713,22 @@ func intrusion_live(attacker) -> bool:
 		return false
 	if not mine.is_active() or not theirs.is_active():
 		return false
-	# 已经拿去遥控别人的无线模块不能再当入侵通道：通道是独占的
-	if mine.get_state(&"peer", null) != null or theirs.get_state(&"peer", null) != null:
+	# 发起方自己的无线模块不能已经拿去遥控别人（toPeer 独占）；
+	# 被攻方可以同时拥有一条正常配对——fromPeerNormal 与 fromPeerForced 互不挤占（B3）。
+	if theirs.get_state(&"peer", null) != null:
+		return false
+	# D12 攻方失效：攻方黑客/捕获模块被 EMP 打满或 disabled → 链路当场死。
+	if not _hacker_active(attacker):
 		return false
 	return wireless_in_range(mine, theirs)
+
+
+## 攻方是否还有电子战发起能力：装了黑客模块就要求它 is_active（没装则不适用，退回 true）。
+func _hacker_active(a) -> bool:
+	for e in a.abilities:
+		if e["ability"] is Abilities.Hacker:
+			return e["module"].is_active() and a.owns_module(e["module"])
+	return true
 
 
 ## 某台车对本体的入侵关系（没有就 null）。同一台车可能挂了多条（各盯一块）。
