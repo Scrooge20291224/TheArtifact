@@ -26,6 +26,10 @@ var _pulse := 0.0
 
 var _task_label: Label = null   # 任务指引单独一行，永远不被其它提示覆盖
 var _tip_label: Label = null    # 鼠标指到模块时显示它的名字
+## 试玩引导层：只给第一次上手的人看（按任意键收起）。调试分支不生成。
+var _intro = null
+## 引导看过一次就不再出现。静态的，所以 Enter 重载场景后仍然有效。
+static var _intro_seen := false
 
 ## 阶段 26 调试场景的样本引用与自检状态
 var _dock_paired = null
@@ -74,7 +78,7 @@ const DEBUG_MULTI_FOE_HACK_TEST := false
 ## 复用阶段 48 的两台电子战车，另给每台焊一门炮：赢下那门炮所在的一场，
 ## 它就归你——鼠标瞄准、左键开火，和本车武器同一套操作（只是炮塔挂在别人的车壳上）。
 ## 判据：① 夺下后炮塔朝鼠标转；② 按住左键按它自己的射速连发；③ 被抢回立刻停火。
-const DEBUG_TURNCOAT_TEST := true
+const DEBUG_TURNCOAT_TEST := false
 
 ## 调试开关：阶段 28「强夺对接第一段」。
 ## 一台有核的敌件 + 一台挂在它无线链路上的僚机：贴上去连打 K 读条，
@@ -134,6 +138,7 @@ func setup(h) -> void:
 		_spawn_air()
 		# 目标件放在调试场景里正好挡在炮口前面，所以只在正式关卡里生成
 		_spawn_target()
+		_build_intro()
 	host._hint = "WASD 移动 · 左键开火 · X 切对空 · F 对接 · U 配对 · V 盾 · 右键选入侵目标 · Enter 重开"
 	_refresh_task()
 
@@ -760,6 +765,60 @@ func _build_task_label() -> void:
 	layer.add_child(_tip_label)
 
 
+## 试玩引导：开局铺一层说明，按任意键收起。
+## 只做在正式关卡里——调试分支一进去就该看到判据文字，不需要这一层。
+## `_intro_seen` 是静态的：Enter 重开会重建整个关卡，第二次起不再挡屏。
+func _build_intro() -> void:
+	if _intro_seen:
+		return
+	_intro_seen = true
+	var layer := CanvasLayer.new()
+	# 盖在右下角信号面板（layer 10）之上：引导期只该看见这一块说明。
+	layer.layer = 11
+	host.add_child(layer)
+	var bg := ColorRect.new()
+	bg.color = Color(0.03, 0.05, 0.09, 0.84)
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(bg)
+	var tl := Label.new()
+	tl.set_anchors_preset(Control.PRESET_FULL_RECT)
+	tl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	tl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	tl.add_theme_font_size_override("font_size", 19)
+	tl.add_theme_constant_override("line_spacing", 9)
+	tl.add_theme_color_override("font_color", Color(0.93, 0.96, 1.0))
+	tl.text = "\n".join(PackedStringArray([
+		"《第七码头》试玩",
+		"",
+		"你 = 左边那台带发光核心的车。目标：打掉东侧敌件的核心 → 按 F 把它整块带走 → 开进最右边的绿圈。",
+		"",
+		"WASD 移动 · 鼠标瞄准 · 左键开火 · X 切对空/对地 · V 盾合拢",
+		"F 对接 · U 无线配对 · H 打残骸 · Y 修复 · Enter 重开",
+		"",
+		"左下角是任务指引（会跟着你的位置变），鼠标指到任意模块会显示它的名字。",
+		"",
+		"按任意键开始",
+	]))
+	layer.add_child(tl)
+	_intro = layer
+
+
+## 收起引导：任意键或鼠标按下都算。用 _unhandled_input 而不是 _input，
+## 是为了让游戏自己的按键处理先跑完，引导只是个遮罩，不抢输入。
+func _unhandled_input(event: InputEvent) -> void:
+	if _intro == null:
+		return
+	var pressed := false
+	if event is InputEventKey:
+		pressed = event.pressed
+	elif event is InputEventMouseButton:
+		pressed = event.pressed
+	if pressed:
+		_intro.queue_free()
+		_intro = null
+
+
 ## 每帧更新悬停提示：鼠标在哪个模块多边形里就显示哪个名字。
 func _refresh_tip() -> void:
 	if _tip_label == null:
@@ -785,6 +844,12 @@ func _refresh_tip() -> void:
 		_tip_label.text += "（右键：加入/移出这场战利品）"
 	elif host._is_hijackable(m):
 		_tip_label.text += "（右键选为入侵目标）"
+	# 悬停时直接说清"它为什么不听你的"：这类模块自己有动力源，黑掉别的模块不会让它停
+	for busy in _foreign_active_modules():
+		if busy == m:
+			_tip_label.text += "（自主运作中）"
+			break
+	_tip_label.position = get_viewport().get_mouse_position() + Vector2(16.0, 10.0)
 
 
 ## 这块模块是不是正被敌人选中（它的一条入侵关系指定了我这一块）。
@@ -796,12 +861,6 @@ func _is_enemy_target(m) -> bool:
 		if e["target"] == m and is_instance_valid(e["by"]) and me.intrusion_live(e["by"]):
 			return true
 	return false
-	# 悬停时直接说清"它为什么不听你的"：这类模块自己有动力源，黑掉别的模块不会让它停
-	for busy in _foreign_active_modules():
-		if busy == m:
-			_tip_label.text += "（自主运作中）"
-			break
-	_tip_label.position = get_viewport().get_mouse_position() + Vector2(16.0, 10.0)
 
 
 func _refresh_task() -> void:
