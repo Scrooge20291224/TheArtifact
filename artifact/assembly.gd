@@ -1100,9 +1100,9 @@ func resolve_source(m, p) -> Dictionary:
 	var ov = signal_overrides.get(_override_key(m, p.id))
 	if ov != null:
 		var src = ov["module"]
-		# 跨刚体源同样成立：无线配对 / 夺取边建立的逻辑链路天然跨刚体，
-		# 只要源模块还活着，绑定就算有效（求值时再切到源所在刚体）。
-		if is_instance_valid(src) and src.is_active():
+		# 跨刚体源额外要求**同一棵逻辑树**（无线配对把两棵树接成一棵）：
+		# 链路一断就显示"源失效→默认"，与实际求值口径保持一致。
+		if is_instance_valid(src) and src.is_active() and (modules.has(src) or (controlled and _same_tree(m, src))):
 			return {
 				"state": &"override",
 				"label": "%s·%s" % [_short_id(src), String(ov["semantic"])],
@@ -1174,6 +1174,28 @@ func _short_id(m) -> String:
 	return String(m.def.id).substr(0, 12)
 
 
+## 两个模块是否在**同一棵逻辑树**上。可以跨刚体：无线配对会把两棵树接成一棵，
+## parent（connected_by）指针越过刚体边界，所以这里只看 parent 链，不看 assembly。
+## 跨刚体的信号接管必须先过这一关——否则"链路断了信号还在流"，
+## 拆开/断开的件等于白拆（游离态应当什么也收不到）。
+func _same_tree(a, b) -> bool:
+	if not is_instance_valid(a) or not is_instance_valid(b):
+		return false
+	return _tree_root(a) == _tree_root(b)
+
+
+func _tree_root(m):
+	var cur = m
+	var guard := 0
+	while guard < 256:
+		guard += 1
+		var up = cur.connected_by
+		if up == null or not is_instance_valid(up):
+			break
+		cur = up
+	return cur
+
+
 ## 按输入槽重算这一帧真正生效的控制量。
 ## 没有任何端口声明该语义时直接透传原始输入，所以 AI 载具不受影响。
 func _resolve_input(raw: InputFrame) -> InputFrame:
@@ -1213,7 +1235,9 @@ func _port_value(m, p, raw: InputFrame) -> float:
 			if modules.has(src):
 				return _module_output(src, ov["semantic"])
 			var sasm = src.assembly
-			if sasm != null and is_instance_valid(sasm):
+			# 跨刚体还要求**同一棵逻辑树 + 本件受控**：链路一断就当帧失效，
+			# 不再继续吃对端的信号。
+			if controlled and _same_tree(m, src) and sasm != null and is_instance_valid(sasm):
 				return sasm._module_output(src, ov["semantic"])
 		# 源失效 → 回落到默认，而不是把这一路掐死
 	if not controlled:
@@ -1310,20 +1334,28 @@ func _port_point(m, p) -> Vector2:
 			if modules.has(src):
 				return _module_point_output(m, src, ov["semantic"])
 			var sasm = src.assembly
-			if sasm != null and is_instance_valid(sasm):
+			# 跨刚体要求"仍在同一条链路里"：**同树 + 受控**。
+			# 链路一断，本件既不 controlled、上溯也够不到同一个根，这一路当场失效。
+			if controlled and _same_tree(m, src) and sasm != null and is_instance_valid(sasm):
 				return sasm._module_point_output(m, src, ov["semantic"])
 		# 源失效 → 回落到默认，和 level 一样，不把这一路掐死
 	if not controlled:
 		return Vector2.INF
-	return _default_point(p)
+	return _default_point(m, p)
 
 
 ## 某个输入口现在的默认点。目前只有一种来源：玩家 hub 的鼠标世界坐标。
 ## default_source 为 none 的口没有默认值——不接线就什么都收不到（导弹锁定口）。
-func _default_point(p) -> Vector2:
+## **鼠标只属于玩家自己那棵树**：必须沿逻辑树找到一块绑定到玩家槽位的核心，
+## 否则游离件/敌方件会凭端口语义白拿玩家的鼠标（断开链路后它就该什么都收不到）。
+func _default_point(m, p) -> Vector2:
 	if p.default_source == &"none":
 		return Vector2.INF
 	if p.default_source == &"player.mouse_world" or p.semantic == &"aim_point":
+		if players != null:
+			var owner_core = signal_source(m)
+			if not is_instance_valid(owner_core) or players.frame_of_core(owner_core) == null:
+				return Vector2.INF
 		return mouse_world if mouse_world.is_finite() else get_global_mouse_position()
 	return Vector2.INF
 
@@ -1352,7 +1384,10 @@ func lock_target(m, port_id: StringName) -> Variant:
 		return null
 	var src = ov["module"]
 	# 跨刚体源（无线配对 / 夺取边）同样可以锁：锁在源能力自己身上，与刚体归属无关。
+	# 但必须是同一棵逻辑树——断开之后不该还能锁着别人的目标。
 	if not is_instance_valid(src) or not src.is_active():
+		return null
+	if not modules.has(src) and not _same_tree(m, src):
 		return null
 	for a in src.def.abilities:
 		var lm = a.get("locked_module")

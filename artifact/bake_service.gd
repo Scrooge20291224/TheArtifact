@@ -46,10 +46,81 @@ func spawn_component(specs: Array) -> AssemblyBody:
 			push_error("单模块布局不合法 [%s]：%s" % [mods[0].def.id, err])
 	host.add_child(body)
 	body.bake(mods)
+	# **构建即对接**：一次 spawn 出多块，等于把这几块当场焊成一台车。
+	# 对接会留下 links（物理邻接），构建也必须留——否则它们在逻辑上是各自独立的树
+	# （根的 parent = null），配对/接管/信号全都上溯不到同一个根。
+	if mods.size() > 1:
+		_link_touching(body)
 	for m in mods:
 		if bus != null:
 			bus.module_spawned.emit(m)
 	return body
+
+
+## 把同刚体内**物理相邻**的模块两两连成 links。
+## 判定用几何而不是"调用方记得连哪两条"：多边形相交，或最小间距 ≤ 1px
+## （真正对接是边贴边，交集为空但间距为 0，所以必须补距离判据）。
+## 这不是启发式补丁，而是"对接产生 link"这条规则在构建期的同一件事。
+func _link_touching(body: AssemblyBody) -> void:
+	var mods: Array = body.modules
+	var added := false
+	for i in mods.size():
+		for j in range(i + 1, mods.size()):
+			if _linked(mods[i], mods[j]):
+				continue
+			if not _polys_touch(mods[i], mods[j]):
+				continue
+			mods[i].links.append(weakref(mods[j]))
+			mods[j].links.append(weakref(mods[i]))
+			added = true
+	if added:
+		body.refresh_links()
+
+
+func _linked(a, b) -> bool:
+	for w in a.links:
+		var n = w.get_ref()
+		if n == b:
+			return true
+	return false
+
+
+## 模块占位多边形（刚体局部坐标）。spawn 时整台车还没摆到世界位置，
+## 用局部坐标判相交与用世界坐标等价，且不受 global_position 是否已赋值影响。
+func _module_poly(m) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	for p in m.def.polygon:
+		out.append(m.local_xform * p)
+	return out
+
+
+func _polys_touch(a, b) -> bool:
+	var pa: PackedVector2Array = _module_poly(a)
+	var pb: PackedVector2Array = _module_poly(b)
+	if pa.size() < 3 or pb.size() < 3:
+		return false
+	if not Geometry2D.intersect_polygons(pa, pb).is_empty():
+		return true
+	return _poly_distance(pa, pb) <= 1.0
+
+
+## 两个凸多边形的最小间距（顶点对边逐条求距离；顶点数很少，够用）。
+func _poly_distance(pa: PackedVector2Array, pb: PackedVector2Array) -> float:
+	var best := INF
+	for i in pa.size():
+		best = minf(best, _point_poly_distance(pa[i], pb))
+	for j in pb.size():
+		best = minf(best, _point_poly_distance(pb[j], pa))
+	return best
+
+
+func _point_poly_distance(p: Vector2, poly: PackedVector2Array) -> float:
+	var best := INF
+	var n := poly.size()
+	for i in n:
+		var q: Vector2 = Geometry2D.get_closest_point_to_segment(p, poly[i], poly[(i + 1) % n])
+		best = minf(best, p.distance_to(q))
+	return best
 
 
 func _has_active_core(body) -> bool:
@@ -485,6 +556,9 @@ func _unlink_seam(group: Array) -> void:
 ## 用弱引用存：模块之间互相强引用会形成引用环，RefCounted 永远不释放。
 func link(a, b) -> void:
 	if a == null or b == null or a == b:
+		return
+	# 幂等：构建期已按几何自动连过边，调用方再连一次不该产生重复邻接。
+	if _linked(a, b):
 		return
 	a.links.append(weakref(b))
 	b.links.append(weakref(a))

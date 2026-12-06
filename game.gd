@@ -134,9 +134,9 @@ var _demo = null
 ## 52 = 控制拓扑重构验收（DESIGN §16）。第一个场地只摆链式敌车 + 游离双模块，
 ##      验 P0-b / T4：打掉中间模块，物理分量应分裂，逻辑指针不应被改写。
 ##
-## 当前值是**试玩入口**：直接进「第七码头」概念示例关，给别人试玩用。
-## 回去做逐条验收时，把下面这行改回对应阶段号（54 = 甲板/支撑，53 = 控制拓扑定版）。
-const TEST_STAGE := 25
+## 25 是**试玩入口**：直接进「第七码头」概念示例关，给别人试玩用。
+## 当前临时切到 11，验"无线不再有 tx/rx 口"之后的配对与跨刚体接线；验完改回 25。
+const TEST_STAGE := 11
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
 const STAGE52_VARIANT := 2
 ## 阶段 53 = 控制拓扑**定版**验收（DESIGN §16.6 定版）。子场景按 TESTPLAN 阶段 53 逐条推进。
@@ -1027,6 +1027,22 @@ func _install_stage10_floater() -> void:
 
 ## 场上放一块无核浮动件。它不并入玩家——无线链路只是控制权，不是拓扑。
 ## 伺服的目标位姿**直接绑定玩家的核心**（跨刚体），不再经过无线信号槽。
+## 「载荷模块 + 无线模块」这一类双模块刚体的标准装配：找到载荷（按 id）并返回。
+## 物理邻接（links）现在由 spawn_component 按几何自动建（"构建即对接"），
+## 这里只负责取载荷、必要时补一次显式边（幂等，重复调用无害）。
+func _link_body_payload(asm, payload_id: StringName):
+	var payload = null
+	var wl = null
+	for m in asm.modules:
+		if m.def.id == payload_id:
+			payload = m
+		elif m.def.bank_size > 0 and wl == null:
+			wl = m
+	if payload != null and wl != null:
+		bake.link(payload, wl)
+	return payload
+
+
 func _spawn_floater(pos: Vector2, bearing_deg: float, spin_deg: float, text: String, orbit_rate := 0.0):
 	var asm := bake.spawn_component([
 		{"def": DemoDefs.floater(bearing_deg, spin_deg, 14.0, orbit_rate), "xform": Transform2D.IDENTITY, "faction": Types.Faction.PLAYER},
@@ -1035,10 +1051,7 @@ func _spawn_floater(pos: Vector2, bearing_deg: float, spin_deg: float, text: Str
 	asm.global_position = pos
 	if is_instance_valid(player_assembly):
 		asm.rotation = player_assembly.rotation + deg_to_rad(spin_deg)
-	var box = null
-	for m in asm.modules:
-		if m.def.id == &"p1_floater":
-			box = m
+	var box = _link_body_payload(asm, &"p1_floater")
 	# 目标位姿直接取自玩家核心（跨刚体绑定）。无线模块只负责让链路成立，不中转信号。
 	var host_core = null
 	if is_instance_valid(player_assembly):
@@ -1080,10 +1093,7 @@ func _spawn_wingman(pos: Vector2) -> void:
 		{"def": DemoDefs.wireless(), "xform": Transform2D.IDENTITY, "faction": Types.Faction.NEUTRAL},
 	])
 	asm.global_position = pos
-	var hull = null
-	for m in asm.modules:
-		if m.def.id == &"wg1_hull":
-			hull = m
+	var hull = _link_body_payload(asm, &"wg1_hull")
 	if hull != null:
 		# 僚机自己的三条线：瞄准 ← 玩家车上的雷达（跨刚体）、转向 ← 自己的瞄准、油门 ← 自己的脚本
 		if is_instance_valid(_stage_radar):
@@ -1124,10 +1134,7 @@ func _spawn_wingman_nav(pos: Vector2) -> void:
 		{"def": DemoDefs.wireless(), "xform": Transform2D.IDENTITY, "faction": Types.Faction.NEUTRAL},
 	])
 	asm.global_position = pos
-	var hull = null
-	for m in asm.modules:
-		if m.def.id == &"wg2_nav":
-			hull = m
+	var hull = _link_body_payload(asm, &"wg2_nav")
 	if hull != null:
 		# 目标点来自玩家车上的指挥模块（跨刚体），不再经过无线信号槽
 		if is_instance_valid(_stage_cmd):
@@ -1161,10 +1168,7 @@ func _spawn_pose_marker(pos: Vector2) -> void:
 		{"def": DemoDefs.wireless(2), "xform": Transform2D.IDENTITY, "faction": Types.Faction.PLAYER},
 	])
 	asm.global_position = pos
-	var recv = null
-	for m in asm.modules:
-		if m.def.id == &"pose_rx":
-			recv = m
+	var recv = _link_body_payload(asm, &"pose_rx")
 	# 直接读玩家核心的位姿输出（跨刚体）。无线模块只负责让这条链路成立。
 	var core = null
 	if is_instance_valid(player_assembly):

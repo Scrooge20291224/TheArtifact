@@ -561,10 +561,15 @@ class MouseAim extends ModuleAbility:
 		if port_id != pos_port and port_id != neg_port:
 			return 0.0
 		var origin: Vector2 = body.global_transform * body.center_of_mass
-		# 先走信号链（可能是鼠标，也可能被雷达锁定点接管），再退到注入点与真实鼠标
+		# 先走信号链。信号链没给出点就**什么都不做**：
+		# 真实鼠标不是兜底——鼠标只属于玩家自己那棵树，由 aim 口的默认来源
+		# （player.mouse_world）提供。在这里再兜一次，等于让游离件、敌方件
+		# 都能凭"端口语义"白拿玩家的鼠标，链路断了也照转。
 		var aim: Vector2 = body.point_value(module, aim_port)
 		if not aim.is_finite():
-			aim = aim_override if aim_override.is_finite() else body.get_global_mouse_position()
+			aim = aim_override
+		if not aim.is_finite():
+			return 0.0
 		var to_aim := aim - origin
 		if to_aim.length() < 1.0:
 			return 0.0
