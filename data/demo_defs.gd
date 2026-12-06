@@ -1249,9 +1249,11 @@ static func missile_launched() -> ModuleDef:
 
 # ---------------------------------------------------------------- 无线链路
 
-## 无线模块（W1）：最原始的 1 槽版本。档位只改 bank_size，核心不认识"初级/高级"。
-## tx[k] 是输入口（单源，源必须在本刚体上），rx[k] 是输出口（值 = 对端 tx[k]）。
-## 槽本身声明 generic：绑定源之后语义与形态都继承源，断链退回 generic（不写回定义）。
+## 无线模块：**只负责建立逻辑链路（peer）**，不提供任何信号槽。
+## 链路一成立，两端就在同一棵逻辑树上，信号直接互接——面板里把某一口的来源
+## 指定成对端的输出口即可，不再需要"本端发到 tx、对端从 rx 取回"这层中转。
+## `bank_size` 保留但语义已变：>0 只表示"这是一块无线模块"（多处判据在用它），
+## 不再对应槽数；参数也留着，兼容既有调用点。
 static func wireless(bank_size: int = 1, link_range: float = 620.0) -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"wl1_link"
@@ -1268,9 +1270,6 @@ static func wireless(bank_size: int = 1, link_range: float = 620.0) -> ModuleDef
 	d.bank_size = bank_size
 	d.wireless_range = link_range
 	d.abilities.append(Abilities.Wireless.new())
-	for k in bank_size:
-		d.add_input_port(StringName("tx%d" % k), &"generic", &"generic", &"none")
-		d.add_output_port(StringName("rx%d" % k), &"generic", &"generic")
 	return d
 
 

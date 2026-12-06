@@ -838,7 +838,7 @@ func _break_wireless(m, peer) -> void:
 		other_body._rebuild_connected_by()
 
 
-## 配对自动解除：链路成立的判据是"**只有一端有活跃核心**"（见 `Wireless._link_live`）。
+## 配对自动解除：链路成立的判据是"**只有一端有活跃核心**"（见 `_prune_dead_peers`）。
 ## 两端核状态一旦相同——根死了（两端都没核），或两端都有核（被并体、长出第二个根）——
 ## 这条链路就永远不可能再成立。D9′ 超距 / 一端 disabled 同样解除配对（不搞临时失效）。
 ## 断开走 D9′ 第 1 条：被配对一方自己的 parent 变 null（children 不动，沿它失根）。

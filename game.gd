@@ -53,6 +53,10 @@ var _arm_open := false
 ## 场景 24 的多段链：每段一条记录 {asm, hinge}，链式语义靠"宿主是上一段"实现
 var _chain: Array = []
 var _chain_curled := false
+## 阶段 11/12：玩家车上的雷达 / 指挥模块。僚机在**另一个刚体**上，
+## 生成时要直接把它的输入来源指到这两块——信号不再经过无线中转。
+var _stage_radar = null
+var _stage_cmd = null
 
 ## 测试场固定一个载具。当前切回机甲（6）验收环绕跟随；要坦克改成 0。
 var _current_model := 6
@@ -1011,12 +1015,8 @@ func _install_stage10_floater() -> void:
 	if not is_instance_valid(player_assembly):
 		return
 	# 玩家先装一块无线模块，配对才能成立（发起方必须有活跃核心）。
-	# W4 起伺服的目标位姿走信号，所以要 2 槽：pos + fwd。
-	var wl = _install_on_player(DemoDefs.wireless(2), Vector2(0.0, -56.0))
-	var core = player_assembly.controller_module
-	if wl != null and core != null:
-		player_assembly.set_signal_override(wl, &"tx0", core, &"pos")
-		player_assembly.set_signal_override(wl, &"tx1", core, &"fwd")
+	# 信号不再走无线中转：浮动件生成时直接把来源指向玩家的核心（见 _spawn_floater）。
+	_install_on_player(DemoDefs.wireless(), Vector2(0.0, -56.0))
 	var base: Vector2 = player_assembly.global_position
 	var linked = _spawn_floater(base + Vector2(70.0, -70.0), -35.0, 0.0, "P-1 浮动件（已连）")
 	if linked != null:
@@ -1026,7 +1026,7 @@ func _install_stage10_floater() -> void:
 
 
 ## 场上放一块无核浮动件。它不并入玩家——无线链路只是控制权，不是拓扑。
-## 伺服的目标位姿走本件无线槽：rx0 → pos、rx1 → fwd，配对后才有值。
+## 伺服的目标位姿**直接绑定玩家的核心**（跨刚体），不再经过无线信号槽。
 func _spawn_floater(pos: Vector2, bearing_deg: float, spin_deg: float, text: String, orbit_rate := 0.0):
 	var asm := bake.spawn_component([
 		{"def": DemoDefs.floater(bearing_deg, spin_deg, 14.0, orbit_rate), "xform": Transform2D.IDENTITY, "faction": Types.Faction.PLAYER},
@@ -1039,10 +1039,13 @@ func _spawn_floater(pos: Vector2, bearing_deg: float, spin_deg: float, text: Str
 	for m in asm.modules:
 		if m.def.id == &"p1_floater":
 			box = m
-	var wl = asm.wireless_module()
-	if box != null and wl != null:
-		asm.set_signal_override(box, &"pos", wl, &"pos")
-		asm.set_signal_override(box, &"fwd", wl, &"fwd")
+	# 目标位姿直接取自玩家核心（跨刚体绑定）。无线模块只负责让链路成立，不中转信号。
+	var host_core = null
+	if is_instance_valid(player_assembly):
+		host_core = player_assembly.controller_module
+	if box != null and host_core != null:
+		asm.set_signal_override(box, &"pos", host_core, &"pos")
+		asm.set_signal_override(box, &"fwd", host_core, &"fwd")
 	var tag := Label.new()
 	tag.text = text
 	tag.position = Vector2(-34.0, -34.0)
@@ -1054,18 +1057,19 @@ func _spawn_floater(pos: Vector2, bearing_deg: float, spin_deg: float, text: Str
 
 ## 阶段 11 套装：雷达 + 无线模块，进场就装好并接好线。
 ## 接线：核心·aim ← 雷达·aim_point（鼠标 → 雷达）、核心·turn ← 核心·steer（自带鼠标瞄准）、
-## 无线 tx0 ← 雷达·aim_point（把同一个瞄准点送过链路）。
+## 僚机·aim ← 雷达·aim_point（跨刚体直连，把同一个瞄准点送给僚机）。
 func _install_stage11_kit() -> void:
 	var radar = _install_on_player(DemoDefs.radar_lead(), Vector2(-62.0, 0.0))
-	var wl = _install_on_player(DemoDefs.wireless(), Vector2(0.0, -56.0))
+	# 无线模块只用来建立配对链路，不再承担信号中转
+	_install_on_player(DemoDefs.wireless(), Vector2(0.0, -56.0))
 	var hull = player_assembly.controller_module
 	if hull == null:
 		return
 	player_assembly.set_signal_override(hull, &"turn", hull, &"steer")
 	if radar != null:
 		player_assembly.set_signal_override(hull, &"aim", radar, &"aim_point")
-		if wl != null:
-			player_assembly.set_signal_override(wl, &"tx0", radar, &"aim_point")
+	# 僚机是另一个刚体：它生成时把 aim 的来源直接指到这块雷达
+	_stage_radar = radar
 	_hint = "U 配对僚机 → 僚机舵量跟随鼠标；再按 U 断开 → 僚机失速"
 
 
@@ -1080,10 +1084,10 @@ func _spawn_wingman(pos: Vector2) -> void:
 	for m in asm.modules:
 		if m.def.id == &"wg1_hull":
 			hull = m
-	var wl = asm.wireless_module()
-	if hull != null and wl != null:
-		# 僚机自己的三条线：瞄准 ← 无线槽、转向 ← 自己的瞄准、油门 ← 自己的脚本
-		asm.set_signal_override(hull, &"aim", wl, &"aim_point")
+	if hull != null:
+		# 僚机自己的三条线：瞄准 ← 玩家车上的雷达（跨刚体）、转向 ← 自己的瞄准、油门 ← 自己的脚本
+		if is_instance_valid(_stage_radar):
+			asm.set_signal_override(hull, &"aim", _stage_radar, &"aim_point")
 		asm.set_signal_override(hull, &"turn", hull, &"steer")
 		asm.set_signal_override(hull, &"drive", hull, &"throttle")
 	var tag := Label.new()
@@ -1096,10 +1100,11 @@ func _spawn_wingman(pos: Vector2) -> void:
 
 ## 阶段 12 套装：雷达 + 无线模块 + 指挥模块，进场就装好并接好线。
 ## 接线：核心·aim ← 雷达·aim_point、核心·turn ← 核心·steer（鼠标瞄准照旧）、
-## 无线 tx0 ← 指挥·cmd（右键点地的坐标过链路，僚机才知道该去哪儿）。
+## 僚机·target ← 指挥·aim_point（跨刚体直连，右键点地的坐标直接给僚机）。
 func _install_stage12_kit() -> void:
 	var radar = _install_on_player(DemoDefs.radar_lead(), Vector2(-62.0, 0.0))
-	var wl = _install_on_player(DemoDefs.wireless(), Vector2(0.0, -56.0))
+	# 无线模块只用来建立配对链路，不再承担信号中转
+	_install_on_player(DemoDefs.wireless(), Vector2(0.0, -56.0))
 	var cmd = _install_on_player(DemoDefs.command_module(), Vector2(0.0, 56.0))
 	var hull = player_assembly.controller_module
 	if hull == null:
@@ -1107,8 +1112,8 @@ func _install_stage12_kit() -> void:
 	player_assembly.set_signal_override(hull, &"turn", hull, &"steer")
 	if radar != null:
 		player_assembly.set_signal_override(hull, &"aim", radar, &"aim_point")
-	if wl != null and cmd != null:
-		player_assembly.set_signal_override(wl, &"tx0", cmd, &"aim_point")
+	# 僚机的目标点直接来自这块指挥模块（跨刚体）
+	_stage_cmd = cmd
 	_hint = "U 配对僚机 → 右键点地指挥；右键点敌人仍是雷达锁定"
 
 
@@ -1123,10 +1128,10 @@ func _spawn_wingman_nav(pos: Vector2) -> void:
 	for m in asm.modules:
 		if m.def.id == &"wg2_nav":
 			hull = m
-	var wl = asm.wireless_module()
-	if hull != null and wl != null:
-		# 僚机自己的三条线：目标 ← 无线槽、转向 ← 自己的 Goto、油门 ← 自己的 Goto
-		asm.set_signal_override(hull, &"target", wl, &"aim_point")
+	if hull != null:
+		# 目标点来自玩家车上的指挥模块（跨刚体），不再经过无线信号槽
+		if is_instance_valid(_stage_cmd):
+			asm.set_signal_override(hull, &"target", _stage_cmd, &"aim_point")
 		asm.set_signal_override(hull, &"turn", hull, &"steer")
 		asm.set_signal_override(hull, &"drive", hull, &"throttle")
 	var tag := Label.new()
@@ -1137,20 +1142,14 @@ func _spawn_wingman_nav(pos: Vector2) -> void:
 	assemblies.append(asm)
 
 
-## 阶段 13 套装：玩家装一块 2 槽无线模块，把核心的 pos / fwd 送出去。
+## 阶段 13 套装：只要玩家车上有无线模块（配对用），回显件就能直接读核心的 pos/fwd。
 ## 核心本身在 _spawn_player 里用"已解锁位姿上报"的版本生成。
 func _install_stage13_kit() -> void:
-	# 阶段 ≥14 的玩家车已经带一块内置无线（烘焙在车体中心），再装一块会变成
-	# "接线接在 A 上、配对却用 B"——U 说配对成功，位姿却永远不来。
-	# 所以优先复用已有无线，只有没有时才另装一块。
-	var wl = player_assembly.wireless_module()
-	if wl == null:
-		wl = _install_on_player(DemoDefs.wireless(2), Vector2(0.0, -56.0))
-	var core = player_assembly.controller_module
-	if core == null or wl == null:
+	# 阶段 ≥14 的玩家车已经带一块内置无线（烘焙在车体中心），这里只在没有时才另装一块
+	if player_assembly.wireless_module() == null:
+		_install_on_player(DemoDefs.wireless(), Vector2(0.0, -56.0))
+	if player_assembly.controller_module == null:
 		return
-	player_assembly.set_signal_override(wl, &"tx0", core, &"pos")
-	player_assembly.set_signal_override(wl, &"tx1", core, &"fwd")
 	_hint = "U 配对姿态回显件 → 十字与朝向线跟随你的车位姿（链路 620）"
 
 
@@ -1166,12 +1165,13 @@ func _spawn_pose_marker(pos: Vector2) -> void:
 	for m in asm.modules:
 		if m.def.id == &"pose_rx":
 			recv = m
-	var wl = asm.wireless_module()
-	if recv != null and wl != null:
-		# 第四个参数是**语义**，不是端口名：无线收端 rx0 的活语义在配对后才会变成 pos，
-		# 这里写 pos/fwd，读取时按语义匹配，配对完成即可生效。
-		asm.set_signal_override(recv, &"pos", wl, &"pos")
-		asm.set_signal_override(recv, &"fwd", wl, &"fwd")
+	# 直接读玩家核心的位姿输出（跨刚体）。无线模块只负责让这条链路成立。
+	var core = null
+	if is_instance_valid(player_assembly):
+		core = player_assembly.controller_module
+	if recv != null and core != null:
+		asm.set_signal_override(recv, &"pos", core, &"pos")
+		asm.set_signal_override(recv, &"fwd", core, &"fwd")
 	var echo := PoseEcho.new()
 	echo.host = asm
 	echo.recv = recv
@@ -1188,19 +1188,16 @@ func _spawn_pose_marker(pos: Vector2) -> void:
 ## 阶段 14 套装：玩家装 2 槽无线，把核心 pos/fwd 送出去。
 ## 浮动件由 _spawn_servo_floater 生成，进门就自动配对，省去手动 U。
 func _install_stage14_kit() -> void:
-	# 无线已随车体内置，不再外挂；这里只负责把核心的位姿接到无线槽
-	var wl = player_assembly.wireless_module()
+	# 无线已随车体内置；浮动件的位姿来源在 _spawn_floater 里直接指向核心，这里只管鼠标瞄准
 	var core = player_assembly.controller_module
-	if core == null or wl == null:
+	if core == null or player_assembly.wireless_module() == null:
 		return
 	# 鼠标瞄准：核心的 steer 输出接回自己的 turn 输入，指哪转哪
 	player_assembly.set_signal_override(core, &"turn", core, &"steer")
-	player_assembly.set_signal_override(wl, &"tx0", core, &"pos")
-	player_assembly.set_signal_override(wl, &"tx1", core, &"fwd")
 	_hint = "已自动配对：浮动件贴住宿主左前方；撞歪/急转后应自己拉回（验收 静止 1px / 急转 3px）"
 
 
-## W4 浮动件：伺服的目标位姿走信号（rx0→pos、rx1→fwd），生成后立即配对。
+## W4 浮动件：伺服的目标位姿来自玩家核心（跨刚体直绑），生成后立即配对。
 func _spawn_servo_floater(pos: Vector2, bearing_deg: float, spin_deg: float, orbit_rate := 0.0) -> void:
 	var asm = _spawn_floater(pos, bearing_deg, spin_deg, "FL-1 浮动件（信号伺服）", orbit_rate)
 	if asm == null or not is_instance_valid(player_assembly):
