@@ -66,11 +66,11 @@ const DEBUG_HOSTILE_DOCK_TEST := false
 const DEBUG_REMOTE_HACK_TEST := false
 ## 调试开关：阶段 41「多目标均摊」。
 ## 同一台敌件挂 4 块黑客，**分别**盯我两块模块：两条入侵关系、两场对抗同时开打。
-## 判据：① 场上同时有两条读条；② 两场各自推进/结算；③ 连打 K 每场只分到一半推进量。
+## 判据：① 场上同时有两条读条，各挂在被夺的那块模块上；② 两场各自推进/结算；③ 连打 K 每场只分到一半推进量。
 const DEBUG_MULTI_HACK_TEST := false
 ## 调试开关：阶段 48「多台敌车同时入侵」。
 ## 两台敌车各带「核心 + 无线 + 2 块黑客」，**关系一条都不手写**，全靠敌方 AI 自己挂（阶段 47）。
-## 判据：① 两条读条分属两台车、押两块不同的模块；② 不管它 → 各夺各的、夺完自动换下一块；
+## 判据：① 两条读条分属两台车、各挂在一块模块上；② 不管它 → 各夺各的、夺完自动换下一块；
 ##       ③ 把一台开出链路 → 只剩一条，剩下的每下回到 0.234。
 const DEBUG_MULTI_FOE_HACK_TEST := false
 
@@ -358,7 +358,7 @@ func _build_remote_hack_test() -> void:
 	_remote_foe = foe
 
 	# 阶段 40：玩家车上只有**一块行走模块**出力——核心的推进器关掉。
-	# 这样"敌人要夺你的行走模块"才是有分量的押注：丢了它，整车立刻不听使唤。
+	# 这样"敌人要夺你的行走模块"才是有分量的：丢了它，整车立刻不听使唤。
 	var me = host.player_assembly
 	var core = me.controller_module
 	if core != null:
@@ -366,7 +366,7 @@ func _build_remote_hack_test() -> void:
 	var legs = host._install_on_player(DemoDefs.walker_unit(), Vector2(-58.0, 0.0))
 	if is_instance_valid(legs):
 		me.bake(me.modules)
-	# 关系写在**被入侵者**身上：谁在推我、它要押走我哪一块。链路成不成立每帧现算。
+	# 关系写在**被入侵者**身上：谁在推我、它要夺我哪一块。链路成不成立每帧现算。
 	me.add_intrusion(foe, legs)
 
 
@@ -541,15 +541,20 @@ func _hostile_selfcheck() -> void:
 		print(line)
 
 
-## 每场对抗一行："谁押什么 · 进度"。抢核心、多目标两条调试分支共用。
+## 每场一行："谁在夺哪一块 · 进度"。一个模块一根条，几场就几行。
 func _duel_lines() -> String:
 	var lines: Array = []
 	for d in host.duels:
-		var mine = d.mine
-		if not is_instance_valid(mine):
+		if not is_instance_valid(d.target):
 			continue
-		var tag := "你押【%s】↔ 对方押【%s】" % [host.module_name(mine), host._loot_text(d)]
-		if _captured_by_foe(mine):
+		var tag := ""
+		if d.is_attack():
+			tag = "我夺【%s】" % host.module_name(d.target)
+		else:
+			tag = "它在夺【%s】" % host.module_name(d.target)
+		if not d.contributes():
+			tag += "（停手）"
+		if _captured_by_foe(d.target):
 			tag += " · 已被夺走"
 		lines.append("%s %+.0f%%" % [tag, d.progress * 100.0])
 	if lines.is_empty():
@@ -662,7 +667,7 @@ func _draw_hijack() -> void:
 		draw_arc(m.assembly.module_world_position(m), pulse_r, 0.0, TAU, 28,
 			Color(0.98, 0.62, 0.25, 0.85), 2.0)
 	# 右键选中的下手目标：黄框，**多选**就画好几个。它只是"下一拳打谁"，还没开打，
-	# 所以画得比读条轻——一旦按 K 建场，这圈就换成两条读条，并且再也取消不了。
+	# 所以画得比读条轻——一旦按 K 开打，这圈就换成一条挂在该模块上的读条，并且再也取消不了。
 	for sel in host.hijack_sel:
 		if not is_instance_valid(sel) or not is_instance_valid(sel.assembly):
 			continue
@@ -686,46 +691,32 @@ func _draw_hijack() -> void:
 					Vector2(-28.0, 28.0), Vector2(28.0, 28.0)]:
 				draw_line(tp + corner, tp + corner - Vector2(signf(corner.x) * 12.0, 0.0), c, 3.0)
 				draw_line(tp + corner, tp + corner - Vector2(0.0, signf(corner.y) * 12.0), c, 3.0)
-	# 拔河是**双方各押一块**：发起方押自己的核心，被攻击方押被指定的那块。
-	# 每场对抗画两条读条（对方押的、你押的）加一条配对虚线——
-	# "我输会丢什么 / 我赢能拿什么"开打前就看得到；几场同时开，就画几组。
+	# 拔河条：**一条挂在被夺的那一块上**。我攻 = 条在敌人模块上；我守 = 条在我自己的模块上。
+	# 几场同时开就几组，各自独立、互不干扰。
 	for d in host.duels:
-		var my_stake = d.mine
-		if not is_instance_valid(my_stake) or not is_instance_valid(my_stake.assembly):
+		var tgt = d.target
+		if not is_instance_valid(tgt) or not is_instance_valid(tgt.assembly):
 			continue
-		var mb: Vector2 = my_stake.assembly.module_world_position(my_stake)
-		_draw_tug_bar(mb, d.progress)
-		# 对方押的是**一份清单**（可能好几块）：每一块都画一条读条，再各拉一条配对虚线，
-		# 一眼看得出"赢了会连拿这几件"。
-		for foe_stake in d.loot:
-			if not is_instance_valid(foe_stake) or not is_instance_valid(foe_stake.assembly):
-				continue
-			var fa: Vector2 = foe_stake.assembly.module_world_position(foe_stake)
-			_draw_tug_bar(fa, d.progress)
-			# 守方回拽强度：红条越长顶得越狠（满血 + 黑客模块时会超过 1.0 = 净推进为负）
-			var rel: float = clampf(host._hijack_pull(foe_stake) * host.HIJACK_TIME, 0.0, 1.0)
-			draw_rect(Rect2(fa - Vector2(32.0, 25.0), Vector2(64.0 * rel, 4.0)),
-				Color(0.95, 0.32, 0.28, 0.9))
-			var n := int(fa.distance_to(mb) / 16.0)
-			for i in n:
-				if i % 2 == 0:
-					continue
-				draw_line(fa.lerp(mb, float(i) / maxf(float(n), 1.0)),
-					fa.lerp(mb, float(i + 1) / maxf(float(n), 1.0)),
-					Color(0.95, 0.55, 0.30, 0.5), 2.0)
+		var tp: Vector2 = tgt.assembly.module_world_position(tgt)
+		_draw_tug_bar(tp, d.progress, 0.95 if d.contributes() else 0.40)
+		# 守方的自动抵抗强度：红条越长顶得越狠（满血 + 黑客模块时会超过 1.0 = 净推进为负）
+		var rel: float = clampf(host._hijack_pull(tgt, host._duel_defender_core(d)) * host.HIJACK_TIME, 0.0, 1.0)
+		draw_rect(Rect2(tp - Vector2(32.0, 25.0), Vector2(64.0 * rel, 4.0)),
+			Color(0.95, 0.32, 0.28, 0.9))
 
 
 ## 一条拔河条：中间刻度 = 平手，右侧橙 = 你在赢，左侧红 = 你在输。
-## 两条同时画（对方押的、你押的），内容完全一致——它表达的是同一场对抗的两端。
-func _draw_tug_bar(c: Vector2, prog: float) -> void:
+## 停手的场用低透明度画——条子和进度都还在，只是这一侧不出力。
+func _draw_tug_bar(c: Vector2, prog: float, alpha := 1.0) -> void:
 	var w := 64.0
 	var half := w * 0.5
 	draw_rect(Rect2(c - Vector2(half, 34.0), Vector2(w, 7.0)), Color(0.06, 0.07, 0.09, 0.85))
 	if prog > 0.0:
-		draw_rect(Rect2(c - Vector2(0.0, 34.0), Vector2(half * prog, 7.0)), Color(0.95, 0.55, 0.30))
+		draw_rect(Rect2(c - Vector2(0.0, 34.0), Vector2(half * prog, 7.0)),
+			Color(0.95, 0.55, 0.30, alpha))
 	else:
 		draw_rect(Rect2(c - Vector2(half * -prog, 34.0), Vector2(half * -prog, 7.0)),
-			Color(0.95, 0.32, 0.28))
+			Color(0.95, 0.32, 0.28, alpha))
 	draw_line(c + Vector2(0.0, 32.0), c + Vector2(0.0, 43.0), Color(0.85, 0.9, 1.0, 0.8), 1.0)
 
 
@@ -842,13 +833,11 @@ func _refresh_tip() -> void:
 	# 入侵交互：悬停只负责"告诉你这是什么"，选中必须靠右键点一下——
 	# 悬停选目标太容易误操作，而第一次按 K 是不可逆的。
 	if _is_enemy_target(m):
-		_tip_label.text += "（敌方选为目标 · 右键放弃这一场，把算力让给别处）"
-	elif host._module_in_duel(m):
-		_tip_label.text += "（已在对抗中，不能取消）"
-	elif not host._defense_duels_from(m).is_empty():
-		_tip_label.text += "（右键：加入/移出这场战利品）"
+		_tip_label.text += "（敌方正夺它 · 右键停手/接回，算力让给别处）"
+	elif host._duel_on(m) != null:
+		_tip_label.text += "（我在夺它 · 进攻不能取消）"
 	elif host._is_hijackable(m):
-		_tip_label.text += "（右键选为入侵目标）"
+		_tip_label.text += "（右键选为夺取目标）"
 	# 悬停时直接说清"它为什么不听你的"：这类模块自己有动力源，黑掉别的模块不会让它停
 	for busy in _foreign_active_modules():
 		if busy == m:
@@ -885,7 +874,7 @@ func _refresh_task() -> void:
 		if is_instance_valid(host.player_assembly) and host.player_assembly.controller_module != null \
 				and not host.player_assembly.controller_module.is_live():
 			head = "✕ 你的核心被夺走 · 它正开着你的车离开（Enter 重开）"
-		_task_label.text = "%s\n一条拔河条：右橙 = 你在夺它的核心 · 左红 = 它在夺你的核心\n连打 K 把它往右推 · 推满左端车就归它了\n%s" % [
+		_task_label.text = "%s\n两根条各画各的：它夺你的核心一条（挂在你的核心上）、你夺它一条（挂在它的核心上）\n它那条会自己推；你那条要右键选中它的核心再连打 K\n%s" % [
 			head, _duel_lines(),
 		]
 		return
@@ -905,12 +894,12 @@ func _refresh_task() -> void:
 		]
 		return
 	if DEBUG_REMOTE_HACK_TEST:
-		var head := "阶段 40：双向押注 · 敌件在 (460,0)，不接触就来夺你的行走模块"
+		var head := "阶段 40：单向渗透信道 · 敌件在 (460,0)，不接触就来夺你的行走模块"
 		var rate: float = host._remote_tap_hz()
 		var state := "链路有效 · 入侵速率 %.1f 下/秒" % rate
 		if rate <= 0.0:
 			state = "链路已断 —— 条子会自己回落"
-		_task_label.text = "%s\n两条读条 = 双方押注：你输丢【你押的那块】· 你赢拿【对方押的那块】\n%s · %s\n连打 K 推条子 · 右键点它的模块选中 = 改成你发起（那时押你自己的核心）" % [
+		_task_label.text = "%s\n条子挂在**被夺的那块**上：它夺你的行走模块 → 条在你这一块上 · 你反击 → 另开一条挂在它的模块上\n它那条信道是单向的，反渗透不过去：要反击先按 U 用自己的黑客模块另建一条\n%s · %s" % [
 			head, state, _duel_lines(),
 		]
 		return
@@ -918,7 +907,7 @@ func _refresh_task() -> void:
 		var n: int = maxi(host.duels.size(), 1)
 		var cap: float = host._hack_capacity()
 		var head := "阶段 41：多目标均摊 · 敌件在 (460,0)，4 块黑客分两条链路盯你的行走模块与装甲"
-		_task_label.text = "%s\n%d 场同时开打 · 我方算力 %.1f（1.0 手 + 2 块黑客）· 每下均摊 %.3f（单场 %.3f）· 已选 %d 块\n%s\n右键它的一块 = 加入/移出这场战利品（可多选，先夺黑客它推得就慢）；右键自己被打的块 = 放弃这场，算力让给别处" % [
+		_task_label.text = "%s\n%d 场同时开打 · 我方算力 %.1f（1.0 手 + 2 块黑客）· 每下均摊 %.3f（单场 %.3f）· 已选 %d 块\n%s\n右键它的一块 = 选中它作为**新的**夺取目标（可多选，先夺黑客它推得就慢）；右键自己被打的块 = 停手/接回，条子和进度都留着" % [
 			head, host.duels.size(), cap, host.HIJACK_TAP * cap / float(n),
 			host.HIJACK_TAP * cap, host.hijack_sel.size(), _duel_lines(),
 		]
@@ -933,10 +922,10 @@ func _refresh_task() -> void:
 				if not me.owns_module(m):
 					lost.append(host.module_name(m))
 		var head := "阶段 48：两台电子战车各自建链（关系一条都没手写）· 连打 K 顶住"
-		var how := "右键自己被打的块 = 放弃这场（算力让给别处）· 右键它的一块 = 改战利品 · 链路箭头指向挨打的一方"
+		var how := "右键自己被打的块 = 停手/接回（条子留着）· 右键它的一块 = 选中它作为新的夺取目标 · 链路箭头指向挨打的一方"
 		if DEBUG_TURNCOAT_TEST:
 			head = "阶段 50：赢下它车头那门炮 → 归你，鼠标瞄准 + 左键开火（炮塔转、车体不动）"
-			how = "右键敌车车头那块炮 = 指定战利品 · 打赢就归你 · 夺下后按住左键朝鼠标打 · 被抢回立刻停火"
+			how = "右键敌车车头那块炮 = 选中它为目标 · 打赢就归你 · 夺下后按住左键朝鼠标打 · 被抢回立刻停火"
 		if not core_ok:
 			head = "✕ 载具被夺 · 核心被反制，它正开着你的车离开（Enter 重开）"
 		_task_label.text = "%s\n对抗 %d 场 · 我方算力 %.1f · 已被夺 %d 块%s\n%s\n%s" % [

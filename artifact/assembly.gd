@@ -62,7 +62,8 @@ static var _all_bodies: Array = []
 ## 阶段 41：**可以同时有多条**——敌方每个黑客单位各盯本体的一块模块，互不相干。
 ## 每条 = {by 攻方装配体, target 被指定的模块（空 = 核心）, share 该攻方摊给这条的份额}。
 ## 份额是"一台车同时打几块"的摊薄系数：不摊的话多开一路等于凭空多一份算力。
-## 拔河是"双方各押一块"：发起方押自己的核心，被攻击方押被指定的这块。
+## 拔河是"一次有方向的夺取"：攻方在夺 `target`（空 = 核心），守方是它所属的那一组。
+## 对攻方来说是进攻、对守方来说就是防守，同一场两种视角。
 ## 进度不存这里：读条是攻方的事（`game.duels`），本体只负责"链路还成不成立"。
 var intrusions: Array = []
 var input_frame = null
@@ -792,7 +793,7 @@ func has_intrusion_from(attacker) -> bool:
 	return intrusion_from(attacker) != null and intrusion_live(attacker)
 
 
-## 登记一条入侵关系。`target` 是对方要押走的本体模块，空 = 核心。
+## 登记一条入侵关系。`target` 是对方要夺走的本体模块，空 = 核心。
 ## `share` 由攻方分配：一台车同时打几块时，每条分到的份额加起来不超过 1。
 func add_intrusion(by, target = null, share := 1.0) -> void:
 	intrusions.append({"by": by, "target": target, "share": share})

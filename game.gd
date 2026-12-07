@@ -77,10 +77,11 @@ var destroyed_count := 0
 var _hint := ""
 ## 最近几次按 U 的链路操作（成功/失败都记），用来回答"刚才按了为什么没反应"。
 var _link_log_lines: Array = []
-## 对抗场：**每场 = 双方各押一块模块的拔河**，而且可以同时有好几场。
-## 每条是一个 `Duel`（见上面的内嵌类），字段含义写在类上。
-## 押注规则：我主动下手时押自己的核心（输了整台车）；被打时押它指定的那一块。
-## 赢家拿走对方押上的模块——所以"输赢各丢什么"开打前就从两条读条上看得到。
+## 对抗场：**每场 = 一次有方向的夺取**（谁在夺哪一块），可以同时有好几场。
+## 每条是一个 `Duel`（见下面的内嵌类），字段含义写在类上。
+## 条子永远画在**被夺的那一块**上：我攻 = 那条在敌人模块上，我守 = 那条在我自己的模块上。
+## 同一块模块同一时刻最多一场（D12），所以"一个模块一根条、进度各算各的"。
+## 右键敌人模块只会**新开**一条进攻条，绝不让已有条子搬家。
 var duels: Array = []
 ## 上一帧有没有画过对抗条。最后一场散场的那一帧也要重绘一次，
 ## 否则画布会留着"已经填满"的旧条不消失。
@@ -92,18 +93,15 @@ var _hover_module = null
 ## 悬停指示的顶层绘制层（见 HoverLayer）
 var _hover_layer = null
 ## 右键选中的下手目标，**多选**（再点一次从集合里去掉）。**鼠标悬停不选目标**：
-## 悬停太容易误操作，而"按下 K 就把整场对抗押上去"是不可逆的，门槛必须是一次明确的点击。
-## 选了几块，按 K 就同时开几场（每场都押自己的核心，之后每一下按场数均摊）。
-## 选中只决定"这一拳打谁"；对抗一旦建场就与它无关了——右键取消不了已经开打的场。
+## 悬停太容易误操作，而"按下 K 就开打"是不可逆的，门槛必须是一次明确的点击。
+## 选了几块，按 K 就同时开几场，之后每一下按"我在出力的场数"均摊。
+## 选中只决定"下一拳打谁"；开打之后这一场就不能取消，只能推完或被打满。
 var hijack_sel: Array = []
-## 玩家给每台车定过的"战利品清单"（key = 对手装配体）。这条入侵重开时沿用它，
-## 不用每一轮重新点一遍。**空数组 = 这场只求打退，不抢东西**（见 `_duel_win`）。
-var _loot_pref := {}
 ## 敌方登舰者每秒敲几下（0 = 没有人在敲你）。焊上来的核心不需要无线链路，
 ## 所以它的速率不从入侵关系里查，单独记一份。
 var foe_tap_hz := 0.0
 var foe_core = null
-## 敌方黑客被顶回去之后的喘息时间（key = 敌方装配体，value = 剩余秒数）。
+## 敌方黑客被顶回去之后的喘息时间（key = 敌方装配体 / 焊进来的敌方核心，value = 剩余秒数）。
 ## 没有这一条，玩家刚打赢一场，对方当帧就把链路重新挂上，等于永远赢不了。
 var _hack_ai_cd := {}
 ## K 的上一帧状态：只在"刚按下"时提示一次，不每帧刷
@@ -140,7 +138,7 @@ const TEST_STAGE := 53
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
 const STAGE52_VARIANT := 8
 ## 阶段 53 = 控制拓扑**定版**验收（DESIGN §16.6 定版）。子场景按 TESTPLAN 阶段 53 逐条推进。
-const STAGE53_VARIANT := 6
+const STAGE53_VARIANT := 11
 
 ## 调试模式：测试期间关掉碰撞伤害（碰撞本身仍在，只是不结算伤害）。
 ## 目的是保护无线模块这类一撞就碎的测试件；正式内容前改回 false。
@@ -294,38 +292,34 @@ class HoverLayer extends Node2D:
 					t += 22.0
 
 
-## 一场对抗。字段就是全部状态，不再用字符串键字典：
-##   mine     我押上的那块（输了丢它）
-##   loot     对方押上、赢了全拿的清单（**可以是空的** = 只求打退，不抢东西）
-##   foe      对手那台车（登舰场可能是 null）
-##   progress 拔河条 -1..1，> 0 表示我在赢
-##   window   我方敲击余温：> 0 时守方的抵抗才持续咬人
-##   entry    开这一场的那条入侵关系；null = 我主动开的（进攻不可取消）
+## 一场对抗 = **一次有方向的夺取**：谁在夺哪一块。
+##   target   被夺的那一块。**条子的唯一锚点**——我攻时是敌人的模块，我守时是我自己的模块。
+##   attacker 攻方：null = 我，否则是敌方装配体，或是焊在我车上的敌方核心（模块）。
+##   entry    敌方用无线链路发起的那条关系；我发起 / 焊接场为 null。
+##   progress 拔河进度 -1..1，**> 0 表示我这一侧在赢**。
+##   engaged  我这一侧有没有出力。只有"我是守方"时能关掉：条子和进度都留着，
+##            只是我不再自动抵抗、按 K 也不往这条上出力（算力让给别的场）。
+##   window   刚敲过的余温，用来给"敲一下又被顶回零"的进攻场一个缓冲，不当帧散。
 class Duel extends RefCounted:
-	var mine = null
-	var loot: Array = []
-	var foe = null
-	var progress := 0.0
-	var window := 0.0
+	var target = null
+	var attacker = null
 	var entry = null
+	var progress := 0.0
+	var engaged := true
+	var window := 0.0
 
-	func _init(p_mine = null, p_loot: Array = [], p_foe = null, p_entry = null) -> void:
-		mine = p_mine
-		loot = p_loot
-		foe = p_foe
+	func _init(p_target = null, p_attacker = null, p_entry = null) -> void:
+		target = p_target
+		attacker = p_attacker
 		entry = p_entry
 
-	## 我主动开的场：没有入侵关系，也就没有"对方在打你"这条物理依据。
+	## 我这一侧是不是攻方（我在夺 target）。进攻场不能停手。
 	func is_attack() -> bool:
-		return entry == null
+		return attacker == null
 
-	## 已经压过对方：押注锁定，不许改战利品、也不许放弃（防"攒进度再换奖品"）。
-	func locked() -> bool:
-		return progress > 0.0
-
-	## 战利品里有没有这块（"再点一次取消"也走这里）。
-	func has_loot(m) -> bool:
-		return loot.has(m)
+	## 我这一侧有没有在出力：进攻恒出力，防守看有没有停手。
+	func contributes() -> bool:
+		return is_attack() or engaged
 
 
 ## 哪些测试阶段需要"已解锁位姿上报"的核心：W3/W4，以及被 W4 迁移后的阶段 10。
@@ -831,8 +825,7 @@ func _apply_test_stage() -> void:
 				bake.link(foe11.modules[0], foe11.modules[1])
 				bake.link(foe11.modules[0], foe11.modules[2])
 				assemblies.append(foe11)
-				_loot_pref[foe11] = []
-				_hint = "敌车自己入侵你 · 连打 K 反推到读条回满（= 打退）· 左下提示『X 获得 3 秒锁』· 锁期间敌 AI 不再盯那块"
+				_hint = "敌车自己入侵你 · 条子画在它要夺的那块上 · 连打 K 反推到回满（= 守住）· 提示『X 获得 3 秒锁』· 锁期间敌 AI 不再盯那块"
 			elif STAGE53_VARIANT == 12:
 				# 阶段 53-12（D6 攻根）：一路夺到树根（核心），攻根成功后核心自废 → 整车控制被阻断；
 				# 不自动归我，要重新贴上去按 F 普通对接才吃下。
@@ -1960,27 +1953,39 @@ func _draw() -> void:
 		_draw_howitzer()
 
 
-## 对抗条：每场画在"押注的那一块"上方。中点是平手，右橙 = 我在赢，左红 = 我在输。
-## 之前只有示例关自绘这一条，测试场打起来看不到进度，所以搬回主场景。
+## 对抗条：一条挂在**被争夺的那一块**上。中点是平手，右橙 = 我这一侧在赢，左红 = 在输。
+## 同一块模块同一时刻最多一场，所以条的数量就是场上正在进行的场数。
+## 停手的场画成半透明 + 右上写"停手"：出力状态是独立标记，条子和进度不会因为停手消失。
 func _draw_duel_bars() -> void:
+	var font := ThemeDB.fallback_font
 	for d in duels:
-		var anchor = d.loot[0] if not d.loot.is_empty() else d.mine
+		var anchor = d.target
 		if anchor == null or not is_instance_valid(anchor) or anchor.assembly == null:
 			continue
 		var p: Vector2 = anchor.assembly.global_transform * anchor.local_xform.origin
-		var base := p + Vector2(0.0, -58.0)
 		var w := 96.0
 		var h := 8.0
+		# 停手的条不消失，只是暗下去——一眼分得清"没在打"和"打了但我不出力"
+		var a := 0.95 if d.contributes() else 0.38
+		# 多个模块贴得很近时，按场序错开一点，避免两条完全重叠
+		var base := p + Vector2(0.0, -58.0 - float(duels.find(d)) * 3.0)
 		var box := Rect2(base - Vector2(w * 0.5, h * 0.5), Vector2(w, h))
 		draw_rect(box, Color(0.0, 0.0, 0.0, 0.55), true)
 		var fill: float = clampf(d.progress, -1.0, 1.0) * w * 0.5
-		var col := Color(1.0, 0.62, 0.20, 0.95) if fill >= 0.0 else Color(1.0, 0.32, 0.28, 0.95)
+		var col := Color(1.0, 0.62, 0.20, a) if fill >= 0.0 else Color(1.0, 0.32, 0.28, a)
 		if fill >= 0.0:
 			draw_rect(Rect2(Vector2(base.x, base.y - h * 0.5), Vector2(fill, h)), col, true)
 		else:
 			draw_rect(Rect2(Vector2(base.x + fill, base.y - h * 0.5), Vector2(-fill, h)), col, true)
 		draw_line(Vector2(base.x, base.y - h), Vector2(base.x, base.y + h), Color(1.0, 1.0, 1.0, 0.8), 1.0)
 		draw_rect(box, Color(1.0, 1.0, 1.0, 0.35), false, 1.0)
+		# "谁在夺谁"：攻 = 我下手夺它，守 = 它在夺我。停手的守场多一个标记。
+		var tag := "攻" if d.is_attack() else "守"
+		draw_string(font, base + Vector2(-w * 0.5, -9.0), tag,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.90, 0.93, 1.0, 0.85))
+		if not d.contributes():
+			draw_string(font, base + Vector2(w * 0.5 - 24.0, -9.0), "停手",
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.78, 0.80, 0.86, 0.90))
 
 
 ## 有没有链路要画（绿 = 无线配对，橙 = 我方发起的入侵链路）。
@@ -2213,10 +2218,20 @@ func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float, builtin_wir
 	}]
 	if builtin_wireless:
 		# 内置无线：和车体一起烘焙，不占对接端口、不挂在外侧。
-		# 质心在车体中心，所以不会像外挂件那样把整车的惯量/质心拽偏。
+		# 位置贴着**车尾**外侧：原来放在车体正中间，和核心完全重叠，
+		# 右键/悬停永远先命中核心，等于根本点不到它。
+		# 偏移按"车体半宽 + 无线半宽"算出来，保证正好贴边——贴边才会被
+		# "构建即对接"连进逻辑树；留缝会变成一棵独立的游离树。
+		var wl_def := DemoDefs.wireless(2)
+		var half_w := 12.0
+		for q in def.polygon:
+			half_w = maxf(half_w, absf(q.x))
+		var wl_w := 8.0
+		for q in wl_def.polygon:
+			wl_w = maxf(wl_w, absf(q.x))
 		specs.append({
-			"def": DemoDefs.wireless(2),
-			"xform": Transform2D.IDENTITY,
+			"def": wl_def,
+			"xform": Transform2D(0.0, Vector2(-(half_w + wl_w), 0.0)),
 			"faction": Types.Faction.PLAYER,
 		})
 	if TEST_STAGE == 16 or TEST_STAGE == 19 or TEST_STAGE == 21 or TEST_STAGE == 25:
@@ -2552,34 +2567,37 @@ func _tick_hijack(delta: float) -> void:
 func _hijack_step(delta: float, tapped: bool) -> void:
 	if not is_instance_valid(player_assembly):
 		return
-	var me = player_assembly
 	# D12 目标锁每帧递减（守方反推满的 k 秒锁）。
 	_tick_hack_locks(delta)
 	# ① 先让敌方黑客自己发起进攻——它不等玩家按键。
 	_hostile_hack_step(delta)
 	# ② 再理清"这一帧该有哪几场对抗"：
-	#    敌人链路打过来的（每个黑客单位一条）、焊在车上的登舰核心。
+	#    敌人链路打过来的（每条关系一场，条挂在它要夺我的那一块上）、焊在车上的登舰核心。
 	_sync_defense_duels()
 	_sync_boarding_duel()
-	# 选中集合里失效的块（死了 / 链路断了 / 已经被别的场押上）剔掉。
-	# 注意：**选中只是"下一拳打谁"，不是"正在打"**——对抗一旦建场，选中就清空，
-	# 而那一场本身右键取消不了（用户要的不可逆）。
+	# 选中集合里失效的块（死了 / 链路断了 / 已经有场在夺它）剔掉。
+	# 注意：**选中只是"下一拳打谁"，不是"正在打"**——开打之后这一场就与选中无关了。
 	hijack_sel = hijack_sel.filter(func(m):
-		return is_instance_valid(m) and _is_hijackable(m) and not _module_in_duel(m))
-	# 我主动下手：**按下 K 那一帧才建场**，目标来自右键多选，不来自鼠标悬停。
+		return is_instance_valid(m) and _is_hijackable(m) and _duel_on(m) == null)
+	# 我主动下手：**按下 K 那一帧才开打**，目标来自右键多选，不来自鼠标悬停。
 	# 悬停选目标太容易误操作，而这第一下是不可逆的，门槛必须是一次明确的点击。
 	if tapped and not hijack_sel.is_empty():
-		# 选了几块就同时开几场：每场都押自己的核心，之后每一下按场数均摊
+		# 选了几块就同时开几场，之后每一下按场数均摊
 		for m in hijack_sel:
 			# 跳板目标：先把它固化成一条直接入侵（链式信道 → 可落盘的夺取边）。
 			_ensure_attack_channel(m)
-			_open_duel(me.controller_module, m, null)
+			_open_duel(m)
 		hijack_sel.clear()
 	elif tapped and hijack_sel.is_empty() and duels.is_empty():
-		_hint = "没有选中的入侵目标：右键点敌方模块选它（可多选，按 U 挂信号链或 F 强行对接）"
-	# ② 每场独立推进：一次敲击的推进量**按场数均摊**，抵抗与对方的推进各按自己那一场算。
+		_hint = "没有选中的夺取目标：右键点敌方模块选它（可多选；按 U 用黑客模块建自己的渗透信道，或 F 强行对接）"
+	# ③ 每场独立推进：一次敲击的推进量**按场数均摊**，抵抗与对方的推进各按自己那一场算。
 	#    这就是"多目标必然比单目标慢"的唯一来源——不是给多目标加惩罚，是手只有一双。
-	var n: int = maxi(duels.size(), 1)
+	# 分配基数 = **我在出力、且通道还活着**的场数（停手的、链路断了的都不占算力份额）。
+	var n := 0
+	for d0 in duels:
+		if d0.contributes() and _duel_channel_live(d0):
+			n += 1
+	n = maxi(n, 1)
 	for d in duels.duplicate():
 		_advance_duel(d, delta, tapped, n)
 
@@ -2668,16 +2686,12 @@ func _live_hacker_module(asm):
 	return null
 
 
-## 敌方链路：每条活着的入侵关系开一场对抗（同一块模块只押一次）。
-## 关系里带着"它要押走我哪一块"（`target`），空就是核心——押注写在开打前。
+## 敌方链路：每条活着的入侵关系开一场对抗，**条挂在它要夺我的那一块上**。
+## 关系里带着 `target`（它要夺哪一块），空 = 核心。
 func _sync_defense_duels() -> void:
 	var me = player_assembly
-	# 关系没了（被结算 / 被清空）就不用再挂着这一场。
-	# 另外读条只认**还能推进**的链路（live）：对方核心被打掉就攻不动了，
-	# 那条关系还留着（它可能正维系着已经被我夺下的模块的边），但不该继续占着一根条。
-	duels = duels.filter(func(d):
-		return d.is_attack() \
-			or (me.intrusions.has(d.entry) and me.intrusion_live(d.entry["by"])))
+	if not is_instance_valid(me):
+		return
 	for e in me.intrusions:
 		var foe = e["by"]
 		if not is_instance_valid(foe) or not me.intrusion_live(foe):
@@ -2685,51 +2699,42 @@ func _sync_defense_duels() -> void:
 		# 一条入侵关系对应一场，不要每帧重复开
 		if _duel_has_entry(e):
 			continue
-		var mine = e["target"] if is_instance_valid(e["target"]) else me.controller_module
-		if not is_instance_valid(mine):
+		var target = e["target"] if is_instance_valid(e["target"]) else me.controller_module
+		if not is_instance_valid(target):
 			continue
-		var theirs = _live_core_of(foe)
-		if not is_instance_valid(theirs):
+		# 已经被 D12 锁住的模块不再开新场（老场由 `_advance_duel` 当帧中断）；
+		# 同一块模块同一时刻只挂一条（旧的那条可能正在回落）
+		if _is_hack_locked(target) or _duel_on(target) != null:
 			continue
-		# 战利品：玩家给这台车定过的清单优先（可能是空的 = 只求打退），
-		# 否则默认押它的核心。**不押核心 = 赢一轮也不定胜负**，对方的车还在。
-		var loot: Array
-		var has_pref := _loot_pref.has(foe)
-		if has_pref:
-			loot = _pref_loot(foe)
-		else:
-			if _prize_taken(theirs, true):
-				continue
-			loot = [theirs]
-		duels.append(Duel.new(mine, loot, foe, e))
+		duels.append(Duel.new(target, foe, e))
 
 
-## 登舰：焊在车上的敌方核心按它自己的 tap_hz 敲我，同样是一场对抗。
-## 它不需要无线链路，所以没有 entry，速率直接由 `foe_tap_hz` 提供。
+## 登舰：焊在车上的敌方核心。**两根条，各画各的**：
+##   ① 它在夺我的核心（我守）：条在我的核心上，它按自己的 tap_hz 推；
+##   ② 我在夺它（我攻）：条在它的核心上，我按 K 推——不自动开，要先右键选中它。
+## 焊死就是物理依据，所以两边都不需要无线链路（entry = null）；也没法"停手"以外地解除。
 func _sync_boarding_duel() -> void:
+	if not is_instance_valid(player_assembly):
+		return
 	var me = player_assembly
 	var core = _boarding_core_aboard()
 	if core == null:
 		return
-	# 它已经在某一场里当战利品了（我正反打它 / 已经挂着一场），不重复开
-	if _prize_taken(core):
+	var guard = me.controller_module
+	# ① 它在夺我：被我打退后要喘一会儿，否则下一帧又挂回来，这一场"赢"没有意义。
+	if is_instance_valid(guard) and _duel_on(guard) == null and _hack_ai_cd.get(core, 0.0) <= 0.0:
+		duels.append(Duel.new(guard, core, null))
+
+
+## 我主动下手：开一条**新的进攻条**，挂在目标那一块上。
+## 永远不改已有场的指代——右键选谁都不会让别的条子搬家。
+func _open_duel(target) -> void:
+	if not is_instance_valid(target) or _duel_on(target) != null:
 		return
-	duels.append(Duel.new(me.controller_module, [core], core.assembly, null))
+	duels.append(Duel.new(target, null, null))
 
 
-## 开一场新对抗：`mine` 是我押的，`loot` 是对方押上的（赢了全拿）。
-func _open_duel(mine, theirs, entry) -> void:
-	if not is_instance_valid(mine) or not is_instance_valid(theirs):
-		return
-	duels.append(Duel.new(
-		mine,
-		[theirs],
-		theirs.assembly if is_instance_valid(theirs.assembly) else null,
-		entry,
-	))
-
-
-## 散场：条子和押注一起作废。进度**不跨场继承**，也不回填给别的场。
+## 散场：条子作废。进度**不跨场继承**，也不回填给别的场。
 func _close_duel(d: Duel) -> void:
 	duels.erase(d)
 
@@ -2742,141 +2747,110 @@ func _duel_has_entry(e) -> bool:
 	return false
 
 
-## 这块模块是不是已经作为**战利品**被某一场押上了。
-## `shared_ok` 只给防守场用：同一台车打你两块时，它押的战利品会同时出现在几场里。
-## 我主动开的场不跟别人共用同一块（那等于一场胜利被记两次）。
-func _prize_taken(m, shared_ok := false) -> bool:
+## 这一块模块现在是不是某一场的被夺目标（同一块同一时刻最多一场）。
+func _duel_on(m):
 	if not is_instance_valid(m):
-		return false
+		return null
 	for d in duels:
-		if not d.has_loot(m):
-			continue
-		if not shared_ok or d.is_attack():
+		if d.target == m:
+			return d
+	return null
+
+
+## 这一场的守方核心：抵抗强度、黑客加成、血量的计算基准。
+## 我攻 → 守方是目标所属那一组的核心；我守 → 守方就是我自己。
+func _duel_defender_core(d: Duel):
+	if not d.is_attack():
+		return _live_core_of(player_assembly)
+	if not is_instance_valid(d.target):
+		return null
+	# 攻的就是它的核心：它自己就是守方根（子树最大 = 最难）
+	if d.target.def.is_core:
+		return d.target
+	var asm = d.target.assembly
+	if not is_instance_valid(asm):
+		return null
+	var core = asm.owner_root(d.target)
+	if is_instance_valid(core):
+		return core
+	return _live_core_of(asm)
+
+
+## 这一场的通道还在不在：焊在车上的永远算，远处的必须有一条**我这边发起的**活链路。
+## 敌人的链路是单向的——它渗透我的无线模块，我并不能拿同一条信道反渗透回去。
+func _duel_channel_live(d: Duel) -> bool:
+	if not is_instance_valid(d.target) or not d.target.is_live():
+		return false
+	if not is_instance_valid(player_assembly):
+		return false
+	if d.is_attack():
+		if is_instance_valid(d.target.assembly) and d.target.assembly == player_assembly:
 			return true
-	return false
+		return _target_reachable(d.target)
+	if d.entry == null:
+		# 焊在我车上的敌方核心：它还活着、还在这台车上，这条就成立
+		return is_instance_valid(d.attacker) and is_instance_valid(d.attacker.assembly) \
+			and d.attacker.assembly == player_assembly
+	return player_assembly.intrusions.has(d.entry) and player_assembly.intrusion_live(d.attacker)
 
 
-## 玩家给这台车定过的清单（只留还活着、还属于它的模块）。可能返回空数组。
-func _pref_loot(foe) -> Array:
-	var out: Array = []
-	if not _loot_pref.has(foe):
-		return out
-	for m in _loot_pref[foe]:
-		if is_instance_valid(m) and m.is_live() and is_instance_valid(m.assembly) \
-				and m.assembly == foe and foe.owns_module(m):
-			out.append(m)
-	return out
-
-
-## 这一场"对面那台车的核心"：抵抗强度、血量比、链路判定都按它算。
-## 登舰核心自己焊在我们车上（没有对面的车），退回战利品里那颗核心。
-func _foe_core(d: Duel):
-	var foe = d.foe
-	if is_instance_valid(foe) and foe != player_assembly:
-		var c = _live_core_of(foe)
-		if is_instance_valid(c):
-			return c
-	for m in d.loot:
-		if is_instance_valid(m) and is_instance_valid(m.assembly) and m.assembly != player_assembly:
-			return m
-	return d.loot[0] if not d.loot.is_empty() else null
-
-
-## 战利品清单的显示文本（"黑客模块、装甲板"）。
-func _loot_text(d: Duel) -> String:
-	var names: Array = []
-	for m in d.loot:
-		if is_instance_valid(m):
-			names.append(module_name(m))
-	return "、".join(names) if not names.is_empty() else "无"
-
-
-## 这一场的通道还在不在：焊在车上的（登舰）永远算，远处的必须还有一条活链路。
-## 跳板时战利品是一块无线模块（不是核心），所以优先问战利品本身还有没有通道。
-func _duel_reachable(d: Duel) -> bool:
-	var mine = d.mine
-	if is_instance_valid(mine) and mine.assembly == player_assembly:
-		var foe = d.foe
-		if not is_instance_valid(foe) or foe == player_assembly:
-			return true
-	if not d.loot.is_empty():
-		return _target_reachable(d.loot[0])
-	return _target_reachable(_foe_core(d))
-
-
-## 推进一场对抗。**敲击是离散冲量，抵抗是持续速率**，两边作用在同一场里拔河。
+## 推进一场对抗。**攻方主动投入（敲 K / AI 速率），守方自动抵抗**，两边作用在同一条上。
 ## 敲击冲量 = HIJACK_TAP × 我方黑客算力 / 场数：多开一场，每场就慢一半。
+## 谁把条子推满谁赢：我攻推满 = 夺得 target；我守推满 = 守住 target（只上锁，不反夺）。
 func _advance_duel(d: Duel, delta: float, tapped: bool, n: int) -> void:
-	var mine = d.mine
-	# 战利品里有东西没了（打爆 / 被拆）：从清单里剔掉。
-	# **清单空着也照样打**——那是"只求守住、不抢东西"的场，不算作废。
-	var kept: Array = d.loot.filter(func(m): return is_instance_valid(m) and m.is_live())
-	if kept.size() != d.loot.size():
-		d.loot = kept
-	if not is_instance_valid(mine) or not mine.is_live():
+	var target = d.target
+	if not is_instance_valid(target) or not target.is_live():
 		_close_duel(d)
 		return
-	# D12 攻方失效：攻方电子战/捕获模块被 EMP 打满或 disabled → 中断、进度清零、锁释放。
+	# D12 攻方失效：攻方电子战/捕获模块被 EMP 打满或 disabled → 中断、锁释放。
 	if d.is_attack() and not _attack_anchor_active():
 		_close_duel(d)
 		return
-	if not d.is_attack() and d.entry != null and not _foe_anchor_active(d.entry["by"]):
+	if not d.is_attack() and d.entry != null and not _foe_anchor_active(d.attacker):
 		_close_duel(d)
 		return
-	# D12 目标锁：守方反推满后目标（或祖先）已锁 → 已在攻击中的自动取消。
-	if _is_hack_locked(_defended_target(d)):
+	# D12 目标锁：守方反推满后目标（或祖先）已锁 → 这一场自动中断。
+	if _is_hack_locked(target):
 		_close_duel(d)
 		return
-	if not _duel_reachable(d):
+	if not _duel_channel_live(d):
 		# 通道断了：条子自己回落。推手没了，负向也不再加深。
 		d.window = 0.0
-		if d.progress > 0.0:
-			d.progress = maxf(0.0, d.progress - HIJACK_DECAY * delta)
-		else:
-			d.progress = minf(0.0, d.progress + HIJACK_DECAY * delta)
-		if absf(d.progress) <= 0.0001 and d.is_attack():
+		d.progress = move_toward(d.progress, 0.0, HIJACK_DECAY * delta)
+		if absf(d.progress) <= 0.0001:
 			_close_duel(d)
 		return
-	# 对方在这一场的推进速率（下/秒）：黑客链路按链路算，登舰核心按它自己的 AI 算
-	var foe_hz := _duel_foe_hz(d)
-	# 两边的抵抗各算各的：我推它时吃它的抵抗，它推我时吃我的抵抗
-	var their_pull := _hijack_pull(_foe_core(d))
-	var my_pull := _hijack_pull(mine)
 	if tapped:
 		d.window = 0.5
 	else:
 		d.window = maxf(0.0, d.window - delta)
-	# 一条对称公式：进度 = **我方投入 − 对方投入**。净值为正往 +1 走，为负往 -1 走，
-	# 谁把条子推满谁赢——不区分玩家和 NPC：
-	#   我攻：+1 = 夺得目标；-1 = 这次进不去，目标上锁。
-	#   敌攻：+1 = 我守住并给它上锁；-1 = 它抢走我押的那块。
-	# 抵抗一律**自动持续**，不因为"谁在玩"而免除出力；只有攻方的投入需要操作
-	# （玩家敲 K / 对方的 AI 速率）。所以防守也能反推，不是只能拖时间。
+	# 两边的投入：攻方主动（敲 K / AI 速率），守方自动抵抗；停手的守方两边都不出。
+	var tap := HIJACK_TAP * _hack_capacity() / float(n) if tapped else 0.0
+	var resist := _hijack_pull(target, _duel_defender_core(d))
+	var my_push := 0.0
+	var foe_push := 0.0
 	if d.is_attack():
-		# 敲 K 是离散冲击，守方抵抗是连续速率
-		if tapped:
-			d.progress += HIJACK_TAP * _hack_capacity() / float(n)
-		d.progress -= their_pull * delta
+		my_push = tap
+		foe_push = resist * delta
 	else:
-		# 它按 AI 速率持续推，我用自动抵抗顶回去；顶赢就把条子推满
-		d.progress += (my_pull - HIJACK_TAP * foe_hz) * delta
-	d.progress = clampf(d.progress, -1.0, 1.0)
+		foe_push = HIJACK_TAP * _duel_foe_hz(d) * delta
+		if d.engaged:
+			my_push = resist * delta + tap
+	d.progress = clampf(d.progress + my_push - foe_push, -1.0, 1.0)
 	if d.progress >= 1.0:
 		_duel_win(d)
 	elif d.progress <= -1.0:
 		_duel_lose(d)
 	elif absf(d.progress) <= 0.0001 and d.window <= 0.0 and d.is_attack():
-		# 我主动开的场、什么都没投进去（敲一下又被顶回来）：散场，把目标还回去
+		# 我主动开的进攻、什么都没推进（敲一下又被顶回来）：散场，把目标还回去。
 		_close_duel(d)
 
 
-## 对方在这一场的推进速率（下/秒）。
+## 对方在这一场里的主动投入（下/秒）：无线入侵按链路算，焊进来的登舰核心按它自己的 AI 算。
 func _duel_foe_hz(d: Duel) -> float:
-	var entry = d.entry
-	if entry != null:
-		return _intrusion_hz(entry)
-	# 登舰核心：焊在车上，速率写在它自己的 AI 上
-	if is_instance_valid(foe_core) and d.has_loot(foe_core):
+	if d.entry != null:
+		return _intrusion_hz(d.entry)
+	if is_instance_valid(foe_core) and d.attacker == foe_core:
 		return foe_tap_hz
 	return 0.0
 
@@ -2951,114 +2925,100 @@ func _subtree_size(m) -> int:
 	return n
 
 
-## 守方回拽速率：基础 0.6 按**被夺模块的下游子树规模**缩放 + 守方黑客强度，再按血量比例缩放。
-## D3：叶（子树 = 1）最软，越靠根（子树越大）越难；"有黑客模块"加在规模之上，打掉就掉回规模档。
-func _hijack_pull(core) -> float:
-	if core.def.hp <= 0.0:
+## 守方对这一块的回拽速率：规模看**被夺的这块自己**（D3：叶最软、根最硬），
+## 黑客看它所属那一组的核心（一块黑客护整棵树，打掉就掉回规模档），血量按这块自己。
+func _hijack_pull(m, core = null) -> float:
+	if not is_instance_valid(m) or m.def.hp <= 0.0:
 		return 0.0
-	var asm = core.assembly
+	var asm = m.assembly
+	if not is_instance_valid(core) and is_instance_valid(asm):
+		core = asm.owner_root(m)
 	var hacker := 0.0
-	if is_instance_valid(asm):
+	if is_instance_valid(asm) and is_instance_valid(core):
 		for e in asm.abilities:
 			var ab = e["ability"]
 			if not (ab is Abilities.Hacker):
 				continue
-			# 只算守方那一组的黑客：它的 owner_root 必须是守方核心 core。
+			# 只算守方那一组的黑客：它的 owner_root 必须是守方核心。
 			# 被攻方黑掉的模块 owner_root 已是攻方核心，天然被排除；
 			# 强制对接时焊在你车里的敌方黑客 owner_root = 敌核心，也一并排除。
 			if asm.owner_root(e["module"]) != core:
 				continue
 			hacker += float(ab.power)
-	return (HIJACK_SHRUG * float(_subtree_size(core)) + hacker * HACKER_RESIST_K) / HIJACK_TIME * clampf(core.hp / core.def.hp, 0.0, 1.0)
+	return (HIJACK_SHRUG * float(_subtree_size(m)) + hacker * HACKER_RESIST_K) / HIJACK_TIME \
+		* clampf(m.hp / m.def.hp, 0.0, 1.0)
 
 
-## 这一场赢了：把这一场押的战利品**全部**拿走。
+## 我这一侧把条推满了：target 归我。
+##   我攻 → 夺下它（核心则 disable；模块则改写归属，下游子树跟着走）。
+##   我守 → 只是守住：给它一个 k 秒锁，**不反夺攻方**（双方同一套规则）。
 func _duel_win(d: Duel) -> void:
-	# 没押战利品的场：赢了 = 把这次入侵**打退**，不拿东西。
-	# 这就是"不急着一轮定胜负"的出口：不押核心，对方的车就还在，只是这次进攻被顶回去。
-	# 我是**防守方**时同理：守住 = 只给被保护的那块模块上锁，绝不反夺取攻方的核心
-	# （双方同一套规则，不因为“防守方是玩家”就占便宜）。
-	if d.loot.is_empty() or not d.is_attack():
-		var entry = d.entry
-		var foe = d.foe
-		var defended = d.mine
+	var target = d.target
+	var foe = d.attacker
+	if d.is_attack():
 		_close_duel(d)
-		if entry != null and is_instance_valid(player_assembly):
-			player_assembly.intrusions.erase(entry)
-		# D12 守方反推满：成功守住后，被保护的这块模块得到一个 k 秒锁。
-		_grant_k_lock(defended, _live_core_of(player_assembly) if is_instance_valid(player_assembly) else null)
-		# 打退了就让它喘一会儿：否则下一帧它又把链路挂回来，这场"赢"没有意义。
-		if is_instance_valid(foe):
-			_hack_ai_cd[foe] = HACK_AI_BACKOFF
-		_hint = "已打退这次入侵 · %s 获得 %.0f 秒锁" % [
-			module_name(defended) if is_instance_valid(defended) else "目标", HACK_K_LOCK,
-		]
+		_capture(target)
 		return
-	var loot: Array = d.loot.duplicate()
 	_close_duel(d)
-	# 同一块战利品只结算一次：别的场里也押着它的，就从那份清单里划掉；
-	# 划空了那一场就散场（它已经没有可赢的东西了，留着只会白占一份算力）。
-	for prize in loot:
-		if not is_instance_valid(prize) or not prize.is_live():
-			continue
-		for other in duels.duplicate():
-			if not other.has_loot(prize):
-				continue
-			other.loot.erase(prize)
-			if other.loot.is_empty():
-				_close_duel(other)
-		_capture(prize)
+	if is_instance_valid(player_assembly):
+		player_assembly.intrusions.erase(d.entry)
+	# D12 守方反推满：成功守住后，被保护的那块模块得到一个 k 秒锁。
+	_grant_k_lock(target, _live_core_of(player_assembly) if is_instance_valid(player_assembly) else null)
+	# 打退了就让它喘一会儿：否则下一帧它又把链路挂回来，这场"赢"没有意义。
+	if is_instance_valid(foe):
+		_hack_ai_cd[foe] = HACK_AI_BACKOFF
+	_hint = "守住了这次夺取 · %s 获得 %.0f 秒锁" % [
+		module_name(target) if is_instance_valid(target) else "目标", HACK_K_LOCK,
+	]
 
 
-## 这一场输了：对方赢走**我押上的那一块**。
-## 押注规则：我主动下手时押自己的核心，被打时押它指定的那一块
-## （`entry["target"]`）。**只有"攻方获胜"才真的拿走对方押的那块**；
-## 守方获胜只给被保护的模块上 k 秒锁，不结算押注、不动对方核心（双方一致）。
+## 这一场输了：target 归对方。
+##   我攻 → 这次进不去，目标上锁（不丢自己的东西，也绝不反被夺）。
+##   我守 → 那块模块被对方拿走；拿的是核心就是整车失控。
 func _duel_lose(d: Duel) -> void:
 	var me = player_assembly
+	var target = d.target
 	var entry = d.entry
-	var stake = d.mine
-	# D12 守方反推满 = 只给"被保护的那块模块"上 k 秒锁。
-	# **不再反夺取攻方的核心**：输一次进攻只意味着这次进不去，
-	# 不该把整台车赔进去（对方进攻我时同理，规则不区分玩家/敌人）。
 	if d.is_attack():
-		var guarded = d.loot[0] if not d.loot.is_empty() else null
-		_grant_k_lock(guarded, _live_core_of(d.foe) if is_instance_valid(d.foe) else null)
+		var guard = _duel_defender_core(d)
+		_grant_k_lock(target, guard)
 		_close_duel(d)
-		if entry != null and is_instance_valid(me):
-			me.intrusions.erase(entry)
-		if is_instance_valid(d.foe):
-			_hack_ai_cd[d.foe] = HACK_AI_BACKOFF
-		_hint = "进攻失败 · 目标获得 %.0f 秒锁（核心不受影响）" % HACK_K_LOCK
+		if is_instance_valid(guard) and is_instance_valid(guard.assembly):
+			_hack_ai_cd[guard.assembly] = HACK_AI_BACKOFF
+		_hint = "进攻失败 · %s 获得 %.0f 秒锁（你的东西不受影响）" % [
+			module_name(target) if is_instance_valid(target) else "目标", HACK_K_LOCK,
+		]
 		return
-	# 赢家得是**一颗核心**：对方押的可能只是它车上的某块模块，
-	# 但输赢是"车对车"的，战利品的父指针必须指向那颗核心（owner_root 上溯即归敌方）。
-	var anchor = _foe_core(d)
-	var winner = _live_core_of(anchor.assembly) if is_instance_valid(anchor) else null
+	# 赢家得是**一颗核心**：写父指针时 target 必须挂到一颗核心上，owner_root 上溯才归敌方。
+	var winner = _attacker_core(d)
 	_close_duel(d)
 	if not is_instance_valid(me):
 		return
-	if is_instance_valid(stake) and stake != me.controller_module and stake.is_live() \
-			and is_instance_valid(winner):
-		# 押上的模块改归赢家（D4）：写父指针 = 攻方核心，owner_root 上溯即归敌方。
-		# 它立刻不听你的（能力登记只认写入者），"替敌人出力"由模块自解析输入口实现。
-		stake.connected_by = winner
-		# 这一注结算完，打进它身上的那条关系也跟着结束：不会立刻用"没押注"的
-		# 状态再推一遍把别的模块也吃掉。想继续打，得由它重新发起。
-		if entry != null:
-			me.intrusions.erase(entry)
-		me.bake(me.modules)
-		_hint = "对抗失败 · %s 被夺走，现在听敌人的" % module_name(stake)
+	# 被夺的是核心：整车失控（disable，不摧毁），车由对方的核心开走。
+	# 找不到赢家时**绝不退化成丢核心**——那会把"丢了块模块"升级成"丢车"。
+	if not is_instance_valid(target) or target == me.controller_module:
+		if me.controller_module == null:
+			return
+		lifecycle.disable_core(me, me.controller_module)
+		# 赢的一方接手对接契约：这场网络对抗的输家把"发起方"的身份也一并交出去
+		_transfer_dock_contract(me.controller_module, winner)
+		_hint = "网络对抗失败 · 你的核心被夺走，车正被对方开走"
 		return
-	if me.controller_module == null:
+	if not is_instance_valid(winner):
+		_hint = "争夺失败 · 找不到接手的核心，%s 暂时不动" % module_name(target)
 		return
-	lifecycle.disable_core(me, me.controller_module)
-	# 赢的一方接手对接契约：这场网络对抗的输家把"发起方"的身份也一并交出去
-	_transfer_dock_contract(me.controller_module, winner)
-	_hint = "网络对抗失败 · 你的核心被夺走，车正被对方开走"
+	# 被夺的模块改归赢家（D4）：写父指针 = 攻方核心，owner_root 上溯即归敌方。
+	# 它立刻不听你的（能力登记只认写入者），"替敌人出力"由模块自解析输入口实现。
+	target.connected_by = winner
+	# 这一场结算完，打进它身上的那条关系也跟着结束：不会立刻用"没有目标"的
+	# 状态再推一遍把别的模块也吃掉。想继续打，得由它重新发起。
+	if entry != null:
+		me.intrusions.erase(entry)
+	me.bake(me.modules)
+	_hint = "争夺失败 · %s 被夺走，现在听敌人的" % module_name(target)
 
 
-## 某台车上还活着的核心（没有就 null）。战利品归属、契约转移都必须落在核心上。
+## 某台车上还活着的核心（没有就 null）。被夺模块的归属、契约转移都必须落在核心上。
 func _live_core_of(asm):
 	if not is_instance_valid(asm):
 		return null
@@ -3068,6 +3028,17 @@ func _live_core_of(asm):
 		if m.def.is_core and m.is_live():
 			return m
 	return null
+
+
+## 攻方那一侧的核心：正常是敌方装配体的活核心；
+## 焊在我车上的登舰核心没有独立装配体，它自己就是攻方核心。
+func _attacker_core(d: Duel):
+	var a = d.attacker
+	if not is_instance_valid(a):
+		return null
+	if a.get("def") != null:
+		return a
+	return _live_core_of(a)
 
 
 ## 被夺走的模块替敌人出力：不需要单独的驱动逻辑。
@@ -3199,8 +3170,9 @@ func _foe_boarding_step(delta: float) -> void:
 			a.apply_central_force((want - a.linear_velocity) * a.mass * 3.0)
 		if _surface_gap(me, a) <= 60.0:
 			if bake.merge(me, a, true, a):
-				_hint = "被登舰：对方强制对接，你解不开（连打 K 制服它的核心）"
-	# ② 已经焊上来的登舰核心：把"它每秒敲几下"交给那条唯一的拔河条
+				_hint = "被登舰：对方强制对接，你解不开（右键选中它的核心再连打 K 制服）"
+	# ② 已经焊上来的登舰核心：两根条各算各的——它敲你的那条挂在你核心上，
+	#    你要制服它的那条挂在它自己身上（要右键选中它再连打 K）。
 	foe_core = _boarding_core_aboard()
 	foe_tap_hz = 0.0
 	if foe_core == null:
@@ -3263,6 +3235,12 @@ func module_name(m) -> String:
 ## 链路一断（打掉无线模块 / 开出 620 / 目标死）这场对抗就失去物理依据，
 ## 条子按原规则回落，而不是"对着一条已经断掉的线继续敲"。
 ## 无线跳板（B3/D2′）：目标是一块无线模块、且它的正常配对对端已被我夺下，也算有通道。
+## 这个目标还有没有"打得到它的通道"：贴身焊着的永远算，远处的必须有一条**我发起的**活链路。
+## **单向**：它渗透我的无线模块是它的事，我不能拿同一条信道反渗透回去；
+## 要反击就得用自己的黑客模块另建一条（按 U），或者贴上去强制对接。
+## 链路一断（打掉无线模块 / 开出 620 / 目标死）这场对抗就失去物理依据，
+## 条子按原规则回落，而不是"对着一条已经断掉的线继续敲"。
+## 无线跳板（B3/D2′）：目标是一块无线模块、且它的正常配对对端已被我夺下，也算有通道。
 func _target_reachable(m) -> bool:
 	if not is_instance_valid(m) or not m.is_live():
 		return false
@@ -3273,9 +3251,7 @@ func _target_reachable(m) -> bool:
 		return false
 	if asm == player_assembly:
 		return true
-	return asm.has_intrusion_from(player_assembly) \
-		or player_assembly.has_intrusion_from(asm) \
-		or _springboard_reachable(m)
+	return asm.has_intrusion_from(player_assembly) or _springboard_reachable(m)
 
 
 ## 跳板通道（B3/D2′）：m 是一块无线模块，它有一条正常配对 peer，
@@ -3307,122 +3283,18 @@ func _ensure_attack_channel(m) -> void:
 		asm.add_intrusion(player_assembly)
 
 
-## 这块模块是不是**已经被一场对抗押上了**：作为战利品被某一场押着（`loot`），
-## 或者正被我押在手里（`mine`，只可能是本车模块，本来就选不中）。
-## 同一块被两注同时押着，输赢归谁、条子画在哪都会说不清。散场就自动解除。
-func _module_in_duel(m) -> bool:
-	return _prize_taken(m) or _stake_mine(m)
-
-
-## 这块模块是不是我某一场押上的赌注。多线进攻时"我的核心"会同时押在好几场里，
-## 这是允许的（一场输就全输），所以它只用来做"这块已经被押着"的提示，不拦重复。
-func _stake_mine(m) -> bool:
-	if not is_instance_valid(m):
-		return false
-	for d in duels:
-		if d.mine == m:
-			return true
-	return false
-
-
-## 这块模块属于"正在打我的那台车"时，返回那台车开的所有防守场；否则空数组。
-## 用来实现"右键改押注"：**这一场赢了拿什么由玩家指定**，不再永远锁死在对方核心上。
-func _defense_duels_from(m) -> Array:
-	var out: Array = []
-	if not is_instance_valid(m) or not is_instance_valid(m.assembly):
-		return out
-	for d in duels:
-		if d.is_attack():
-			continue
-		if d.foe == m.assembly:
-			out.append(d)
-	return out
-
-
-## 把这块模块**加入 / 移出**这一场的战利品清单。
-## 押注不是装饰：夺它的黑客模块，它的入侵速率当场就掉——这就是"集中算力削弱敌人"的正解，
-## 比另开一场划算，因为另开一场会把同一份算力再摊薄一遍。
-## 已经压过对方（进度 > 0）的场不给改：否则可以先攒进度再临时换更贵的奖品。
-func _retarget_defense(group: Array, m) -> void:
-	if not is_instance_valid(m) or not m.is_live():
+## 停手 / 接回：只关掉**我这一侧的出力**（自动抵抗 + 敲 K），条子和进度都不动。
+## 停手是模块级的：这块模块上的那一条不再吃我的算力，别的场不受影响。
+## 进攻场不能停（说好的不可反悔）；守核心和守别的模块一样能停——停手不带任何结算。
+func _toggle_defense(d: Duel) -> void:
+	if d.is_attack():
+		_hint = "进攻已经开始 · 要么推满，要么被对方推满（目标上锁），不能取消"
 		return
-	# `shared_ok = true`：防守场之间允许共享同一块奖品，只拦"我主动开的场已经押了它"
-	if _prize_taken(m, true) and not _is_in_group_loot(group, m):
-		_hint = "%s 已经是另一场的战利品" % module_name(m)
+	d.engaged = not d.engaged
+	if d.engaged:
+		_hint = "接回出力 · %s 的抵抗恢复" % module_name(d.target)
 		return
-	var added := 0
-	var removed := 0
-	for d in group:
-		if d.locked():
-			continue
-		if d.has_loot(m):
-			# 再点一次 = 从清单里划掉。**可以划到一件都不剩**：
-			# 那就成了"只求打退、不抢东西"的场，赢一轮也不定对方生死。
-			d.loot.erase(m)
-			removed += 1
-		else:
-			d.loot.append(m)
-			added += 1
-	if added == 0 and removed == 0:
-		_hint = "战利品锁定：这一场你已经压过对方"
-		return
-	# 记住这次的选择：这条入侵重开时沿用它，不用每轮重新点。
-	if not group.is_empty() and is_instance_valid(group[0].foe):
-		_loot_pref[group[0].foe] = group[0].loot.duplicate()
-	_hint = "战利品 %s%s · 现在押 %s%s" % [
-		"+" if added > 0 else "-", module_name(m), _loot_text(group[0]),
-		"（空 = 只求打退，不抢东西）" if group[0].loot.is_empty() else "（赢了全拿）",
-	]
-
-
-## 这块模块是不是已经在 group 里某一场的战利品清单里（用于"再点一次取消"）。
-func _is_in_group_loot(group: Array, m) -> bool:
-	for d in group:
-		if d.has_loot(m):
-			return true
-	return false
-
-
-## 这块模块是不是我**正在挨打**的那一块（守方押注）。返回那一场，没有就 null。
-## 只认防守场（`entry != null`）：我自己发起的进攻不在这里，也就放弃不了。
-func _duel_guarding(m):
-	if not is_instance_valid(m):
-		return null
-	for d in duels:
-		if d.mine == m and not d.is_attack():
-			return d
-	return null
-
-
-## 放弃这一场：**当场认输**，押上的那块立刻归对方，对抗散场——
-## 省下来的那份算力立刻回到剩下的场（每一下的均摊分母变小）。
-## 三种情况不开放：核心（等于交车）、进攻场（说好的不可反悔）、已经在赢的场（白送，防误点）。
-func _abandon_duel(d: Duel) -> void:
-	if not is_instance_valid(player_assembly):
-		return
-	var stake = d.mine
-	if is_instance_valid(stake) and stake == player_assembly.controller_module:
-		_hint = "核心不能放弃：那等于直接把车交出去"
-		return
-	if d.locked():
-		_hint = "%s 这一场你在赢（%+.0f%%）· 放弃等于白送，先把它打完" % [
-			module_name(stake), d.progress * 100.0,
-		]
-		return
-	# 不走 `_duel_lose`：那条路在找不到赢家时会退化成"我丢核心"，
-	# 而"主动放弃一块"在任何情况下都不该升级成丢车。
-	var anchor = _foe_core(d)
-	var winner = _live_core_of(anchor.assembly) if is_instance_valid(anchor) else null
-	var entry = d.entry
-	_close_duel(d)
-	if is_instance_valid(stake) and is_instance_valid(winner):
-		stake.connected_by = winner
-		if entry != null:
-			player_assembly.intrusions.erase(entry)
-		player_assembly.bake(player_assembly.modules)
-		_hint = "已放弃 %s · 算力回到剩下的 %d 场" % [module_name(stake), duels.size()]
-		return
-	_hint = "放弃失败：找不到接手的核心"
+	_hint = "已停手 · %s 这条不出抵抗、按 K 也不算（条子和进度都留着）" % module_name(d.target)
 
 
 ## 可夺取候选（frontier）：已归我方节点的物理邻接中、仍属于敌方的节点。
@@ -3496,14 +3368,6 @@ func _foe_anchor_active(foe) -> bool:
 	if wl != null:
 		return wl.is_active()
 	return foe.has_active_core()
-
-
-## D12 这一场里"被守方保护的那块模块"（目标锁的载体）：
-## 进攻场 = 我要夺的战利品；防守场 = 我押上、正在挨打的那块。
-func _defended_target(d: Duel):
-	if d.is_attack():
-		return d.loot[0] if not d.loot.is_empty() else null
-	return d.mine
 
 
 ## 读条满：核心被**禁用**（不摧毁、不掉血）。
@@ -3634,8 +3498,13 @@ func _toggle_link_with(a, host_wl) -> bool:
 	if not a.has_control_source():
 		_link_log("这台车没有控制源，也不接受配对")
 		return true
-	if not a.intrusions.is_empty():
-		_link_log("这台车已被入侵")
+	# 渗透信道是**单向**的：它可能正用它的黑客模块打我，但那条信道不能反过来用。
+	# 要反击就得用我自己的黑客模块另建一条——这是"没有黑客只能防守"的落点。
+	if not _has_live_hacker(player_assembly):
+		_link_log("没有黑客模块：建不了渗透信道（只能防守）")
+		return true
+	if a.intrusion_from(player_assembly) != null:
+		_link_log("这条信道已经在了（再按 U 是解除）")
 		return true
 	var d: float = player_assembly.global_position.distance_to(a.global_position)
 	if d > LINK_PICK_RANGE:
@@ -3854,33 +3723,30 @@ func _try_right_click(world_pos: Vector2) -> void:
 		_hint = _radar_hint()
 
 
-## 右键切换"入侵目标"。返回 true = 这一下已经被入侵逻辑吃掉（不再走雷达/指挥）。
+## 右键切换"夺取目标"。返回 true = 这一下已经被夺取逻辑吃掉（不再走雷达/指挥）。
 ## **多选**：每点一块就往集合里加一块，再点同一块就从集合里去掉。
 ## 规则：
-##   我被打的那块（我是守方、它押着这块）→ **放弃这一场**，当场认输换回一份算力；
-##   已经在对抗里的块 → 吃掉点击并提示"不能取消"（我自己发起的进攻不可反悔）；
-##   能下手的块 → 加入 / 移出选择集合；
-##   既不能下手也不在对抗里（自己的块、够不着的块）→ 返回 false，交还给原逻辑。
+##   这块正在被夺（我是守方）→ 停手 / 接回，只关我这一侧的出力（条子和进度都留着）；
+##   这块我在攻 → 吃掉点击并提示"不能取消"；
+##   能下手的块 → 加入 / 移出选择集合（**永远新开一场，不改已有场的指代**）；
+##   既不能下手也没有场（自己的块、够不着的块）→ 返回 false，交还给原逻辑。
 func _try_hijack_select(world_pos: Vector2) -> bool:
 	var m = _module_at(world_pos)
 	if not is_instance_valid(m):
 		return false
-	# 守方专属的出口：右键自己被打的那块 = 放弃，把这一份算力还给剩下的场。
-	# 这一条必须排在 `_module_in_duel` 前面——否则自己的块永远只会得到"不能取消"。
-	var guarded = _duel_guarding(m)
-	if guarded != null:
-		_abandon_duel(guarded)
+	# 这块已经有场在夺它：右键只动"我这一侧出不出力"，不碰条子本身。
+	var live = _duel_on(m)
+	if live != null:
+		if live.is_attack():
+			_hint = "%s · 我在夺它 · 进攻不能取消（要么推满，要么被对方推满）" % module_name(m)
+		else:
+			_toggle_defense(live)
 		return true
-	# 这台车正在打我：右键它的一块 = **改这一场的战利品**（赢了拿它），
-	# 而不是另开一场。另开一场只会把算力再摊薄一份，和"集中算力"正好相反。
-	var group := _defense_duels_from(m)
-	if not group.is_empty():
-		_retarget_defense(group, m)
-		return true
-	if _module_in_duel(m):
-		_hint = "%s 已经在对抗里 · 你自己发起的进攻不能取消" % module_name(m)
-		return true
+	# 没有通道、也不在我车上：这既不是可夺目标，也不该吃掉雷达/指挥的点击
 	if not _is_hijackable(m):
+		if not _can_attack(m) and _target_reachable(m):
+			_hint = "没有黑客模块：建不了自己的渗透信道，只能防守"
+			return true
 		return false
 	if hijack_sel.has(m):
 		hijack_sel.erase(m)
@@ -3956,7 +3822,25 @@ func _is_hijackable(m) -> bool:
 	# 覆盖强制对接组（贴住的那块 / 已夺节点的物理邻接）与无线入侵树 / 跳板目标。
 	if not player_assembly.capture_scope.has(m):
 		return false
+	# 有通道不等于能进攻：远程夺取要**我自己**的黑客模块建立渗透信道；
+	# 没有它就只能防守（敌人的链路是单向的，反渗透不过去）。焊在车上的目标例外。
+	if not _can_attack(m):
+		return false
 	return _target_reachable(m)
+
+
+## 我有没有资格对这块发起进攻：
+##   ① 它已经焊在我车上（同一个刚体）→ 物理总线，不需要无线，也不需要黑客模块；
+##   ② 我自己有一块活着的黑客模块 → 那才是"渗透信道"的硬件依据。
+## 这里不看"它是不是正在打我"：那是它的链路，我不能拿来反渗透。
+func _can_attack(m) -> bool:
+	if not is_instance_valid(m) or not is_instance_valid(m.assembly):
+		return false
+	if not is_instance_valid(player_assembly):
+		return false
+	if m.assembly == player_assembly:
+		return true
+	return _has_live_hacker(player_assembly)
 
 
 ## 世界坐标下最上层的 Artifact 模块。点空白返回 null。
