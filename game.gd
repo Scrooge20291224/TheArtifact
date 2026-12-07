@@ -136,11 +136,11 @@ var _demo = null
 ##
 ## 当前值 25 = **试玩入口**：直接进「第七码头」概念示例关，给别人试玩用。
 ## 回去做逐条验收时改回对应阶段号（54 = 甲板/支撑，53 = 控制拓扑定版，52 = 物理分裂）。
-const TEST_STAGE := 52
+const TEST_STAGE := 53
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
-const STAGE52_VARIANT := 5
+const STAGE52_VARIANT := 8
 ## 阶段 53 = 控制拓扑**定版**验收（DESIGN §16.6 定版）。子场景按 TESTPLAN 阶段 53 逐条推进。
-const STAGE53_VARIANT := 8
+const STAGE53_VARIANT := 3
 
 ## 调试模式：测试期间关掉碰撞伤害（碰撞本身仍在，只是不结算伤害）。
 ## 目的是保护无线模块这类一撞就碎的测试件；正式内容前改回 false。
@@ -335,16 +335,31 @@ func _player_needs_pose() -> bool:
 
 ## 阶段 52-1 的链式敌车：核心 / 装甲 / 装甲 / 炮 沿 +X 排开并登记连接边。
 ## 这张图是"打掉中间模块 → 物理分量分裂"的实物依据（P0-b / T4）。
-func _spawn_chain_car(pos: Vector2) -> void:
-	var asm := bake.spawn_component([
+func _spawn_chain_car(pos: Vector2, with_wireless := false) -> void:
+	var specs := [
 		{"def": DemoDefs.spar_core(), "xform": Transform2D(0.0, Vector2.ZERO), "faction": Types.Faction.HOSTILE},
 		{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(37.0, 0.0)), "faction": Types.Faction.HOSTILE},
 		{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(77.0, 0.0)), "faction": Types.Faction.HOSTILE},
 		{"def": DemoDefs.weapon_cannon(), "xform": Transform2D(0.0, Vector2(117.0, 0.0)), "faction": Types.Faction.HOSTILE},
-	])
+	]
+	if with_wireless:
+		# 远程入侵的物理依据是"两块无线对上"（intrusion_live 要求双方都有无线），
+		# 没带无线的车只能靠捕获模块硬接。
+		# 位置必须挂在**核心的孙节点**上：核心被 disable 时会对自己的直接子节点
+		# 之间做物理绝缘（遗言封锁），若无线是核心的另一个子节点，核心一瘫
+		# 无线就和装甲/炮那段断成两半，整台车再也不可能连在一起。
+		# 挂在第一块装甲下面（与第二块装甲同属一个子节点子树），封锁后仍内部连通。
+		specs.append({
+			"def": DemoDefs.wireless(1),
+			"xform": Transform2D(0.0, Vector2(37.0, -30.0)),
+			"faction": Types.Faction.HOSTILE,
+		})
+	var asm := bake.spawn_component(specs)
 	asm.position = pos
 	asm.controller_module = asm.modules[0]
-	for i in range(asm.modules.size() - 1):
+	# 只把原始的链式主体串起来；无线靠几何自动贴到第一块装甲上（见上面的位置说明）。
+	var chain_len := 4
+	for i in range(chain_len - 1):
 		bake.link(asm.modules[i], asm.modules[i + 1])
 	assemblies.append(asm)
 
@@ -627,16 +642,16 @@ func _apply_test_stage() -> void:
 				_hint = "悬停中间装甲按 B 灌满干扰 · 再看末端炮的标签：应从『敌方』变成『无写入者』· 干扰衰减后自动恢复"
 			elif STAGE52_VARIANT == 6:
 				# 52-6：电子战夺叶（T9/T10）。车上多一块黑客模块：
-				# 右键点敌车最末那门炮 → 连打 K 争夺 → 赢了它就该挂到你这边，
-				# 并且能朝原车开火（同树豁免不成立）。
-				_spawn_chain_car(Vector2(300.0, 0.0))
+				# 先 U 建入侵链路（远程入侵的物理依据）→ 右键点敌车最末那门炮 →
+				# 连打 K 争夺 → 赢了它就该挂到你这边，并且能朝原车开火（同树豁免不成立）。
+				_spawn_chain_car(Vector2(300.0, 0.0), true)
 				var has_hack := false
 				for m in player_assembly.modules:
 					for ab in m.def.abilities:
 						if ab is Abilities.Hacker:
 							has_hack = true
 				if has_hack:
-					_hint = "右键点敌车末端那门炮选中它 · 连打 K 争夺 · 赢了悬停看标签变『受控』，再朝原车开火"
+					_hint = "先靠近敌车按 U 建入侵链路 · 右键点末端那门炮选中它 · 连打 K 争夺 · 赢了悬停看标签变『受控』，再朝原车开火"
 				else:
 					_hint = "场景错误：黑客模块没装上（争夺不会推进）"
 			elif STAGE52_VARIANT == 7:
@@ -657,7 +672,7 @@ func _apply_test_stage() -> void:
 				# 52-8：夺取后断链（T12 / D8）。夺下链车末端那门炮，再按 U 断掉入侵链：
 				# 指针按物理邻接重建，向上溯源回原主核心（没有永久归属）；
 				# 重新建链后要再夺一次，不自动归我。
-				_spawn_chain_car(Vector2(300.0, 0.0))
+				_spawn_chain_car(Vector2(300.0, 0.0), true)
 				var has_hack8 := false
 				for m in player_assembly.modules:
 					for ab in m.def.abilities:
@@ -2114,7 +2129,10 @@ func _update_hover_layer() -> void:
 			tag = "无写入者"
 		elif not is_instance_valid(player_assembly) or src != player_assembly.controller_module:
 			tag = "敌方"
-	_hover_layer.text = "%s  ·  %s" % [String(m.def.id), tag]
+	# 血量一起显示：打模块的时候要能看出"还差几发"，否则只能靠数爆炸声。
+	var hp_now := int(round(maxf(float(m.hp), 0.0)))
+	var hp_max := int(round(maxf(float(m.def.hp), 0.0)))
+	_hover_layer.text = "%s  ·  %s  ·  HP %d/%d" % [String(m.def.id), tag, hp_now, hp_max]
 	_hover_layer.jam = clampf(float(m.jam), 0.0, 1.0)
 	_hover_layer.queue_redraw()
 

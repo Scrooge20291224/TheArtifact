@@ -526,6 +526,16 @@ func signal_source(m):
 	return owner_root(m)
 
 
+## 开火豁免包：`{body, core}`，己方 = **这门武器自己的写入者**，不是整块刚体的控制核心。
+## 夺过来的炮挂在玩家的逻辑树上、物理上却仍与敌车同体；若按刚体核心豁免，
+## 原车那些"不归我"的模块会被当成己方而完全免疫（现象是"夺了炮却打不动原车"）。
+func fire_ignore(m) -> Dictionary:
+	var c = signal_source(m)
+	if c == null:
+		c = control_core()
+	return {"body": self, "core": c}
+
+
 ## 沿 connected_by 上溯，找到这块模块的根核心（主人）。导电边才会被穿过：
 ## 走到活核心返回它；走到无父 / 断链返回 null（无写入者）。
 func owner_root(m):
@@ -1461,6 +1471,14 @@ func _on_body_shape_entered(_rid: RID, other: Node, other_shape: int, local_shap
 		return
 	_register_crush(o, other_shape, local_shape)
 	_record_impact(o, other_shape, local_shape)
+
+
+## 出生即同步"上一帧速度"。子弹可能在**生成当帧**就撞上东西——
+## 例如夺下来的炮转回原车方向，炮口埋在对方的轮廓里，第一帧就接触。
+## 那时 `_prev_velocity` 还是零，撞击动能会按 0 相对速度算，伤害恒为 0
+## （现象：子弹停在对方模块边界上，血条一动不动）。
+func prime_motion() -> void:
+	_prev_velocity = linear_velocity
 
 
 ## 抛射体撞静态体：墙不会受伤，只决定子弹的结局。

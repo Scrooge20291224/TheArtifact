@@ -829,6 +829,11 @@ func _refresh_tip() -> void:
 		return
 	_tip_label.visible = true
 	_tip_label.text = host.module_name(m)
+	# 血量跟名字一起显示：打模块时要能看出"还差几发"
+	_tip_label.text += "  HP %d/%d" % [
+		int(round(maxf(float(m.hp), 0.0))),
+		int(round(maxf(float(m.def.hp), 0.0))),
+	]
 	# 已被夺取的模块：名字后直接写清楚归属，别让人以为"它只是坏了"
 	if _captured_by_player(m):
 		_tip_label.text += "（已被夺取）"

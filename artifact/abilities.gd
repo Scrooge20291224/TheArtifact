@@ -287,7 +287,7 @@ class Weapon extends ModuleAbility:
 				bullet_speed,
 				bdef,
 				faction,
-				body,
+				body.fire_ignore(_module),
 				0.0
 			)
 			# 后坐力 = 弹丸带走动量的反作用。弹丸质量与出膛速度就是它的动量，
@@ -371,14 +371,14 @@ class Howitzer extends Weapon:
 		if theta < 0.0:
 			# 退化直射：没有高度、地面平面，任何正常墙都会把它吃掉
 			var flat: ModuleDef = bullet_def_direct if bullet_def_direct != null else bdef
-			body.bus.bullet_requested.emit(muzzle, forward, bullet_speed, flat, faction, body, 0.0)
+			body.bus.bullet_requested.emit(muzzle, forward, bullet_speed, flat, faction, body.fire_ignore(_module), 0.0)
 			body.add_impulse(-forward * flat.mass * bullet_speed / maxf(recoil_buffer, 0.001), muzzle)
 			return true
 		var v_h: float = bullet_speed * cos(theta)
 		var v_z: float = bullet_speed * sin(theta)
 		# 水平速度 = 恒定投影速度；竖直初速只交给弹体自己积分高度。
 		# 后坐只用水平动量那一份：竖直那一份被地面/车体承担，不该额外推车。
-		body.bus.bullet_requested.emit(muzzle, forward, v_h, bdef, faction, body, v_z)
+		body.bus.bullet_requested.emit(muzzle, forward, v_h, bdef, faction, body.fire_ignore(_module), v_z)
 		body.add_impulse(-forward * bdef.mass * v_h / maxf(recoil_buffer, 0.001), muzzle)
 		return true
 
@@ -1590,12 +1590,12 @@ class TurretAI extends ModuleAbility:
 				var v_h: float = bullet_speed * cos(theta)
 				var v_z: float = bullet_speed * sin(theta)
 				body.bus.bullet_requested.emit(
-					muzzle, dir, v_h, shot_def, bullet_faction, body, v_z
+					muzzle, dir, v_h, shot_def, bullet_faction, body.fire_ignore(module), v_z
 				)
 				return
 		dir = dir.rotated(deg_to_rad(randf_range(-spread_deg, spread_deg)))
 		body.bus.bullet_requested.emit(
-			muzzle, dir, bullet_speed, shot_def, bullet_faction, body, 0.0
+			muzzle, dir, bullet_speed, shot_def, bullet_faction, body.fire_ignore(module), 0.0
 		)
 
 

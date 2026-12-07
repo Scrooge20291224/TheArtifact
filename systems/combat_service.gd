@@ -48,6 +48,9 @@ func spawn_bullet(
 	asm.position = start
 	# 例外：出生初始化。之后一切由物理引擎和碰撞规则接管
 	asm.linear_velocity = dir.normalized() * speed
+	# 出生当帧就可能接触（炮口埋在别的刚体里），必须把"上一帧速度"同步成出膛速度，
+	# 否则第一次撞击按 0 相对速度结算，伤害恒为 0。
+	asm.prime_motion()
 	# 榴弹的竖直初速：高度不参与 2D 物理，只能从这里注入弹体，由它自己积分
 	if v_altitude != 0.0 and asm.has_altitude:
 		asm.v_altitude = v_altitude
