@@ -140,7 +140,7 @@ const TEST_STAGE := 53
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
 const STAGE52_VARIANT := 8
 ## 阶段 53 = 控制拓扑**定版**验收（DESIGN §16.6 定版）。子场景按 TESTPLAN 阶段 53 逐条推进。
-const STAGE53_VARIANT := 3
+const STAGE53_VARIANT := 6
 
 ## 调试模式：测试期间关掉碰撞伤害（碰撞本身仍在，只是不结算伤害）。
 ## 目的是保护无线模块这类一撞就碎的测试件；正式内容前改回 false。
@@ -2843,27 +2843,23 @@ func _advance_duel(d: Duel, delta: float, tapped: bool, n: int) -> void:
 	var their_pull := _hijack_pull(_foe_core(d))
 	var my_pull := _hijack_pull(mine)
 	if tapped:
-		d.progress += HIJACK_TAP * _hack_capacity() / float(n)
 		d.window = 0.5
 	else:
 		d.window = maxf(0.0, d.window - delta)
-	if d.window > 0.0:
-		# 还在对抗中：守方的抵抗持续咬人（手慢的人净推进就是负的）
+	# 一条对称公式：进度 = **我方投入 − 对方投入**。净值为正往 +1 走，为负往 -1 走，
+	# 谁把条子推满谁赢——不区分玩家和 NPC：
+	#   我攻：+1 = 夺得目标；-1 = 这次进不去，目标上锁。
+	#   敌攻：+1 = 我守住并给它上锁；-1 = 它抢走我押的那块。
+	# 抵抗一律**自动持续**，不因为"谁在玩"而免除出力；只有攻方的投入需要操作
+	# （玩家敲 K / 对方的 AI 速率）。所以防守也能反推，不是只能拖时间。
+	if d.is_attack():
+		# 敲 K 是离散冲击，守方抵抗是连续速率
+		if tapped:
+			d.progress += HIJACK_TAP * _hack_capacity() / float(n)
 		d.progress -= their_pull * delta
-	elif d.progress > 0.0:
-		# 完全放手：推上去的部分慢慢磨回零点，但不会自己越过零点变成"输"
-		d.progress = maxf(0.0, d.progress - their_pull * delta)
-	elif d.progress < 0.0 and foe_hz <= 0.0:
-		# 对方也停手了：它压在我这块上的进度同样会松回去
-		d.progress = minf(0.0, d.progress + HIJACK_DECAY * delta)
-	if foe_hz > 0.0:
-		# 对方的推进是**持续的**：链路还活着，它每秒都在往下压，跟玩家按不按 K 无关。
-		# 我的抵抗只在**我还在还手**（敲击余温 > 0）时才算，而且**最多抵消、绝不反转**：
-		# 不还手就是没有反抗，条子一路下到底；还手也只是把失守拖慢，赢面只能靠敲 K 打出来。
-		var resist := my_pull if d.window > 0.0 else 0.0
-		var net := HIJACK_TAP * foe_hz - resist
-		if net > 0.0:
-			d.progress -= net * delta
+	else:
+		# 它按 AI 速率持续推，我用自动抵抗顶回去；顶赢就把条子推满
+		d.progress += (my_pull - HIJACK_TAP * foe_hz) * delta
 	d.progress = clampf(d.progress, -1.0, 1.0)
 	if d.progress >= 1.0:
 		_duel_win(d)
@@ -2980,7 +2976,9 @@ func _hijack_pull(core) -> float:
 func _duel_win(d: Duel) -> void:
 	# 没押战利品的场：赢了 = 把这次入侵**打退**，不拿东西。
 	# 这就是"不急着一轮定胜负"的出口：不押核心，对方的车就还在，只是这次进攻被顶回去。
-	if d.loot.is_empty():
+	# 我是**防守方**时同理：守住 = 只给被保护的那块模块上锁，绝不反夺取攻方的核心
+	# （双方同一套规则，不因为“防守方是玩家”就占便宜）。
+	if d.loot.is_empty() or not d.is_attack():
 		var entry = d.entry
 		var foe = d.foe
 		var defended = d.mine
@@ -3013,16 +3011,26 @@ func _duel_win(d: Duel) -> void:
 
 
 ## 这一场输了：对方赢走**我押上的那一块**。
-## 押注规则：我主动下手时押自己的核心（输了整台车）；被打时押它指定的那一块
-## （`entry["target"]`）。所以敌人冲着你的行走模块来时，输了丢的是行走模块，不是整台车——
-## 这也让"我赢了/我输了会怎样"在开打前就能从那两条读条上看出来。
+## 押注规则：我主动下手时押自己的核心，被打时押它指定的那一块
+## （`entry["target"]`）。**只有"攻方获胜"才真的拿走对方押的那块**；
+## 守方获胜只给被保护的模块上 k 秒锁，不结算押注、不动对方核心（双方一致）。
 func _duel_lose(d: Duel) -> void:
 	var me = player_assembly
 	var entry = d.entry
 	var stake = d.mine
-	# D12 守方反推满：进攻场里我输了 = 守方成功反推，它保护的那块目标得到一个 k 秒锁。
-	if d.is_attack() and not d.loot.is_empty():
-		_grant_k_lock(d.loot[0], _live_core_of(d.foe) if is_instance_valid(d.foe) else null)
+	# D12 守方反推满 = 只给"被保护的那块模块"上 k 秒锁。
+	# **不再反夺取攻方的核心**：输一次进攻只意味着这次进不去，
+	# 不该把整台车赔进去（对方进攻我时同理，规则不区分玩家/敌人）。
+	if d.is_attack():
+		var guarded = d.loot[0] if not d.loot.is_empty() else null
+		_grant_k_lock(guarded, _live_core_of(d.foe) if is_instance_valid(d.foe) else null)
+		_close_duel(d)
+		if entry != null and is_instance_valid(me):
+			me.intrusions.erase(entry)
+		if is_instance_valid(d.foe):
+			_hack_ai_cd[d.foe] = HACK_AI_BACKOFF
+		_hint = "进攻失败 · 目标获得 %.0f 秒锁（核心不受影响）" % HACK_K_LOCK
+		return
 	# 赢家得是**一颗核心**：对方押的可能只是它车上的某块模块，
 	# 但输赢是"车对车"的，战利品的父指针必须指向那颗核心（owner_root 上溯即归敌方）。
 	var anchor = _foe_core(d)
