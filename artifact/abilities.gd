@@ -269,6 +269,11 @@ class Weapon extends ModuleAbility:
 	## 榴弹炮重写它，改成"沿炮管方向按装定距离解一条抛射弹道"。
 	func _shoot(body, _module, muzzle: Vector2, forward: Vector2, bdef: ModuleDef, faction: int) -> bool:
 		var recoil := Vector2.ZERO
+		# 弹丸不能从**同一个点**出膛：弹头自己是有碰撞体的，同点生成会当场互相压住，
+		# 而弹丸的结构血量极低（霰弹丸 hp 0.25），一碰就 disabled，伤害判定直接作废。
+		# 沿各自的飞行方向按"弹头外接直径 + 1px"错开：初始必然不重叠，
+		# 又不改变扇形几何（偏移沿自身方向，准星交点不动）。
+		var step: float = pellet_step(bdef)
 		for i in pellets:
 			var offset := 0.0
 			if pellets > 1:
@@ -277,7 +282,7 @@ class Weapon extends ModuleAbility:
 				offset = randf_range(-spread_deg, spread_deg)
 			var dir: Vector2 = forward.rotated(deg_to_rad(offset))
 			body.bus.bullet_requested.emit(
-				muzzle,
+				muzzle + dir * (step * float(i)),
 				dir,
 				bullet_speed,
 				bdef,
@@ -295,6 +300,14 @@ class Weapon extends ModuleAbility:
 			# 直接施加会被它吞掉（静止开火时后座完全不生效）。
 			body.add_impulse(recoil / maxf(recoil_buffer, 0.001), muzzle)
 		return true
+
+	## 并排弹丸的初始间距：取弹头多边形的外接直径 + 1px。
+	## 用几何算而不是写死数字，换弹种（霰弹丸 5×5 / 重炮 9×7）自动跟着变。
+	static func pellet_step(def: ModuleDef) -> float:
+		var r := 0.0
+		for p in def.polygon:
+			r = maxf(r, p.length())
+		return r * 2.0 + 1.0
 
 
 ## W-10 高抛榴弹炮：**只有榴弹模式**，没有对空/对地切换。

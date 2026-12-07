@@ -138,7 +138,7 @@ var _demo = null
 ## 回去做逐条验收时改回对应阶段号（54 = 甲板/支撑，53 = 控制拓扑定版，52 = 物理分裂）。
 const TEST_STAGE := 52
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
-const STAGE52_VARIANT := 3
+const STAGE52_VARIANT := 5
 ## 阶段 53 = 控制拓扑**定版**验收（DESIGN §16.6 定版）。子场景按 TESTPLAN 阶段 53 逐条推进。
 const STAGE53_VARIANT := 8
 
@@ -2420,10 +2420,11 @@ func _surface_gap(a, b) -> float:
 	return best
 
 
-## EMP 断链对接的目标：贴着玩家、且被 EMP 去父（emp_effect 存在）的那台有核敌车。
-## 返回敌车装配体；没有就 null。贴住的那块必须是游离树根（被去父的模块），
-## 否则它仍有主，只能走捕获模块的强制对接。
-func _emp_dock_target():
+## 游离片段对接的目标：贴着玩家、且**贴住的那块沿 connected_by 上溯找不到活核心**的有核敌车。
+## 判据只有这一条：EMP 只是把 parent 临时置空，所以被它切断的下游自然满足；
+## 上游被打瘫/打掉后自成游离段的，也一样满足。不需要再单独认 emp_effect。
+## 返回敌车装配体；没有就 null。整台车会被焊上（物理同体），只有游离那段归你。
+func _orphan_dock_target():
 	var best_foe = null
 	var best_d := 60.0
 	for a in assemblies:
@@ -2438,7 +2439,10 @@ func _emp_dock_target():
 		if seam.is_empty():
 			continue
 		var donor = seam.get("donor_module")
-		if donor == null or not is_instance_valid(donor) or donor.emp_effect == null:
+		if donor == null or not is_instance_valid(donor):
+			continue
+		# EMP 只是把 parent 临时置空；溯源找不到活核心就是游离件，与它是不是被 EMP 打的无。
+		if a.signal_source(donor) != null:
 			continue
 		best_d = gap
 		best_foe = a
@@ -2472,17 +2476,18 @@ func _try_dock() -> void:
 		else:
 			_hint = "合并被拒绝"
 		return
-	# EMP 断链对接（C1）：贴住「被 EMP 去父」的模块，普通车也能焊上并当场占有游离树；
+	# 游离片段对接（C1）：贴住「自己已经没有写入者」的那块，普通车也能焊上并当场占有游离段；
 	# 可夺取候选 = 游离树的物理邻接中尚未夺取的节点（frontier）。它不需要捕获模块。
-	var emp_foe = _emp_dock_target()
+	# 判据是"谁写得动它"：被 EMP 打瘫、或上游被打瘫/打掉而自成游离段，都算无写入者。
+	var emp_foe = _orphan_dock_target()
 	if emp_foe != null:
 		var en: int = emp_foe.modules.size()
 		if bake.merge(player_assembly, emp_foe, true, null, true):
 			player_assembly.capture_scope = _capture_frontier(player_assembly)
-			_hint = "EMP 断链对接 %d 个模块 · 游离树已归你 · 连打 K 夺物理邻接的敌方节点" % en
+			_hint = "游离片段对接 %d 个模块 · 无写入者的那一段已归你 · 连打 K 夺物理邻接的敌方节点" % en
 			hijack_sel = player_assembly.capture_scope.duplicate()
 		else:
-			_hint = "EMP 断链对接被拒绝"
+			_hint = "游离片段对接被拒绝"
 		return
 	var foe = null
 	var foe_d := 60.0
@@ -3107,15 +3112,20 @@ func _captured_gun_step(delta: float) -> void:
 			if dir == Vector2.ZERO:
 				continue
 			var pellets: int = maxi(w.pellets, 1)
+			var bdef2: ModuleDef = w.current_bullet()
+			# 与 Weapon._shoot 同一条规则：弹丸各自有碰撞体，不能同点出膛
+			# （弹丸结构血量极低，初始重叠会当场打成 disabled，伤害判定作废）。
+			var pellet_gap: float = Abilities.Weapon.pellet_step(bdef2)
 			for i in pellets:
 				var off := 0.0
 				if pellets > 1:
 					off = lerpf(-w.spread_deg, w.spread_deg, float(i) / float(pellets - 1))
 				else:
 					off = randf_range(-w.spread_deg, w.spread_deg)
+				var d2: Vector2 = dir.rotated(deg_to_rad(off))
 				# 豁免谁由**控制权**决定，不看固定写死的值（见 `_bullet_ignored`）
-				bus.bullet_requested.emit(muzzle, dir.rotated(deg_to_rad(off)), w.bullet_speed,
-					w.current_bullet(), my_core.faction, _bullet_ignored(m, a, my_core), 0.0)
+				bus.bullet_requested.emit(muzzle + d2 * (pellet_gap * float(i)), d2, w.bullet_speed,
+					bdef2, my_core.faction, _bullet_ignored(m, a, my_core), 0.0)
 			m.set_state(&"captured_gun_cd", w.cooldown)
 			a.mark_noise()
 

@@ -189,11 +189,14 @@ func merge(host_body, other_body, forced := false, initiator = null, emp_dock :=
 	var seam := _best_edge_pair(host_body, other_body)
 	if seam.is_empty():
 		return false
-	# EMP 断链对接（C1）：被贴住的那块必须是被 EMP 去父的模块（游离树根），
-	# 否则它仍是有主件，只能走捕获模块的强制对接，不能走这条。
+	# 游离片段对接（C1）：被贴住的那块必须**溯源找不到活核心**。
+	# EMP 只是把 parent 临时置空，所以被切断的下游自然满足这一条，
+	# 不需要再单独认 emp_effect；判据与 game 层 `_orphan_dock_target` 必须一致。
 	if emp_dock:
 		var d = seam.get("donor_module")
-		if d == null or not is_instance_valid(d) or d.emp_effect == null:
+		if d == null or not is_instance_valid(d):
+			return false
+		if other_body.signal_source(d) != null:
 			return false
 	var target_xf: Transform2D = _aligned_xform(other_body, seam)
 	if _xform_blocked(host_body, other_body, target_xf):
