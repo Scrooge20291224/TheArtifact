@@ -134,11 +134,11 @@ var _demo = null
 ##
 ## 当前值 25 = **试玩入口**：直接进「第七码头」概念示例关，给别人试玩用。
 ## 回去做逐条验收时改回对应阶段号（54 = 甲板/支撑，53 = 控制拓扑定版，52 = 物理分裂）。
-const TEST_STAGE := 53
+const TEST_STAGE := 54
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
 const STAGE52_VARIANT := 8
 ## 阶段 53 = 控制拓扑**定版**验收（DESIGN §16.6 定版）。子场景按 TESTPLAN 阶段 53 逐条推进。
-const STAGE53_VARIANT := 13
+const STAGE53_VARIANT := 10
 
 ## 调试模式：测试期间关掉碰撞伤害（碰撞本身仍在，只是不结算伤害）。
 ## 目的是保护无线模块这类一撞就碎的测试件；正式内容前改回 false。
@@ -915,7 +915,8 @@ func _apply_test_stage() -> void:
 				w54.cooldown = 0.05
 			var deck := bake.spawn_component([
 				{"def": DemoDefs.deck_floor(300.0, 300.0, true), "xform": Transform2D.IDENTITY, "faction": Types.Faction.NEUTRAL},
-				{"def": DemoDefs.deck_wall(24.0, 300.0), "xform": Transform2D(0.0, Vector2(150.0, 0.0)), "faction": Types.Faction.NEUTRAL},
+				# 54-R（临时试验）：撤掉甲板右侧那堵墙，让平台能自己塞进玩家脚下。
+				# 原来这里有一块 deck_wall(24, 300) @ (150, 0)，会先把车顶开。
 				{"def": DemoDefs.wireless(), "xform": Transform2D(0.0, Vector2(0.0, 170.0)), "faction": Types.Faction.NEUTRAL},
 			])
 			deck.position = Vector2(420.0, 0.0)
