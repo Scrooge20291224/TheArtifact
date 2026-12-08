@@ -1084,8 +1084,10 @@ func _spawn_air() -> void:
 ## 场边散件：重炮 + 装甲板，没有核心 —— 靠近按 F 就能整块捡走。
 func _spawn_pickup() -> void:
 	_pickup_asm = bake.spawn_component([
-		{"def": DemoDefs.weapon_heavy(), "xform": Transform2D(0.0, Vector2(-24.0, 0.0)), "faction": Types.Faction.NEUTRAL},
-		{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(24.0, 0.0)), "faction": Types.Faction.NEUTRAL},
+		# 两块必须**边贴边**（重炮 44 宽、装甲 40 宽）：−20 的右缘在 +2，+22 的左缘也在 +2。
+		# 之前写 −24 / +24 中间留了 6px 缝，几何上不算邻接，整组被拆成两个孤块。
+		{"def": DemoDefs.weapon_heavy(), "xform": Transform2D(0.0, Vector2(-20.0, 0.0)), "faction": Types.Faction.NEUTRAL},
+		{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(22.0, 0.0)), "faction": Types.Faction.NEUTRAL},
 	])
 	_pickup_asm.position = Vector2(720.0, 120.0)
 	host.assemblies.append(_pickup_asm)
@@ -1098,8 +1100,10 @@ func _spawn_target() -> void:
 	core.hp = 18.0
 	core.armor = 6.0
 	_target_asm = bake.spawn_component([
-		{"def": core, "xform": Transform2D(0.0, Vector2(-22.0, 0.0)), "faction": Types.Faction.HOSTILE},
-		{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(22.0, 0.0)), "faction": Types.Faction.HOSTILE},
+		# 同样的贴边规则：核心 34 宽（−20 → −37..−3）+ 装甲 40 宽（+17 → −3..+37）。
+		# 原来 −22 / +22 也留了 7px 缝，两块不连通，打掉核心时装甲不会一起倒。
+		{"def": core, "xform": Transform2D(0.0, Vector2(-20.0, 0.0)), "faction": Types.Faction.HOSTILE},
+		{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(17.0, 0.0)), "faction": Types.Faction.HOSTILE},
 	])
 	_target_asm.position = TARGET_POS
 	host.assemblies.append(_target_asm)
