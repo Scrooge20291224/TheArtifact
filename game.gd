@@ -3059,14 +3059,12 @@ func _transfer_dock_contract(from_core, to_core) -> void:
 			player_assembly.dock_by[i] = to_core
 
 
-## 被夺下来的炮**归你了**：和本车武器同一套操作——鼠标瞄准、左键开火，
-## 唯一的差别是它焊在别人的车壳上，所以炮塔按那台车的姿态转、车体不动。
+## 被夺下来的炮**归你了**：和本车武器同一套操作——鼠标瞄准、左键开火。
+## **炮身不转**：固定炮本来就不会转向，模块姿态永远贴齐它所在的车体
+## （转过一次就会跟相邻模块错位）。准星只决定子弹往哪飞，不决定炮身朝哪。
 ##
 ## `connected_by` 指向我方核心、却还挂在别人车上，就是这套逻辑接手的条件。
 ## 归属一回到原车主、或那台车核心被废 / 被夺，立刻停手。
-const CAPTURED_GUN_RATE_DEG := 240.0
-const CAPTURED_GUN_AIM_DEG := 4.0
-
 func _captured_gun_step(delta: float) -> void:
 	if not is_instance_valid(player_assembly):
 		return
@@ -3086,14 +3084,7 @@ func _captured_gun_step(delta: float) -> void:
 			var w = _weapon_ability(m)
 			if w == null or w.current_bullet() == null:
 				continue
-			# ① 转炮塔追鼠标：只转模块，车体姿态完全不动（和 TurretAI 的炮塔挂载同一条路）
-			var mount: Vector2 = a.global_transform * m.local_xform.origin
-			var want: float = (aim - mount).angle() - a.global_rotation
-			var cur: float = m.local_xform.get_rotation()
-			var step: float = deg_to_rad(CAPTURED_GUN_RATE_DEG) * delta
-			var err := angle_difference(cur, want)
-			m.local_xform = Transform2D(cur + clampf(err, -step, step), m.local_xform.origin)
-			# ② 冷却 + 扳机：没对上准星不开火，按住左键就按它自己的射速连发
+			# ① 冷却 + 扳机：按住左键就按它自己的射速连发
 			var left: float = float(m.get_state(&"captured_gun_cd", 0.0)) - delta
 			if left > 0.0:
 				m.set_state(&"captured_gun_cd", left)
@@ -3101,7 +3092,7 @@ func _captured_gun_step(delta: float) -> void:
 			# 扳机读**这块炮自己的轴**（写入者是我方核心 → 我的槽位帧），
 			# 不读本车 input_frame：那等于"整块刚体一个扳机"，强制对接时会串。
 			var firing: bool = bool(a.module_axes(m)["fire"])
-			if not firing or absf(err) > deg_to_rad(CAPTURED_GUN_AIM_DEG):
+			if not firing:
 				continue
 			var xf: Transform2D = a.global_transform * m.local_xform
 			var muzzle: Vector2 = xf * w.muzzle_offset
