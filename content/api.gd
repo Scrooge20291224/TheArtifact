@@ -60,3 +60,29 @@ func set_hint(text: String) -> void:
 func bind_console(body) -> void:
 	if game != null and game.power_console != null:
 		game.power_console.body = body
+
+
+## 场上所有 Nature 阻挡块（世界坐标矩形）。
+## **玩家视野与 AI 视野共用这一份**：谁都不许自己另扫一遍场景树。
+func nature_rects() -> Array:
+	return game.nature_rects() if game != null else []
+
+
+## 布一块阻挡墙。走引擎的 `_add_wall`，墙的实体碰撞与 Nature 层一起建好。
+func spawn_wall(center: Vector2, size: Vector2) -> void:
+	if game != null:
+		game._add_wall(center, size)
+
+
+## 给一台装配体接上控制器：内容层自己的输入源（AI）从此有油门/转向的写入权。
+## 引擎只做槽位登记与每帧取帧，不认识这个输入源是 AI 还是人。
+func control(asm, source):
+	if game == null or asm == null or source == null:
+		return null
+	var ctrl := Controller.new()
+	ctrl.slot = game.players.claim_slot()
+	ctrl.players = game.players
+	ctrl.source = source
+	ctrl.assemblies = [asm]
+	game.controllers.append(ctrl)
+	return ctrl

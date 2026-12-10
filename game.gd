@@ -138,7 +138,8 @@ var _prof_timer := 0.0
 ## 视野调试图层：品红 = 遮挡线段表，青色 = 可见多边形。
 ## 黑幕边界不对时先看这里：品红线段横在本该通透的位置 = 数据错（矩形坐标/多出来的墙）；
 ## 品红没问题而青色多边形缺一角 = 采样错（射线没穿过去）。
-const DEBUG_VISION := true
+## 默认关：阶段 56 自己有更细的敌方感知调试层（F9），两层同色会互相干扰。
+const DEBUG_VISION := false
 ## F10 调试：临时关掉黑幕，用来区分"看到的是黑幕还是一堵深灰色的墙"。
 var _fog_debug_off := false
 ## 本局生效的能力开关（null = 全开，历史分支不受影响）
@@ -165,12 +166,15 @@ var _demo = null
 ## 24 = 可动部件（多段链）：三段串联，每段的宿主是上一段，角度逐段累加。
 ## 25 = 内容层：「第七码头」概念示例关（一关三区、四条路线）。场景装配在 levels/dock_demo.gd，
 ##      这里只负责挂节点、每帧驱动与 HUD 拼接；不新增任何机制。
+## 56 = 敌人视野（DESIGN §19）：两台敌车用与玩家相同的感知多边形识别 Nature/Artifact，
+##      看见才靠近、看不见就停。场景装配在 content/stages/stage56.gd。
 ## 52 = 控制拓扑重构验收（DESIGN §16）。第一个场地只摆链式敌车 + 游离双模块，
 ##      验 P0-b / T4：打掉中间模块，物理分量应分裂，逻辑指针不应被改写。
 ##
-## 当前值 25 = **试玩入口**：直接进「第七码头」概念示例关，给别人试玩用。
-## 回去做逐条验收时改回对应阶段号（54 = 甲板/支撑，53 = 控制拓扑定版，52 = 物理分裂）。
-const TEST_STAGE := 25
+## 当前值 56 = 敌人视野验收场（content/stages/stage56.gd）。
+## 想回去试玩「第七码头」把这里改回 25；逐条验收时改回对应阶段号
+## （54 = 甲板/支撑，53 = 控制拓扑定版，52 = 物理分裂）。
+const TEST_STAGE := 56
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
 const STAGE52_VARIANT := 8
 ## 阶段 53 = 控制拓扑**定版**验收（DESIGN §16.6 定版）。子场景按 TESTPLAN 阶段 53 逐条推进。
@@ -1898,7 +1902,8 @@ func _ready() -> void:
 	_spawn_player()
 	# 火控测试要完全无遮挡的场地：网格保留（纯视觉），标柱与参照墙都不放。
 	# 概念示例关自己布场，参照标柱会挡在堆场里，也一并跳过。
-	if TEST_STAGE != 8 and TEST_STAGE != 25 and TEST_STAGE != 54:
+	# 阶段 56 要精确控制墙的位置（它就是在测"墙怎么挡视线"），也不能混进标柱。
+	if TEST_STAGE != 8 and TEST_STAGE != 25 and TEST_STAGE != 54 and TEST_STAGE != 56:
 		_spawn_reference()
 	_apply_test_stage()
 	_build_hud()
@@ -2256,7 +2261,8 @@ func _draw_stealth() -> void:
 func _spawn_player() -> void:
 	# 测试场固定出生在网格原点、朝向 +X，这样参照物与坐标读数才对得上。
 	# 概念示例关从履带起步：矮障碍是它要教的第一件事，抓地高、转向稳，不会一进场就滑。
-	if TEST_STAGE == 25 or TEST_STAGE == 54:
+	# 阶段 56 同理用履带：要绕墙、要贴边站，抓地稳才控制得住位置。
+	if TEST_STAGE == 25 or TEST_STAGE == 54 or TEST_STAGE == 56:
 		_current_model = 0
 	player_assembly = _make_player_assembly(
 		DemoDefs.model_def(_current_model, _player_needs_pose()),
@@ -3851,11 +3857,24 @@ func _update_player_vision(delta: float) -> void:
 func _refresh_occluders() -> void:
 	if _perception == null:
 		return
-	var segs: Array = []
+	_perception.set_segments(_segments_from_rects(nature_rects()))
+
+
+## 场上所有 Nature 阻挡块（世界坐标矩形）。
+## 玩家视野、AI 视野、调试图层都从这里取，避免各自扫一遍场景树扫出不一致的墙表。
+func nature_rects() -> Array:
+	var out: Array = []
 	for c in get_children():
 		if c is NatureBlocker:
-			segs.append_array(PerceptionScript.rect_segments(c.rect))
-	_perception.set_segments(segs)
+			out.append(c.rect)
+	return out
+
+
+func _segments_from_rects(rects: Array) -> Array:
+	var segs: Array = []
+	for r in rects:
+		segs.append_array(PerceptionScript.rect_segments(r))
+	return segs
 
 
 ## 视野的性能读数：每 2 秒一行，分别给出"算多边形"与"画黑幕"的毫秒数。

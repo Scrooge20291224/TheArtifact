@@ -161,6 +161,15 @@ func polygon(
 	return pts
 
 
+## 把一块**世界坐标轮廓**裁进可见多边形，返回看得见的那几块（世界坐标，可能 0~N 块）。
+## 这是"看见墙/看见车"的完整答案：不是中心点过不过得了判定，
+## 而是**看得见的那部分轮廓与它的顶点坐标**——AI 靠这些顶点判断"墙到哪、缝多宽"。
+func visible_parts(poly: PackedVector2Array, shape: PackedVector2Array) -> Array:
+	if poly.size() < 3 or shape.size() < 3:
+		return []
+	return Geometry2D.intersect_polygons(shape, poly)
+
+
 ## "屏幕上看得见这个点"：点在可见多边形内即成立。
 func sees(poly: PackedVector2Array, point: Vector2) -> bool:
 	if poly.size() < 3:

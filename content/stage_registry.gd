@@ -8,10 +8,13 @@ extends RefCounted
 ## 用 preload 而不是 class_name：headless 跑起来时新加的文件还不在全局类缓存里。
 
 const Stage55 = preload("res://content/stages/stage55.gd")
+const Stage56 = preload("res://content/stages/stage56.gd")
 
 
 static func make(stage: int):
 	match stage:
 		55:
 			return Stage55.new()
+		56:
+			return Stage56.new()
 	return null
