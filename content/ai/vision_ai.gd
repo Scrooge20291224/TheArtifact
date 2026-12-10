@@ -37,6 +37,14 @@ var steer_gain := 1.6
 var align_tolerance := 0.6
 ## 感知重算周期（秒）。决策不需要每帧投 1500 半径的射线，12.5 Hz 足够。
 var recheck := 0.08
+## 会不会开火。默认关（阶段 56 只验"看见才靠近"）；
+## 战斗关的追兵打开它——**朝向即炮向**：武器本来就沿自己模块的正前方打，
+## 所以不需要给 AI 喂瞄准点，对准 + 扣扳机，命中是几何问题（DESIGN §19.4）。
+var can_fire := false
+## 射程：超过这个距离不扣扳机（不追求弹道提前量，打不中就打不中）
+var weapon_range := 620.0
+## 扣扳机允许的朝向误差（度），比 `align_tolerance` 更紧
+var fire_align_deg := 7.0
 
 var perception = null
 var sight_poly := PackedVector2Array()
@@ -76,6 +84,9 @@ func poll(delta: float) -> InputFrame:
 		return f
 	var err := angle_difference(self_assembly.get_control_forward().angle(), to_target.angle())
 	f.steer = clampf(err * steer_gain, -1.0, 1.0)
+	if can_fire:
+		# 朝向即炮向：只在对准且射程内扣扳机
+		f.fire = last_dist <= weapon_range and absf(err) <= deg_to_rad(fire_align_deg)
 	if absf(err) > align_tolerance:
 		return f
 	# 死区：站住之后不要再给反向推力去微调，否则看起来在原地抖

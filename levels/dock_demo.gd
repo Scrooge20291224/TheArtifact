@@ -10,18 +10,23 @@ extends Node2D
 var host = null
 var bake = null
 
-var _sentries: Array = []       # 会累计暴露的炮台（哨戒 / 守望 / 增援）
-var _heavies: Array = []        # 重炮台：不累计暴露，只做压制
-var _target_asm = null          # 目标组件（有核：先打掉核心，整块才可对接）
-var _target_modules: Array = [] # 目标组件的模块对象，用来判断"被带走"还是"被打没"
-var _pickup_asm = null          # 场边散件（无核，可直接捡）
-var _air_asm = null             # 空中无人机：只有对空模式的弹能打到
+## 会动的敌车：用与玩家同一套感知的 AI（阶段 56 的实现），看见才追、看见才打。
+const VisionAI = preload("res://content/ai/vision_ai.gd")
+
+var _sentries: Array = []       # 哨戒 / 守望 / 侧翼：射程短、会锁定你
+var _heavies: Array = []        # 重炮台：射程最远、隔墙抛榴弹，是压制来源
+## 会动的敌车：`_hunters` 存 AI（读得到 sight_poly / sees_target），`_hunter_asms` 存车体
+var _hunters: Array = []
+var _hunter_asms: Array = []
+## 本关敌人总数（一次摆齐，清完即胜）
+var _foe_total := 0
+## 空中无人机：只有对空模式的弹能打到
+var _air_asm = null
 
 var _exposed := 0.0
 var _elapsed := 0.0
 var _state := 0                 # 0 进行中 / 1 成功 / 2 失败
 var _fail_reason := ""
-var _reinforced := false
 var _pulse := 0.0
 
 var _task_label: Label = null   # 任务指引单独一行，永远不被其它提示覆盖
@@ -36,11 +41,6 @@ var _dock_paired = null
 var _remote_foe = null          # 阶段 39：远程入侵的敌件
 var _dock_free = null
 var _dock_last := ""
-
-const EXIT_POS := Vector2(1420.0, 0.0)
-const EXIT_RADIUS := 80.0
-const TARGET_POS := Vector2(1320.0, 0.0)
-const REINFORCE_AT := 8.0
 
 ## 调试开关：只留两台墙后重炮，用来测"被发现 → 同时挨两种弹 → 半路拦截"。
 ## 关掉（改 false）即恢复完整关卡。
@@ -138,12 +138,12 @@ func setup(h) -> void:
 	else:
 		_build_terrain()
 		_spawn_enemies()
-		_spawn_pickup()
+		_spawn_hunters()
 		_spawn_air()
-		# 目标件放在调试场景里正好挡在炮口前面，所以只在正式关卡里生成
-		_spawn_target()
+		# 一次摆齐：敌人总数在这里定格，之后不再增援，清完即胜
+		_foe_total = _foe_list().size()
 		_build_intro()
-	host._hint = "WASD 移动 · 左键开火 · X 切对空 · F 对接 · U 配对 · V 盾 · 右键选入侵目标 · Enter 重开"
+	host._hint = "WASD 移动 · 左键开火 · X 切对空 · V 盾合拢 · H 打残骸 · Y 修复 · Enter 重开"
 	_refresh_task()
 
 
@@ -784,14 +784,15 @@ func _build_intro() -> void:
 	tl.add_theme_constant_override("line_spacing", 9)
 	tl.add_theme_color_override("font_color", Color(0.93, 0.96, 1.0))
 	tl.text = "\n".join(PackedStringArray([
-		"《第七码头》试玩",
+		"《第七码头》· 肃清",
 		"",
-		"你 = 左边那台带发光核心的车。目标：打掉东侧敌件的核心 → 按 F 把它整块带走 → 开进最右边的绿圈。",
+		"你 = 左边那台带发光核心的车。目标：**打光场上所有敌人的核心**。",
+		"打掉核心那台就失去控制、主炮立刻停火——不用追着残骸补枪。",
 		"",
 		"WASD 移动 · 鼠标瞄准 · 左键开火 · X 切对空/对地 · V 盾合拢",
-		"F 对接 · U 无线配对 · H 打残骸 · Y 修复 · Enter 重开",
+		"H 打残骸 · Y 修复 · Enter 重开",
 		"",
-		"左下角是任务指引（会跟着你的位置变），鼠标指到任意模块会显示它的名字。",
+		"黑幕之外你看不见；敌人也一样——它们的视野圈画在场上，青色是没看见你，红色是看见了。",
 		"",
 		"按任意键开始",
 	]))
@@ -939,40 +940,35 @@ func _refresh_task() -> void:
 		]
 		return
 	if _state == 1:
-		_task_label.text = "★ 任务完成 · 评级 %s · 暴露 %.1fs · 用时 %.0fs\n按 Enter 重开" % [
-			_rating(), _exposed, _elapsed
+		_task_label.text = "★ 全部肃清 · 评级 %s · 用时 %.0fs · 暴露 %.1fs\n按 Enter 重开" % [
+			_rating(), _elapsed, _exposed
 		]
 		return
 	if _state == 2:
-		_task_label.text = "✕ 任务失败 · %s · 暴露 %.1fs\n按 Enter 重开" % [_fail_reason, _exposed]
+		_task_label.text = "✕ 载具损毁 · 已清 %d/%d · 用时 %.0fs\n按 Enter 重开" % [
+			_foe_total - _alive_count(), _foe_total, _elapsed
+		]
 		return
-	_task_label.text = "%s\n用时 %.0fs · 累计暴露 %.1fs" % [_objective_line(), _elapsed, _exposed]
+	_task_label.text = "%s\n已清 %d/%d · 用时 %.0fs · 累计暴露 %.1fs" % [
+		_objective_line(), _foe_total - _alive_count(), _foe_total, _elapsed, _exposed
+	]
 
 
-## 分步指引：按"人在哪、目标什么状态"给下一步，不做成固定文案。
+## 分步指引：只按"人在哪一区"给下一步，不做成固定文案。
+## 通关条件只有一个：**打掉所有敌人的核心**（打掉核心 = 那台车失去控制、主炮停火）。
 func _objective_line() -> String:
 	var p = host.player_assembly
 	if not is_instance_valid(p):
 		return "✕ 载具损毁"
-	if _carried_by_player(p):
-		return "⑤ 撤到东侧绿圈 —— 带着组件进圈就算完成"
-	if not is_instance_valid(_target_asm) or _target_asm.modules.is_empty():
-		return "目标组件已损毁，按 Enter 重开"
-	if _target_core_alive() and p.global_position.distance_to(_target_asm.global_position) < 260.0:
-		return "③ 打掉目标组件的核心（红圈标记那台）"
 	var x: float = p.global_position.x
 	if x < 400.0:
-		# 慢速段只教"压过去"，唯一的活靶是空中那台（它不会还手）
-		return "① 往东走：这段路慢，但没有火力。空中无人机按 X 切对空再打"
-	if x < 600.0:
-		return "② 厂房只有南北两道门；守望塔背对北门，从背后摸过去"
-	if x < 860.0:
-		return "② 出门就是两侧交叉火力：按 V 把盾合拢成尖顶，顶着冲过去"
-	if x < 1100.0:
-		return "③ 那台重炮有掩体挡着正面：别硬顶，从侧翼绕过去"
-	if _target_core_alive():
-		return "③ 打掉目标组件的核心（红圈标记那台，打黄点）"
-	return "④ 靠近目标按 F，整块带走"
+		# 慢速段只教"压过去"，这一段唯一的活靶是空中那台
+		return "① 往东走：压载带上没有火力。空中无人机按 X 切对空再打"
+	if x < 700.0:
+		return "② 厂房只有南北两道门；守望塔背对北门，从背后摸过去（打核心）"
+	if x < 980.0:
+		return "② 门外是两侧交叉火力：按 V 把盾合拢成尖顶，冲过去"
+	return "③ 核心舱：重炮有掩体挡正面，绕侧翼；两台会动的敌车只有看见你才追、才开火"
 
 
 # ---------------------------------------------------------------- 场地
@@ -1029,11 +1025,8 @@ func _spawn_enemies() -> void:
 		_tune(flank, 280.0, 0.6, 1.8, 650.0)
 		_sentries.append(flank)
 
-	# C：掩体后的重炮台 + 目标件近卫。两种火力距离不同，不会同时压上来
+	# C：掩体后的重炮台。它是这一段的压制核心，两种火力距离不同，不会同时压上来
 	_heavies.append(_spawn_heavy(Vector2(1150.0, -300.0), PI))
-	var s3 = _spawn_one(DemoDefs.enemy_sentry(), Vector2(1240.0, 180.0), PI)
-	_tune(s3, 260.0, 0.6, 1.8, 650.0)
-	_sentries.append(s3)
 
 
 ## 教学局的炮台统一调软：扫描慢一点、开火慢一点、弹速低一点。
@@ -1083,37 +1076,62 @@ func _spawn_air() -> void:
 	host.assemblies.append(_air_asm)
 
 
-# ---------------------------------------------------------------- 可交互物
+# ---------------------------------------------------------------- 会动的敌车
 
-## 场边散件：重炮 + 装甲板，没有核心 —— 靠近按 F 就能整块捡走。
-func _spawn_pickup() -> void:
-	_pickup_asm = bake.spawn_component([
-		# 两块必须**边贴边**（重炮 44 宽、装甲 40 宽）：−20 的右缘在 +2，+22 的左缘也在 +2。
-		# 之前写 −24 / +24 中间留了 6px 缝，几何上不算邻接，整组被拆成两个孤块。
-		{"def": DemoDefs.weapon_heavy(), "xform": Transform2D(0.0, Vector2(-20.0, 0.0)), "faction": Types.Faction.NEUTRAL},
-		{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(22.0, 0.0)), "faction": Types.Faction.NEUTRAL},
-	])
-	_pickup_asm.position = Vector2(720.0, 120.0)
-	host.assemblies.append(_pickup_asm)
+## 两台"有人操作的敌车"：单模块底盘（自带四推进器 + 核心）+ 前向主炮。
+## 它们用**与玩家完全相同的那套感知**（`content/ai/vision_ai.gd`，阶段 56 的同一份实现）：
+##   · 看得见你 → 转正、靠近、扣扳机；
+##   · 你一躲到墙后 → 立刻停火停步（没有记忆追踪，所以掩体是真的有效）。
+## **朝向即炮向**：武器本来就沿自己模块的正前方打，所以不给 AI 喂瞄准点——
+## 车头对准 + 按扳机，命中就是几何问题（DESIGN §19.4）。
+## 主炮口径压在 620 弹速 / 0.9s 间隔：它打你要时间，你打它也要时间，交火不是秒杀。
+func _spawn_hunters() -> void:
+	for spec in [
+		{"pos": Vector2(1120.0, 60.0), "rot": PI},
+		{"pos": Vector2(1240.0, 300.0), "rot": PI},
+	]:
+		var hull := DemoDefs.minotaur()
+		hull.hp = 60.0
+		hull.armor = 14.0
+		hull.color = Color(0.72, 0.30, 0.34)
+		var gun := DemoDefs.weapon_cannon()
+		gun.id = &"foe_cannon"
+		gun.hp = 24.0
+		gun.armor = 8.0
+		for ab in gun.abilities:
+			if ab is Abilities.Weapon:
+				ab.cooldown = 0.9
+				ab.bullet_speed = 620.0
+				ab.spread_deg = 2.5
+		# 贴边：底盘半宽 30 + 炮半宽 20 = 50，多 1px 就断开逻辑链
+		var asm = bake.spawn_component([
+			{"def": hull, "xform": Transform2D.IDENTITY, "faction": Types.Faction.HOSTILE},
+			{"def": gun, "xform": Transform2D(0.0, Vector2(50.0, 0.0)), "faction": Types.Faction.HOSTILE},
+		])
+		if asm == null:
+			continue
+		bake.link(asm.modules[0], asm.modules[1])
+		asm.position = spec["pos"]
+		asm.rotation = spec["rot"]
+		asm.controller_module = asm.modules[0]
+		host.assemblies.append(asm)
 
+		var ai = VisionAI.new()
+		ai.setup(asm, host.player_assembly, host.nature_rects())
+		ai.can_fire = true
+		ai.weapon_range = 620.0
+		ai.fire_align_deg = 7.0
+		ai.stop_distance = 340.0
+		ai.brake_band = 160.0
+		var ctrl := Controller.new()
+		ctrl.slot = host.players.claim_slot()
+		ctrl.players = host.players
+		ctrl.source = ai
+		ctrl.assemblies = [asm]
+		host.controllers.append(ctrl)
 
-## 目标组件：核心 + 装甲板，有核 —— 现在是一台待机机器，不能直接对接。
-## 教学局把核心压到 18 血 / 6 甲：机炮扫几发就能打掉，不用来回磨。
-func _spawn_target() -> void:
-	var core := DemoDefs.spar_core()
-	core.hp = 18.0
-	core.armor = 6.0
-	_target_asm = bake.spawn_component([
-		# 同样的贴边规则：核心 34 宽（−20 → −37..−3）+ 装甲 40 宽（+17 → −3..+37）。
-		# 原来 −22 / +22 也留了 7px 缝，两块不连通，打掉核心时装甲不会一起倒。
-		{"def": core, "xform": Transform2D(0.0, Vector2(-20.0, 0.0)), "faction": Types.Faction.HOSTILE},
-		{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(17.0, 0.0)), "faction": Types.Faction.HOSTILE},
-	])
-	_target_asm.position = TARGET_POS
-	host.assemblies.append(_target_asm)
-	# 记下模块对象本身：对接时它们被并进玩家，打爆时被析构。
-	# 用"这两个对象还在不在玩家身上"判断有没有带走，比数模块数可靠。
-	_target_modules = _target_asm.modules.duplicate()
+		_hunters.append(ai)
+		_hunter_asms.append(asm)
 
 
 # ---------------------------------------------------------------- 每帧
@@ -1131,18 +1149,16 @@ func tick(delta: float) -> void:
 		_dock_selfcheck()
 	if DEBUG_HOSTILE_DOCK_TEST:
 		_hostile_selfcheck()
-	# 调试场景只测单一机制：不派增援、不判胜负，免得弹窗和第三台炮打断观察
+	# 调试场景只测单一机制：不判胜负，免得弹窗打断观察
 	if not (DEBUG_HOWITZER_TEST or DEBUG_DOCK_TEST or DEBUG_EMP_TEST or DEBUG_HOSTILE_DOCK_TEST \
 			or DEBUG_MULTI_FOE_HACK_TEST or DEBUG_TURNCOAT_TEST):
-		_tick_reinforce()
 		_check_result()
 	_refresh_task()
 	queue_redraw()
 
 
-## 暴露：任意一台炮台（哨戒 / 守望 / 重炮台）锁着玩家就计时。
-## 之前只统计哨戒，玩家被墙后重炮台压着打时读数一直是 0——"被看见"这件事
-## 不该取决于看见你的那台炮台叫什么名字。
+## 暴露：任意一台炮台（哨戒 / 守望 / 重炮台）锁着玩家，或者任意一台会动的敌车
+## 的可见多边形里有玩家，就计时。"被看见"这件事不该取决于看见你的那台东西叫什么名字。
 func _tick_exposure(delta: float) -> void:
 	for a in _sentries + _heavies:
 		if not is_instance_valid(a) or a.modules.is_empty():
@@ -1151,49 +1167,50 @@ func _tick_exposure(delta: float) -> void:
 			if ab is Abilities.TurretAI and ab.is_locked():
 				_exposed += delta
 				return
+	for b in _hunters:
+		if b != null and b.sees_target:
+			_exposed += delta
+			return
 
 
-## 暴露累计到 8 秒 → 派一台增援（教学局只加一台，不判负）。
-func _tick_reinforce() -> void:
-	if _reinforced or _exposed < REINFORCE_AT:
-		return
-	_reinforced = true
-	var s = _spawn_one(DemoDefs.enemy_sentry(), Vector2(700.0, -120.0), PI)
-	_tune(s, 300.0, 0.6, 1.8, 650.0)
-	_sentries.append(s)
+# ---------------------------------------------------------------- 胜负
+
+## 本关全部敌对装配体（炮台 + 会动的敌车 + 空中无人机）。
+func _foe_list() -> Array:
+	var out: Array = []
+	out.append_array(_sentries)
+	out.append_array(_heavies)
+	out.append_array(_hunter_asms)
+	if is_instance_valid(_air_asm):
+		out.append(_air_asm)
+	return out
+
+
+## 一台敌人"还算活着"的判据是**它还有活核心**，不是"节点还在"。
+## 打掉核心 → 整组失去控制、主炮立刻停火（`Weapon.tick` 要求 body.controlled）；
+## 剩下带炮的残骸不该继续算进"待清目标"，否则玩家得追着碎片补枪。
+func _foe_alive(a) -> bool:
+	if not is_instance_valid(a):
+		return false
+	return a.control_core() != null
+
+
+func _alive_count() -> int:
+	var n := 0
+	for a in _foe_list():
+		if _foe_alive(a):
+			n += 1
+	return n
 
 
 func _check_result() -> void:
-	var p = host.player_assembly
-	if not is_instance_valid(p):
+	if _foe_total <= 0:
+		return
+	if not is_instance_valid(host.player_assembly):
 		_finish(2, "载具损毁")
 		return
-	var carried := _carried_by_player(p)
-	if not carried and (not is_instance_valid(_target_asm) or _target_asm.modules.is_empty()):
-		_finish(2, "目标组件被打没了")
-		return
-	if not carried:
-		return
-	var pos: Vector2 = p.global_transform * p.center_of_mass
-	if pos.distance_to(EXIT_POS) < EXIT_RADIUS:
+	if _alive_count() == 0:
 		_finish(1, "")
-
-
-## 带走判定：目标组件的任一模块已经出现在玩家身上，就算带走。
-func _carried_by_player(p) -> bool:
-	for m in _target_modules:
-		if p.modules.has(m):
-			return true
-	return false
-
-
-func _target_core_alive() -> bool:
-	if not is_instance_valid(_target_asm):
-		return false
-	for m in _target_asm.modules:
-		if m.def.is_core and m.state == Types.State.ACTIVE:
-			return true
-	return false
 
 
 func _finish(state: int, reason: String) -> void:
@@ -1215,17 +1232,33 @@ func _rating() -> String:
 
 # ---------------------------------------------------------------- 绘制
 
-## 画三样东西：撤离圈、目标标记、以及**所有炮台的视野**。
-## 视野必须画出来：玩家要靠"锥形/整圆 → 背后安全"来决策，
+## **所有炮台的视野必须画出来**：玩家要靠"锥形/整圆 → 背后安全"来决策，
 ## 只靠开火暴露去猜，第一次玩的人根本不知道自己在谁的视线里。
+## 会动的敌车再画它的可见多边形——它看没看见你，必须是能读出来的信息。
 func _draw() -> void:
-	_draw_exit()
 	_draw_cones()
+	_draw_hunters()
 	_draw_links()
 	_draw_jam()
 	_draw_hijack()
-	_draw_target()
 	_draw_hint_arrow()
+
+
+## 会动的敌车：青色 = 它的可见多边形（没看见你），红色 = 看见了（正在追、正在打）。
+## 这层是本关最重要的可读性来源——"躲墙后"这条战术必须靠眼睛能验证，不能靠猜。
+func _draw_hunters() -> void:
+	for b in _hunters:
+		if b == null or not is_instance_valid(b.self_assembly):
+			continue
+		var poly: PackedVector2Array = b.sight_poly
+		if poly.size() >= 3:
+			var loop := poly.duplicate()
+			loop.append(poly[0])
+			var col := Color(1.0, 0.45, 0.35, 0.55) if b.sees_target else Color(0.35, 0.85, 1.0, 0.32)
+			draw_polyline(loop, col, 1.5)
+		if b.sees_target and is_instance_valid(host.player_assembly):
+			draw_line(b.self_assembly.global_position, host.player_assembly.global_position,
+				Color(1.0, 0.35, 0.30, 0.40), 1.5)
 
 
 ## 无线配对：两块无线模块之间拉一条直线段。
@@ -1263,17 +1296,6 @@ func _draw_links() -> void:
 			draw_circle(p1, 3.0, Color(0.65, 0.65, 0.70, 0.55))
 
 
-func _draw_exit() -> void:
-	# 调试场景没有撤离环节，绿圈会正好压在炮台上，容易误读成"目标"
-	if DEBUG_HOWITZER_TEST:
-		return
-	draw_circle(EXIT_POS, EXIT_RADIUS, Color(0.35, 0.95, 0.55, 0.10))
-	draw_arc(EXIT_POS, EXIT_RADIUS, 0.0, TAU, 64, Color(0.35, 0.95, 0.55, 0.85), 3.0)
-	draw_arc(EXIT_POS, EXIT_RADIUS - 12.0, 0.0, TAU, 48, Color(0.35, 0.95, 0.55, 0.30), 1.5)
-	draw_line(EXIT_POS - Vector2(18.0, 0.0), EXIT_POS + Vector2(18.0, 0.0), Color(0.35, 0.95, 0.55, 0.55), 2.0)
-	draw_line(EXIT_POS - Vector2(0.0, 18.0), EXIT_POS + Vector2(0.0, 18.0), Color(0.35, 0.95, 0.55, 0.55), 2.0)
-
-
 ## 视野圈：和潜行关（场景 17/18）同一套画法——整圆是天性 360°，扇形是 ±60°，
 ## 锁定时变红。重炮台也画，玩家才知道"墙后面那台正盯着哪个方向"。
 func _draw_cones() -> void:
@@ -1306,34 +1328,24 @@ func _draw_cones() -> void:
 		draw_polyline(pts, col, 2.0)
 
 
-func _draw_target() -> void:
-	if _state == 2:
-		return
-	if not is_instance_valid(_target_asm) or _target_asm.modules.is_empty():
-		return
-	var pos: Vector2 = _target_asm.global_position
-	var col := Color(1.0, 0.42, 0.32, 0.85) if _target_core_alive() else Color(0.92, 0.95, 1.0, 0.85)
-	var r: float = 34.0 + sin(_pulse * 3.0) * 4.0
-	var pts := PackedVector2Array([
-		pos + Vector2(0.0, -r), pos + Vector2(r, 0.0),
-		pos + Vector2(0.0, r), pos + Vector2(-r, 0.0),
-	])
-	var loop := pts.duplicate()
-	loop.append(pts[0])
-	draw_polyline(loop, col, 2.0)
-
-
-## 目标方向箭头：贴在车头前方 110px，指向"下一步该去哪"。
-## 小地图和路径点都没有，这个箭头是最省事的指路方式。
+## 目标方向箭头：贴在车头前方 110px，指向**最近的一台还活着的敌人**。
+## 小地图和路径点都没有，这个箭头是最省事的指路方式；
+## "全部敌人"这种目标没有单一目的地，就近指向是唯一说得通的版本。
 func _draw_hint_arrow() -> void:
 	var p = host.player_assembly
 	if not is_instance_valid(p) or _state != 0:
 		return
-	var goal: Vector2 = _target_asm.global_position if is_instance_valid(_target_asm) else TARGET_POS
-	if _carried_by_player(p):
-		goal = EXIT_POS
-	elif not is_instance_valid(_target_asm) or _target_asm.modules.is_empty():
-		goal = EXIT_POS
+	var goal := Vector2.ZERO
+	var best := INF
+	for a in _foe_list():
+		if not _foe_alive(a):
+			continue
+		var d: float = a.global_position.distance_to(p.global_position)
+		if d < best:
+			best = d
+			goal = a.global_position
+	if best == INF:
+		return
 	var dir: Vector2 = (goal - p.global_position)
 	if dir.length() < 40.0:
 		return
