@@ -2531,6 +2531,12 @@ func active_core_count() -> int:
 
 # ---------------------------------------------------------------- 绘制
 
+## 模块蒙皮：**所有没有专属 sprite 的模块共用一张可平铺的装甲贴图**，
+## 每个顶点按"局部坐标 / MODULE_UV_SPAN"取 UV，再用 `def.color` 或整块 `tint` 染色。
+## 换贴图只改这一处；模块外形仍然只由 `polygon` 决定，几何与物理一律不动。
+const HULL_TEX := preload("res://assets/tex/hull.png")
+const MODULE_UV_SPAN := 240.0
+
 func _draw() -> void:
 	for m in modules:
 		if m.def.sprite_path != "":
@@ -2543,7 +2549,13 @@ func _draw() -> void:
 			col = tint
 		if not m.is_active():
 			col = Color(0.30, 0.30, 0.33)
-		draw_colored_polygon(poly, col)
+		var uvs := PackedVector2Array()
+		var cols := PackedColorArray()
+		for p in poly:
+			uvs.append(p / MODULE_UV_SPAN + Vector2(0.15, 0.15))
+			cols.append(col)
+		# 带 UV 的多边形填充：一张贴图铺到任意形状上，颜色按模块染
+		draw_polygon(poly, cols, uvs, HULL_TEX)
 		var outline := poly.duplicate()
 		outline.append(poly[0])
 		draw_polyline(outline, Color(0, 0, 0, 0.55), 1.5)

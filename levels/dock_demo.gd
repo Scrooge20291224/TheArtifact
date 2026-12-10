@@ -12,6 +12,9 @@ var bake = null
 
 ## 会动的敌车：用与玩家同一套感知的 AI（阶段 56 的实现），看见才追、看见才打。
 const VisionAI = preload("res://content/ai/vision_ai.gd")
+## 战斗音效（内容层）：只订阅事件，不改机制
+const SfxScript = preload("res://content/audio/sfx.gd")
+var _sfx = null
 
 var _sentries: Array = []       # 哨戒 / 守望 / 侧翼：射程短、会锁定你
 var _heavies: Array = []        # 重炮台：射程最远、隔墙抛榴弹，是压制来源
@@ -144,6 +147,9 @@ func setup(h) -> void:
 		_foe_total = _foe_list().size()
 		_build_intro()
 	host._hint = "WASD 移动 · 左键开火 · X 切对空 · V 盾合拢 · H 打残骸 · Y 修复 · Enter 重开"
+	_sfx = SfxScript.new()
+	host.add_child(_sfx)
+	_sfx.setup(host)
 	_refresh_task()
 
 
@@ -1139,6 +1145,13 @@ func _spawn_hunters() -> void:
 func tick(delta: float) -> void:
 	_pulse += delta
 	_refresh_tip()
+	# 引擎声跟着油门走；结算之后也要继续响（车还在怠速），所以放在状态判断之前
+	if _sfx != null:
+		var th := 0.0
+		var p = host.player_assembly
+		if is_instance_valid(p) and p.input_frame != null:
+			th = p.input_frame.throttle
+		_sfx.tick(delta, th)
 	if _state != 0:
 		_refresh_task()
 		queue_redraw()

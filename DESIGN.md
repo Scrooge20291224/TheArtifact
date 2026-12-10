@@ -3154,6 +3154,40 @@ HUD 会自动把被屏蔽项列在「内容开关」那一行，玩家按了没�
 
 
 
+## 21. 素材管线：贴图与音效（2026-12-10）
+
+### 21.1 现状
+
+| 素材 | 路径 | 用途 |
+|---|---|---|
+| `assets/tex/ground.png` | 1024²，可平铺 | 地面，`game._draw_ground()` 按 400px 铺满场地 |
+| `assets/tex/wall.png` | 1024²，可平铺 | 墙体，`NatureBlocker._draw()` 按 140px 分格铺 |
+| `assets/tex/hull.png` | 1024²，可平铺 | 所有无专属 sprite 的模块蒙皮，按 UV 贴到多边形上 |
+| `assets/sfx/*.wav` | 44.1k / 16bit / 单声道 | 开火（轻/重）、命中、爆炸、引擎循环 |
+
+生成脚本：`tools/art/gen_assets.py`（贴图去水印 + 降采样；音效全部用标准库合成）。
+源图 `assets/tex/*.jpg` 是 AI 生成的 2048² 原图，脚本只读不改；重跑幂等。
+
+### 21.2 三条约定
+
+1. **贴图只管观感，不动几何。** 模块外形仍由 `ModuleDef.polygon` 决定，墙体仍由 `NatureBlocker.rect`
+   决定——换贴图不碰物理、不碰碰撞、不碰任何判定。这一条是"表现与机制分离"的延续。
+2. **模块蒙皮走 UV，不走 sprite。** 没有专属 `sprite_path` 的模块统一用
+   `draw_polygon(poly, cols, uvs, HULL_TEX)`，UV = `局部坐标 / MODULE_UV_SPAN`，
+   颜色用 `def.color` 或整块 `tint` 相乘。于是**任意形状的模块都能自动有贴图**，
+   不需要为每个 def 单独出图；真要给某个模块专属外观，就给它填 `sprite_path`（那条路原样保留）。
+3. **音效只订阅事件。** `content/audio/sfx.gd` 挂在 `EventBus` 上（`bullet_requested` /
+   `module_destroyed` / `assembly_destroyed`），不改任何机制，也不被机制依赖。
+   换成真录音只需替换 wav；开火音色按弹速自动分轻/重（≤700 算重武器）。
+
+### 21.3 已知取舍
+
+- 三张图都是 1024²，各自约 3MB 显存；地面按 400px 分块画 64 次，实测绘制侧无可见开销。
+- 音效是合成音，攻击性够但"真枪感"不足，缺尾音与环境层（风、远处炮声）。
+- 引擎声目前只有一条循环 + 油门联动（音量 -34→-14 dB、音高 0.82→1.22），没有换挡与履带噪声。
+
+
+
 
 
 

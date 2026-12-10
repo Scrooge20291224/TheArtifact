@@ -14,6 +14,10 @@ const WALL_MAX := 100.0
 ## 世界网格：给空旷场地一个视觉参照（纯绘制，不参与碰撞）
 const GRID_STEP := 200.0
 const GRID_RANGE := 1600.0
+## 地面蒙皮：一张可平铺的钢板/混凝土贴图，按 GROUND_TILE 一块块铺满场地。
+## 只影响观感；网格线叠在上面当坐标系用。
+const GROUND_TEX := preload("res://assets/tex/ground.png")
+const GROUND_TILE := 400.0
 const SAFE_RADIUS := 120.0
 
 var bus: EventBus
@@ -2013,9 +2017,22 @@ func _spawn_reference() -> void:
 			_add_wall(Vector2(sx * 820.0, sy * 820.0), Vector2(160.0, 160.0))
 
 
+## 地面：一张可平铺贴图按 GROUND_TILE 铺满整块场地。
+## 分块画而不是拉伸整图——拉伸会把钢板纹理拉成大色块，分块还能让接缝落在网格上。
+func _draw_ground() -> void:
+	var x := -GRID_RANGE
+	while x < GRID_RANGE - 0.5:
+		var y := -GRID_RANGE
+		while y < GRID_RANGE - 0.5:
+			draw_texture_rect(GROUND_TEX, Rect2(x, y, GROUND_TILE, GROUND_TILE), false)
+			y += GROUND_TILE
+		x += GROUND_TILE
+
+
 ## 世界网格：纯视觉参照，不参与碰撞。
 ## 没有它，空旷场地里判断不了"转向有没有转正、横移是不是真的垂直、走直线会不会歪"。
 func _draw() -> void:
+	_draw_ground()
 	var minor := Color(1.0, 1.0, 1.0, 0.06)
 	var major := Color(0.45, 0.75, 1.0, 0.18)
 	var x := -GRID_RANGE
