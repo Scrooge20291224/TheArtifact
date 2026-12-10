@@ -94,6 +94,10 @@ const HEAVY_VISION := 1300.0
 func setup(h) -> void:
 	host = h
 	bake = h.bake
+	# 视野限制（DESIGN §19）：本关是 demo，黑幕是它的表现手法；
+	# 验收场不开，避免黑幕挡住判据。关掉这一行 = 全图可见（敌人也会变成全知）。
+	if host.caps != null:
+		host.caps.limit_player_vision = true
 	_build_task_label()
 	# 自动拦截塔：近防炮 + 只认榴弹的火控合成一体，装在车尾。
 	# 它只打飞行中的榴弹，玩家只管用半自动炮打点目标。

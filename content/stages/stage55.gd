@@ -10,13 +10,12 @@ func setup(a) -> void:
 	api = a
 	# 小油箱：满推约 15 秒见底（油耗 0.7/s，实际约 21 秒）
 	api.install_on_player(DemoDefs.fuel_tank(15.0), Vector2(-56.0, 0.0))
-	var plates = api.spawn([
-		{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(-20.0, 0.0)), "faction": Types.Faction.NEUTRAL},
-		{"def": DemoDefs.armor_plate(), "xform": Transform2D(0.0, Vector2(20.0, 0.0)), "faction": Types.Faction.NEUTRAL},
-	], Vector2(240.0, -140.0))
-	if plates == null:
-		push_warning("阶段 55：加重用的装甲板没刷出来")
-	hint = "左侧滑条=总出力（0–100%，越低越省油）· 5 加满燃料 · F 对接右下两块装甲板加重 · 燃料见底后完全不能出力"
+	# 重载对照组：对接已被内容层屏蔽（`content/capabilities.gd`），
+	# 这两块装甲板改由**内容摆场**直接装上去——屏蔽的是玩家动作，不是内容布置。
+	# 想比较轻载手感时，把这两行注释掉即可。
+	api.install_on_player(DemoDefs.armor_plate(), Vector2(-30.0, -40.0))
+	api.install_on_player(DemoDefs.armor_plate(), Vector2(-30.0, 40.0))
+	hint = "左侧滑条=总出力（0–100%，越低越省油）· 5 加满燃料 · 已预装 2 块装甲板（对接已屏蔽）· 燃料见底后完全不能出力"
 
 
 ## 按 5 加满燃料：补给点的最小代理，只用于验收。

@@ -117,6 +117,32 @@ const Stage52Data = preload("res://data/stage52.gd")
 ## 由内容脚本摆场/驱动；没登记的仍走 `_apply_test_stage` 里的历史分支（逐关搬迁）。
 const StageRegistryScript = preload("res://content/stage_registry.gd")
 const ContentAPIScript = preload("res://content/api.gd")
+## 内容层的引擎能力开关（DESIGN §18.6）：屏蔽对某几类引擎功能的入口，
+## 引擎实现一律保留。默认由内容层给（当前 demo 关掉电子战与对接）。
+const ContentCapsScript = preload("res://content/capabilities.gd")
+## 视野感知与真黑幕（DESIGN §19）。黑幕与 AI 读同一份可见多边形。
+const PerceptionScript = preload("res://systems/perception.gd")
+const FogLayerScript = preload("res://ui/fog_layer.gd")
+## 玩家视野半径（≈ 一屏对角，超出部分一律黑的）
+const VISION_RADIUS := 1500.0
+var _perception = null
+var _fog = null
+## 遮挡表刷新节流（秒）。墙是静态的，没必要每帧重扫场景树。
+var _occluder_timer := 0.0
+## 视野性能诊断：把"算多边形"和"画黑幕"分开计时，每 2 秒打一行。
+## 定位性能问题必须先分清是计算还是绘制——两者的解法完全不同。
+const PROFILE_VISION := true
+var _prof_poly_usec := 0
+var _prof_frames := 0
+var _prof_timer := 0.0
+## 视野调试图层：品红 = 遮挡线段表，青色 = 可见多边形。
+## 黑幕边界不对时先看这里：品红线段横在本该通透的位置 = 数据错（矩形坐标/多出来的墙）；
+## 品红没问题而青色多边形缺一角 = 采样错（射线没穿过去）。
+const DEBUG_VISION := true
+## F10 调试：临时关掉黑幕，用来区分"看到的是黑幕还是一堵深灰色的墙"。
+var _fog_debug_off := false
+## 本局生效的能力开关（null = 全开，历史分支不受影响）
+var caps = null
 ## 本局挂在内容层下的关卡实例（null = 这一关还走历史分支）
 var _content_level = null
 var _content_api = null
@@ -144,7 +170,7 @@ var _demo = null
 ##
 ## 当前值 25 = **试玩入口**：直接进「第七码头」概念示例关，给别人试玩用。
 ## 回去做逐条验收时改回对应阶段号（54 = 甲板/支撑，53 = 控制拓扑定版，52 = 物理分裂）。
-const TEST_STAGE := 55
+const TEST_STAGE := 25
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
 const STAGE52_VARIANT := 8
 ## 阶段 53 = 控制拓扑**定版**验收（DESIGN §16.6 定版）。子场景按 TESTPLAN 阶段 53 逐条推进。
@@ -237,6 +263,7 @@ class HoverLayer extends Node2D:
 	func _draw() -> void:
 		_draw_tree_arrows()
 		_draw_deck_ghost()
+		_draw_vision_debug()
 		if text == "":
 			return
 		var font := ThemeDB.fallback_font
@@ -250,6 +277,27 @@ class HoverLayer extends Node2D:
 			draw_rect(bar, Color(0.0, 0.0, 0.0, 0.65), true)
 			draw_rect(Rect2(bar.position, Vector2(bar.size.x * jam, bar.size.y)),
 				Color(1.0, 0.86, 0.30) if jam < 0.999 else Color(1.0, 0.35, 0.30), true)
+
+	## 视野调试：品红 = 遮挡线段表，青色 = 可见多边形的实际采样点。
+	## 黑幕不对时先分清是哪一类错：
+	##   品红横在通透处 → 数据错（矩形坐标偏了 / 混进了不该挡的墙）；
+	##   品红正常、青色缺一段 → 采样错（没有射线穿过那条缝）。
+	func _draw_vision_debug() -> void:
+		if game == null or not is_instance_valid(game) or not game.DEBUG_VISION:
+			return
+		if game._perception != null:
+			var col := Color(1.0, 0.25, 0.85, 0.85)
+			for s in game._perception.segments:
+				draw_line(s[0], s[1], col, 1.5)
+		if game._fog != null:
+			var p: PackedVector2Array = game._fog.poly
+			var n := p.size()
+			if n >= 3:
+				var c2 := Color(0.25, 0.95, 1.0, 0.75)
+				for i in n:
+					draw_line(p[i], p[(i + 1) % n], c2, 1.0)
+				for i in n:
+					draw_circle(p[i], 1.6, c2)
 
 	## 阶段 54：甲板的"初始位置"虚线框 + 一圈刻度。
 	## 甲板被蹬得滑走时框留在原地，一眼就能量出它跑了多远
@@ -477,6 +525,7 @@ func _apply_test_stage() -> void:
 	if _content_level != null:
 		_content_api = ContentAPIScript.new()
 		_content_api.game = self
+		_content_api.caps = caps
 		_content_level.setup(_content_api)
 		_hint = _content_level.hint
 		# 通用补枪：射击是每个阶段的通用手段，内容脚本不必重复这件事
@@ -1840,6 +1889,12 @@ func _ready() -> void:
 	_rng.randomize()
 	_build_services()
 	_spawn_nature()
+	# 能力开关先于摆场建好：内容脚本在 setup 里就可能要读它
+	caps = ContentCapsScript.new()
+	# 感知与黑幕：感知服务只算多边形，画不画、给谁看由上层决定
+	_perception = PerceptionScript.new(get_world_2d().direct_space_state)
+	_fog = FogLayerScript.new()
+	add_child(_fog)
 	_spawn_player()
 	# 火控测试要完全无遮挡的场地：网格保留（纯视觉），标柱与参照墙都不放。
 	# 概念示例关自己布场，参照标柱会挡在堆场里，也一并跳过。
@@ -2314,10 +2369,21 @@ func _unhandled_input(event: InputEvent) -> void:
 		get_tree().reload_current_scene()
 		return
 	match event.physical_keycode:
+		KEY_F10:
+			# 调试：临时关掉黑幕。用来区分"这块黑到底是黑幕还是墙本身"——
+			# 墙是深灰色的，被黑幕罩住时和"没画"几乎分不出来。
+			_fog_debug_off = not _fog_debug_off
+			_hint = "黑幕已关闭（调试）" if _fog_debug_off else "黑幕已恢复"
 		KEY_F:
-			_try_dock()
+			if _dock_blocked():
+				_hint = "对接已由内容层屏蔽（当前 demo 不提供；引擎保留）"
+			else:
+				_try_dock()
 		KEY_G:
-			_try_undock()
+			if _dock_blocked():
+				_hint = "解除对接已由内容层屏蔽（当前 demo 不提供；引擎保留）"
+			else:
+				_try_undock()
 		KEY_H:
 			_hurt_first_module()
 		KEY_Y:
@@ -2327,7 +2393,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_T:
 			_use_ability(KEY_T)
 		KEY_U:
-			_try_wireless_link()
+			if _ew_blocked():
+				_hint = "电子战已由内容层屏蔽（EMP 不受影响；引擎保留）"
+			else:
+				_try_wireless_link()
 		KEY_V:
 			if TEST_STAGE == 23:
 				_toggle_arm()
@@ -2346,11 +2415,6 @@ func _unhandled_input(event: InputEvent) -> void:
 			_toggle_aa()
 		KEY_1, KEY_2, KEY_3, KEY_4:
 			_switch_chassis(CHASSIS_KEYS[int(event.physical_keycode - KEY_1)])
-		KEY_5:
-			# 阶段 55：加满燃料（补给点的最小代理，只用于验收）
-			if TEST_STAGE == 55 and is_instance_valid(player_assembly):
-				player_assembly.refuel()
-				_hint = "燃料已加满（%.0f s 满推）" % player_assembly.fuel_left()
 
 
 ## 阶段 21 专用：就地换一台底盘。推力布局、质量、抓地全在定义里，
@@ -3734,12 +3798,99 @@ func _toggle_aa() -> void:
 
 ## 右键：点中目标交给雷达锁定；点空白则下一条指挥命令（W2）。
 ## 点空白会顺手解锁雷达——继续对着旧目标自动开火，和"去那儿"是冲突的意图。
+## 内容层的两个屏蔽开关（DESIGN §18.6）。`caps` 为 null = 全开。
+func _ew_blocked() -> bool:
+	return caps != null and caps.block_electronic_warfare
+
+
+func _dock_blocked() -> bool:
+	return caps != null and caps.block_docking
+
+
+## 玩家的可见范围（DESIGN §19）。**开关同时决定敌人 AI 的口径**：
+## 关掉它 = 玩家全图可见 + 敌人全知，不存在"只有一方被蒙住"的中间态。
+func vision_limited() -> bool:
+	return caps == null or caps.limit_player_vision
+
+
+## 每帧重算一次可见多边形，交给黑幕层。眼睛取质心，跟着车走。
+func _update_player_vision(delta: float) -> void:
+	if _fog == null:
+		return
+	if not vision_limited() or not is_instance_valid(player_assembly) or _fog_debug_off:
+		_fog.enabled = false
+		_fog.queue_redraw()
+		return
+	if _perception == null:
+		_fog.enabled = false
+		return
+	# 遮挡表：墙是静态的，每 0.5 秒扫一次场景树足够了
+	_occluder_timer -= delta
+	if _occluder_timer <= 0.0:
+		_occluder_timer = 0.5
+		_refresh_occluders()
+	# 没有墙的场地（段的表为空）才会走物理回退，这时才需要空间状态
+	if _perception.segments.is_empty():
+		_perception.space = get_world_2d().direct_space_state
+	var eye: Vector2 = player_assembly.global_transform * player_assembly.center_of_mass
+	_fog.eye = eye
+	_fog.radius = VISION_RADIUS
+	# 方向性视野：正面最远、侧面中等、背面很短（角度余弦平滑衰减）。
+	# 朝向取控制前向——不是车头贴图朝向，倒车/侧移时"看着哪"仍按操控方向算。
+	var facing: Vector2 = player_assembly.get_control_forward()
+	var t0 := Time.get_ticks_usec()
+	_fog.poly = _perception.polygon(eye, VISION_RADIUS, facing)
+	_prof_poly_usec += Time.get_ticks_usec() - t0
+	_fog.enabled = true
+	_fog.queue_redraw()
+
+
+## 把场景里的 NatureBlocker 矩形灌成"遮挡线段表"。
+## 用解析求交取代逐射线物理查询：成本从"每条射线一次物理查询"降到"射线 × 线段"的乘法，
+## 这是这套视野能跑快的根本原因（见 `Perception.segments`）。
+func _refresh_occluders() -> void:
+	if _perception == null:
+		return
+	var segs: Array = []
+	for c in get_children():
+		if c is NatureBlocker:
+			segs.append_array(PerceptionScript.rect_segments(c.rect))
+	_perception.set_segments(segs)
+
+
+## 视野的性能读数：每 2 秒一行，分别给出"算多边形"与"画黑幕"的毫秒数。
+## 这两项谁大，决定了该往哪边优化：
+##   计算大 → 减少射线数 / 改成对墙端点投射；
+##   绘制大 → 减少绘制命令 / 降黑幕更新频率。
+func _profile_vision(delta: float) -> void:
+	if not PROFILE_VISION:
+		return
+	_prof_timer += delta
+	_prof_frames += 1
+	if _prof_timer < 2.0:
+		return
+	var f := maxf(float(_prof_frames), 1.0)
+	var draw_us := float(_fog.last_draw_usec) if _fog != null else 0.0
+	var tris := int(_fog.last_tri_count) if _fog != null else 0
+	print("[vision] 计算 %.2f ms/帧 · 绘制 %.2f ms/帧 · 三角形 %d · 射线 %d · 线段 %d" % [
+		(_prof_poly_usec / f) / 1000.0,
+		draw_us / 1000.0,
+		tris,
+		_perception.rays if _perception != null else 0,
+		_perception.segments.size() if _perception != null else 0,
+	])
+	_prof_poly_usec = 0
+	_prof_frames = 0
+	_prof_timer = 0.0
+
+
 func _try_right_click(world_pos: Vector2) -> void:
 	if not is_instance_valid(player_assembly):
 		return
 	# 入侵选中优先：右键点在"能下手/正在打"的模块上时只切选中，不再落到雷达锁定与指挥。
 	# 目标都指着敌人了，玩家要的显然不是"让僚机开过去"。
-	if _try_hijack_select(world_pos):
+	# 电子战被内容层屏蔽时这一支整段不参与，右键回到雷达锁定/指挥。
+	if not _ew_blocked() and _try_hijack_select(world_pos):
 		return
 	var hit = _module_at(world_pos)
 	player_assembly.handle_click(hit)
@@ -3932,15 +4083,22 @@ func _physics_process(delta: float) -> void:
 	for a in assemblies:
 		a.step_physics(delta)
 
-	# 强夺读条：必须在装配体步进之后推——候选判定读的是这一帧的控制源与位姿
-	_tick_hijack(delta)
+	# 强夺读条：必须在装配体步进之后推——候选判定读的是这一帧的控制源与位姿。
+	# 电子战被内容层屏蔽时整条链路（入侵 / 防守对抗 / 敌方登舰）都不推进：
+	# 屏蔽发生在入口，引擎里的实现对局外保留，以后要回来只需关掉 flag。
+	if not _ew_blocked():
+		_tick_hijack(delta)
 	# 我夺下的炮留在它的车上，鼠标瞄准、左键开火
 	_captured_gun_step(delta)
 	# 敌方登舰：自己开过来强焊，然后反过来敲你的核心
-	_foe_boarding_step(delta)
+	if not _ew_blocked() and not _dock_blocked():
+		_foe_boarding_step(delta)
 	# 内容层钩子：放在所有引擎步进之后，内容读到的是这一帧的真实状态
 	if _content_level != null:
 		_content_level.tick(delta)
+	# 玩家可见范围：黑幕与 AI 感知共用同一份结果
+	_update_player_vision(delta)
+	_profile_vision(delta)
 
 	if _stealth_active():
 		_tick_stealth(delta)
@@ -4335,15 +4493,23 @@ func _update_hud() -> void:
 	if TEST_STAGE == 24:
 		keys = "[WASD 移动 · V 卷起/展开 · 左键开火 · H 打残骸 · Y 修复]"
 	if TEST_STAGE == 25:
-		keys = "[WASD 移动 · 左键开火 · X 切对空/对地 · F 对接 · V 盾开合 · Enter 重开]"
+		keys = "[WASD 移动 · 左键开火 · X 切对空/对地 · V 盾开合 · Enter 重开]"
 	if TEST_STAGE == 55:
-		keys = "[WASD 移动 · 左键开火 · 左侧滑条=总出力 · 5 加满燃料 · F 对接装甲板加重 · Y 修复]"
+		keys = "[WASD 移动 · 左键开火 · 左侧滑条=总出力 · 5 加满燃料 · Y 修复]"
 	_label.text = "%s    击杀 %d / %d    析构 %d    %s%s%s%s%s%s%s%s%s%s%s%s" % [
 		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT, destroyed_count, keys, drift_txt, bake_txt, _shield_hud_text(), _stealth_hud_text(), _plane_hud_text(), _howitzer_hud_text(), _low_obstacle_hud_text(), _blast_settle_hud_text(), _orbit_hud_text(), _hinge_hud_text(), _chain_hud_text()
 	]
 	# 概念示例关的任务指引由 level 自己的独立标签显示（不跟这串读数抢位置、不会被覆盖）
 	if _hint != "":
 		_label.text += "\n> " + _hint
+	# 内容开关：被屏蔽的功能在读数区单列一行，避免玩家按了没反应却找不到原因
+	var off: Array = []
+	if _ew_blocked():
+		off.append("电子战（EMP 照常）")
+	if _dock_blocked():
+		off.append("对接 / 解除对接")
+	if not off.is_empty():
+		_label.text += "\n[内容开关] 已屏蔽：%s —— 引擎保留，换内容即恢复" % "、".join(off)
 	# 链路操作历史（最上面那条就是 _hint，没重复的必要）
 	if _link_log_lines.size() > 1:
 		_label.text += "\n" + "\n".join(_link_log_lines.slice(0, _link_log_lines.size() - 1))

@@ -10,6 +10,8 @@ extends RefCounted
 ## **不许**在这里改引擎内部状态（物理、伤害、装配规则一律不碰）。
 
 var game = null
+## 本局生效的能力开关（`content/capabilities.gd`）。关卡可以读它来决定自己摆什么。
+var caps = null
 
 
 func player():
