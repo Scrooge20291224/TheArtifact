@@ -550,22 +550,27 @@ static func walker() -> ModuleDef:
 	# 平移组全部走全局作用域：力作用在装配体质心上。
 	# 机甲的腿是"整体发力"，接了重武器导致质心前移时，侧移/进退不该变成甩尾。
 	# 转向组保持局部（见下），因为力矩就是它的功能。
-	d.add_channel_thruster(Vector2(0, -8), Vector2.RIGHT, 1350.0, ModuleDef.CH_FORWARD, false, Types.Scope.ASSEMBLY)
-	d.add_channel_thruster(Vector2(0, 8), Vector2.RIGHT, 1350.0, ModuleDef.CH_FORWARD, false, Types.Scope.ASSEMBLY)
+	# 额定推力（2026-12-10，燃料系统手感验收）：平移一比一降到 75%，转向再抬 33%。
+	# 目的是让"转弯"成为机甲最灵活的一轴，而直线变稳——加装甲后直线明显变肉，
+	# 但不至于连转身都费劲。
+	d.add_channel_thruster(Vector2(0, -8), Vector2.RIGHT, 1388.0, ModuleDef.CH_FORWARD, false, Types.Scope.ASSEMBLY)
+	d.add_channel_thruster(Vector2(0, 8), Vector2.RIGHT, 1388.0, ModuleDef.CH_FORWARD, false, Types.Scope.ASSEMBLY)
 	# 后退组：负油门时启用，推力朝车尾
-	d.add_channel_thruster(Vector2(0, -8), Vector2.LEFT, 1250.0, ModuleDef.CH_FORWARD, true, Types.Scope.ASSEMBLY)
-	d.add_channel_thruster(Vector2(0, 8), Vector2.LEFT, 1250.0, ModuleDef.CH_FORWARD, true, Types.Scope.ASSEMBLY)
+	d.add_channel_thruster(Vector2(0, -8), Vector2.LEFT, 1275.0, ModuleDef.CH_FORWARD, true, Types.Scope.ASSEMBLY)
+	d.add_channel_thruster(Vector2(0, 8), Vector2.LEFT, 1275.0, ModuleDef.CH_FORWARD, true, Types.Scope.ASSEMBLY)
 	# 右移组（推力朝 +Y）与左移组（推力朝 -Y，负输入启用）
-	d.add_channel_thruster(Vector2(-20, -6), Vector2.DOWN, 1350.0, ModuleDef.CH_STRAFE, false, Types.Scope.ASSEMBLY)
-	d.add_channel_thruster(Vector2(20, -6), Vector2.DOWN, 1350.0, ModuleDef.CH_STRAFE, false, Types.Scope.ASSEMBLY)
-	d.add_channel_thruster(Vector2(-20, 6), Vector2.UP, 1350.0, ModuleDef.CH_STRAFE, true, Types.Scope.ASSEMBLY)
-	d.add_channel_thruster(Vector2(20, 6), Vector2.UP, 1350.0, ModuleDef.CH_STRAFE, true, Types.Scope.ASSEMBLY)
+	d.add_channel_thruster(Vector2(-20, -6), Vector2.DOWN, 1388.0, ModuleDef.CH_STRAFE, false, Types.Scope.ASSEMBLY)
+	d.add_channel_thruster(Vector2(20, -6), Vector2.DOWN, 1388.0, ModuleDef.CH_STRAFE, false, Types.Scope.ASSEMBLY)
+	d.add_channel_thruster(Vector2(-20, 6), Vector2.UP, 1388.0, ModuleDef.CH_STRAFE, true, Types.Scope.ASSEMBLY)
+	d.add_channel_thruster(Vector2(20, 6), Vector2.UP, 1388.0, ModuleDef.CH_STRAFE, true, Types.Scope.ASSEMBLY)
 	# 转向组：纯转向通道，只吃转向轴、不吃油门（否则前进也会被转向喷口推，
 	# 锯齿脉冲就被恒力稀释掉了）。左右对称，两个方向力矩相同。
-	d.add_turn_thruster(Vector2(0, -16), Vector2.RIGHT, 1900.0, Types.Side.LEFT)
-	d.add_turn_thruster(Vector2(0, -16), Vector2.LEFT, 1900.0, Types.Side.LEFT, true)
-	d.add_turn_thruster(Vector2(0, 16), Vector2.RIGHT, 1900.0, Types.Side.RIGHT)
-	d.add_turn_thruster(Vector2(0, 16), Vector2.LEFT, 1900.0, Types.Side.RIGHT, true)
+	# 力矩 = 力 × 16px 力臂，实际手感由 `angular_authority` 阻尼收住，
+	# 所以提高这一档不会让车"原地打转"，只是拧得更快。
+	d.add_turn_thruster(Vector2(0, -16), Vector2.RIGHT, 4788.0, Types.Side.LEFT)
+	d.add_turn_thruster(Vector2(0, -16), Vector2.LEFT, 4788.0, Types.Side.LEFT, true)
+	d.add_turn_thruster(Vector2(0, 16), Vector2.RIGHT, 4788.0, Types.Side.RIGHT)
+	d.add_turn_thruster(Vector2(0, 16), Vector2.LEFT, 4788.0, Types.Side.RIGHT, true)
 	# 高抓地 + 轻量，1900 的转向喷口全开会瞬间甩头；用增益把转向压慢，
 	# 鼠标指过去时是"转过去"而不是"弹过去"，同时保留平移的脉冲手感。
 	d.steer_gain = 0.18
@@ -1695,6 +1700,22 @@ static func armor_plate() -> ModuleDef:
 	d.armor = 80.0
 	d.hp = 50.0
 	d.color = Color(0.48, 0.52, 0.58)
+	return d
+
+
+## 燃料箱（DESIGN §17）：没有任何能力的结构件，唯一的职责是**存量燃料**。
+## 容量写"满推续航秒数"：油箱不是推进器，不该知道载具装了几台引擎，
+## 用秒作口径后，换更大功率的推进器不需要重算任何能量换算。
+## 它是普通模块：有血、有甲、可被打爆——打掉油箱就是让整车断油，这是设计想要的战术目标。
+static func fuel_tank(seconds := 90.0) -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"m4_fuel"
+	d.polygon = ModuleDef.make_rect(36.0, 30.0)
+	d.mass = 1.6
+	d.armor = 18.0
+	d.hp = 40.0
+	d.color = Color(0.92, 0.74, 0.28)
+	d.fuel_seconds = seconds
 	return d
 
 

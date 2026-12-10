@@ -73,6 +73,9 @@ var _deck_ghost := Rect2()
 ## 用 preload 而不是 class_name：headless 运行不会扫描全局类，class_name 解析不到。
 const SignalPanelScript = preload("res://ui/signal_panel.gd")
 var signal_panel = null
+## 左侧出力控制台（DESIGN §17）：总控 + 分模块限幅 + 燃料读数。
+const PowerConsoleScript = preload("res://ui/power_console.gd")
+var power_console = null
 var destroyed_count := 0
 var _hint := ""
 ## 最近几次按 U 的链路操作（成功/失败都记），用来回答"刚才按了为什么没反应"。
@@ -110,6 +113,13 @@ var _hijack_held_prev := false
 const DockDemoScript = preload("res://levels/dock_demo.gd")
 ## 阶段 52 的场景声明表（玩家装什么只在那张表里写一次）
 const Stage52Data = preload("res://data/stage52.gd")
+## 内容层（DESIGN §18）：关卡脚本 + 钩子。登记在 `content/stage_registry.gd` 的阶段
+## 由内容脚本摆场/驱动；没登记的仍走 `_apply_test_stage` 里的历史分支（逐关搬迁）。
+const StageRegistryScript = preload("res://content/stage_registry.gd")
+const ContentAPIScript = preload("res://content/api.gd")
+## 本局挂在内容层下的关卡实例（null = 这一关还走历史分支）
+var _content_level = null
+var _content_api = null
 var _demo = null
 
 ## 测试阶段：按 TESTPLAN.md 逐条推进，改这个常量就是切换场景配置。
@@ -134,7 +144,7 @@ var _demo = null
 ##
 ## 当前值 25 = **试玩入口**：直接进「第七码头」概念示例关，给别人试玩用。
 ## 回去做逐条验收时改回对应阶段号（54 = 甲板/支撑，53 = 控制拓扑定版，52 = 物理分裂）。
-const TEST_STAGE := 25
+const TEST_STAGE := 55
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
 const STAGE52_VARIANT := 8
 ## 阶段 53 = 控制拓扑**定版**验收（DESIGN §16.6 定版）。子场景按 TESTPLAN 阶段 53 逐条推进。
@@ -462,6 +472,17 @@ func _stage_builtin_wireless() -> bool:
 
 ## 不同阶段往场上放不同的对照物，玩家一侧的配置始终不动
 func _apply_test_stage() -> void:
+	# 内容层优先（DESIGN §18）：登记过就整关交给内容脚本，历史分支不再参与。
+	_content_level = StageRegistryScript.make(TEST_STAGE)
+	if _content_level != null:
+		_content_api = ContentAPIScript.new()
+		_content_api.game = self
+		_content_level.setup(_content_api)
+		_hint = _content_level.hint
+		# 通用补枪：射击是每个阶段的通用手段，内容脚本不必重复这件事
+		if TEST_STAGE < 8:
+			_spawn_gun(Vector2(-160.0, 0.0))
+		return
 	match TEST_STAGE:
 		1:
 			_spawn_dock_pair()
@@ -948,6 +969,9 @@ func _apply_test_stage() -> void:
 			deck.set_signal_override(floor_m, &"drive", floor_m, &"throttle")
 			assemblies.append(deck)
 			_hint = "① U 配对平台 → 右键点地指挥它开过去（看车会不会被一起带走） · ② 履带加速可把甲板蹬得反向滑 · ③ 静止只开火 → 后坐力顶得甲板后退 · ④ 按 4 换悬浮 → 甲板纹丝不动"
+		55:
+			# 内容层：阶段 55 已迁到 `content/stages/stage55.gd`，见 `_apply_test_stage` 顶部的分派。
+			pass
 		_:
 			pass
 	# 每个阶段都补一把枪：射击是通用手段，不该因为换场景就缺席
@@ -2280,6 +2304,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if not (event is InputEventKey) or not event.pressed or event.echo:
 		return
+	# 内容层先拿按键：关卡自己的按键（比如阶段 55 的"5 加满燃料"）由它消费，
+	# 消费掉就不再进引擎的按键表。
+	if _content_level != null and _content_level.on_key(event):
+		return
 	# 概念示例关：Enter 整局重开。整场重建比逐项复位可靠——墙、Nature 层、
 	# 控制器、相机都在 _ready 里一次性装配，重载场景不会留下半截状态。
 	if TEST_STAGE == 25 and (event.physical_keycode == KEY_ENTER or event.physical_keycode == KEY_KP_ENTER):
@@ -2318,6 +2346,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			_toggle_aa()
 		KEY_1, KEY_2, KEY_3, KEY_4:
 			_switch_chassis(CHASSIS_KEYS[int(event.physical_keycode - KEY_1)])
+		KEY_5:
+			# 阶段 55：加满燃料（补给点的最小代理，只用于验收）
+			if TEST_STAGE == 55 and is_instance_valid(player_assembly):
+				player_assembly.refuel()
+				_hint = "燃料已加满（%.0f s 满推）" % player_assembly.fuel_left()
 
 
 ## 阶段 21 专用：就地换一台底盘。推力布局、质量、抓地全在定义里，
@@ -2343,6 +2376,8 @@ func _switch_chassis(model_index: int) -> void:
 		ctrl.assemblies = [asm]
 	if signal_panel != null:
 		signal_panel.targets = []
+	if power_console != null:
+		power_console.body = asm
 	if TEST_STAGE == 54:
 		_hint = "底盘：%s · %s" % [DemoDefs.model_name(model_index),
 			"悬浮不接触甲板：踩上去甲板纹丝不动" if d.chassis == ModuleDef.CHASSIS_HOVER
@@ -3878,6 +3913,10 @@ func _build_hud() -> void:
 	signal_panel = SignalPanelScript.new()
 	add_child(signal_panel)
 	signal_panel.targets = []
+	# 左侧出力控制台：滑条只写 output_scale / module_output，燃料由物理侧扣减
+	power_console = PowerConsoleScript.new()
+	add_child(power_console)
+	power_console.body = player_assembly
 	# 悬停指示必须画在所有车体之上，所以单独挂一个顶层节点
 	_hover_layer = HoverLayer.new()
 	_hover_layer.game = self
@@ -3899,6 +3938,9 @@ func _physics_process(delta: float) -> void:
 	_captured_gun_step(delta)
 	# 敌方登舰：自己开过来强焊，然后反过来敲你的核心
 	_foe_boarding_step(delta)
+	# 内容层钩子：放在所有引擎步进之后，内容读到的是这一帧的真实状态
+	if _content_level != null:
+		_content_level.tick(delta)
 
 	if _stealth_active():
 		_tick_stealth(delta)
@@ -4294,6 +4336,8 @@ func _update_hud() -> void:
 		keys = "[WASD 移动 · V 卷起/展开 · 左键开火 · H 打残骸 · Y 修复]"
 	if TEST_STAGE == 25:
 		keys = "[WASD 移动 · 左键开火 · X 切对空/对地 · F 对接 · V 盾开合 · Enter 重开]"
+	if TEST_STAGE == 55:
+		keys = "[WASD 移动 · 左键开火 · 左侧滑条=总出力 · 5 加满燃料 · F 对接装甲板加重 · Y 修复]"
 	_label.text = "%s    击杀 %d / %d    析构 %d    %s%s%s%s%s%s%s%s%s%s%s%s" % [
 		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT, destroyed_count, keys, drift_txt, bake_txt, _shield_hud_text(), _stealth_hud_text(), _plane_hud_text(), _howitzer_hud_text(), _low_obstacle_hud_text(), _blast_settle_hud_text(), _orbit_hud_text(), _hinge_hud_text(), _chain_hud_text()
 	]

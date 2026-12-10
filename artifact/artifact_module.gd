@@ -12,6 +12,10 @@ var state := Types.State.ACTIVE
 var hp := 0.0
 ## 残骸耐久（第二段血量），功能血量归零后才开始扣
 var wreck_hp := 0.0
+## 燃料余量（秒，满推口径）。只有油箱模块（def.fuel_seconds > 0）才有意义。
+## 存在模块实例上而不是能力上：油箱被打爆 = 这块模块的油跟着没了，
+## 不需要任何"把油从能力里摘出来"的清理逻辑。
+var fuel := 0.0
 var faction := Types.Faction.NEUTRAL
 var assembly = null
 ## 逻辑父指针（§16 唯一事实源，F4）：非核心指向它的逻辑父模块；核心为 null（无父）。
@@ -118,6 +122,7 @@ func _init(p_def: ModuleDef, p_uid: int) -> void:
 	uid = p_uid
 	hp = p_def.hp
 	wreck_hp = p_def.hp_wreck if p_def.hp_wreck > 0.0 else p_def.hp * 2.0
+	fuel = p_def.fuel_seconds
 
 
 ## 读私有状态，没有就用给定的默认值。

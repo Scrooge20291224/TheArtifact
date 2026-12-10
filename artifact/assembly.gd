@@ -95,6 +95,24 @@ var _thrusters: Array = []
 var _torque_capacity := 0.0
 var _thrusting := false
 
+## 出力控制台（DESIGN §17）：总控与分模块限幅都只是**乘在推力上的系数**，
+## 不参与输入解析——所以转向、差速、步态脉冲的形状全部保持原样，
+## 玩家拧滑条得到的是"同样的动作，出力小一点"，而不是另一套手感。
+## 总控上限。当前 **不开放超载**：滑条只做 0–100% 的限幅，
+## "更有力"这条走推进器的**额定推力**（ModuleDef.thrusters[].max_force），
+## 不靠乘数把同一台引擎吹到额定之上——额定值才是可校验、可对比的那个数。
+const MAX_OUTPUT_SCALE := 1.0
+var output_scale := 1.0
+## 分模块限幅：key = 模块 uid，value = 0..1。没有登记的模块按 1.0。
+var module_output := {}
+## 本帧的实际出力比例（0..1）：Σ(amount×max_force) / Σ(max_force)，只统计本帧出力的推进器。
+## 满油门前进 = 1.0；只打转向 = 转向喷口的实际比例。油耗按它算。
+var _output_fraction := 0.0
+## 本帧是否因为油箱见底而整台禁止出力（每帧重算，不落盘）。
+var _fuel_starved := false
+## 上一帧的出力比例，供控制台/ HUD 读，不受本帧重算顺序影响。
+var output_fraction_shown := 0.0
+
 ## 漂移状态：双重阈值 + 各自迟滞。
 ## 进入：速度 > trigger 且 滑移角 > angle_trigger
 ## 退出：速度 < restable 且 滑移角 < angle_restable
@@ -2090,6 +2108,10 @@ func step_physics(delta: float) -> void:
 	_reversing = throttle < -0.01
 	_thrusting = false
 	_apply_thrust(raw)
+	# 油耗按**这一帧实际出了多少力**扣（见 `_burn_fuel`）。放在施力之后：
+	# 本帧的力已经按上一帧"还有没有油"放行，扣完见底的下一帧才真正停。
+	_burn_fuel(delta)
+	output_fraction_shown = _output_fraction
 	var terrain := 1.0
 	if nature != null:
 		terrain = nature.friction_multiplier_at(global_position)
@@ -2138,11 +2160,108 @@ func _thrust_scale(spec: ModuleDef.ThrusterSpec) -> float:
 	return maxf(s, 0.0)
 
 
+# ---------------------------------------------------------------- 燃料（DESIGN §17）
+
+## 活着的油箱。油箱被打爆 → 这块模块不再算，油量跟着消失（不是掉在地上）。
+func fuel_tanks() -> Array:
+	var out: Array = []
+	for m in modules:
+		if m.def.fuel_seconds > 0.0 and m.is_active():
+			out.append(m)
+	return out
+
+
+## **所有**油箱（含被打爆的）。判"这台车是不是吃燃料规则"与"额定容量"用这一份：
+## 打掉唯一的油箱必须变成"断油"，而不是"没有油箱 → 不限燃料"——
+## 后者会让"打油箱"变成给对手加油，规则直接反向。
+func all_fuel_tanks() -> Array:
+	var out: Array = []
+	for m in modules:
+		if m.def.fuel_seconds > 0.0:
+			out.append(m)
+	return out
+
+
+func has_fuel_tank() -> bool:
+	for m in modules:
+		if m.def.fuel_seconds > 0.0:
+			return true
+	return false
+
+
+## 额定总容量（秒，满推口径）。被打爆的油箱仍计入分母，
+## 所以 HUD 的百分比会跟着掉——玩家能直接看到"我少了一个油箱"。
+func fuel_capacity() -> float:
+	var s := 0.0
+	for m in all_fuel_tanks():
+		s += m.def.fuel_seconds
+	return s
+
+
+## 剩余（秒）
+func fuel_left() -> float:
+	var s := 0.0
+	for m in fuel_tanks():
+		s += maxf(m.fuel, 0.0)
+	return s
+
+
+func fuel_ratio() -> float:
+	var cap := fuel_capacity()
+	if cap <= 0.0:
+		return 1.0
+	return clampf(fuel_left() / cap, 0.0, 1.0)
+
+
+## 加满（补给点 / 测试用）。只补活着的油箱。
+func refuel() -> void:
+	for m in fuel_tanks():
+		m.fuel = m.def.fuel_seconds
+
+
+## 出力许可。**没有油箱 = 不启用燃料限制**：老场景与所有没装油箱的载具照旧，
+## 只有主动装了油箱的车才吃这套规则。有油箱但见底 = 0，整台禁止出力。
+func _fuel_gate() -> float:
+	if not has_fuel_tank():
+		return 1.0
+	return 1.0 if fuel_left() > 0.0 else 0.0
+
+
+## 油耗：按**实际出力比例**扣，且超线性（0.25x + 0.45x²）。
+## 满推 1 秒烧 0.7 秒油；两成出力只烧 0.068 秒/秒，续航约 10 倍。
+## 多油箱按各自余量等比例抽：不按容量摊，否则空箱先被抽干、满箱一直满着，
+## 总量看着正常，各箱状态其实早就分离了。
+func _burn_fuel(delta: float) -> void:
+	var tanks := fuel_tanks()
+	if tanks.is_empty():
+		return
+	var out := maxf(_output_fraction, 0.0)
+	if out <= 0.0:
+		return
+	var burn := (0.25 * out + 0.45 * out * out) * delta
+	var total := 0.0
+	for m in tanks:
+		total += maxf(m.fuel, 0.0)
+	if total <= 0.0:
+		return
+	for m in tanks:
+		m.fuel = maxf(0.0, m.fuel - burn * (maxf(m.fuel, 0.0) / total))
+
+
 func _apply_thrust(raw: InputFrame) -> void:
 	var applied: Array = []
 	var net_torque := 0.0
 	var steer_active := false
 	_net_thrust_dir = Vector2.ZERO
+	# 油箱见底：整台禁止出力。放在最前面，连转向喷口一起停——
+	# 没有能量就没有姿态控制，这是 §17 的定稿，不给"还能转"的例外。
+	var gate := _fuel_gate()
+	_fuel_starved = gate <= 0.0
+	_output_fraction = 0.0
+	if _fuel_starved:
+		return
+	var force_sum := 0.0
+	var force_cap := 0.0
 	for t in _thrusters:
 		# 干扰条打满的推进器不出力：EMP 打瘫一台引擎，车就会偏着走
 		if not t["module"].is_active():
@@ -2198,12 +2317,22 @@ func _apply_thrust(raw: InputFrame) -> void:
 		# 矮障碍：驱动与库仑抓地同乘这一系数，稳态速度因此严格按系数缩放
 		# （只削推力的话，库仑摩擦那一段不跟着降，履带会直接停在碎石堆上）
 		amount *= low_obstacle_scale
+		# 出力控制台：总控 × 这一路的分模块限幅。乘在最后一步，
+		# 所以通道形状（步态脉冲、差速、舵量）全部保持原样。
+		# 上限放到 MAX_OUTPUT_SCALE：>1 就是超载档，推力可以超出额定值。
+		var lim: float = output_scale * float(module_output.get(t["module"].uid, 1.0))
+		amount *= clampf(lim, 0.0, MAX_OUTPUT_SCALE)
 		if amount <= 0.0:
 			continue
 		var f_local: Vector2 = dir * (amount * spec.max_force)
+		force_sum += amount * spec.max_force
+		force_cap += spec.max_force
 		_net_thrust_dir += f_local
 		net_torque += (t.point - center_of_mass).cross(f_local)
 		applied.append({"f": f_local, "p": t.point, "m": t["module"]})
+	if force_cap > 0.0:
+		# 不封顶：超载档的出力比例会 > 1，油耗按平方项继续涨（见 `_burn_fuel`）。
+		_output_fraction = maxf(force_sum / force_cap, 0.0)
 	if applied.is_empty():
 		return
 	_thrusting = true
