@@ -3909,11 +3909,22 @@ func vision_limited() -> bool:
 
 
 ## 每帧重算一次可见多边形，交给黑幕层。眼睛取质心，跟着车走。
+## 黑幕上一帧用的朝向 / 是否已经算过一次。
+## 黑幕的开销不在"算多边形"而在"重画一整屏"：玩家不动时完全没必要每帧重画，
+## 所以只有眼睛移动超过 0.75px 或朝向转了 >0.012rad 才重算 + 重绘。
+var _fog_facing := Vector2.ZERO
+var _fog_ready := false
+## 黑幕按 30Hz 更新（每两帧一次）。一帧全屏填充的开销远大于它带来的信息量，
+## 而 60fps 下每步边界只挪 2~3px，肉眼看不出来。
+var _fog_tick := 0
+
+
 func _update_player_vision(delta: float) -> void:
 	if _fog == null:
 		return
 	if not vision_limited() or not is_instance_valid(player_assembly) or _fog_debug_off:
 		_fog.enabled = false
+		_fog_ready = false
 		_fog.queue_redraw()
 		return
 	if _perception == null:
@@ -3927,17 +3938,28 @@ func _update_player_vision(delta: float) -> void:
 	# 没有墙的场地（段的表为空）才会走物理回退，这时才需要空间状态
 	if _perception.segments.is_empty():
 		_perception.space = get_world_2d().direct_space_state
+	# 30Hz 更新：奇数帧直接沿用上一帧的黑幕，省下一整屏填充
+	_fog_tick += 1
+	if _fog_ready and _fog_tick % 2 != 0:
+		_fog.enabled = true
+		return
 	var eye: Vector2 = player_assembly.global_transform * player_assembly.center_of_mass
-	_fog.eye = eye
-	_fog.radius = VISION_RADIUS
 	# 方向性视野：正面最远、侧面中等、背面很短（角度余弦平滑衰减）。
 	# 朝向取控制前向——不是车头贴图朝向，倒车/侧移时"看着哪"仍按操控方向算。
 	var facing: Vector2 = player_assembly.get_control_forward()
-	var t0 := Time.get_ticks_usec()
-	_fog.poly = _perception.polygon(eye, VISION_RADIUS, facing)
-	_prof_poly_usec += Time.get_ticks_usec() - t0
+	# 站着不动、也没转向时不重算也不重绘：黑幕是一整屏的绘制，省下来的是纯帧时间
+	var moved: bool = not _fog_ready or _fog.eye.distance_to(eye) > 0.75
+	var turned: bool = not _fog_ready or _fog_facing.angle_to(facing) > 0.012
+	if moved or turned:
+		var t0 := Time.get_ticks_usec()
+		_fog.poly = _perception.polygon(eye, VISION_RADIUS, facing)
+		_prof_poly_usec += Time.get_ticks_usec() - t0
+		_fog.eye = eye
+		_fog.radius = VISION_RADIUS
+		_fog_facing = facing
+		_fog_ready = true
+		_fog.queue_redraw()
 	_fog.enabled = true
-	_fog.queue_redraw()
 
 
 ## 把场景里的 NatureBlocker 矩形灌成"遮挡线段表"。
@@ -3947,6 +3969,8 @@ func _refresh_occluders() -> void:
 	if _perception == null:
 		return
 	_perception.set_segments(_segments_from_rects(nature_rects()))
+	# 墙表变了（墙被打掉/新增），黑幕必须重算一次，不能等玩家移动
+	_fog_ready = false
 
 
 ## 场上所有 Nature 阻挡块（世界坐标矩形）。
@@ -4249,13 +4273,94 @@ func _keep_player_in_world() -> void:
 	player_assembly.impulse_tag = ""
 
 
+## --- 性能探针 ---------------------------------------------------------------
+## FPS 爆降时，把这一帧各步骤的耗时打出来，直接指出是哪一段拖慢的。
+## 正常帧只多两次取时钟（微秒级），不采样、不分配、不打印；
+## 掉帧时才 `print` 一行，且最多每 60 帧报一次，避免把控制台刷爆。
+const PERF_SLOW_MS := 22.0        # 单帧物理耗时超过它算"卡"（60fps 的 16.7ms 再留余量）
+const PERF_SLOW_FPS := 50         # 或者 FPS 掉到这个数以下
+const PERF_REPORT_GAP := 60       # 两次报告之间至少隔这么多帧
+
+var _perf_seg := {}               # 步骤名 → 本帧累计微秒
+var _perf_t0 := 0
+var _perf_frame := 0
+var _perf_last := -9999
+var _perf_peak := {}
+
+
+## 收掉"上一个检查点到现在"的时间，记到 tag 上。
+func _perf_mark(tag: String) -> void:
+	var now := Time.get_ticks_usec()
+	_perf_seg[tag] = int(_perf_seg.get(tag, 0)) + (now - _perf_t0)
+	_perf_t0 = now
+
+
+## 帧末结算：把本帧的各段耗时与"渲染 / 引擎其它"一起报出来。
+func _perf_end() -> void:
+	_perf_frame += 1
+	# 两块"在别的节点里跑、平时看不见"的开销：伤害区（Area2D）与装配体绘制
+	_perf_seg["爆炸区/激光"] = DamageNature.frame_us
+	DamageNature.frame_us = 0
+	_perf_seg["装配体绘制"] = AssemblyBody.frame_draw_us
+	AssemblyBody.frame_draw_us = 0
+	var phys_us := 0
+	for k in _perf_seg:
+		phys_us += int(_perf_seg[k])
+	var phys_ms := float(phys_us) / 1000.0
+	var fps := Engine.get_frames_per_second()
+	var frame_ms := 1000.0 / float(maxi(fps, 1)) if fps > 0 else phys_ms
+	var other_ms := maxf(0.0, frame_ms - phys_ms)
+	if (phys_ms > PERF_SLOW_MS or (fps > 0 and fps < PERF_SLOW_FPS)) \
+			and _perf_frame - _perf_last >= PERF_REPORT_GAP:
+		_perf_last = _perf_frame
+		var parts := []
+		for k in _perf_seg:
+			var ms := float(_perf_seg[k]) / 1000.0
+			# 这两段经常很小但必须一直可见：它们正是"敌人开火时"可疑的两处
+			if ms >= 0.3 or k == "爆炸区/激光" or k == "装配体绘制":
+				parts.append("%s %.1f" % [k, ms])
+		parts.sort_custom(func(a, b): return float(a.get_slice(" ", 1)) > float(b.get_slice(" ", 1)))
+		var worst := ""
+		if not _perf_peak.is_empty():
+			worst = " · 最重一台 %s(%d块 %.1fms)" % [
+				String(_perf_peak["id"]), int(_perf_peak["n"]), float(_perf_peak["us"]) / 1000.0]
+		var mods := 0
+		for a in assemblies:
+			mods += a.modules.size()
+		print("[perf] %d FPS · 物理 %.1fms / 渲染及其它 %.1fms · 刚体 %d 台 %d 模块 · %s%s" % [
+			fps, phys_ms, other_ms, assemblies.size(), mods, ", ".join(parts), worst])
+		# 掉帧还伴随单调恶化时，先看这几个数在不在涨：
+		# 节点数涨 = 有东西没释放；碰撞对涨 = 物理世界在堆积；绘制调用涨 = 渲染批次变多。
+		print("[perf]   主循环 %.1fms · 物理帧 %.1fms · 节点 %d（孤儿 %d）· 2D 碰撞对 %d · 绘制调用 %d · 图元 %d · 对象 %d · 资源 %d" % [
+			float(Performance.get_monitor(Performance.TIME_PROCESS)) * 1000.0,
+			float(Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS)) * 1000.0,
+			int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)),
+			int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)),
+			int(Performance.get_monitor(Performance.PHYSICS_2D_COLLISION_PAIRS)),
+			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
+			int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME)),
+			int(Performance.get_monitor(Performance.OBJECT_COUNT)),
+			int(Performance.get_monitor(Performance.OBJECT_RESOURCE_COUNT))])
+	_perf_seg.clear()
+	_perf_peak.clear()
+
+
 func _physics_process(delta: float) -> void:
+	_perf_t0 = Time.get_ticks_usec()
 	for c in controllers:
 		c.tick(delta)
+	_perf_mark("控制器/AI")
 
 	assemblies = assemblies.filter(func(a): return is_instance_valid(a))
+	_perf_mark("列表过滤")
 	for a in assemblies:
+		var _t := Time.get_ticks_usec()
 		a.step_physics(delta)
+		var _du := Time.get_ticks_usec() - _t
+		if _du > int(_perf_peak.get("us", 0)):
+			_perf_peak = {"id": a.modules[0].def.id if not a.modules.is_empty() else &"?",
+				"n": a.modules.size(), "us": _du}
+	_perf_mark("物理步进")
 	# 玩家兜底：必须在相机/黑幕读位姿之前修好，否则这一帧世界层就是空的
 	_keep_player_in_world()
 
@@ -4269,12 +4374,16 @@ func _physics_process(delta: float) -> void:
 	# 敌方登舰：自己开过来强焊，然后反过来敲你的核心
 	if not _ew_blocked() and not _dock_blocked():
 		_foe_boarding_step(delta)
+	_perf_mark("电子战/登舰")
 	# 内容层钩子：放在所有引擎步进之后，内容读到的是这一帧的真实状态
 	if _content_level != null:
 		_content_level.tick(delta)
+	_perf_mark("关卡内容")
 	# 玩家可见范围：黑幕与 AI 感知共用同一份结果
 	_update_player_vision(delta)
+	_perf_mark("视野计算")
 	_profile_vision(delta)
+	_perf_mark("视野绘制")
 
 	if _stealth_active():
 		_tick_stealth(delta)
@@ -4314,6 +4423,8 @@ func _physics_process(delta: float) -> void:
 		# 载具被打毁后 player_assembly 会被置空，正常分支就不再刷 HUD；
 		# 但失败结算还得显示，所以这里补一次。
 		_update_hud()
+	_perf_mark("HUD/其它")
+	_perf_end()
 
 
 ## 潜行判定：被任意炮台锁定时累计暴露时间；走进撤离圈算成功。

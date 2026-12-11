@@ -19,7 +19,9 @@ var eye := Vector2.ZERO
 var radius := 1600.0
 var min_radius := 58.0
 ## 黑幕颜色与边缘宽度
-var shade := Color(0.02, 0.02, 0.03, 0.97)
+## **必须不透明**：半透明整屏填充要让 GPU 先读一次目标像素再混合，
+## 在填充率吃紧的机器上这一读就是纯亏；0.97 和 1.0 肉眼分不出来（下面那层本来就要全黑）。
+var shade := Color(0.02, 0.02, 0.03, 1.0)
 var edge := Color(0.10, 0.12, 0.16, 0.85)
 
 ## 性能诊断（临时）：上一次 _draw 的耗时与三角形数，交给 game 汇总打印。
@@ -50,6 +52,7 @@ func _draw() -> void:
 	# 180 块就是 180 次——这是绘制侧最容易吃掉帧时间的地方。
 	var verts := PackedVector2Array()
 	var indices := PackedInt32Array()
+	var colors := PackedColorArray()
 	var tri := 0
 	for i in n:
 		var j := (i + 1) % n
@@ -72,6 +75,33 @@ func _draw() -> void:
 		verts.append(inner[j])
 		verts.append(oj)
 		verts.append(oi)
+		for _k in 4:
+			colors.append(shade)
+		indices.append(base)
+		indices.append(base + 1)
+		indices.append(base + 2)
+		indices.append(base)
+		indices.append(base + 2)
+		indices.append(base + 3)
+		tri += 2
+	# 视野边缘那条淡线：也拼进同一个三角形数组。
+	# 原来逐条 draw_line，48 条边就是 48 个独立绘制命令，每个都要单独提交——
+	# 这是黑幕最贵的部分（绘制调用从 146 涨到 240 就是它），全部并进来只有 1 个命令。
+	for i in n:
+		var j := (i + 1) % n
+		var a: Vector2 = inner[i]
+		var b: Vector2 = inner[j]
+		var span: Vector2 = b - a
+		if span.length_squared() < 0.0004:
+			continue
+		var nrm: Vector2 = span.normalized().orthogonal() * 0.5
+		var base := verts.size()
+		verts.append(a - nrm)
+		verts.append(b - nrm)
+		verts.append(b + nrm)
+		verts.append(a + nrm)
+		for _k in 4:
+			colors.append(edge)
 		indices.append(base)
 		indices.append(base + 1)
 		indices.append(base + 2)
@@ -80,13 +110,6 @@ func _draw() -> void:
 		indices.append(base + 3)
 		tri += 2
 	if tri > 0:
-		var colors := PackedColorArray()
-		colors.resize(verts.size())
-		colors.fill(shade)
 		RenderingServer.canvas_item_add_triangle_array(get_canvas_item(), indices, verts, colors)
 	last_tri_count = tri
 	last_draw_usec = Time.get_ticks_usec() - t0
-	# 视野边缘描一条极淡的线：纯黑边界太"硬"，有这条线才读得出"这是能见度而不是没画"
-	for i in n:
-		var j := (i + 1) % n
-		draw_line(inner[i], inner[j], edge, 1.0)

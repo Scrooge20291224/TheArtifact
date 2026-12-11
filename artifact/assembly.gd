@@ -266,6 +266,10 @@ func bake(p_modules: Array) -> void:
 		_add_visual(m)
 
 	mass = total_mass
+	# 形状总数：退出接触的回调可能落在下一次烘焙之后，用它挡住越界索引
+	_shape_count = 0
+	for _oid in get_shape_owners():
+		_shape_count += shape_owner_get_shape_count(_oid)
 	center_of_mass_mode = RigidBody2D.CENTER_OF_MASS_MODE_CUSTOM
 	center_of_mass = com
 	inertia = maxf(inertia_sum, 0.001)
@@ -1556,9 +1560,17 @@ func _prune_overrides() -> void:
 
 # ---------------------------------------------------------------- 撞击伤害
 
+## 烘焙提交的形状总数。退出接触的回调可能比烘焙晚一步到达（形状刚被删掉），
+## 那时物理层给的索引已经越界，`shape_find_owner` 会直接报错刷屏。
+## 用它做一次边界检查，越界就当"这块模块已经不在了"。
+var _shape_count := 0
+
+
 ## 形状索引 → 模块。物理回调只给索引，不能直接给节点，
 ## 所以走 shape owner 拿到对应的 CollisionShape2D，再查烘焙账本。
 func module_for_shape(shape_index: int):
+	if shape_index < 0 or shape_index >= _shape_count:
+		return null
 	var owner_id := shape_find_owner(shape_index)
 	if owner_id < 0:
 		return null
@@ -2729,7 +2741,19 @@ func _module_draw_color(m, multi: bool) -> Color:
 	return col
 
 
+## 本帧全部装配体的绘制耗时（微秒）。由 game.gd 的性能探针读走并清零。
+## 装配体是每帧重绘的（`_draw` 走 draw_* 逐块重建画布命令），弹丸一多就是成百上千次，
+## 这块开销发生在 `_physics_process` 之外，不走这个计数器就看不见。
+static var frame_draw_us := 0
+
+
 func _draw() -> void:
+	var _t := Time.get_ticks_usec()
+	_draw_body()
+	frame_draw_us += Time.get_ticks_usec() - _t
+
+
+func _draw_body() -> void:
 	var multi := modules.size() > 1
 	for m in modules:
 		var poly := PackedVector2Array()

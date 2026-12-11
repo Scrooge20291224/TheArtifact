@@ -132,7 +132,21 @@ func set_segment(p_origin: Vector2, p_end: Vector2, width: float) -> void:
 	queue_redraw()
 
 
+## 本帧全部伤害区（爆炸 / 激光）的耗时（微秒），由 game.gd 的性能探针读走并清零。
+## Area2D 的 `_physics_process` 是独立节点在跑，不经过 game.gd 的 `_physics_process`，
+## 所以不单独计时，它的开销会全部落进"渲染及其它"这个黑盒里。
+## 一次爆炸每 0.1s 要对所有重叠刚体的所有模块做遮挡计算（O(车×模块²)），
+## 多台敌人同时开火、爆炸叠在一起时，这里是头号嫌疑。
+static var frame_us := 0
+
+
 func _physics_process(delta: float) -> void:
+	var _t := Time.get_ticks_usec()
+	_physics_tick(delta)
+	frame_us += Time.get_ticks_usec() - _t
+
+
+func _physics_tick(delta: float) -> void:
 	_age += delta
 	if lifetime > 0.0 and _age >= lifetime:
 		queue_free()
