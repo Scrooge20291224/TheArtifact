@@ -319,6 +319,10 @@ func _module_radius(m) -> float:
 ## 中距离的目标也能被推一下，而不是只有贴脸才会动。
 ## 同一次爆炸只推一次（按结算间隔反复推会把车推成火箭）。
 ## 冲量作用在装配体原点：方向纯径向，偶尔带一点力矩，这正是偏心爆炸该有的样子。
+##
+## **超极限受力的当场析构**（DESIGN §6.2.1）：冲量是按"整车"标定的绝对量（榴弹 500），
+## 直接按质量除，0.012 质量的拦截弹会拿到 4 万 px/s——那不是"被炸飞"，是"被炸碎"。
+## 判据和撞击共用 `ImpactRules.BREAK_DV`：Δv 超过极限的 Artifact 直接析构，不再被推。
 func _push_blast(b) -> void:
 	if impulse <= 0.0:
 		return
@@ -331,7 +335,20 @@ func _push_blast(b) -> void:
 	if dist < 0.001 or falloff <= 0.0:
 		return
 	_pushed[id] = true
-	b.add_impulse(off / dist * impulse * falloff, b.global_position)
+	var j: float = impulse * falloff
+	if j / maxf(b.mass, 0.0001) > ImpactRules.BREAK_DV:
+		_break_body(b)
+		return
+	b.add_impulse(off / dist * j, b.global_position)
+
+
+## 整块当场析构。正常情况下 `lifecycle` 由发射方带进来；
+## 没有服务时退回 queue_free——至少不会留下一具以几万 px/s 乱飞的空壳。
+func _break_body(b) -> void:
+	if lifecycle != null:
+		lifecycle.destroy(b)
+	elif is_instance_valid(b):
+		b.queue_free()
 
 
 func _draw() -> void:

@@ -161,6 +161,63 @@ func polygon(
 	return pts
 
 
+## 单射线遮挡判定：从 `a` 到 `b` 之间有没有墙。
+## 这是完整多边形算法的**极简版**——不排序、不建数组、命中即返回。
+## 复杂度 O(线段数)，成本约为 `polygon()` 的 1/48，给 NPC 的"看得见 / 看不见"用。
+func line_blocked(a: Vector2, b: Vector2) -> bool:
+	if _sa.is_empty():
+		return _physics_blocked(a, b)
+	var dx := b.x - a.x
+	var dy := b.y - a.y
+	var span := sqrt(dx * dx + dy * dy)
+	if span < 0.0001:
+		return false
+	dx /= span
+	dy /= span
+	var nseg := _sa.size()
+	for k in nseg:
+		var v2 := _sv[k]
+		var den := dx * v2.y - dy * v2.x
+		if absf(den) < 0.000001:
+			continue
+		var pa := _sa[k]
+		var v1x := a.x - pa.x
+		var v1y := a.y - pa.y
+		var t := -(v1x * v2.y - v1y * v2.x) / den
+		if t < 0.0 or t >= span:
+			continue
+		var u := -(v1x * dy - v1y * dx) / den
+		if u < 0.0 or u > 1.0:
+			continue
+		return true
+	return false
+
+
+func _physics_blocked(a: Vector2, b: Vector2) -> bool:
+	if space == null:
+		return false
+	var q := PhysicsRayQueryParameters2D.create(a, b, occluder_mask)
+	return not space.intersect_ray(q).is_empty()
+
+
+## NPC 的"看得见这个点吗"：**方向衰减 + 单射线**。
+## 方向公式与 `polygon()` 完全一致（radius / back_ratio / curve 同一组），
+## 所以"AI 能看见的位置"和"玩家黑幕里亮着的位置"仍然是同一套语义，
+## 只是 NPC 不再为了一次是/否判定去算整圈多边形。
+func sees_point(from: Vector2, facing: Vector2, point: Vector2,
+		radius: float, back_ratio := 0.2, curve := 1.5) -> bool:
+	var d: Vector2 = point - from
+	var dist := d.length()
+	if dist < 0.0001 or dist > radius:
+		return false
+	if facing.length_squared() > 0.0001:
+		var cos_t := facing.normalized().dot(d / dist)
+		var reach := radius * (back_ratio + (1.0 - back_ratio) * pow((1.0 + cos_t) * 0.5, curve))
+		if dist > reach:
+			return false
+	return not line_blocked(from, point)
+
+
 ## 把一块**世界坐标轮廓**裁进可见多边形，返回看得见的那几块（世界坐标，可能 0~N 块）。
 ## 这是"看见墙/看见车"的完整答案：不是中心点过不过得了判定，
 ## 而是**看得见的那部分轮廓与它的顶点坐标**——AI 靠这些顶点判断"墙到哪、缝多宽"。

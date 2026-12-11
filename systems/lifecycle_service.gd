@@ -69,6 +69,12 @@ func _wreck(assembly, module) -> void:
 		return
 	module.release_buffs()
 	module.state = Types.State.WRECK
+	# 弹头被打废 = 失去推进与稳定：速度锐减。没有这一条，拦截弹把血打空了
+	# 也只是让它变成一块照样以原速撞人的铁——看起来就是"打中了却拦不住"。
+	if is_instance_valid(assembly) and assembly.is_ballistic:
+		assembly.linear_velocity *= 0.25
+		assembly.v_altitude *= 0.25
+		assembly.angular_velocity *= 0.5
 	if bus != null:
 		bus.module_disabled.emit(module)
 	if is_instance_valid(assembly):
@@ -90,6 +96,17 @@ func _destroy_module(assembly, module) -> void:
 		b.handle_module_destroyed(assembly, module)
 	else:
 		assembly.remove_module(module)
+
+
+## 极限受力（DESIGN §6.2.1）：一次受力超出结构承载，**跳过 WRECK 直接析构**。
+## 和 `damage()` 的区别只有"没有第二段血"：它不是被打残，是被一下打碎——
+## 不给残骸、不可修复，连接边照常断开、该分裂就分裂。
+func break_module(assembly, module) -> void:
+	if not is_instance_valid(assembly) or module == null:
+		return
+	if module.state == Types.State.DESTROYED:
+		return
+	_destroy_module(assembly, module)
 
 
 ## 整块直接消失：只给抛射体（寿命/低速自毁）这类"没有后续状态"的东西用。

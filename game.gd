@@ -5,6 +5,9 @@
 ## 墙是 Nature 的实体阻挡层，子弹走形状归因 → 生命周期 → 析构。
 
 const MAP_RANGE := 1200.0
+## 玩家可到达的世界范围：地面是 ±GRID_RANGE(1600)，留 150 余量给视口。
+## 超出这个范围，跟随玩家的相机会拍到地面之外（清屏色），画面就"没了"。
+const PLAYER_LIMIT := 1450.0
 ## 当前是"靶子测试场"：不生成墙与敌人，把中间场地空出来，让自转靶子能自由旋转。
 ## 需要恢复原样时把这两个数改回 60。
 const WALL_COUNT := 0
@@ -523,6 +526,10 @@ func _stage_builtin_wireless() -> bool:
 	if TEST_STAGE == 52:
 		var sc: Dictionary = Stage52Data.SCENES.get(STAGE52_VARIANT, {})
 		return bool(sc.get("builtin_wireless", true))
+	# 阶段 25：电子战（强制配对 / 强制对接）在内容层已经屏蔽，无线在这关没有任何用途，
+	# 挂在车尾既占体积又抢视线——先不装。它没有"被禁止"，只是这一关用不上。
+	if TEST_STAGE == 25:
+		return false
 	return TEST_STAGE >= 14
 
 
@@ -656,8 +663,8 @@ func _apply_test_stage() -> void:
 			_spawn_hinge_arm()
 			_hint = "V 摆臂（0° ↔ 75°）· 开起来看它跟不跟得上 · 左键打臂：掉的是臂自己的血"
 		25:
-			# 内容层：概念示例关。双盾跟着玩家进场，场地/敌人/目标全交给 level 脚本。
-			_spawn_shields()
+			# 内容层：概念示例关。**不带双盾**（V 形浮游盾暂时撤掉，先把车体外形做干净），
+			# 场地/敌人/胜负全交给 level 脚本。
 			_spawn_demo_level()
 		52:
 			# 阶段 52：控制拓扑重构的验收场地。玩家装什么由 data/stage52.gd 的声明表决定，
@@ -1968,9 +1975,10 @@ func _spawn_nature() -> void:
 
 
 ## 加一道墙：静态碰撞体 + Nature 阻挡层。阻挡靠碰撞体，效果靠层描述。
-func _add_wall(center: Vector2, size: Vector2) -> void:
+## 加一堵墙。`armor` 决定子弹能不能打穿：默认 20，给场地边界传一个大值就是"无敌墙"。
+func _add_wall(center: Vector2, size: Vector2, armor := 20.0) -> void:
 	var blocker := NatureBlocker.new()
-	blocker.setup(Rect2(center - size * 0.5, size))
+	blocker.setup(Rect2(center - size * 0.5, size), armor)
 	add_child(blocker)
 	_wall_centers.append(center)
 
@@ -2281,8 +2289,11 @@ func _spawn_player() -> void:
 	# 阶段 56 同理用履带：要绕墙、要贴边站，抓地稳才控制得住位置。
 	if TEST_STAGE == 25 or TEST_STAGE == 54 or TEST_STAGE == 56:
 		_current_model = 0
+	# 概念示例关用"车体 + 侧裙 + 首上 + 主炮"拼出来的一台车（纯多边形，无贴图）；
+	# 其余阶段仍然是单块底盘 + 内置枪的测试件。
+	var base_def: ModuleDef = DemoDefs.demo_hull() if TEST_STAGE == 25 else DemoDefs.model_def(_current_model, _player_needs_pose())
 	player_assembly = _make_player_assembly(
-		DemoDefs.model_def(_current_model, _player_needs_pose()),
+		base_def,
 		Vector2.ZERO,
 		0.0,
 		_stage_builtin_wireless()
@@ -2309,11 +2320,9 @@ func _player_source(index: int):
 
 
 func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float, builtin_wireless := false) -> AssemblyBody:
-	def.sprite_path = "res://mech.png"
 	def.input_group = &"player"
-	# 玩家载具的装甲：比默认散件硬，用来观察"打不同部位伤害不同"。
-	# 概念示例关是教学局，再加一档：第一次玩的人要能挨几下才学会看锥形视野。
-	def.armor = 30.0 if TEST_STAGE == 25 else 20.0
+	# 玩家载具的装甲不再单独加档：材质物理模型里装甲 = 材质密度 × 系数（DESIGN §22），
+	# 车体是装甲钢，本身就是全场最硬的一档。
 	var specs := [{
 		"def": def,
 		"xform": Transform2D.IDENTITY,
@@ -2345,12 +2354,30 @@ func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float, builtin_wir
 		# 阶段 21 带枪：子弹能不能穿过矮障碍，要能当场打一发看出来。
 		# 阶段 25 带对空机炮：概念示例关里有一架空中无人机，X 必须能切。
 		# 阶段 25：轴向主武器换成低频半自动炮，连发压制的活交给自动拦截塔。
-		var gun: ModuleDef = DemoDefs.weapon_semiauto() if TEST_STAGE == 25 else DemoDefs.weapon_cannon_aa() if TEST_STAGE == 19 else DemoDefs.weapon_cannon()
+		var gun: ModuleDef = DemoDefs.demo_cannon() if TEST_STAGE == 25 else DemoDefs.weapon_cannon_aa() if TEST_STAGE == 19 else DemoDefs.weapon_cannon()
 		specs.append({
 			"def": gun,
-			"xform": Transform2D(0.0, Vector2(16.0, 0.0)),
+			"xform": Transform2D(0.0, Vector2(8.0 if TEST_STAGE == 25 else 16.0, 0.0)),
 			"faction": Types.Faction.PLAYER,
 		})
+		if TEST_STAGE == 25:
+			# 车体两侧的侧裙（贴着车体上下边缘）+ 车头的首上装甲。
+			# 贴边：车体半高 16、侧裙半高 4.5 → 中心 20.5；车头 x 34、首上覆盖 −6…4 → 中心 40。
+			specs.append({
+				"def": DemoDefs.demo_skirt(),
+				"xform": Transform2D(0.0, Vector2(0.0, -20.5)),
+				"faction": Types.Faction.PLAYER,
+			})
+			specs.append({
+				"def": DemoDefs.demo_skirt(),
+				"xform": Transform2D(0.0, Vector2(0.0, 20.5)),
+				"faction": Types.Faction.PLAYER,
+			})
+			specs.append({
+				"def": DemoDefs.demo_glacis(),
+				"xform": Transform2D(0.0, Vector2(40.0, 0.0)),
+				"faction": Types.Faction.PLAYER,
+			})
 	var asm := bake.spawn_component(specs)
 	# 补图：出厂就一起烘焙的模块之间建链式物理边（DESIGN 16.7 第一步）。
 	# 链式 connected_by 重建依赖它；外装模块（capture 等）走 merge 的 seam 边。
@@ -2359,6 +2386,11 @@ func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float, builtin_wir
 	asm.position = pos
 	asm.rotation = rot
 	asm.controller_module = asm.modules[0]
+	if TEST_STAGE == 25:
+		# 概念示例关默认**鼠标驾驶**（阶段 8/9 同一套接线）：
+		# 车体 `turn` 的输入改由核心自己的 `steer` 输出供给，键盘 A/D 当帧失效；
+		# 在右下角信号面板里删掉这根接线，就换回键盘——两路同时只生效一路。
+		asm.set_signal_override(asm.controller_module, &"turn", asm.controller_module, &"steer")
 
 	var cam := Camera2D.new()
 	cam.position_smoothing_enabled = true
@@ -4111,6 +4143,47 @@ func _build_hud() -> void:
 	_update_hud()
 
 
+var _last_good_player_pos := Vector2.ZERO
+var _last_good_player_rot := 0.0
+
+
+## 玩家兜底（2026-12-11）：物理步进一旦把车推到地面之外、或算出非有限值，
+## 相机就跟着失效——位置是 NaN 时相机的画布变换无效，**整个世界层都不再绘制**；
+## HUD 在 CanvasLayer 上不受影响，于是画面只剩 HUD + 清屏色（整屏灰），
+## 而且不会自己恢复。这里在物理步进之后、相机/黑幕读位姿之前把玩家拉回来。
+## 恢复用**上一帧的正常位姿**而不是原点：否则一帧传送到地图中心，
+## 看上去就像被一发冲击波掀飞了大半张地图。
+func _keep_player_in_world() -> void:
+	if not is_instance_valid(player_assembly):
+		return
+	var p: Vector2 = player_assembly.global_position
+	var v: Vector2 = player_assembly.linear_velocity
+	var rot: float = player_assembly.rotation
+	if not (p.is_finite() and is_finite(rot)
+			and v.is_finite() and is_finite(player_assembly.angular_velocity)):
+		print("[world] 玩家位姿非有限值，回退到上一帧位置：pos=%s rot=%s" % [str(p), str(rot)])
+		player_assembly.global_position = _last_good_player_pos
+		player_assembly.rotation = _last_good_player_rot
+		player_assembly.linear_velocity = Vector2.ZERO
+		player_assembly.angular_velocity = 0.0
+		return
+	var q := Vector2(clampf(p.x, -PLAYER_LIMIT, PLAYER_LIMIT),
+		clampf(p.y, -PLAYER_LIMIT, PLAYER_LIMIT))
+	if q != p:
+		player_assembly.global_position = q
+		# 贴边后消掉朝外的速度分量，否则下一帧还会继续往外顶
+		if (p.x <= -PLAYER_LIMIT and v.x < 0.0) or (p.x >= PLAYER_LIMIT and v.x > 0.0):
+			v.x = 0.0
+		if (p.y <= -PLAYER_LIMIT and v.y < 0.0) or (p.y >= PLAYER_LIMIT and v.y > 0.0):
+			v.y = 0.0
+		player_assembly.linear_velocity = v
+		_last_good_player_pos = q
+		_last_good_player_rot = rot
+	else:
+		_last_good_player_pos = p
+		_last_good_player_rot = rot
+
+
 func _physics_process(delta: float) -> void:
 	for c in controllers:
 		c.tick(delta)
@@ -4118,6 +4191,8 @@ func _physics_process(delta: float) -> void:
 	assemblies = assemblies.filter(func(a): return is_instance_valid(a))
 	for a in assemblies:
 		a.step_physics(delta)
+	# 玩家兜底：必须在相机/黑幕读位姿之前修好，否则这一帧世界层就是空的
+	_keep_player_in_world()
 
 	# 强夺读条：必须在装配体步进之后推——候选判定读的是这一帧的控制源与位姿。
 	# 电子战被内容层屏蔽时整条链路（入侵 / 防守对抗 / 敌方登舰）都不推进：

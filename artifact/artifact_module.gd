@@ -8,6 +8,9 @@ extends RefCounted
 var uid := 0
 var def: ModuleDef
 var local_xform := Transform2D.IDENTITY
+## 炮塔朝向（相对装配体，弧度）。**纯动画**：不写 `local_xform`、不参与碰撞，
+## 命中判定永远是底座那块多边形。只有带炮管（`def.barrel_len > 0`）的模块才用。
+var turret_vis := 0.0
 var state := Types.State.ACTIVE
 var hp := 0.0
 ## 残骸耐久（第二段血量），功能血量归零后才开始扣

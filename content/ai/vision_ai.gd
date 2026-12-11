@@ -1,16 +1,16 @@
 extends "res://components/input_source.gd"
 
-## 敌人的"战场感知"驾驶 AI（DESIGN §19）。
+## 敌人的"战场感知"驾驶 AI（DESIGN §19 / §20）。
 ##
-## 关键约束：**它和玩家读同一套感知接口**（`systems/perception.gd`），
-## 也就是同一份"射线 × 墙线段"的可见多边形。区别只有一处——
-## 玩家那份多边形被画成黑幕，敌人这份只进决策，不画。
-## 因此结构上不存在"AI 偷看墙后"：它能看见的东西，玩家在那个位置也看得见。
+## **2026-12-10 改**：NPC 不再计算可见多边形，改成**一次单射线**：
+##   距离 + 方向衰减 → 从自己眼睛到目标拉一条线 → 被墙挡住就看不见。
+## 多边形那套算法原样冻结在 `systems/perception.gd` 里，留给**联机时的真人玩家**
+## （玩家与玩家之间需要"互相躲藏"的同等视野）。单机 NPC 用这条廉价路径。
 ##
-## 感知产出（每个重算周期刷新一次）：
-##   `sight_poly`     —— 自己这一帧的可见多边形
-##   `seen_nature`    —— 看得见的 Nature 轮廓块（世界坐标，逐块顶点）
-##   `seen_artifacts` —— 看得见的其它装配体轮廓块（逐模块求交）
+## 世界对 NPC 是**半透明明**的：Artifact 自带能力、场上物件、地形全局表都可以直接读
+## （所以它能规划掩体、选择目标）；**唯独"玩家此刻在哪"必须靠这一条视线获得**。
+## 这条边界就是"不作弊"：全局数据可以有，对手的实时位置不能凭空知道。
+##
 ## 决策只用 `sees_target`：看见就靠近，进 `stop_distance` 就收油，看不见就原地停。
 
 const PerceptionScript = preload("res://systems/perception.gd")
@@ -19,8 +19,6 @@ const PerceptionScript = preload("res://systems/perception.gd")
 var self_assembly = null
 ## 要追的目标（通常是玩家装配体）
 var target = null
-## 需要感知的其它装配体清单（除自己以外）。空 = 只认 `target`。
-var watchers: Array = []
 ## 场上 Nature 阻挡块的世界矩形。墙是静态的，开局灌一次就够。
 var nature_rects: Array = []
 
@@ -46,12 +44,25 @@ var weapon_range := 620.0
 ## 扣扳机允许的朝向误差（度），比 `align_tolerance` 更紧
 var fire_align_deg := 7.0
 
+## 炮塔（TurretAI 能力引用）。车体与炮口解耦：
+## 车头只负责"往哪开"，视野仍由车体正前方决定；炮塔可以单独转过来瞄准。
+## 看见目标时把 target 喂给它们，看不见就清空——没有记忆追踪。
+## 炮塔自己管转速、射界、冷却与开火，AI 只做一件事：告诉它"现在能看见谁"。
+var turrets: Array = []
+
+
+## 挂一门炮塔（传 `TurretAI` 能力本身，不是模块）。
+func add_turret(t) -> void:
+	if t != null:
+		turrets.append(t)
+
 var perception = null
-var sight_poly := PackedVector2Array()
 var sees_target := false
 var last_dist := 0.0
-var seen_nature: Array = []
-var seen_artifacts: Array = []
+## 视线调试数据（F9 用）：眼睛位置、瞄准点、这条线通不通。
+var eye_now := Vector2.ZERO
+var los_to := Vector2.ZERO
+var los_clear := false
 var _timer := 0.0
 
 
@@ -60,8 +71,6 @@ func setup(body, tgt, rects: Array) -> void:
 	self_assembly = body
 	target = tgt
 	nature_rects = rects
-	if watchers.is_empty():
-		watchers = [tgt]
 	perception = PerceptionScript.new()
 	var segs: Array = []
 	for r in rects:
@@ -99,48 +108,17 @@ func poll(delta: float) -> InputFrame:
 
 
 func _perceive() -> void:
-	var eye: Vector2 = self_assembly.global_transform * self_assembly.center_of_mass
+	eye_now = self_assembly.global_transform * self_assembly.center_of_mass
 	var facing: Vector2 = self_assembly.get_control_forward()
-	sight_poly = perception.polygon(eye, radius, facing, back_ratio, curve)
-	# Nature：按块求交，拿到的是"看得见的那半截墙"的顶点，而不是矩形中心过没过判定
-	seen_nature.clear()
-	for r in nature_rects:
-		var parts: Array = perception.visible_parts(sight_poly, _rect_outline(r))
-		if not parts.is_empty():
-			seen_nature.append_array(parts)
-	# Artifact：逐模块轮廓求交。只露出一个角的车也算看见。
-	seen_artifacts.clear()
-	sees_target = false
-	for a in watchers:
-		if not is_instance_valid(a) or a == self_assembly:
-			continue
-		var visible_any := false
-		for outline in _assembly_outlines(a):
-			var parts: Array = perception.visible_parts(sight_poly, outline)
-			if parts.is_empty():
-				continue
-			seen_artifacts.append_array(parts)
-			visible_any = true
-		if visible_any and a == target:
-			sees_target = true
-
-
-func _rect_outline(r: Rect2) -> PackedVector2Array:
-	return PackedVector2Array([
-		r.position,
-		Vector2(r.end.x, r.position.y),
-		r.end,
-		Vector2(r.position.x, r.end.y),
-	])
-
-
-## 一台装配体所有模块的世界轮廓（逐个模块的本地多边形变换到世界）
-func _assembly_outlines(a) -> Array:
-	var out: Array = []
-	for m in a.modules:
-		var xf: Transform2D = a.global_transform * m.local_xform
-		var poly := PackedVector2Array()
-		for q in m.def.polygon:
-			poly.append(xf * q)
-		out.append(poly)
-	return out
+	if is_instance_valid(target):
+		los_to = target.global_transform * target.center_of_mass
+		los_clear = not perception.line_blocked(eye_now, los_to)
+		sees_target = perception.sees_point(eye_now, facing, los_to, radius, back_ratio, curve)
+	else:
+		los_to = eye_now
+		los_clear = false
+		sees_target = false
+	# 炮塔跟随同一条"看见/看不见"的开关：车头看到哪，炮塔才允许打哪。
+	for t in turrets:
+		if t != null:
+			t.target = target if sees_target else null

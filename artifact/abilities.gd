@@ -1380,13 +1380,20 @@ class TurretAI extends ModuleAbility:
 	## 近防模式：不扫雷达（不看阵营、不看视野），只抓飞行中的 grenade 弹体。
 	## 和 lob 是两种完全不同的用法：lob 打人，projectile_only 打弹。
 	var projectile_only := false
-	## 炮塔模式：只转自己的模块，不动整车。姿态留给玩家瞄轴向武器。
+	## 炮塔模式：只推进"画出来的炮管朝向"，**模块本身不动**（模块没有本体变换，
+	## 也不参与碰撞）。射击是全向的：看见谁就转到谁，没有射界限制。
+	## 车体的前向视野决定"能不能看见"，炮塔只负责补角度。
 	var turret_mount := false
 	var turret_rate_deg := 540.0
-	## 自动换平面：目标高度超过这个值就用对空弹，落回地面就用对地弹。
-	## 近防塔不需要玩家按 X——它自己按目标高度切。
+	## 自动换平面：目标在 AIR 层就用对空弹，否则用对地弹。
+	## 近防塔不需要玩家按 X——它自己按目标**所在的物理层**切。
+	## 不用高度阈值：榴弹在 altitude ≥ H_AIR 时整块切进 AIR 层，
+	## 阈值若与 H_AIR 不一致（曾用 60，而 H_AIR = 100），中间那 40px
+	## 就会拿地面弹去打天上的目标——看起来正是"切了但打不中"。
 	var bullet_def_air = null
-	var air_threshold := 60.0
+	## 优先打带战斗部的东西（榴弹/火箭），普通弹药排在后面。
+	## 否则两把高射速机炮扫来的子弹会永远占住炮口，致命榴弹反而轮不到。
+	var prioritize_warheads := true
 	## 近防模式锁定的是"装配体"而不是模块：弹体血量归零后模块会从列表里消失，
 	## 只剩一个还在飞的残骸——这正是要继续打的东西，不能因为模块没了就丢锁。
 	var _proj = null
@@ -1419,7 +1426,8 @@ class TurretAI extends ModuleAbility:
 		if not is_instance_valid(_proj):
 			return Vector2.INF
 		var xf: Transform2D = body.global_transform * module.local_xform
-		var muzzle: Vector2 = xf * muzzle_offset
+		var muzzle: Vector2 = body.global_transform * module.centroid_local() \
+			if turret_mount else xf * muzzle_offset
 		var base: Vector2 = _proj.global_transform * _proj.center_of_mass
 		var p := base
 		for i in 3:
@@ -1459,8 +1467,10 @@ class TurretAI extends ModuleAbility:
 		return Vector2(t, (rel + v * t).length())
 
 	## 近防专用：只找"朝我飞来、够快、而且真的会打到我"的弹体。
-	## 命中顺序按最近接近时刻排，不按距离：加农炮弹比榴弹快得多，
-	## 按距离挑会被慢榴弹占住炮口，快弹飞到脸上才轮到它。
+	## 命中顺序：**先按威胁性质，再按最近接近时刻**。
+	## 带战斗部的（榴弹/火箭）优先，普通弹药其后；同一档里按到达时间。
+	## 只按时间排的话，两把高射速机炮扫来的子弹会永远占住炮口（它们总是更近），
+	## 慢一点但致命的榴弹反而没人管——这就是"对空拦截没切过去"的根因。
 	func _find_incoming(body, faction: int, radius: float):
 		var origin: Vector2 = body.global_transform * body.center_of_mass
 		var space: PhysicsDirectSpaceState2D = body.get_world_2d().direct_space_state
@@ -1475,6 +1485,7 @@ class TurretAI extends ModuleAbility:
 		q.collision_mask = Types.LAYER_ARTIFACT | Types.LAYER_AIR
 		q.collide_with_bodies = true
 		var best = null
+		var best_rank := 2
 		var best_t := INF
 		for h in space.intersect_shape(q, 32):
 			var asm = h.get("collider")
@@ -1484,15 +1495,21 @@ class TurretAI extends ModuleAbility:
 				continue
 			if asm.modules.is_empty() or asm.modules[0].faction == faction:
 				continue
+			var d = asm.modules[0].def
 			# 地面弹丸（机炮/穿甲弹）和对空榴弹都算：只要朝我飞来就拦
-			if not (asm.modules[0].def.grenade or asm.is_ballistic):
+			if not (d.grenade or asm.is_ballistic):
 				continue
-			if asm.linear_velocity.length() < min_target_speed:
+			# 榴弹高抛时水平速度可以很小（接近垂直落下），按普通弹的门槛会被误判成"不动"
+			if not d.grenade and asm.linear_velocity.length() < min_target_speed:
 				continue
 			var th := _threat(body, asm)
 			if th.x == INF or th.y > threat_radius:
 				continue
-			if th.x < best_t:
+			var rank := 0 if (d.grenade or d.explode_radius > 0.0) else 1
+			if not prioritize_warheads:
+				rank = 0
+			if rank < best_rank or (rank == best_rank and th.x < best_t):
+				best_rank = rank
 				best_t = th.x
 				best = asm
 		return best
@@ -1555,13 +1572,16 @@ class TurretAI extends ModuleAbility:
 			return
 		var err := 0.0
 		if turret_mount:
-			# 只转炮塔模块：局部朝向按转速上限追目标，车体姿态完全不动
-			var want: float = to_aim.angle() - body.global_rotation
-			var cur: float = module.local_xform.get_rotation()
+			# 炮塔模块**不动**：模块没有本体变换，也没有会转的碰撞形状。
+			# 这里只推进"画出来的炮管"朝向，命中判定永远落在底座多边形上。
+			var raw_want := angle_difference(body.global_rotation, to_aim.angle())
+			var cur: float = module.turret_vis
 			var step: float = deg_to_rad(turret_rate_deg) * delta
-			var err_m := angle_difference(cur, want)
-			var new_rot: float = cur + clampf(err_m, -step, step)
-			module.local_xform = Transform2D(new_rot, module.local_xform.origin)
+			var err_m := angle_difference(cur, raw_want)
+			var dv := clampf(err_m, -step, step)
+			if absf(dv) > 0.0005:
+				module.turret_vis = wrapf(cur + dv, -PI, PI)
+				body.queue_redraw()
 			err = err_m
 		else:
 			err = angle_difference(body.get_control_forward().angle(), to_aim.angle())
@@ -1573,14 +1593,18 @@ class TurretAI extends ModuleAbility:
 		# 开火有声：被这发子弹惊动的雷达，下一轮扫描可以隔着墙锁定
 		if makes_noise:
 			body.mark_noise()
+		# 出膛点：炮塔模块只有底座，子弹从**模块中心**射出；炮管只是动画。
+		# 非炮塔武器（固定安装）仍然沿模块前向的枪口偏移出膛。
 		var xf: Transform2D = body.global_transform * module.local_xform
-		var muzzle: Vector2 = xf * muzzle_offset
+		var muzzle: Vector2 = body.global_transform * module.centroid_local() \
+			if turret_mount else xf * muzzle_offset
 		var dir: Vector2 = (aim - muzzle).normalized()
 		# 按目标当前高度自动选弹种：高飞用对空弹，贴地/落地用对地弹。
 		# 近防塔因此不用玩家切 X，抛射弹飞到哪一段它就跟哪一段。
 		var shot_def = bullet_def
 		if projectile_only and bullet_def_air != null and is_instance_valid(_proj):
-			if _proj.altitude > air_threshold:
+			# 直接照目标的物理层换弹种：AIR 层就是空中，地面层就是地面。
+			if _proj.collision_layer == Types.LAYER_AIR:
 				shot_def = bullet_def_air
 		# 抛射：按水平距离解高低角，竖直初速交给弹体自己积分高度。
 		# 解不出来（太远/太近）才落到下面的直射分支。

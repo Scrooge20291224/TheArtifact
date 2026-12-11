@@ -25,7 +25,7 @@ import random
 import struct
 import wave
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TEX_DIR = os.path.join(ROOT, "assets", "tex")
@@ -72,6 +72,119 @@ def bake_textures() -> None:
         out_path = os.path.join(TEX_DIR, name + ".png")
         img.save(out_path, "PNG", optimize=True)
         print("[tex] 写出", out_path, img.size)
+
+
+# ---------------------------------------------------------------- 模块材质
+#
+# 六类材质各生成一张 256² 可平铺灰度图，运行时由模块配色染成最终颜色。
+# 形体仍由模块多边形决定，纹理只负责"这一块是什么功能"：
+#   装甲（筋板+铆钉）/ 武器（炮钢沟槽）/ 骨架（斜撑）/ 机械（齿轮）
+#   / 电路（走线网格）/ 发动机（散热格栅）
+MAT_NAMES = ["armor", "weapon", "frame", "machine", "electric", "engine"]
+MAT_SIZE = 256
+MAT_GAIN = {
+    "armor": 1.0,
+    "weapon": 0.80,
+    "frame": 0.95,
+    "machine": 1.0,
+    "electric": 0.90,
+    "engine": 0.95,
+}
+
+
+def _noise_base(size: int, seed: int) -> Image.Image:
+    rnd = random.Random(seed)
+    img = Image.new("L", (size, size))
+    px = img.load()
+    for y in range(size):
+        for x in range(size):
+            px[x, y] = 205 + rnd.randint(-26, 26)
+    return img.filter(ImageFilter.GaussianBlur(1.1))
+
+
+def _paint_armor(d: ImageDraw.ImageDraw, size: int) -> None:
+    for k in range(0, size + 1, 64):
+        d.line([(k, 0), (k, size)], fill=150, width=2)
+        d.line([(0, k), (size, k)], fill=150, width=2)
+    for j in range(8, size, 64):
+        for i in range(8, size, 64):
+            d.ellipse([i - 2, j - 2, i + 2, j + 2], fill=238)
+            d.ellipse([i + 20, j - 3, i + 24, j + 1], fill=160)
+
+
+def _paint_weapon(d: ImageDraw.ImageDraw, size: int) -> None:
+    for y in range(0, size, 16):
+        d.line([(0, y), (size, y)], fill=118, width=3)
+        d.line([(0, y + 6), (size, y + 6)], fill=212, width=1)
+    rnd = random.Random(31)
+    for _ in range(12):
+        y = rnd.randrange(size)
+        x = rnd.randrange(size)
+        d.line([(x, y), (min(size, x + 40), y)], fill=228, width=1)
+
+
+def _paint_frame(d: ImageDraw.ImageDraw, size: int) -> None:
+    for k in range(-size, size * 2, 40):
+        d.line([(k, 0), (k + size, size)], fill=148, width=4)
+        d.line([(k + size, 0), (k, size)], fill=168, width=2)
+
+
+def _paint_machine(d: ImageDraw.ImageDraw, size: int) -> None:
+    for y in range(22, size, 48):
+        for x in range(22, size, 48):
+            d.ellipse([x - 14, y - 14, x + 14, y + 14], outline=128, width=4)
+            d.ellipse([x - 4, y - 4, x + 4, y + 4], fill=242)
+            for a in range(0, 360, 60):
+                px = x + int(17 * math.cos(math.radians(a)))
+                py = y + int(17 * math.sin(math.radians(a)))
+                d.ellipse([px - 2, py - 2, px + 2, py + 2], fill=160)
+
+
+def _paint_electric(d: ImageDraw.ImageDraw, size: int) -> None:
+    for k in range(0, size, 32):
+        d.line([(k, 0), (k, size)], fill=108, width=1)
+        d.line([(0, k), (size, k)], fill=108, width=1)
+    rnd = random.Random(21)
+    for _ in range(9):
+        x = rnd.randrange(size)
+        y = rnd.randrange(size)
+        pts = [(x, y)]
+        for _ in range(4):
+            x = max(0, min(size - 1, x + rnd.choice([-32, 32])))
+            y = max(0, min(size - 1, y + rnd.choice([-32, 32])))
+            pts.append((x, y))
+        d.line(pts, fill=235, width=2)
+        d.ellipse([x - 3, y - 3, x + 3, y + 3], fill=250)
+
+
+def _paint_engine(d: ImageDraw.ImageDraw, size: int) -> None:
+    for x in range(10, size, 26):
+        d.rounded_rectangle([x, 0, x + 14, size], radius=6, fill=116, outline=222, width=2)
+        for y in range(14, size, 28):
+            d.line([(x + 4, y), (x + 10, y)], fill=188, width=2)
+
+
+MAT_PAINTERS = {
+    "armor": _paint_armor,
+    "weapon": _paint_weapon,
+    "frame": _paint_frame,
+    "machine": _paint_machine,
+    "electric": _paint_electric,
+    "engine": _paint_engine,
+}
+
+
+def bake_materials() -> None:
+    os.makedirs(TEX_DIR, exist_ok=True)
+    for idx, name in enumerate(MAT_NAMES):
+        img = _noise_base(MAT_SIZE, seed=7 + idx)
+        d = ImageDraw.Draw(img)
+        MAT_PAINTERS[name](d, MAT_SIZE)
+        gain = MAT_GAIN[name]
+        img = img.point(lambda v, g=gain: max(0, min(255, int(v * g))))
+        out_path = os.path.join(TEX_DIR, "mat_%s.png" % name)
+        img.save(out_path, "PNG", optimize=True)
+        print("[mat] 写出", out_path, img.size)
 
 
 SAMPLE_RATE = 44100
@@ -190,4 +303,5 @@ def bake_sfx() -> None:
 
 if __name__ == "__main__":
     bake_textures()
+    bake_materials()
     bake_sfx()

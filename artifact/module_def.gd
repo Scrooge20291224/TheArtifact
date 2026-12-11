@@ -53,6 +53,8 @@ class ThrusterSpec:
 var id: StringName = &""
 var polygon := PackedVector2Array()
 var mass := 1.0
+## 血的来源在"面积"：生成模块时 `apply_physical_model()` 会按 `polygon` 重算，
+## 这里的值只在抛射体 / 可通行地形这两类豁免件上生效。
 var grip := 0.0
 ## 底盘类型：决定"怎么过矮障碍"。障碍本身不区分谁在过它，
 ## 四档差异全部写在底盘这一侧——同一块碎石堆对履带是 0.35、对机甲 0.6，
@@ -73,6 +75,8 @@ var no_collision := false
 ## 转向输入增益：缩放 `tank` 差速与 `turn` 纯转向通道的转向轴，不动油门。
 ## 重型/高抓地载具可以 <1，做出"加速快、转向沉"的手感，不必用质量同时兼顾两件事。
 var steer_gain := 1.0
+## 功能血量。2026-12-10 起由**多边形面积**推出（面积 × HP_PER_AREA），与材质无关；
+## 手写的值只在抛射体 / 可通行地形这类豁免件上生效。
 var hp := 10.0
 ## 燃料箱容量：**满出力可持续的秒数**（不是焦耳）。0 = 这块模块不是油箱。
 ## 用"秒"作单位有两个好处：玩家一眼能读懂续航；换更大功率的推进器时，
@@ -84,7 +88,22 @@ var fuel_seconds := 0.0
 var hp_wreck := 0.0
 var is_core := false
 var color := Color(0.62, 0.62, 0.68)
+## 材质类别（DESIGN §21.2）：外形仍由 `polygon` 决定，这一项只决定"表面长什么样"。
+## 六类各自一张可平铺纹理，按模块类型分配——武器归武器、装甲归装甲、
+## 骨架归骨架、机械归机械、电路归电路、发动机归发动机，一眼能读出功能。
+const MAT_ARMOR := &"armor"
+const MAT_WEAPON := &"weapon"
+const MAT_FRAME := &"frame"
+const MAT_MACHINE := &"machine"
+const MAT_ELECTRIC := &"electric"
+const MAT_ENGINE := &"engine"
+var material: StringName = MAT_ARMOR
 var sprite_path := ""
+## 炮管**只是画出来的动画**：模块本身不转、不参与碰撞（DESIGN §22）。
+## 炮塔模块只有底座一个 Artifact，炮管长度/宽度只影响 `AssemblyBody._draw`。
+## 0 = 不画炮管。
+var barrel_len := 0.0
+var barrel_width := 0.0
 var thrusters: Array[ThrusterSpec] = []
 
 ## 信号口：模块对外的"命令接口"。与结构对接端口（dock port）是两回事，
@@ -119,8 +138,10 @@ var drift_restable := 0.0
 var drift_angle_trigger := 25.0
 var drift_angle_restable := 12.0
 ## 装甲值（硬度），与血量是两回事：它只削减每次命中的穿透威力，不参与存亡判定。
+## 2026-12-10 起由**材质密度**推出（密度 × ARMOR_PER_DENSITY），不再逐模块手写；
+## 手写的值只在抛射体 / 可通行地形这类豁免件上生效。
 ## 烘焙后每个模块仍保留自己的多边形，命中哪个形状就查哪个模块的装甲，
-## 所以同一辆车不同部位抗性不同。
+## 所以同一辆车不同部位抗性不同——抗性差异现在来自"这一块是什么材料"。
 var armor := 0.0
 ## 抓地力乘数（物理属性，不是 ability）。多个模块连乘，烘焙时直接聚合。
 ## 物理量（质量、摩擦、惯量）一律走定义字段，不注册为 ability。
@@ -351,3 +372,56 @@ func add_input_port(
 func add_output_port(id: StringName, semantic: StringName, shape: StringName = &"pulse") -> ModuleDef:
 	output_ports.append(SignalPort.new(id, semantic, shape))
 	return self
+
+
+# ---------------------------------------------------------------- 材质物理模型
+#
+# 2026-12-10 定稿：**材质决定密度**，其余物理量全部由"密度 × 面积"推出，
+# 不再逐个模块手写。规则只有三条：
+#   装甲 = 密度 × ARMOR_PER_DENSITY   （硬度只看材料，不看大小）
+#   血量 = 面积 × HP_PER_AREA         （结构量只看大小，不看材料）
+#   质量 = 面积 × 密度 × MASS_PER_AREA_DENSITY
+#
+# 两个豁免（它们不是"车体结构件"，数值是各自玩法的参数，不能被公式覆盖）：
+#   · 抛射体（`ballistic`）：质量/装甲是弹道与撞击分摊参数，`_bake_mass` 本来就不缩放它们；
+#   · 可通行地形（`no_collision`）：甲板质量决定"被蹬了会不会滑"，是关卡手感参数。
+
+const MATERIAL_DENSITY := {
+	&"armor": 7.8,
+	&"weapon": 7.0,
+	&"frame": 4.5,
+	&"machine": 6.0,
+	&"electric": 3.0,
+	&"engine": 5.0,
+}
+const ARMOR_PER_DENSITY := 8.0
+const HP_PER_AREA := 0.03
+const MASS_PER_AREA_DENSITY := 0.0002
+
+
+## 材质密度。未登记的材质按钢（装甲）算，保证总有值。
+func density() -> float:
+	return MATERIAL_DENSITY.get(material, MATERIAL_DENSITY[MAT_ARMOR])
+
+
+## 多边形面积（鞋带公式，与绘制形状完全一致）。
+func area() -> float:
+	var n := polygon.size()
+	if n < 3:
+		return 0.0
+	var acc := 0.0
+	for i in n:
+		acc += polygon[i].cross(polygon[(i + 1) % n])
+	return absf(acc) * 0.5
+
+
+## 按材质物理模型重算三个派生量。由 `bake_service.make_module` 在生成模块前调用，
+## 所以"手写的 mass/hp/armor"只在豁免件上有效，结构件一律以本函数为准。
+func apply_physical_model() -> void:
+	if ballistic or no_collision:
+		return
+	var a := area()
+	var d := density()
+	mass = a * d * MASS_PER_AREA_DENSITY
+	armor = d * ARMOR_PER_DENSITY
+	hp = a * HP_PER_AREA

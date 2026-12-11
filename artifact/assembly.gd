@@ -137,6 +137,8 @@ var dock_guard_spin := 0.0
 func _ready() -> void:
 	gravity_scale = 0.0
 	can_sleep = false
+	# 材质 UV 会跨过 0 与 1，必须允许平铺，否则模块边缘会拉出一条被钳住的色带。
+	texture_repeat = CanvasItem.TEXTURE_REPEAT_ENABLED
 	collision_layer = Types.LAYER_ARTIFACT
 	collision_mask = Types.LAYER_NATURE | Types.LAYER_ARTIFACT
 	var mat := PhysicsMaterial.new()
@@ -369,7 +371,16 @@ func _clear_baked_nodes() -> void:
 	_shape_to_module.clear()
 
 
+## 模块贴图开关（2026-12-10 关掉）。
+## 现阶段所有 artifact 一律用**多边形本体**表现：外形就是你堆出来的那块模块，
+## 不再用整机贴图遮住拼接关系。地面 / 墙体这类 Nature 仍然保留贴图。
+## 想恢复：改 true 并给模块填 `sprite_path`。
+const USE_MODULE_SPRITES := false
+
+
 func _add_visual(m) -> void:
+	if not USE_MODULE_SPRITES:
+		return
 	if m.def.sprite_path == "":
 		return
 	var tex := load(m.def.sprite_path)
@@ -1481,9 +1492,15 @@ func module_for_shape(shape_index: int):
 ## 等物理解算完两个刚体已经被弹开了，读当前速度会明显偏小。
 func _on_body_shape_entered(_rid: RID, other: Node, other_shape: int, local_shape: int) -> void:
 	if not (other is AssemblyBody):
-		# 撞墙：普通 Artifact 不结算；抛射体要判跳弹/穿透/撞碎
-		if is_ballistic and other is CollisionObject2D:
-			_register_wall_hit(other as CollisionObject2D, other_shape)
+		# 撞墙：普通 Artifact 不结算伤害；抛射体要判跳弹/穿透/撞碎
+		if not (other is CollisionObject2D):
+			return
+		var wall := other as CollisionObject2D
+		if is_ballistic:
+			_register_wall_hit(wall, other_shape)
+			return
+		# 非弹道体撞墙只判"极限受力"：墙按无限质量算，Δv 就是法向速度本身
+		_register_wall_break(wall, other_shape, local_shape)
 		return
 	var o := other as AssemblyBody
 	if o == self:
@@ -1498,6 +1515,20 @@ func _on_body_shape_entered(_rid: RID, other: Node, other_shape: int, local_shap
 ## （现象：子弹停在对方模块边界上，血条一动不动）。
 func prime_motion() -> void:
 	_prev_velocity = linear_velocity
+
+
+## 非弹道体撞墙：只判极限受力。墙按无限质量算，一次撞击的 Δv 就是法向速度，
+## 所以"失控高速撞墙"会把撞上去的那块模块当场撞碎。判定在接触回调，执行在帧首。
+func _register_wall_break(wall: CollisionObject2D, wall_shape: int, local_shape: int) -> void:
+	var module = module_for_shape(local_shape)
+	if module == null:
+		return
+	var normal := _face_normal_at(wall, wall_shape, global_position)
+	if normal == Vector2.ZERO:
+		return
+	var v_n: float = absf(_prev_velocity.dot(normal))
+	if v_n > ImpactRules.BREAK_DV:
+		_pending_impacts.append({"kind": "break_wall", "other": wall, "module": module})
 
 
 ## 抛射体撞静态体：墙不会受伤，只决定子弹的结局。
@@ -1631,6 +1662,14 @@ func _record_impact(o: AssemblyBody, other_shape: int, local_shape: int) -> void
 		other_damage *= ricochet_damage_scale
 	# 干扰弹的物理伤害不特殊处理：它质量与装甲都很低，`ImpactRules.split` 自然给出很小的数。
 	# 系统里没有"预设伤害值"，所以也不该为干扰弹写一条"伤害清零"的特例。
+	# 极限受力：同一份冲量给两侧各自造成的 Δv，超过极限的那一侧当场析构。
+	# 判定在这里、执行在 `_resolve_impacts`——物理回调里不能改拓扑。
+	# 穿透时子弹自身不吃这一份（与伤害的豁免同源），否则所有穿甲弹都会自碎。
+	var j: float = ImpactRules.impulse(mass, o.mass, use_speed)
+	var break_my = my_module if j / maxf(mass, 0.0001) > ImpactRules.BREAK_DV else null
+	var break_other = other_module if j / maxf(o.mass, 0.0001) > ImpactRules.BREAK_DV else null
+	if kind == "pierce":
+		break_my = null
 	_pending_impacts.append({
 		"kind": kind,
 		"other": o,
@@ -1641,10 +1680,12 @@ func _record_impact(o: AssemblyBody, other_shape: int, local_shape: int) -> void
 		"other_damage": other_damage,
 		"emp": emp_charge,
 		"ignore_core": ignore_core if is_ballistic else null,
+		"break_my": break_my,
+		"break_other": break_other,
 	})
 	# 爆炸：弹头正面命中时炸开一片寿命极短的伤害性 Nature
 	# （跳弹与穿透不炸，只有真正"打在东西上"才炸）
-	if collision_damage_enabled and kind == "impact" and my_module.def.explode_radius > 0.0:
+	if collision_damage_enabled and kind == "impact" and _explodes():
 		# 平面按引爆瞬间的实际高度：榴弹在地面高度炸开就只伤地面目标
 		_spawn_explosion(my_module.def, altitude >= Types.H_AIR)
 
@@ -1679,6 +1720,10 @@ func _resolve_impacts() -> void:
 	var pending := _pending_impacts
 	_pending_impacts = []
 	for e in pending:
+		if e["kind"] == "break_wall":
+			if collision_damage_enabled and lifecycle != null:
+				lifecycle.break_module(self, e["module"])
+			continue
 		if e["kind"] == "ricochet_wall":
 			_ricochet_off(e["normal"])
 			continue
@@ -1705,6 +1750,13 @@ func _resolve_impacts() -> void:
 		var ig = e.get("ignore_core")
 		if ig != null and e["other_module"] != null and o.signal_source(e["other_module"]) == ig:
 			continue
+		# 极限受力：一击的 Δv 超过极限的那一侧直接析构。先析构再结算伤害——
+		# 析构后模块 state 已是 DESTROYED，`lifecycle.damage` 会自己跳过，不会二次扣血。
+		if collision_damage_enabled and lifecycle != null and e.get("break_my") != null:
+			lifecycle.break_module(self, e["break_my"])
+		if collision_damage_enabled and is_instance_valid(o) and o.lifecycle != null \
+				and e.get("break_other") != null:
+			o.lifecycle.break_module(o, e["break_other"])
 		if collision_damage_enabled and e["my_damage"] > 0.0 and lifecycle != null:
 			lifecycle.damage(self, e["my_module"], e["my_damage"])
 		# 上面可能已经把本体重烘焙（甚至析构），对方仍要独立结算
@@ -1802,6 +1854,11 @@ func _rebuild_projectile() -> void:
 	if is_ballistic:
 		linear_damp_mode = RigidBody2D.DAMP_MODE_REPLACE
 		linear_damp = 0.0
+		# 连续碰撞：拦截弹 1500 对炮弹 820，闭合速度 2300 px/s；
+		# 60Hz 物理帧走 38px，比两个形状半径之和还大，不开 CCD 会互相穿过去。
+		continuous_cd = RigidBody2D.CCD_MODE_CAST_SHAPE
+	else:
+		continuous_cd = RigidBody2D.CCD_MODE_DISABLED
 
 
 ## 射击平面：整块只要有一块模块声明在空中，整块就在 AIR 层。
@@ -1958,8 +2015,14 @@ func _enter_ground_layer() -> void:
 
 ## 这枚弹有没有战斗部：判据是"定义的爆炸半径 > 0"，不是"有没有高度"。
 ## 退化直射的平射弹没有高度，但同样是会炸的炮弹。
+## 战斗部还在不在：模块被打成残骸（WRECK）之后就不该再炸。
+## 否则近防塔把它打没血了，它照样落地开花——"拦下来了"和"没拦住"看起来完全一样，
+## 近防塔就白装了。已经炸开的伤害区不受影响（那是独立的 Nature）。
 func _explodes() -> bool:
-	return not modules.is_empty() and modules[0].def.explode_radius > 0.0
+	if modules.is_empty():
+		return false
+	var m = modules[0]
+	return m.def.explode_radius > 0.0 and m.state == Types.State.ACTIVE
 
 
 ## 落地/撞墙/引信到点的统一引爆：爆炸平面取引爆瞬间的实际高度，不取弹种常量。
@@ -2531,36 +2594,103 @@ func active_core_count() -> int:
 
 # ---------------------------------------------------------------- 绘制
 
-## 模块蒙皮：**所有没有专属 sprite 的模块共用一张可平铺的装甲贴图**，
-## 每个顶点按"局部坐标 / MODULE_UV_SPAN"取 UV，再用 `def.color` 或整块 `tint` 染色。
-## 换贴图只改这一处；模块外形仍然只由 `polygon` 决定，几何与物理一律不动。
-const HULL_TEX := preload("res://assets/tex/hull.png")
-const MODULE_UV_SPAN := 240.0
+## 模块用**多边形 + 材质纹理**绘制（DESIGN §21.2）：
+## 外形仍然完全由 `ModuleDef.polygon` 决定，纹理只贴在多边形内部，不改变形状。
+## 六类材质各一张可平铺灰度图，最终颜色 = 模块配色 lerp 材质基色，
+## 所以"武器 / 装甲 / 骨架 / 机械 / 电路 / 发动机"能一眼分开，同时又保留阵营色。
+## 倒角：在轮廓内侧描一圈 1px 亮线，让每块模块有厚度，不改变形状与判定。
+const MODULE_EDGE_LIGHT := Color(1.0, 1.0, 1.0, 0.12)
+
+## UV 密度：局部坐标每 64px 走完一张纹理。数值越小纹理越细。
+const MAT_UV_TILE := 64.0
+## 材质基色：模块自己的 `color` 与它混合后作为顶点色（纹理本身是灰度的）。
+const MAT_COLORS := {
+	&"armor": Color(0.62, 0.66, 0.73),
+	&"weapon": Color(0.38, 0.40, 0.45),
+	&"frame": Color(0.50, 0.45, 0.38),
+	&"machine": Color(0.60, 0.54, 0.40),
+	&"electric": Color(0.34, 0.55, 0.60),
+	&"engine": Color(0.66, 0.42, 0.28),
+}
+## 模块配色对材质的让步比例：0.65 时材质主导演色，原 color 只提供倾向。
+const MAT_COLOR_BLEND := 0.65
+
+static var _mat_tex_cache := {}
+
+
+## 材质贴图：`assets/tex/mat_<material>.png`。加载失败返回 null，退回纯色块。
+static func material_texture(mat: StringName) -> Texture2D:
+	if _mat_tex_cache.has(mat):
+		return _mat_tex_cache[mat]
+	var path := "res://assets/tex/mat_%s.png" % String(mat)
+	var tex: Texture2D = load(path) if ResourceLoader.exists(path) else null
+	_mat_tex_cache[mat] = tex
+	return tex
+
+
+## 一块模块的最终颜色：模块配色 → 材质基色 → 多模块再轻微并入整机 tint。
+func _module_draw_color(m, multi: bool) -> Color:
+	var col: Color = m.def.color
+	var mat: Color = MAT_COLORS.get(m.def.material, MAT_COLORS[&"armor"])
+	col = col.lerp(mat, MAT_COLOR_BLEND)
+	if multi:
+		col = col.lerp(tint, 0.15)
+	if not m.is_active():
+		col = Color(0.30, 0.30, 0.33)
+	return col
+
 
 func _draw() -> void:
+	var multi := modules.size() > 1
 	for m in modules:
-		if m.def.sprite_path != "":
-			continue
 		var poly := PackedVector2Array()
 		for p in m.def.polygon:
 			poly.append(m.local_xform * p)
-		var col: Color = m.def.color
-		if modules.size() > 1:
-			col = tint
-		if not m.is_active():
-			col = Color(0.30, 0.30, 0.33)
-		var uvs := PackedVector2Array()
-		var cols := PackedColorArray()
-		for p in poly:
-			uvs.append(p / MODULE_UV_SPAN + Vector2(0.15, 0.15))
-			cols.append(col)
-		# 带 UV 的多边形填充：一张贴图铺到任意形状上，颜色按模块染
-		draw_polygon(poly, cols, uvs, HULL_TEX)
+		var col := _module_draw_color(m, multi)
+		var tex := material_texture(m.def.material)
+		if tex != null and m.is_active():
+			var cols := PackedColorArray()
+			var uvs := PackedVector2Array()
+			for p in poly:
+				cols.append(col)
+				uvs.append(p / MAT_UV_TILE)
+			draw_polygon(poly, cols, uvs, tex)
+		else:
+			draw_colored_polygon(poly, col)
 		var outline := poly.duplicate()
 		outline.append(poly[0])
-		draw_polyline(outline, Color(0, 0, 0, 0.55), 1.5)
+		draw_polyline(outline, Color(0, 0, 0, 0.65), 2.0)
+		# 内侧亮线：把多边形朝质心收 1px 再描一遍，做出"上表面 + 侧壁"的廉价体积感
+		var c := Vector2.ZERO
+		for p in poly:
+			c += p
+		c /= float(poly.size())
+		var inner := PackedVector2Array()
+		for p in poly:
+			var d: Vector2 = p - c
+			inner.append(p - d.normalized() * 1.0)
+		inner.append(inner[0])
+		draw_polyline(inner, MODULE_EDGE_LIGHT, 1.0)
 		if m.def.is_core:
 			draw_circle(m.local_xform * Vector2.ZERO, 3.0, Color(1.0, 0.85, 0.2))
+		# 炮管：纯动画。模块本身不转，只有这条画的矩形跟着 `turret_vis` 转，
+		# 受击判定始终是上面那块底座多边形。
+		if m.def.barrel_len > 0.0:
+			var ang: float = m.local_xform.get_rotation() + m.turret_vis
+			var dirv := Vector2.RIGHT.rotated(ang)
+			var perp := dirv.orthogonal()
+			var base: Vector2 = m.local_xform.origin
+			var hl: float = m.def.barrel_len
+			var hw: float = m.def.barrel_width * 0.5
+			var bp := PackedVector2Array([
+				base + perp * hw,
+				base + dirv * hl + perp * hw,
+				base + dirv * hl - perp * hw,
+				base - perp * hw,
+			])
+			draw_colored_polygon(bp, Color(0.34, 0.35, 0.38))
+			bp.append(bp[0])
+			draw_polyline(bp, Color(0, 0, 0, 0.65), 1.5)
 
 
 # ---------------------------------------------------------------- 几何工具

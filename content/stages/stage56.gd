@@ -42,19 +42,11 @@ class SightLayer extends Node2D:
 			if b == null or not is_instance_valid(b.self_assembly):
 				continue
 			var origin: Vector2 = b.self_assembly.global_position
-			# ① 可见多边形
-			var poly: PackedVector2Array = b.sight_poly
-			if poly.size() >= 3:
-				var loop := poly.duplicate()
-				loop.append(poly[0])
-				draw_polyline(loop, Color(0.25, 0.95, 1.0, 0.55), 1.0)
-			# ② 看见的 Nature：轮廓 + 顶点
-			for part in b.seen_nature:
-				_outline(part, Color(1.0, 0.25, 0.85, 0.9), true)
-			# ③ 看见的 Artifact：轮廓 + 顶点
-			for part in b.seen_artifacts:
-				_outline(part, Color(1.0, 0.85, 0.20, 0.95), true)
-			# ④ 状态行：看见没看见、还差多远
+			# ① 视线：绿 = 这条线通（看得见），红 = 被墙挡住。
+			# NPC 现在不画佩多边形了——它只有一条线，这条线就是它的全部"看见"。
+			var lc := Color(0.30, 0.95, 0.45, 0.60) if b.los_clear else Color(1.0, 0.35, 0.30, 0.50)
+			draw_line(b.eye_now, b.los_to, lc, 1.5)
+			# ② 状态行：看见没看见、还差多远
 			var tag := "看见" if b.sees_target else "看不见"
 			var col := Color(1.0, 0.45, 0.35) if b.sees_target else Color(0.65, 0.72, 0.80)
 			draw_string(font, origin + Vector2(-40.0, -46.0),
@@ -62,16 +54,6 @@ class SightLayer extends Node2D:
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 14, col)
 			if b.sees_target and is_instance_valid(target):
 				draw_line(origin, target.global_position, Color(1.0, 0.45, 0.35, 0.35), 1.0)
-
-	func _outline(part: PackedVector2Array, col: Color, dots: bool) -> void:
-		if part.size() < 2:
-			return
-		var loop := part.duplicate()
-		loop.append(part[0])
-		draw_polyline(loop, col, 1.0)
-		if dots:
-			for q in part:
-				draw_circle(q, 2.0, col)
 
 
 var _brains: Array = []

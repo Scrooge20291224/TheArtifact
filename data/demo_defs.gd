@@ -180,6 +180,7 @@ static func _attach_mouse_aim(d: ModuleDef) -> void:
 static func walker_unit() -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"t009_legs"
+	d.material = ModuleDef.MAT_MACHINE
 	d.polygon = ModuleDef.make_rect(52.0, 34.0)
 	d.mass = 2.0
 	d.grip = 3200.0
@@ -318,6 +319,7 @@ static func _make_bullet(id: StringName, air: bool) -> ModuleDef:
 static func tank_tread() -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"t001_tank"
+	d.material = ModuleDef.MAT_FRAME
 	d.polygon = ModuleDef.make_rect(52.0, 34.0)
 	d.mass = 2.0
 	d.grip = 800.0
@@ -417,6 +419,7 @@ static func mouse_aim() -> ModuleDef:
 static func radar() -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"r1_radar"
+	d.material = ModuleDef.MAT_ELECTRIC
 	d.polygon = ModuleDef.make_rect(40.0, 34.0)
 	d.mass = 1.0
 	d.grip = 60.0
@@ -653,6 +656,7 @@ static func shell_bouncer() -> ModuleDef:
 static func weapon_cannon() -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"w1_cannon"
+	d.material = ModuleDef.MAT_WEAPON
 	d.polygon = ModuleDef.make_rect(40.0, 30.0)
 	d.mass = 1.2
 	d.armor = 12.0
@@ -687,6 +691,7 @@ static func weapon_cannon_fast() -> ModuleDef:
 static func emp_gun() -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"emp_gun"
+	d.material = ModuleDef.MAT_WEAPON
 	d.polygon = ModuleDef.make_rect(40.0, 30.0)
 	d.mass = 1.2
 	d.armor = 12.0
@@ -723,7 +728,9 @@ static func weapon_cannon_aa() -> ModuleDef:
 static func ciws_bullet(air := false) -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"ciws_bullet_air" if air else &"ciws_bullet"
-	d.polygon = ModuleDef.make_rect(4.0, 4.0)
+	# 拦截弹的碰撞截面比看起来大：4×4 对 800–1000 px/s 的来袭弹几乎打不中，
+	# 而拦截是"以快打快"，本来就不该靠玩家手瞄。6×6 仍然比炮弹小。
+	d.polygon = ModuleDef.make_rect(6.0, 6.0)
 	d.mass = 0.012
 	# 硬芯：能钻穿榴弹壳（armor 10），但撞硬装甲照样没戏——拦截弹只对"软目标"有效
 	d.armor = 40.0
@@ -745,6 +752,7 @@ static func ciws_bullet(air := false) -> ModuleDef:
 static func weapon_ciws() -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"w2_ciws"
+	d.material = ModuleDef.MAT_WEAPON
 	d.polygon = ModuleDef.make_rect(34.0, 26.0)
 	d.mass = 0.5
 	d.armor = 10.0
@@ -769,7 +777,11 @@ static func weapon_ciws() -> ModuleDef:
 static func ciws_turret() -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"w3_ciws_turret"
+	d.material = ModuleDef.MAT_WEAPON
 	d.polygon = ModuleDef.make_rect(26.0, 26.0)
+	# 炮管是纯动画：模块不转、不算命中；子弹从模块中心射出。
+	d.barrel_len = 16.0
+	d.barrel_width = 5.0
 	d.mass = 0.6
 	d.armor = 10.0
 	d.hp = 28.0
@@ -780,7 +792,8 @@ static func ciws_turret() -> ModuleDef:
 	t.turret_rate_deg = 720.0
 	t.bullet_def = ciws_bullet(false)
 	t.bullet_def_air = ciws_bullet(true)
-	t.bullet_speed = 1200.0
+	# 拦截弹比来袭弹更快才有拦截窗口：1500 vs 820/1000，闭合速度 2300–2500。
+	t.bullet_speed = 1500.0
 	t.bullet_faction = Types.Faction.PLAYER
 	t.makes_noise = false
 	t.fire_interval = 0.05
@@ -789,7 +802,6 @@ static func ciws_turret() -> ModuleDef:
 	t.scan_radius = 900.0
 	t.scan_interval = 0.05
 	t.range_max = 900.0
-	t.muzzle_offset = Vector2(18.0, 0.0)
 	# 散布不能大：900 外 1.5° 就是 24 像素的横向误差，等于整发打空。
 	# 近防靠连发密度补命中率，不靠散布。
 	t.spread_deg = 0.5
@@ -854,6 +866,7 @@ static func weapon_semiauto() -> ModuleDef:
 
 	var d := ModuleDef.new()
 	d.id = &"w4_semiauto"
+	d.material = ModuleDef.MAT_WEAPON
 	d.polygon = ModuleDef.make_rect(42.0, 30.0)
 	d.mass = 1.6
 	d.armor = 14.0
@@ -881,6 +894,7 @@ static func weapon_semiauto() -> ModuleDef:
 static func howitzer() -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"w10_howitzer"
+	d.material = ModuleDef.MAT_WEAPON
 	d.polygon = ModuleDef.make_rect(48.0, 36.0)
 	# 炮本身要轻：它挂在机甲前部，太重会把整车的转向/惯量拖死（"抬不动"）
 	d.mass = 1.0
@@ -961,6 +975,7 @@ static func grenade_direct() -> ModuleDef:
 static func weapon_shotgun() -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"w2_shotgun"
+	d.material = ModuleDef.MAT_WEAPON
 	d.polygon = ModuleDef.make_rect(46.0, 34.0)
 	d.mass = 1.8
 	d.armor = 10.0
@@ -978,6 +993,7 @@ static func weapon_shotgun() -> ModuleDef:
 static func weapon_heavy() -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"w3_heavy"
+	d.material = ModuleDef.MAT_WEAPON
 	d.polygon = ModuleDef.make_rect(44.0, 36.0)
 	d.mass = 2.4
 	d.armor = 16.0
@@ -994,6 +1010,7 @@ static func weapon_heavy() -> ModuleDef:
 static func weapon_bouncer() -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"w4_bouncer"
+	d.material = ModuleDef.MAT_WEAPON
 	d.polygon = ModuleDef.make_rect(44.0, 32.0)
 	d.mass = 1.4
 	d.armor = 10.0
@@ -1012,6 +1029,7 @@ static func weapon_bouncer() -> ModuleDef:
 static func weapon_laser(pierce_walls: bool = false) -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"w5_laser_pierce" if pierce_walls else &"w5_laser_block"
+	d.material = ModuleDef.MAT_WEAPON
 	d.polygon = ModuleDef.make_rect(44.0, 32.0)
 	d.mass = 1.6
 	d.armor = 10.0
@@ -1096,6 +1114,7 @@ static func boarder_core() -> ModuleDef:
 static func hack_unit() -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"hack_unit"
+	d.material = ModuleDef.MAT_ELECTRIC
 	d.polygon = ModuleDef.make_rect(30.0, 30.0)
 	d.mass = 1.0
 	d.grip = 60.0
@@ -1112,6 +1131,7 @@ static func hack_unit() -> ModuleDef:
 static func capture_unit() -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"capture_unit"
+	d.material = ModuleDef.MAT_ELECTRIC
 	d.polygon = ModuleDef.make_rect(30.0, 30.0)
 	d.mass = 1.0
 	d.grip = 60.0
@@ -1262,6 +1282,7 @@ static func missile_launched() -> ModuleDef:
 static func wireless(bank_size: int = 1, link_range: float = 620.0) -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"wl1_link"
+	d.material = ModuleDef.MAT_ELECTRIC
 	d.polygon = ModuleDef.make_rect(24.0, 20.0)
 	# 质量故意做小：它是装在任意位置的小通信件，质量一大就会把宿主质心拉偏，
 	# 让宿主本来对称的推进器出现净力矩（表现为"装了无线模块之后开始自己偏航"）。
@@ -1600,6 +1621,7 @@ static func uav_shuttle() -> ModuleDef:
 static func enemy_turret() -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"enemy_turret"
+	d.material = ModuleDef.MAT_WEAPON
 	d.polygon = ModuleDef.make_rect(40.0, 40.0)
 	d.mass = 2.5
 	# 悬浮：无抓地，被弹丸推动了会飘一点，伺服/角阻尼由 TurretAI 自己管
@@ -1703,6 +1725,80 @@ static func armor_plate() -> ModuleDef:
 	return d
 
 
+## ---------------------------------------------------------------- 载具外形套件
+##
+## 目的：**不用贴图**，只靠模块形状与摆位拼出一台像载具的车。
+## 规则只有一条：模块之间必须贴边（≤1px），留缝就会散成几棵树。
+## 尺寸全部围绕 = 车体（68×32）对齐：
+##   侧裙 62×12，挂在车体两侧 y = ±22；
+##   首上 10×26 的梯形，挂在车头 x = 39；
+##   主炮是从车体里伸出去的炮闩 + 炮管，炮口在 x = 34。
+
+## 概念示例关的底盘：物理参数照抄履带底盘（推力、抓地、差速转向一个不改），
+## 只把矩形换成车体多边形——车头收窄、车尾平直，一眼能分出前后。
+static func demo_hull() -> ModuleDef:
+	var d := tank_tread()
+	d.id = &"demo_hull"
+	d.polygon = PackedVector2Array([
+		Vector2(-34.0, -16.0), Vector2(24.0, -16.0), Vector2(34.0, -8.0),
+		Vector2(34.0, 8.0), Vector2(24.0, 16.0), Vector2(-34.0, 16.0),
+	])
+	d.material = ModuleDef.MAT_ARMOR
+	d.color = Color(0.33, 0.52, 0.74)
+	# 鼠标瞄准能力装在核心上（与 `model_def` 同一套）。是否接管转向由**接线**决定：
+	# 信号面板里把 `turn` 的来源接成"核心自己的 steer"= 鼠标驾驶；
+	# 取消这根接线 = 回到键盘 A/D。两条同时只允许一条生效（覆盖源会整路替换，不求和）。
+	_attach_mouse_aim(d)
+	return d
+
+
+## 侧裙装甲：两头收尖的长条，贴在车体两侧。
+## 用六边形而不是矩形，是为了让轮廓有前后方向的"速度感"——平头矩形看起来像砖。
+static func demo_skirt() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"demo_skirt"
+	d.polygon = PackedVector2Array([
+		Vector2(-29.0, 0.0), Vector2(-24.0, -4.5), Vector2(24.0, -4.5),
+		Vector2(29.0, 0.0), Vector2(24.0, 4.5), Vector2(-24.0, 4.5),
+	])
+	d.mass = 1.0
+	d.armor = 70.0
+	d.hp = 45.0
+	d.color = Color(0.42, 0.46, 0.53)
+	return d
+
+
+## 首上装甲：斜板。前缘比后缘窄，俯视图里一眼能看出"这是正面"。
+static func demo_glacis() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"demo_glacis"
+	d.polygon = PackedVector2Array([
+		Vector2(-6.0, -14.0), Vector2(4.0, -8.0), Vector2(4.0, 8.0), Vector2(-6.0, 14.0),
+	])
+	d.mass = 0.9
+	d.armor = 90.0
+	d.hp = 40.0
+	d.color = Color(0.52, 0.56, 0.62)
+	return d
+
+
+## 主炮：炮闩宽、炮管细长。
+## **多边形必须是凸的**——引擎把它直接塞进 `ConvexPolygonShape2D`，
+## 凹形状会报警告并且碰撞是错的。所以"炮管"用一段长斜面收窄，不做缺口。
+## `muzzle_offset` 必须跟着炮管尖走，否则子弹会从炮管中段蹦出来。
+static func demo_cannon() -> ModuleDef:
+	var d := weapon_semiauto()
+	d.id = &"demo_cannon"
+	d.polygon = PackedVector2Array([
+		Vector2(-20.0, -8.0), Vector2(0.0, -8.0), Vector2(30.0, -2.5),
+		Vector2(30.0, 2.5), Vector2(0.0, 8.0), Vector2(-20.0, 8.0),
+	])
+	for ab in d.abilities:
+		if ab is Abilities.Weapon:
+			ab.muzzle_offset = Vector2(40.0, 0.0)
+	return d
+
+
 ## 燃料箱（DESIGN §17）：没有任何能力的结构件，唯一的职责是**存量燃料**。
 ## 容量写"满推续航秒数"：油箱不是推进器，不该知道载具装了几台引擎，
 ## 用秒作口径后，换更大功率的推进器不需要重算任何能量换算。
@@ -1710,6 +1806,7 @@ static func armor_plate() -> ModuleDef:
 static func fuel_tank(seconds := 90.0) -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"m4_fuel"
+	d.material = ModuleDef.MAT_ENGINE
 	d.polygon = ModuleDef.make_rect(36.0, 30.0)
 	d.mass = 1.6
 	d.armor = 18.0
@@ -1723,6 +1820,7 @@ static func fuel_tank(seconds := 90.0) -> ModuleDef:
 static func ballast() -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"m3_ballast"
+	d.material = ModuleDef.MAT_FRAME
 	d.polygon = ModuleDef.make_rect(22.0, 22.0)
 	d.mass = 3.0
 	d.armor = 50.0
@@ -1735,6 +1833,7 @@ static func ballast() -> ModuleDef:
 static func grip_pad() -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"m4_grip"
+	d.material = ModuleDef.MAT_FRAME
 	d.polygon = ModuleDef.make_rect(44.0, 40.0)
 	d.mass = 0.9
 	d.grip = 1400.0
@@ -1749,6 +1848,7 @@ static func grip_pad() -> ModuleDef:
 static func thruster_pod() -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"m5_pod"
+	d.material = ModuleDef.MAT_ENGINE
 	d.polygon = ModuleDef.make_rect(40.0, 40.0)
 	d.mass = 1.2
 	d.armor = 15.0
@@ -1784,6 +1884,7 @@ static func debris(with_core: bool) -> ModuleDef:
 static func minotaur() -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"minotaur"
+	d.material = ModuleDef.MAT_FRAME
 	d.polygon = ModuleDef.make_rect(60.0, 60.0)
 	d.mass = 1.2
 	d.grip = 180.0

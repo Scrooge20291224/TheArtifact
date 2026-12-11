@@ -18,7 +18,7 @@ var _sfx = null
 
 var _sentries: Array = []       # 哨戒 / 守望 / 侧翼：射程短、会锁定你
 var _heavies: Array = []        # 重炮台：射程最远、隔墙抛榴弹，是压制来源
-## 会动的敌车：`_hunters` 存 AI（读得到 sight_poly / sees_target），`_hunter_asms` 存车体
+## 会动的敌车：`_hunters` 存 AI（读得到 sees_target），`_hunter_asms` 存车体
 var _hunters: Array = []
 var _hunter_asms: Array = []
 ## 本关敌人总数（一次摆齐，清完即胜）
@@ -146,7 +146,7 @@ func setup(h) -> void:
 		# 一次摆齐：敌人总数在这里定格，之后不再增援，清完即胜
 		_foe_total = _foe_list().size()
 		_build_intro()
-	host._hint = "WASD 移动 · 左键开火 · X 切对空 · V 盾合拢 · H 打残骸 · Y 修复 · Enter 重开"
+	host._hint = "W/S 油门 · 鼠标转向（信号面板可切回 A/D）· 左键开火 · X 切对空 · V 盾合拢 · H 打残骸 · Y 修复 · Enter 重开"
 	_sfx = SfxScript.new()
 	host.add_child(_sfx)
 	_sfx.setup(host)
@@ -986,6 +986,18 @@ func _objective_line() -> String:
 ##     这一段是给"盾合拢成尖顶"用的冲锋段。
 ##   C 核心舱：掩体后的榴弹重炮（逼你绕后）+ 目标件近卫。这里是唯一的难度峰值。
 func _build_terrain() -> void:
+	# 场地边界：一圈**无敌墙**（armor 999，子弹一律打不穿）。
+	# 目的是把整块场地关起来：玩家和会动的敌车都跑不出去，也不会一路开出地面贴图之外。
+	# 内沿在 ±1500，正好是玩家视野半径——站在场地中央时，边界就是"看得见的尽头"。
+	const RING_INNER := 1500.0
+	const RING_THICK := 60.0
+	const RING_ARMOR := 999.0
+	var off: float = RING_INNER + RING_THICK * 0.5
+	var span: float = RING_INNER * 2.0 + RING_THICK * 2.0
+	host._add_wall(Vector2(0.0, -off), Vector2(span, RING_THICK), RING_ARMOR)
+	host._add_wall(Vector2(0.0, off), Vector2(span, RING_THICK), RING_ARMOR)
+	host._add_wall(Vector2(-off, 0.0), Vector2(RING_THICK, span), RING_ARMOR)
+	host._add_wall(Vector2(off, 0.0), Vector2(RING_THICK, span), RING_ARMOR)
 	# A 压载带：两侧只用低矮围挡标出场地边界，不做成隧道——窄和慢不能同时加在玩家身上
 	host._add_wall(Vector2(150.0, -300.0), Vector2(360.0, 40.0))
 	host._add_wall(Vector2(150.0, 300.0), Vector2(360.0, 40.0))
@@ -1005,21 +1017,19 @@ func _spawn_enemies() -> void:
 	# "压载带上被打"是最糟糕的组合：又慢又要打，所以它 240 的射程刚好够不到带尾。
 	var dud_def := DemoDefs.enemy_turret()
 	dud_def.id = &"enemy_dud"
-	dud_def.hp = 12.0
-	dud_def.armor = 8.0
 	dud_def.color = Color(0.78, 0.46, 0.30)
 	for ab in dud_def.abilities:
 		if ab is Abilities.TurretAI:
 			ab.use_radar = true
 			ab.scan_radius = 240.0
 			ab.scan_interval = 0.8
-			ab.fire_interval = 3.2
+			ab.fire_interval = 4.5
 			ab.bullet_speed = 480.0
 	_sentries.append(_spawn_one(dud_def, Vector2(540.0, 210.0), PI))
 
 	# B：守望塔背对北门。背面接近安全——这是"锥形视野"的第一课
 	var watcher = _spawn_one(DemoDefs.enemy_watcher(), Vector2(780.0, -260.0), 0.0)
-	_tune(watcher, 320.0, 0.6, 1.8, 650.0)
+	_tune(watcher, 320.0, 0.6, 2.8, 650.0)
 	for ab in watcher.modules[0].def.abilities:
 		if ab is Abilities.TurretAI:
 			ab.patrol_speed_deg = 8.0
@@ -1028,7 +1038,7 @@ func _spawn_enemies() -> void:
 	# 也就是说"出门前安全，出门后同时挨两边"，这一段用盾合拢冲过去
 	for y in [-250.0, 250.0]:
 		var flank = _spawn_one(DemoDefs.enemy_sentry(), Vector2(940.0, y), PI)
-		_tune(flank, 280.0, 0.6, 1.8, 650.0)
+		_tune(flank, 280.0, 0.6, 2.8, 650.0)
 		_sentries.append(flank)
 
 	# C：掩体后的重炮台。它是这一段的压制核心，两种火力距离不同，不会同时压上来
@@ -1051,8 +1061,6 @@ func _tune(asm, radius: float, scan_interval: float, fire_interval: float, bulle
 func _spawn_heavy(pos: Vector2, rot: float):
 	var d := DemoDefs.enemy_turret()
 	d.id = &"enemy_heavy"
-	d.hp = 70.0
-	d.armor = 35.0
 	d.color = Color(0.66, 0.34, 0.72)
 	for ab in d.abilities:
 		if ab is Abilities.TurretAI:
@@ -1060,7 +1068,7 @@ func _spawn_heavy(pos: Vector2, rot: float):
 			ab.scan_radius = 460.0
 			ab.scan_interval = 0.6
 			ab.noise_window = 2.0
-			ab.fire_interval = 4.0
+			ab.fire_interval = 5.5
 			# 榴弹 + 抛射：按距离解高低角，能越过墙砸落点；血只有 2，可以在半路打掉。
 			# 看不见你、但听到枪声时照样隔墙抛——掩体挡视线，不挡弹道。
 			ab.bullet_def = DemoDefs.grenade()
@@ -1084,51 +1092,37 @@ func _spawn_air() -> void:
 
 # ---------------------------------------------------------------- 会动的敌车
 
-## 两台"有人操作的敌车"：单模块底盘（自带四推进器 + 核心）+ 前向主炮。
-## 它们用**与玩家完全相同的那套感知**（`content/ai/vision_ai.gd`，阶段 56 的同一份实现）：
-##   · 看得见你 → 转正、靠近、扣扳机；
-##   · 你一躲到墙后 → 立刻停火停步（没有记忆追踪，所以掩体是真的有效）。
-## **朝向即炮向**：武器本来就沿自己模块的正前方打，所以不给 AI 喂瞄准点——
-## 车头对准 + 按扳机，命中就是几何问题（DESIGN §19.4）。
-## 主炮口径压在 620 弹速 / 0.9s 间隔：它打你要时间，你打它也要时间，交火不是秒杀。
+## 两台"有人操作的敌车"，直接用 `VehiclePrefabs` 的现成模板生成：
+## 车体 + 侧裙 + 首上 + 引擎舱 + 炮塔，和玩家的车同一级别的模块精细度。
+## 它们用**与玩家完全相同的那套感知**（`content/ai/vision_ai.gd`）：
+##   · 车头看得见你 → 转正、靠近；你一躲到墙后 → 立刻停火停步（没有记忆追踪）；
+##   · **炮塔独立旋转**：车头没对准也能把炮口转过去打，射界锁在前方 ±85°。
+## 车体自己不再扣扳机（can_fire = false），所有火力都从炮塔出——
+## 否则会出现"车身炮与炮塔炮"两套瞄准，难以解释也难平衡。
 func _spawn_hunters() -> void:
 	for spec in [
-		{"pos": Vector2(1120.0, 60.0), "rot": PI},
-		{"pos": Vector2(1240.0, 300.0), "rot": PI},
+		{"id": &"mbt", "pos": Vector2(1120.0, 60.0), "rot": PI},
+		{"id": &"ifv", "pos": Vector2(1240.0, 300.0), "rot": PI},
 	]:
-		var hull := DemoDefs.minotaur()
-		hull.hp = 60.0
-		hull.armor = 14.0
-		hull.color = Color(0.72, 0.30, 0.34)
-		var gun := DemoDefs.weapon_cannon()
-		gun.id = &"foe_cannon"
-		gun.hp = 24.0
-		gun.armor = 8.0
-		for ab in gun.abilities:
-			if ab is Abilities.Weapon:
-				ab.cooldown = 0.9
-				ab.bullet_speed = 620.0
-				ab.spread_deg = 2.5
-		# 贴边：底盘半宽 30 + 炮半宽 20 = 50，多 1px 就断开逻辑链
-		var asm = bake.spawn_component([
-			{"def": hull, "xform": Transform2D.IDENTITY, "faction": Types.Faction.HOSTILE},
-			{"def": gun, "xform": Transform2D(0.0, Vector2(50.0, 0.0)), "faction": Types.Faction.HOSTILE},
-		])
+		var prefab: Dictionary = VehiclePrefabs.get_prefab(spec["id"])
+		var asm = bake.spawn_component(prefab["specs"])
 		if asm == null:
 			continue
-		bake.link(asm.modules[0], asm.modules[1])
 		asm.position = spec["pos"]
 		asm.rotation = spec["rot"]
-		asm.controller_module = asm.modules[0]
+		asm.controller_module = asm.modules[int(prefab["hull_index"])]
 		host.assemblies.append(asm)
 
 		var ai = VisionAI.new()
 		ai.setup(asm, host.player_assembly, host.nature_rects())
-		ai.can_fire = true
-		ai.weapon_range = 620.0
-		ai.fire_align_deg = 7.0
-		ai.stop_distance = 340.0
-		ai.brake_band = 160.0
+		ai.can_fire = false
+		var cfg: Dictionary = prefab["ai"]
+		ai.radius = float(cfg.get("vision", 1400.0))
+		ai.stop_distance = float(cfg.get("stop", 340.0))
+		ai.brake_band = float(cfg.get("brake", 170.0))
+		var turret = VehiclePrefabs.turret_of(asm, int(prefab["turret_index"]))
+		if turret != null:
+			ai.add_turret(turret)
 		var ctrl := Controller.new()
 		ctrl.slot = host.players.claim_slot()
 		ctrl.players = host.players
@@ -1257,18 +1251,15 @@ func _draw() -> void:
 	_draw_hint_arrow()
 
 
-## 会动的敌车：青色 = 它的可见多边形（没看见你），红色 = 看见了（正在追、正在打）。
+## 会动的敌车：**一条视线**——青色 = 通（但它可能还没发现你，取决于方向衰减），
+## 红色 = 被墙挡住。看见了就再拉一条线到你的车上。
 ## 这层是本关最重要的可读性来源——"躲墙后"这条战术必须靠眼睛能验证，不能靠猜。
 func _draw_hunters() -> void:
 	for b in _hunters:
 		if b == null or not is_instance_valid(b.self_assembly):
 			continue
-		var poly: PackedVector2Array = b.sight_poly
-		if poly.size() >= 3:
-			var loop := poly.duplicate()
-			loop.append(poly[0])
-			var col := Color(1.0, 0.45, 0.35, 0.55) if b.sees_target else Color(0.35, 0.85, 1.0, 0.32)
-			draw_polyline(loop, col, 1.5)
+		var lc := Color(1.0, 0.45, 0.35, 0.55) if b.sees_target else Color(0.35, 0.85, 1.0, 0.35)
+		draw_line(b.eye_now, b.los_to, lc, 1.5)
 		if b.sees_target and is_instance_valid(host.player_assembly):
 			draw_line(b.self_assembly.global_position, host.player_assembly.global_position,
 				Color(1.0, 0.35, 0.30, 0.40), 1.5)

@@ -20,6 +20,9 @@ func _init(p_host: Node) -> void:
 
 
 func make_module(def: ModuleDef, faction := Types.Faction.NEUTRAL) -> ArtifactModule:
+	# 材质物理模型：质量/装甲/血量由"材质密度 × 多边形面积"统一推出（DESIGN §22）。
+	# 必须赶在 ArtifactModule.new 之前——它在构造时就把 def.hp 抄成运行时血量。
+	def.apply_physical_model()
 	var m := ArtifactModule.new(def, _next_uid)
 	_next_uid += 1
 	m.faction = faction

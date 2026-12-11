@@ -9,6 +9,34 @@ const K := 0.0012
 ## 低于这个相对速度算"蹭"，不结算，只让物理自己弹开
 const MIN_SPEED := 40.0
 
+## 极限受力（2026-12-11）：任何 Artifact——弹丸、碎片、还是车上的一块模块——
+## 在一次受力里**速度变化**超过这个值，当场析构，不走两段血量（没有残骸、不可修复）。
+## 用 Δv 而不是牛顿：一次受力造成的 Δv = J / m，质量已经在除法里消掉，
+## 所以"同一个极限"才能同时适用于 0.012 的拦截弹和 4 吨级的车——
+## 轻的东西随便一下就碎，重的东西要真挨了狠的才碎。
+## 参照值（当前数值下的日常量级）：玩家满油门撞墙 ≈ 150；两车对撞 ≈ 150–200；
+## 榴弹正面推车 ≈ 120。取 400 意味着正常战斗不会触发，只有"被炸飞的碎屑回撞"
+## "失控高速撞墙"这种级别才会碎。
+const BREAK_DV := 400.0
+
+
+## 极限受力换算成牛顿，只用于文档与调参：F = m · Δv / dt（dt = 60Hz 物理步长）。
+static func break_force(mass: float) -> float:
+	return mass * BREAK_DV * 60.0
+
+
+## 两个 Artifact 相撞的冲量（N·s）：约化质量 × 相对速度。
+## 伤害与"极限受力"必须用同一份冲量，否则会出现"血还没掉完它先碎了"。
+static func impulse(mass_a: float, mass_b: float, v_rel: float) -> float:
+	if v_rel <= 0.0:
+		return 0.0
+	return mass_a * mass_b / maxf(mass_a + mass_b, 0.0001) * v_rel
+
+
+## 撞静态体（墙）的冲量：墙按无限质量算，Δv 就是法向速度本身。
+static func impulse_vs_static(mass: float, v_n: float) -> float:
+	return mass * maxf(v_n, 0.0)
+
 
 ## 双方各承担多少。
 ## armor_a 是 a 的装甲，a 的份额 = b 的装甲 / 双方装甲和 —— 所以软的一方扛大头。
