@@ -39,13 +39,16 @@ func spawn_bullet(
 	elif ignored_assembly != null and is_instance_valid(ignored_assembly):
 		owner_body = ignored_assembly
 		owner_core = ignored_assembly.control_core()
-	# 不再给整块刚体加碰撞例外：强制对接后敌我同体，整块例外会让焊上来的敌件打不着。
-	# 只把出膛点推到本车轮廓之外，之后一切交给物理与"按模块查己方"的伤害判定。
-	var start := pos
+	# 武器"有意不瞄准自己的模块"，那就连碰撞也不该发生（DESIGN §5.5）：	# 弹体出生在炮口（可能埋在自家车体里），与自己这一条逻辑链的整块车体加碰撞例外，
+	# **飞离车体轮廓后自动解除**（`AssemblyBody.release_exception_when_clear`）。
+	# 这样车尾的近防塔照样能拦正前方的弹头：出膛点不再被推到车头之外，
+	# 近距离目标也不会被"推过头"。伤害判定仍按模块查己方（`ignore_core`），不变。
 	if owner_body != null and is_instance_valid(owner_body):
-		start = _clear_of_body(owner_body, pos, dir.normalized(), 120.0, owner_core)
 		asm.ignore_core = owner_core
-	asm.position = start
+		asm.position = pos
+		asm.release_exception_when_clear(owner_body)
+	else:
+		asm.position = pos
 	# 例外：出生初始化。之后一切由物理引擎和碰撞规则接管
 	asm.linear_velocity = dir.normalized() * speed
 	# 出生当帧就可能接触（炮口埋在别的刚体里），必须把"上一帧速度"同步成出膛速度，
@@ -61,33 +64,3 @@ func spawn_bullet(
 ## 武器能力的广播入口：总线上收到"要开火"就生成子弹。
 func on_bullet_request(pos, dir, speed, def, faction, ignored, v_altitude) -> void:
 	spawn_bullet(pos, dir, speed, def, faction, ignored, v_altitude)
-
-
-## 沿开火方向找第一个"不在己方模块轮廓内"的点。
-## 炮口常常埋在车体里（车顶炮），不给例外就会一出生撞自己的车；
-## 但整块例外又会让焊上来的敌件打不着——所以只把**自己人**的轮廓算进去，
-## 敌件（写入权不是 ignore_core 的模块）不算遮挡，子弹可以直接从它身上开始。
-func _clear_of_body(body, from: Vector2, dir: Vector2, max_dist: float, friendly_core) -> Vector2:
-	if dir.length_squared() < 0.0001:
-		return from
-	var p := from
-	var walked := 0.0
-	while walked <= max_dist:
-		if not _point_in_friendly(body, p, friendly_core):
-			return p
-		p += dir * 4.0
-		walked += 4.0
-	return p
-
-
-func _point_in_friendly(body, world_p: Vector2, friendly_core) -> bool:
-	var local_p: Vector2 = body.to_local(world_p)
-	for m in body.modules:
-		if m.def == null or m.def.polygon.is_empty():
-			continue
-		if friendly_core != null and body.signal_source(m) != friendly_core:
-			continue
-		var mp: Vector2 = m.local_xform.affine_inverse() * local_p
-		if Geometry2D.is_point_in_polygon(mp, m.def.polygon):
-			return true
-	return false

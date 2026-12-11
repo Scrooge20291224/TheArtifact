@@ -157,15 +157,51 @@ func _exit_tree() -> void:
 	_all_bodies.erase(self)
 
 
+## 物理不变量（在 `_integrate_forces` 里执行，那是物理步内唯一能合法写位姿的地方）：
+## 任何刚体都不许飞出场地、也不许出现天文数字的速度/角速度。
+## 实测：激烈交战时偶尔会有一帧把某台车的 **位置** 直接写到 1e6~1e9 量级，
+## 而同一帧速度只有 0.04 px/s——也就是说它不是被冲量推的，是解算/状态同步里的一次异常写入。
+## 结果就是玩家"突然飞到角落"、敌人"突然消失"。这里在物理步内把它按上一帧位姿拉回来，
+## 位置和速度一起复位，比事后从 `_physics_process` 抢着改 transform 可靠得多。
+const PHYS_BOUND := 6000.0
+const PHYS_MAX_V := 3000.0
+const PHYS_MAX_W := 30.0
+var _good_xf := Transform2D.IDENTITY
+var _good_valid := false
+
+
 ## 对接护栏：合并后的若干帧把速度/角速度钳在合并前的量级。
 ## 只在解算器给出异常冲量时起作用，正常驾驶碰不到上限。
 func _integrate_forces(state: PhysicsDirectBodyState2D) -> void:
+	var xf: Transform2D = state.transform
+	var pos: Vector2 = xf.origin
+	var bad: bool = not (pos.is_finite() and is_finite(xf.get_rotation()))
+	if not bad and pos.length() > PHYS_BOUND:
+		bad = true
+	if bad:
+		print("[phys] 位姿异常已回退：%s 模块=%d pos=%s → %s v=%s" % [
+			(String(modules[0].def.id) if not modules.is_empty() else "?"),
+			modules.size(), str(pos),
+			str(_good_xf.origin if _good_valid else Vector2.ZERO),
+			str(state.linear_velocity)])
+		state.transform = _good_xf if _good_valid else Transform2D(0.0, Vector2.ZERO)
+		state.linear_velocity = Vector2.ZERO
+		state.angular_velocity = 0.0
+		return
+	_good_xf = xf
+	_good_valid = true
+	# 速度上限：解算器偶尔会给出远超物理可能的数字，超了先压住，别让它变成位移
+	var v: Vector2 = state.linear_velocity
+	if v.length() > PHYS_MAX_V:
+		state.linear_velocity = v.normalized() * PHYS_MAX_V
+	if absf(state.angular_velocity) > PHYS_MAX_W:
+		state.angular_velocity = signf(state.angular_velocity) * PHYS_MAX_W
 	if dock_guard_frames <= 0:
 		return
 	dock_guard_frames -= 1
-	var v := state.linear_velocity
-	if dock_guard_speed > 0.0 and v.length() > dock_guard_speed:
-		state.linear_velocity = v.normalized() * dock_guard_speed
+	var dv := state.linear_velocity
+	if dock_guard_speed > 0.0 and dv.length() > dock_guard_speed:
+		state.linear_velocity = dv.normalized() * dock_guard_speed
 	var w := state.angular_velocity
 	if dock_guard_spin > 0.0 and absf(w) > dock_guard_spin:
 		state.angular_velocity = signf(w) * dock_guard_spin
@@ -522,6 +558,47 @@ func handle_command_click(world_point: Vector2) -> bool:
 
 func refresh_after_damage() -> void:
 	bake(modules)
+
+
+## 出生宽限：与某个刚体的碰撞例外，直到本弹体飞出该刚体的轮廓才解除。
+## 用在"炮口埋在自家车体里"的弹体上——见 CombatService.spawn_bullet()。
+## 语义上这条政策是：**武器有意不瞄准自己的模块，那就连碰撞也不发生**；
+## 飞出车体之后立刻恢复普通碰撞与伤害规则。
+var _birth_exceptions: Array = []
+
+
+func release_exception_when_clear(b) -> void:
+	if b == null or not is_instance_valid(b):
+		return
+	add_collision_exception_with(b)
+	_birth_exceptions.append(b)
+
+
+## 本刚体轮廓的最大半径（到质心/原点最远的顶点），用于判断"弹体是否已经飞出去"。
+func clearance_radius() -> float:
+	var r := 0.0
+	for m in modules:
+		var d: float = m.local_xform.origin.length()
+		var pr := 0.0
+		for p in m.def.polygon:
+			pr = maxf(pr, p.length())
+		r = maxf(r, d + pr)
+	return r
+
+
+func _tick_birth_exceptions() -> void:
+	if _birth_exceptions.is_empty():
+		return
+	var keep: Array = []
+	for b in _birth_exceptions:
+		if not is_instance_valid(b):
+			continue
+		# 留一点余量，避免在轮廓边缘反复进出
+		if global_position.distance_to(b.global_position) > b.clearance_radius() + 8.0:
+			remove_collision_exception_with(b)
+		else:
+			keep.append(b)
+	_birth_exceptions = keep
 
 
 ## 分量内是否还有活跃核心（控制权的判据）。
@@ -2098,6 +2175,7 @@ func _update_drift() -> void:
 func step_physics(delta: float) -> void:
 	if modules.is_empty():
 		return
+	_tick_birth_exceptions()
 	# 干扰条回落：只有真被打过的模块才走这段，正常模块零开销
 	for m in modules:
 		m.tick_jam(delta)

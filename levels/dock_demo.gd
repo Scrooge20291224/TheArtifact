@@ -94,6 +94,11 @@ const DEBUG_TURNCOAT_TEST := false
 const HEAVY_VISION := 1300.0
 
 
+## 玩家出生点：箱庭最左侧（场地内沿 ±1500），车头朝 +X 正对敌方战场。
+## 敌人最西的一台在 x≈760，两边相距 1900px 以上，远大于任何一台的视野半径。
+const PLAYER_SPAWN := Vector2(-1180.0, 0.0)
+
+
 func setup(h) -> void:
 	host = h
 	bake = h.bake
@@ -139,6 +144,13 @@ func setup(h) -> void:
 		_test_player_tough()
 		_build_multi_foe_hack_test()
 	else:
+		# 出生点：整张箱庭的最左侧。敌人全部在右侧由厂房墙围出来的战场里，
+		# 两边相距 1900px 以上、中间还隔着厂房与压载带——开场谁也看不见谁，
+		# 玩家必须先穿过 A/B 两段地形才会被发现。
+		var pa = host.player_assembly
+		if is_instance_valid(pa):
+			pa.global_position = PLAYER_SPAWN
+			pa.rotation = 0.0
 		_build_terrain()
 		# 2026-12-11 临时：炮塔与空中靶全部撤掉，场上只剩两台会动的敌车——
 		# 用来单独看"移动敌人"的追击/停步/绕墙表现。恢复时把下面两行取消注释即可。
@@ -1034,6 +1046,7 @@ func _spawn_enemies() -> void:
 	var dud_def := DemoDefs.enemy_turret()
 	dud_def.id = &"enemy_dud"
 	dud_def.color = Color(0.78, 0.46, 0.30)
+	_bulk(dud_def, 1.5)
 	for ab in dud_def.abilities:
 		if ab is Abilities.TurretAI:
 			ab.use_radar = true
@@ -1041,24 +1054,33 @@ func _spawn_enemies() -> void:
 			ab.scan_interval = 0.8
 			ab.fire_interval = 4.5
 			ab.bullet_speed = 480.0
-	_sentries.append(_spawn_one(dud_def, Vector2(540.0, 210.0), PI))
+	_sentries.append(_spawn_one(dud_def, Vector2(760.0, 250.0), PI))
 
 	# B：守望塔背对北门。背面接近安全——这是"锥形视野"的第一课
-	var watcher = _spawn_one(DemoDefs.enemy_watcher(), Vector2(780.0, -260.0), 0.0)
+	var watcher_def := DemoDefs.enemy_watcher()
+	_bulk(watcher_def, 1.5)
+	var watcher = _spawn_one(watcher_def, Vector2(780.0, -260.0), 0.0)
 	_tune(watcher, 320.0, 0.6, 2.8, 650.0)
 	for ab in watcher.modules[0].def.abilities:
 		if ab is Abilities.TurretAI:
 			ab.patrol_speed_deg = 8.0
 	_sentries.append(watcher)
-	# B：侧翼交叉火力。两台都压到 300 射程，够不到厂房内部——
-	# 也就是说"出门前安全，出门后同时挨两边"，这一段用盾合拢冲过去
-	for y in [-250.0, 250.0]:
-		var flank = _spawn_one(DemoDefs.enemy_sentry(), Vector2(940.0, y), PI)
-		_tune(flank, 280.0, 0.6, 2.8, 650.0)
-		_sentries.append(flank)
 
 	# C：掩体后的重炮台。它是这一段的压制核心，两种火力距离不同，不会同时压上来
 	_heavies.append(_spawn_heavy(Vector2(1150.0, -300.0), PI))
+
+
+## 炮台"压舱"：质量靠**换更大面积的模块 + 更高密度的材质**间接加上去，
+## 不手写 `mass`——面积 × 密度才是唯一权威，手写的值会在烘焙时被物理模型覆盖。
+## 代价是血量与装甲也按同一套模型一起涨，所以这一版炮台**数量减半、单体变沉变硬**：
+## 挨玩家几发炮弹也推不动、打不散，不再出现"被一炮崩飞半张地图"。
+func _bulk(def: ModuleDef, scale: float) -> void:
+	var poly := PackedVector2Array()
+	for p in def.polygon:
+		poly.append(p * scale)
+	def.polygon = poly
+	# 装甲钢的密度（7.8）> 武器钢（7.0），是"同体积更沉"的那一半来源
+	def.material = ModuleDef.MAT_ARMOR
 
 
 ## 教学局的炮台统一调软：扫描慢一点、开火慢一点、弹速低一点。
@@ -1078,6 +1100,7 @@ func _spawn_heavy(pos: Vector2, rot: float):
 	var d := DemoDefs.enemy_turret()
 	d.id = &"enemy_heavy"
 	d.color = Color(0.66, 0.34, 0.72)
+	_bulk(d, 1.75)
 	for ab in d.abilities:
 		if ab is Abilities.TurretAI:
 			ab.use_radar = true
@@ -1108,24 +1131,37 @@ func _spawn_air() -> void:
 
 # ---------------------------------------------------------------- 会动的敌车
 
-## 两台"有人操作的敌车"，直接用 `VehiclePrefabs` 的现成模板生成：
+## 六台"有人操作的敌车"，直接用 `VehiclePrefabs` 的六种模板各生成一台：
 ## 车体 + 侧裙 + 首上 + 引擎舱 + 炮塔，和玩家的车同一级别的模块精细度。
+## 位置是绕场地一圈的六个点（都离墙 ≥100px，墙表见 `_build_terrain()`），
+## 车头一律朝向场地中心——玩家出生就在它们的视野边缘，出门即多点接触。
 ## 它们用**与玩家完全相同的那套感知**（`content/ai/vision_ai.gd`）：
 ##   · 车头看得见你 → 转正、靠近；你一躲到墙后 → 立刻停火停步（没有记忆追踪）；
-##   · **炮塔独立旋转**：车头没对准也能把炮口转过去打，射界锁在前方 ±85°。
+##   · **炮塔独立旋转**：车头没对准也能把炮口转过去打，射界全向。
 ## 车体自己不再扣扳机（can_fire = false），所有火力都从炮塔出——
 ## 否则会出现"车身炮与炮塔炮"两套瞄准，难以解释也难平衡。
 func _spawn_hunters() -> void:
 	for spec in [
-		{"id": &"mbt", "pos": Vector2(1120.0, 60.0), "rot": PI},
-		{"id": &"ifv", "pos": Vector2(1240.0, 300.0), "rot": PI},
+		# 东北：侦察车（视野最远，负责先发现你）
+		{"id": &"scout", "pos": Vector2(820.0, 100.0)},
+		# 正东：步战车（高射速机炮压制）
+		{"id": &"ifv", "pos": Vector2(820.0, -120.0)},
+		# 东南：主战坦克（重炮，最硬）
+		{"id": &"mbt", "pos": Vector2(1000.0, 260.0)},
+		# 西北：自行火炮（隔墙抛榴弹，逼你去切对空/走位）
+		{"id": &"spg", "pos": Vector2(1000.0, -330.0)},
+		# 西南：防空车（炮塔甩得最快，贴脸也甩得掉）
+		{"id": &"aa", "pos": Vector2(1270.0, 150.0)},
+		# 正北：突击车（短射程厚甲，逼你保持距离）
+		{"id": &"bulwark", "pos": Vector2(1300.0, -400.0)},
 	]:
 		var prefab: Dictionary = VehiclePrefabs.get_prefab(spec["id"])
 		var asm = bake.spawn_component(prefab["specs"])
 		if asm == null:
 			continue
 		asm.position = spec["pos"]
-		asm.rotation = spec["rot"]
+		# 车头（+X）朝向场地中心
+		asm.rotation = (Vector2.ZERO - spec["pos"]).angle()
 		asm.controller_module = asm.modules[int(prefab["hull_index"])]
 		host.assemblies.append(asm)
 
@@ -1137,7 +1173,6 @@ func _spawn_hunters() -> void:
 		ai.stop_distance = float(cfg.get("stop", 340.0))
 		ai.brake_band = float(cfg.get("brake", 170.0))
 		# 车上炮塔正常上班：车头负责"往哪开"、炮塔负责"打谁"，两者解耦。
-		# （静态炮台与空中靶仍在 setup 里注释着，场上只有这两台会动的敌车。）
 		var turret = VehiclePrefabs.turret_of(asm, int(prefab["turret_index"]))
 		if turret != null:
 			ai.add_turret(turret)
