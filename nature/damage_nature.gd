@@ -339,7 +339,7 @@ func _push_blast(b) -> void:
 	if j / maxf(b.mass, 0.0001) > ImpactRules.BREAK_DV:
 		_break_body(b)
 		return
-	b.add_impulse(off / dist * j, b.global_position)
+	b.add_impulse(off / dist * j, b.global_position, "blast")
 
 
 ## 整块当场析构。正常情况下 `lifecycle` 由发射方带进来；

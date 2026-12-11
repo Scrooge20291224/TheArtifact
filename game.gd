@@ -8,6 +8,13 @@ const MAP_RANGE := 1200.0
 ## 玩家可到达的世界范围：地面是 ±GRID_RANGE(1600)，留 150 余量给视口。
 ## 超出这个范围，跟随玩家的相机会拍到地面之外（清屏色），画面就"没了"。
 const PLAYER_LIMIT := 1450.0
+## 玩家单帧 Δv 上限（安全网）：正常最大是 Boost（≈340 px/s）+ 一记正面爆炸（≈120），
+## 两车对撞 ≈150，都到不了 600。超过它只能是某条受力通道算爆了，
+## 这一帧的速度改动直接拒绝并打 `[move]` 日志，见 `_keep_player_in_world()`。
+const PLAYER_MAX_DV := 600.0
+## 场外硬线：边界墙内沿在 ±1500，正常行驶碰不到 1600 以外。
+## 越过它就不是"开得太远"，而是物理把位姿算爆了——见 `_keep_player_in_world()`。
+const WORLD_LIMIT := 1600.0
 ## 当前是"靶子测试场"：不生成墙与敌人，把中间场地空出来，让自转靶子能自由旋转。
 ## 需要恢复原样时把这两个数改回 60。
 const WALL_COUNT := 0
@@ -2055,7 +2062,8 @@ func _draw() -> void:
 		y += GRID_STEP
 	if _stealth_active():
 		_draw_stealth()
-	if not duels.is_empty():
+	# 电子战被内容层屏蔽时，拔河条/归属标记一律不画（§18.6：只关入口与读数，机制保留）
+	if not duels.is_empty() and not _ew_blocked():
 		_draw_duel_bars()
 	_draw_link_arrows()
 	if TEST_STAGE == 20 or TEST_STAGE == 22:
@@ -2159,6 +2167,9 @@ func _draw_link_arrows() -> void:
 				to_m.assembly.global_transform * to_m.local_xform.origin,
 				Color(0.45, 0.95, 0.60, 0.80))
 	# 我方发起的入侵链路（只画与自己有关的，场地大了也不至于满屏线）
+	# 电子战被屏蔽时收掉：绿色配对箭头照画（那是遥控驱动，不是电子战）
+	if _ew_blocked():
+		return
 	if not is_instance_valid(player_assembly):
 		return
 	for b in assemblies:
@@ -2457,6 +2468,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				_toggle_arm()
 			elif TEST_STAGE == 24:
 				_toggle_chain()
+			elif _shield_asms.is_empty() and not _ciws_turrets().is_empty():
+				# 这一关没有浮游盾，V 就归车尾近防塔——否则按下去什么也不会发生
+				_toggle_ciws()
 			else:
 				_toggle_shields()
 		KEY_B:
@@ -3840,6 +3854,32 @@ func _use_ability(key: int) -> void:
 		_hint = "该键没有对应能力"
 
 
+## 玩家车上的近防塔（`TurretAI` + `projectile_only`）。没装就返回空数组。
+## 按能力找而不是按 def.id：近防塔是内容层装上去的，引擎不该记住它叫什么。
+func _ciws_turrets() -> Array:
+	var out: Array = []
+	if not is_instance_valid(player_assembly):
+		return out
+	for m in player_assembly.modules:
+		for ab in m.def.abilities:
+			if ab is Abilities.TurretAI and ab.projectile_only:
+				out.append(ab)
+	return out
+
+
+## V：近防塔总开关。关掉只是不扣扳机——锁定、换弹、炮管转向照常，
+## 所以重新打开时不用等冷却，也不会因为"关着的这段时间漏了一发"而丢锁。
+func _toggle_ciws() -> void:
+	var list := _ciws_turrets()
+	if list.is_empty():
+		_hint = "本车没有近防塔可切"
+		return
+	var on: bool = not bool(list[0].enabled)
+	for ab in list:
+		ab.enabled = on
+	_hint = "近防塔 %s（V 切换）" % ("开" if on else "关")
+
+
 ## X：切换对空/对地。对空是武器能力——没装对空武器的车按了不会有反应。
 func _toggle_aa() -> void:
 	if not is_instance_valid(player_assembly):
@@ -4145,6 +4185,8 @@ func _build_hud() -> void:
 
 var _last_good_player_pos := Vector2.ZERO
 var _last_good_player_rot := 0.0
+## 上一帧结算完的玩家速度，用来算"这一帧被谁推了多少"（Δv 安全网）
+var _prev_player_vel := Vector2.ZERO
 
 
 ## 玩家兜底（2026-12-11）：物理步进一旦把车推到地面之外、或算出非有限值，
@@ -4159,14 +4201,33 @@ func _keep_player_in_world() -> void:
 	var p: Vector2 = player_assembly.global_position
 	var v: Vector2 = player_assembly.linear_velocity
 	var rot: float = player_assembly.rotation
+	# 场外硬线：一圈边界墙内沿在 ±1500，正常行驶碰不到 1600 以外——
+	# 越过它只能是物理爆掉（异常冲量 / 重烘焙把速度算飞）。
+	# 这种情况**必须回退上一帧位姿**，不能钳到边界：逐轴钳位会把车瞬移到场地角落，
+	# 玩家看到的就是"突然飞到左上角 / 右下角"，比原地复原更像 bug。
+	var outside := absf(p.x) > WORLD_LIMIT or absf(p.y) > WORLD_LIMIT
 	if not (p.is_finite() and is_finite(rot)
-			and v.is_finite() and is_finite(player_assembly.angular_velocity)):
-		print("[world] 玩家位姿非有限值，回退到上一帧位置：pos=%s rot=%s" % [str(p), str(rot)])
+			and v.is_finite() and is_finite(player_assembly.angular_velocity)) or outside:
+		print("[world] 玩家位姿异常，回退上一帧：pos=%s vel=%s rot=%s w=%.2f" % [
+			str(p), str(v), str(rot), player_assembly.angular_velocity])
 		player_assembly.global_position = _last_good_player_pos
 		player_assembly.rotation = _last_good_player_rot
 		player_assembly.linear_velocity = Vector2.ZERO
 		player_assembly.angular_velocity = 0.0
+		_prev_player_vel = Vector2.ZERO
 		return
+	# 单帧 Δv 上限（安全网）：正常受力最大是加速（≈340 px/s），爆炸正面推一盘是 ≈120，
+	# 两车对撞 ≈150。出现明显更大的跳变只能是某条通道算爆了，**整帧速度改动直接拒绝**
+	# （不是钳到上限：钳位会让车持续以 600 px/s 往一个方向漂，最后还是滑到边界）。
+	# 顺带把 `assembly.impulse_tag` 记的来源打出来——这条日志就是下次定位根因的证据。
+	var dv: Vector2 = v - _prev_player_vel
+	if dv.length() > PLAYER_MAX_DV:
+		print("[move] 单帧 Δv=%.0f 超上限（%.0f），已拒绝：冲量来源=%s 冲量Δv=%.0f · vel %s → 保持 %s · 质量=%.2f 模块=%d" % [
+			dv.length(), PLAYER_MAX_DV, player_assembly.impulse_tag,
+			player_assembly.impulse_dv, str(v), str(_prev_player_vel),
+			player_assembly.mass, player_assembly.modules.size()])
+		v = _prev_player_vel
+		player_assembly.linear_velocity = v
 	var q := Vector2(clampf(p.x, -PLAYER_LIMIT, PLAYER_LIMIT),
 		clampf(p.y, -PLAYER_LIMIT, PLAYER_LIMIT))
 	if q != p:
@@ -4182,6 +4243,10 @@ func _keep_player_in_world() -> void:
 	else:
 		_last_good_player_pos = p
 		_last_good_player_rot = rot
+	# 记账清零：下一帧的 Δv 只反映那一帧新收到的冲量，也避免同一记冲量被重复报
+	_prev_player_vel = player_assembly.linear_velocity
+	player_assembly.impulse_dv = 0.0
+	player_assembly.impulse_tag = ""
 
 
 func _physics_process(delta: float) -> void:
@@ -4554,6 +4619,10 @@ func _draw_grenades() -> void:
 ## 右上角显示当前可夺取的 scope（capture_scope）。空就清空隐藏。
 func _update_scope_hud() -> void:
 	if _scope_label == null:
+		return
+	# 电子战被屏蔽时这块面板没有意义（"右键选 · K 连打"都进不去），连标题一起收掉
+	if _ew_blocked():
+		_scope_label.text = ""
 		return
 	if not is_instance_valid(player_assembly) or player_assembly.capture_scope.is_empty():
 		_scope_label.text = ""

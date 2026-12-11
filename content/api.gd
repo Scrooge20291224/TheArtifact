@@ -18,6 +18,13 @@ func player():
 	return game.player_assembly if game != null else null
 
 
+## 电子战是否被内容层屏蔽（`capabilities.block_electronic_warfare`）。
+## 关卡只拿它决定"画不画那些标记"：旗子、拔河条、入侵链路、下手选中框。
+## **EMP 不算电子战**（见 capabilities 的边界说明），干扰条照旧要画。
+func ew_blocked() -> bool:
+	return game != null and game._ew_blocked()
+
+
 ## 在场上刷一组模块（默认同一刚体，按几何自动建链），返回装配体。
 ## 空数组或刷失败返回 null —— 内容脚本要自己判空再继续。
 func spawn(entries: Array, pos: Vector2):

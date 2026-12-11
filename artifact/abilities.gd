@@ -298,7 +298,7 @@ class Weapon extends ModuleAbility:
 			# 枪口偏心施加，偏心时同时带出力矩；缓冲系统先削弱这份冲量。
 			# 走 add_impulse 而不是直接 apply_impulse：摩擦的低速死区在本帧稍后会写速度，
 			# 直接施加会被它吞掉（静止开火时后座完全不生效）。
-			body.add_impulse(recoil / maxf(recoil_buffer, 0.001), muzzle)
+			body.add_impulse(recoil / maxf(recoil_buffer, 0.001), muzzle, "recoil_intercept")
 		return true
 
 	## 并排弹丸的初始间距：取弹头多边形的外接直径 + 1px。
@@ -372,14 +372,14 @@ class Howitzer extends Weapon:
 			# 退化直射：没有高度、地面平面，任何正常墙都会把它吃掉
 			var flat: ModuleDef = bullet_def_direct if bullet_def_direct != null else bdef
 			body.bus.bullet_requested.emit(muzzle, forward, bullet_speed, flat, faction, body.fire_ignore(_module), 0.0)
-			body.add_impulse(-forward * flat.mass * bullet_speed / maxf(recoil_buffer, 0.001), muzzle)
+			body.add_impulse(-forward * flat.mass * bullet_speed / maxf(recoil_buffer, 0.001), muzzle, "recoil")
 			return true
 		var v_h: float = bullet_speed * cos(theta)
 		var v_z: float = bullet_speed * sin(theta)
 		# 水平速度 = 恒定投影速度；竖直初速只交给弹体自己积分高度。
 		# 后坐只用水平动量那一份：竖直那一份被地面/车体承担，不该额外推车。
 		body.bus.bullet_requested.emit(muzzle, forward, v_h, bdef, faction, body.fire_ignore(_module), v_z)
-		body.add_impulse(-forward * bdef.mass * v_h / maxf(recoil_buffer, 0.001), muzzle)
+		body.add_impulse(-forward * bdef.mass * v_h / maxf(recoil_buffer, 0.001), muzzle, "recoil")
 		return true
 
 ## 激光：开火期间维持一条伤害性 Nature，停止开火立刻析构。
@@ -1380,6 +1380,10 @@ class TurretAI extends ModuleAbility:
 	## 近防模式：不扫雷达（不看阵营、不看视野），只抓飞行中的 grenade 弹体。
 	## 和 lob 是两种完全不同的用法：lob 打人，projectile_only 打弹。
 	var projectile_only := false
+	## 近防塔总开关（玩家按 V 切）。关掉只是**不扣扳机**：锁定、换弹、转向照常跑，
+	## 所以重新打开时不用等冷却归零，也不会因为"关着的这段时间漏了一发"而丢锁。
+	## 其他炮塔不看这个字段（默认 true）。
+	var enabled := true
 	## 炮塔模式：只推进"画出来的炮管朝向"，**模块本身不动**（模块没有本体变换，
 	## 也不参与碰撞）。射击是全向的：看见谁就转到谁，没有射界限制。
 	## 车体的前向视野决定"能不能看见"，炮塔只负责补角度。
@@ -1587,6 +1591,9 @@ class TurretAI extends ModuleAbility:
 			err = angle_difference(body.get_control_forward().angle(), to_aim.angle())
 			var alpha: float = turn_kp * err - turn_kd * body.angular_velocity
 			body.apply_torque(clampf(alpha, -max_alpha, max_alpha) * body.inertia)
+		# V 键关掉近防塔：只停在扳机这一道，前面的锁/换弹/转向全部照跑
+		if not enabled:
+			return
 		if absf(err) > deg_to_rad(aim_tolerance_deg) or _cd > 0.0:
 			return
 		_cd = fire_interval

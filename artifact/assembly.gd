@@ -2183,10 +2183,21 @@ func step_physics(delta: float) -> void:
 	_flush_impulses(delta)
 
 
+## 本帧收到的最大一记冲量的来源标记与它带来的 Δv（J/m），只用于排查"突然被甩飞"。
+## 冲量走的通道多（爆炸、后坐力、拦截弹后坐力），不出事时这些字段没人读。
+var impulse_tag := ""
+var impulse_dv := 0.0
+
+
 ## 外部冲量（后坐力、爆炸冲击波）必须先缓冲、在本帧末尾再施加。
 ## 摩擦的低速死区会把速度直接写零，若冲量在同一帧更早施加，会被这一次写零吞掉。
-func add_impulse(impulse: Vector2, point: Vector2) -> void:
+## `tag` 只是记账用的来源名，便于出问题时定位是谁推的。
+func add_impulse(impulse: Vector2, point: Vector2, tag := "") -> void:
 	_pending_impulses.append({"impulse": impulse, "point": point})
+	var dv: float = impulse.length() / maxf(mass, MASS_EPS)
+	if dv > impulse_dv:
+		impulse_dv = dv
+		impulse_tag = tag
 
 
 ## 冲量按"一帧的力"结算：J = F·dt → F = J / dt。

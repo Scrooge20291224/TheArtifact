@@ -140,13 +140,15 @@ func setup(h) -> void:
 		_build_multi_foe_hack_test()
 	else:
 		_build_terrain()
-		_spawn_enemies()
+		# 2026-12-11 临时：炮塔与空中靶全部撤掉，场上只剩两台会动的敌车——
+		# 用来单独看"移动敌人"的追击/停步/绕墙表现。恢复时把下面两行取消注释即可。
+		# _spawn_enemies()
 		_spawn_hunters()
-		_spawn_air()
+		# _spawn_air()
 		# 一次摆齐：敌人总数在这里定格，之后不再增援，清完即胜
 		_foe_total = _foe_list().size()
 		_build_intro()
-	host._hint = "W/S 油门 · 鼠标转向（信号面板可切回 A/D）· 左键开火 · X 切对空 · V 盾合拢 · H 打残骸 · Y 修复 · Enter 重开"
+	host._hint = "W/S 油门 · 鼠标转向（信号面板可切回 A/D）· 左键开火 · X 切对空 · V 近防塔开关 · H 打残骸 · Y 修复 · Enter 重开"
 	_sfx = SfxScript.new()
 	host.add_child(_sfx)
 	_sfx.setup(host)
@@ -795,7 +797,7 @@ func _build_intro() -> void:
 		"你 = 左边那台带发光核心的车。目标：**打光场上所有敌人的核心**。",
 		"打掉核心那台就失去控制、主炮立刻停火——不用追着残骸补枪。",
 		"",
-		"WASD 移动 · 鼠标瞄准 · 左键开火 · X 切对空/对地 · V 盾合拢",
+		"WASD 移动 · 鼠标瞄准 · 左键开火 · X 切对空/对地 · V 近防塔开关",
 		"H 打残骸 · Y 修复 · Enter 重开",
 		"",
 		"黑幕之外你看不见；敌人也一样——它们的视野圈画在场上，青色是没看见你，红色是看见了。",
@@ -821,6 +823,17 @@ func _unhandled_input(event: InputEvent) -> void:
 		_intro = null
 
 
+## 电子战是否被内容层屏蔽。`host` 既可能是引擎本体（老路径 `game._demo.setup(self)`），
+## 也可能是内容 API——两边都提供这个查询（本体是 `_ew_blocked()`，API 是 `ew_blocked()`），
+## 这里只做一次适配，免得每个画标记的地方各写一遍。
+func _ew_blocked() -> bool:
+	if host == null:
+		return false
+	if host.has_method("ew_blocked"):
+		return host.ew_blocked()
+	return host._ew_blocked()
+
+
 ## 每帧更新悬停提示：鼠标在哪个模块多边形里就显示哪个名字。
 func _refresh_tip() -> void:
 	if _tip_label == null:
@@ -836,24 +849,27 @@ func _refresh_tip() -> void:
 		int(round(maxf(float(m.hp), 0.0))),
 		int(round(maxf(float(m.def.hp), 0.0))),
 	]
-	# 已被夺取的模块：名字后直接写清楚归属，别让人以为"它只是坏了"
-	if _captured_by_player(m):
-		_tip_label.text += "（已被夺取）"
-	elif _captured_by_foe(m):
-		_tip_label.text += "（已被敌方夺取）"
-	# 入侵交互：悬停只负责"告诉你这是什么"，选中必须靠右键点一下——
-	# 悬停选目标太容易误操作，而第一次按 K 是不可逆的。
-	if _is_enemy_target(m):
-		_tip_label.text += "（敌方正夺它 · 右键停手/接回，算力让给别处）"
-	elif host._duel_on(m) != null:
-		_tip_label.text += "（我在夺它 · 进攻不能取消）"
-	elif host._is_hijackable(m):
-		_tip_label.text += "（右键选为夺取目标）"
-	# 悬停时直接说清"它为什么不听你的"：这类模块自己有动力源，黑掉别的模块不会让它停
-	for busy in _foreign_active_modules():
-		if busy == m:
-			_tip_label.text += "（自主运作中）"
-			break
+	# 电子战被屏蔽时，悬停只报名字与血量：归属、夺取、自主运作这些词都会把玩家
+	# 引向按不出来的键（右键/K/U 全被内容层挡掉），所以整段一起收掉。
+	if not _ew_blocked():
+		# 已被夺取的模块：名字后直接写清楚归属，别让人以为"它只是坏了"
+		if _captured_by_player(m):
+			_tip_label.text += "（已被夺取）"
+		elif _captured_by_foe(m):
+			_tip_label.text += "（已被敌方夺取）"
+		# 入侵交互：悬停只负责"告诉你这是什么"，选中必须靠右键点一下——
+		# 悬停选目标太容易误操作，而第一次按 K 是不可逆的。
+		if _is_enemy_target(m):
+			_tip_label.text += "（敌方正夺它 · 右键停手/接回，算力让给别处）"
+		elif host._duel_on(m) != null:
+			_tip_label.text += "（我在夺它 · 进攻不能取消）"
+		elif host._is_hijackable(m):
+			_tip_label.text += "（右键选为夺取目标）"
+		# 悬停时直接说清"它为什么不听你的"：这类模块自己有动力源，黑掉别的模块不会让它停
+		for busy in _foreign_active_modules():
+			if busy == m:
+				_tip_label.text += "（自主运作中）"
+				break
 	_tip_label.position = get_viewport().get_mouse_position() + Vector2(16.0, 10.0)
 
 
@@ -1120,6 +1136,8 @@ func _spawn_hunters() -> void:
 		ai.radius = float(cfg.get("vision", 1400.0))
 		ai.stop_distance = float(cfg.get("stop", 340.0))
 		ai.brake_band = float(cfg.get("brake", 170.0))
+		# 车上炮塔正常上班：车头负责"往哪开"、炮塔负责"打谁"，两者解耦。
+		# （静态炮台与空中靶仍在 setup 里注释着，场上只有这两台会动的敌车。）
 		var turret = VehiclePrefabs.turret_of(asm, int(prefab["turret_index"]))
 		if turret != null:
 			ai.add_turret(turret)
@@ -1247,7 +1265,11 @@ func _draw() -> void:
 	_draw_hunters()
 	_draw_links()
 	_draw_jam()
-	_draw_hijack()
+	# 电子战被内容层屏蔽（当前 demo 就是如此）：归属旗、拔河条、入侵链路、
+	# 下手选中框一律不画。只关"画"，机制与验收场景都还在——
+	# `capabilities.block_electronic_warfare` 置回 false 就整套回来。EMP 的干扰条不属于电子战。
+	if not _ew_blocked():
+		_draw_hijack()
 	_draw_hint_arrow()
 
 
@@ -1258,11 +1280,33 @@ func _draw_hunters() -> void:
 	for b in _hunters:
 		if b == null or not is_instance_valid(b.self_assembly):
 			continue
-		var lc := Color(1.0, 0.45, 0.35, 0.55) if b.sees_target else Color(0.35, 0.85, 1.0, 0.35)
-		draw_line(b.eye_now, b.los_to, lc, 1.5)
-		if b.sees_target and is_instance_valid(host.player_assembly):
-			draw_line(b.self_assembly.global_position, host.player_assembly.global_position,
-				Color(1.0, 0.35, 0.30, 0.40), 1.5)
+		# 核心死了/瘫了 = 这台车没有驾驶员：感知线整条撤掉。
+		# 残骸继续飘是物理的事，不该再挂着一条"它在看谁"的线（玩家会以为它还活着）。
+		if not _hunter_has_core(b):
+			continue
+		if b.sees_target:
+			draw_line(b.eye_now, b.los_to, Color(1.0, 0.45, 0.35, 0.55), 1.5)
+			if is_instance_valid(host.player_assembly):
+				draw_line(b.self_assembly.global_position, host.player_assembly.global_position,
+					Color(1.0, 0.35, 0.30, 0.40), 1.5)
+		else:
+			# 看不见：只画"它朝哪儿看"的一小段，**绝不把线拉到玩家身上**。
+			# `los_to` 永远指向目标质心，照抄会变成"蓝色追踪线指着你"——
+			# 那是用 UI 把对手的实时位置漏出来，和 DESIGN §19 的"NPC 不许凭空知道"直接冲突。
+			var f: Vector2 = b.self_assembly.get_control_forward()
+			draw_line(b.eye_now, b.eye_now + f * 90.0, Color(0.35, 0.85, 1.0, 0.35), 1.5)
+
+
+## 这台车还有没有驾驶员：有活着的核心才算。
+## 判据与"失去控制"一致——核心被打死/打瘫之后，输入进不去，感知也不该再画。
+func _hunter_has_core(b) -> bool:
+	var a = b.self_assembly
+	if a == null or not is_instance_valid(a):
+		return false
+	for m in a.modules:
+		if m.def.is_core and m.is_live():
+			return true
+	return false
 
 
 ## 无线配对：两块无线模块之间拉一条直线段。

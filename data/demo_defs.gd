@@ -99,6 +99,11 @@ static func name_of(def) -> String:
 
 const PLAYER_THRUST := 620.0
 const MINOTAUR_THRUST := 260.0
+## 玩家动力倍率（2026-12-11）：玩家要求"动力 +33%，旋转与前后一起"。
+## **只加在玩家车体上**：`tank_tread()` 同时被敌方 MBT 复用（`content/prefabs/vehicles.gd`），
+## 直接改 `PLAYER_THRUST` 会把敌人一起强化。旋转来自同一组喷口的差速，
+## 推力放大后角加速度同比放大，所以 `steer_gain` 不用动。
+const PLAYER_POWER_SCALE := 1.33
 
 
 static func model_count() -> int:
@@ -1749,6 +1754,10 @@ static func demo_hull() -> ModuleDef:
 	# 信号面板里把 `turn` 的来源接成"核心自己的 steer"= 鼠标驾驶；
 	# 取消这根接线 = 回到键盘 A/D。两条同时只允许一条生效（覆盖源会整路替换，不求和）。
 	_attach_mouse_aim(d)
+	# 动力 +33%：四个喷口（主推 + 反推）一起放大，前后与差速旋转同步变强。
+	# 放在最后动手，是为了让 `tank_tread()` 保持原样——敌方 MBT 复用的是那份定义。
+	for t in d.thrusters:
+		t.max_force *= PLAYER_POWER_SCALE
 	return d
 
 
