@@ -53,6 +53,21 @@ class HumanMech extends InputSource:
 		return f
 
 
+## 远端玩家（NETPLAY L2）：这一帧是从链路上收到的，本机不产生任何输入。
+## 它**不猜、不外推**：链路上还没收到就交空帧（= 松开一切）。
+## 延迟补偿是上层的事（L4 插值 / 将来可选预测），输入源这一层必须保持笨——
+## 一旦这里开始"猜玩家想干什么"，服务器得到的就不再是玩家真正按下的东西了。
+class Network extends InputSource:
+	## `net/input_inbox.gd` 的实例（鸭子类型：只要有 latest(slot) 即可）
+	var inbox = null
+	var slot := -1
+
+	func poll(_delta: float) -> InputFrame:
+		if inbox == null:
+			return InputFrame.new()
+		return inbox.latest(slot)
+
+
 ## 原地打转：只给转向、不给油门。左右两端反向喷口的差动会形成力偶，
 ## 净力为零，所以整块只转不平移。用于多模块靶子。
 class Spin extends InputSource:

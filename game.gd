@@ -64,8 +64,22 @@ var combat: CombatService
 
 var controllers: Array = []
 var assemblies: Array = []
-var player_assembly = null
-var player_slot := -1
+## 本局所有玩家身份（NETPLAY L1）。单机时只有 1 个；本地多 hub 验收时 2 个。
+## 顺序即加入顺序，hub 0 是"本机主玩家"。
+var hubs: Array = []
+## 当前相机 / 黑幕 / HUD 跟着哪个 hub 走。单机恒为 0；本地多 hub 用 F1/F2 切。
+var hub_focus := 0
+## 焦点 hub 的装配体。引擎里几百处旧引用仍然读这一个口子——
+## **单数假设就收在这里**：换焦点 = 换"当前这个玩家"，物理/战斗代码一行不用改。
+## 断言："哪里需要按 hub 区分"就说明那里本来就该读 hub，而不是读这个口子。
+var player_assembly = null:
+	get:
+		if hub_focus < 0 or hub_focus >= hubs.size():
+			return null
+		return hubs[hub_focus].asm
+	set(value):
+		if hub_focus >= 0 and hub_focus < hubs.size():
+			hubs[hub_focus].asm = value
 ## 场景 16：两块悬浮盾是独立刚体，不是玩家身上的模块。
 ## _shield_rails 存 ShieldRail 能力（按键只改它的 slide_target），_shield_asms 用来读血量与加碰撞例外。
 var _shield_asms: Array = []
@@ -115,6 +129,28 @@ var signal_panel = null
 ## 左侧出力控制台（DESIGN §17）：总控 + 分模块限幅 + 燃料读数。
 const PowerConsoleScript = preload("res://ui/power_console.gd")
 var power_console = null
+## 视图模型（NETPLAY L5）：HUD 的唯一数据源。每帧由 ViewBuilder 从引擎现场读一遍，
+## 联机时改由下行快照填同一份结构——HUD 本身不知道数据从哪来。
+const ViewBuilderScript = preload("res://view/view_builder.gd")
+var _view = null
+## 联机（NETPLAY）：角色由入口场景选好，引擎这里只负责"按角色切换运行方式"。
+## 传输、编解码、快照捕获全在 `net/` 下，引擎不认识 socket。
+const NetSession = preload("res://net/net_session.gd")
+const SnapshotCodec = preload("res://net/snapshot_codec.gd")
+const PuppetWorld = preload("res://net/puppet_world.gd")
+const NetOverlayScript = preload("res://net/net_overlay.gd")
+const SnapshotBuffer = preload("res://net/snapshot_buffer.gd")
+## 客户端观看模式：本地不跑物理、不跑 AI、不跑内容推进，只套用下行快照。
+var _net_watch := false
+## 快照插值缓冲（延迟 120ms 显示，丢一两个包也不会停住）
+var _net_buffer = null
+## 联机状态打印节流（客户端每 2 秒一行；服务端只在客户端数变化时打）
+var _net_log_t := 0.0
+var _net_log_clients := 0
+## 出力控制台盯着哪台车。null = 跟着焦点 hub 走（默认）。
+## 内容层要让控制台指向别的车时用 `bind_console()`——控制台不认识刚体，
+## 它只读视图模型，所以这里换的只是"给谁做视图"。
+var _console_asm = null
 var destroyed_count := 0
 var _hint := ""
 ## 最近几次按 U 的链路操作（成功/失败都记），用来回答"刚才按了为什么没反应"。
@@ -152,6 +188,8 @@ var _hijack_held_prev := false
 const DockDemoScript = preload("res://levels/dock_demo.gd")
 ## 阶段 52 的场景声明表（玩家装什么只在那张表里写一次）
 const Stage52Data = preload("res://data/stage52.gd")
+## 玩家身份层（NETPLAY L1）：一台车 = 可换的载具，一个人 = 常驻的 hub。
+const PlayerHubScript = preload("res://players/player_hub.gd")
 ## 内容层（DESIGN §18）：关卡脚本 + 钩子。登记在 `content/stage_registry.gd` 的阶段
 ## 由内容脚本摆场/驱动；没登记的仍走 `_apply_test_stage` 里的历史分支（逐关搬迁）。
 const StageRegistryScript = preload("res://content/stage_registry.gd")
@@ -1933,6 +1971,9 @@ func _spawn_armed_pair(pos: Vector2) -> void:
 
 
 func _ready() -> void:
+	# 命令行联机开关最先读：它决定这一局是单人 / 服务端 / 客户端，
+	# 后面的摆场与 HUD（联机状态条）都要看这个角色。
+	_net_read_cmdline()
 	AssemblyBody.collision_damage_enabled = not DEBUG_MODE
 	_rng.randomize()
 	_build_services()
@@ -1952,6 +1993,11 @@ func _ready() -> void:
 	_apply_test_stage()
 	_build_hud()
 	bus.assembly_destroyed.connect(_on_assembly_destroyed)
+	# 联机角色：客户端进场即冻结本地模拟（连接按钮按下之前什么都不动）
+	if NetSession.mode == NetSession.CLIENT:
+		_net_enter_watch()
+	if NetSession.mode != NetSession.SOLO:
+		print("[net] 角色 = %s · 端口 %d" % [NetSession.mode_name(), NetSession.port])
 
 
 func _build_services() -> void:
@@ -2259,6 +2305,85 @@ func _signal_tree_groups() -> Array:
 	return out
 
 
+## 视图面板的**写路径**（NETPLAY L3 的雏形）：面板只报"用户点了什么"，落笔在引擎这边。
+## 单机 = 直接改引擎；联机 = 这三个函数换成"发一条命令到服务器"，面板一行不用改。
+
+## 按 uid 找模块。uid 跨帧稳定，是快照 / 命令里唯一能指认"是哪一块"的东西。
+func _module_by_uid(uid: int):
+	if uid < 0:
+		return null
+	for a in assemblies:
+		if not is_instance_valid(a):
+			continue
+		for m in a.modules:
+			if m.uid == uid:
+				return m
+	return null
+
+
+## 信号面板的下拉候选：点开才问一次，不进每帧视图。
+## 候选跨**整棵逻辑树**——源可以在别的刚体上（无线配对 / 夺取边建立的链路天然跨刚体）。
+func _signal_pick_options(uid: int, port: String) -> Array:
+	var out: Array = []
+	var m = _module_by_uid(uid)
+	if m == null:
+		return out
+	var pdef = null
+	for p in m.def.input_ports:
+		if String(p.id) == port:
+			pdef = p
+			break
+	if pdef == null:
+		return out
+	for t in _signal_tree_groups():
+		var b = t["body"]
+		if b == null or not is_instance_valid(b):
+			continue
+		for e in b.signal_source_options(m, pdef):
+			out.append({
+				"label": e["label"],
+				"uid": int(e["module"].uid),
+				"semantic": e["semantic"],
+			})
+	return out
+
+
+## 改接线：src_uid < 0 表示恢复默认。
+func _apply_signal_override(uid: int, port: String, src_uid: int, semantic: String) -> void:
+	var m = _module_by_uid(uid)
+	if m == null:
+		return
+	var body = m.assembly
+	if body == null or not is_instance_valid(body):
+		return
+	body.set_signal_override(m, StringName(port), _module_by_uid(src_uid), StringName(semantic))
+
+
+## 出力控制台的写路径：只改乘数，不碰输入解析（手感不变）。
+## 落点 = 控制台正在看的那台车（默认就是焦点 hub 的车）。
+func _console_target():
+	if is_instance_valid(_console_asm):
+		return _console_asm
+	return player_assembly
+
+
+## 内容层：把出力控制台指向另一台车（默认已指向玩家）。
+func bind_console(body) -> void:
+	_console_asm = body
+
+
+func _set_output_scale(v: float) -> void:
+	var asm = _console_target()
+	if is_instance_valid(asm):
+		asm.output_scale = v
+
+
+func _set_module_output(uid: int, v: float) -> void:
+	var asm = _console_target()
+	if is_instance_valid(asm):
+		asm.module_output[uid] = v
+
+
 ## 鼠标指示：悬停到模块时在指针旁写“模块名 + 状态”。
 ## 只在 `_process` 里更新内容，真正的绘制在 `HoverLayer`（顶层节点）上。
 func _update_hover_layer() -> void:
@@ -2329,26 +2454,71 @@ func _spawn_player() -> void:
 	# 概念示例关用"车体 + 侧裙 + 首上 + 主炮"拼出来的一台车（纯多边形，无贴图）；
 	# 其余阶段仍然是单块底盘 + 内置枪的测试件。
 	var base_def: ModuleDef = DemoDefs.demo_hull() if TEST_STAGE == 25 else DemoDefs.model_def(_current_model, _player_needs_pose())
-	player_assembly = _make_player_assembly(
+	var asm := _make_player_assembly(
 		base_def,
 		Vector2.ZERO,
 		0.0,
 		_stage_builtin_wireless()
 	)
+	_open_hub(asm, _player_source(_current_model), "P1")
+	_focus_hub(0)
 
-	var slot := players.claim_slot()
+
+## 给一台已经烘焙好的装配体开一个玩家身份：领槽位、建控制器、绑核心、认相机。
+## 单机只调用一次；联机时服务器每来一个客户端就调用一次——它不需要知道对方在哪。
+func _open_hub(asm, source, display_name: String):
+	var hub = PlayerHubScript.new()
+	hub.display_name = display_name
+	hub.source = source
+	hub.asm = asm
+	hub.camera = _camera_of(asm)
+	hub.slot = players.claim_slot()
+
 	var ctrl := Controller.new()
-	ctrl.slot = slot
+	ctrl.slot = hub.slot
 	ctrl.players = players
-	ctrl.source = _player_source(_current_model)
-	ctrl.assemblies = [player_assembly]
+	ctrl.source = source
+	ctrl.assemblies = [asm]
 	controllers.append(ctrl)
+	hub.controller = ctrl
 
-	player_slot = slot
-	# 核心 ↔ 玩家 Hub 的绑定：这颗核心这一组的默认输入（player.throttle / player.steer …）
+	# 核心 ↔ 玩家槽位的绑定：这颗核心这一组的默认输入（player.throttle / player.steer …）
 	# 从此读这个槽位的帧。被夺到别处的模块沿逻辑树溯源到这颗核心，也就拿到了同一个帧。
-	players.bind_core(player_assembly.controller_module, slot)
-	assemblies.append(player_assembly)
+	players.bind_core(asm.controller_module, hub.slot)
+	if not assemblies.has(asm):
+		assemblies.append(asm)
+	hubs.append(hub)
+	print("[hub] %s slot=%d 装配体=%s 相机=%s" % [
+		hub.display_name, hub.slot,
+		"有" if is_instance_valid(hub.asm) else "无",
+		"有" if is_instance_valid(hub.camera) else "无"])
+	return hub
+
+
+func _camera_of(asm):
+	if not is_instance_valid(asm):
+		return null
+	for c in asm.get_children():
+		if c is Camera2D:
+			return c
+	return null
+
+
+## 切换焦点：相机、黑幕、HUD、位姿安全网都跟着它走。
+## **这里不碰输入源**——"谁用哪套键位"是会话层/工装的事，引擎的 hub 只认已有的 source。
+func _focus_hub(index: int) -> void:
+	if index < 0 or index >= hubs.size():
+		return
+	hub_focus = index
+	for i in hubs.size():
+		var cam = hubs[i].camera
+		if is_instance_valid(cam):
+			cam.enabled = (i == index)
+	if is_instance_valid(player_assembly):
+		# 换焦点要重新记基线：否则位姿安全网会拿上一台车的速度算这一帧的 Δv
+		_last_good_player_pos = player_assembly.global_position
+		_last_good_player_rot = player_assembly.rotation
+		_prev_player_vel = player_assembly.linear_velocity
 
 
 ## 行走式机动用另一套按键（WASD 全移动、Q/E 转向），其余型号沿用坦克式的 A/D 转向。
@@ -2356,7 +2526,7 @@ func _player_source(index: int):
 	return InputSources.HumanMech.new() if DemoDefs.is_walker(index) else InputSources.Human.new()
 
 
-func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float, builtin_wireless := false) -> AssemblyBody:
+func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float, builtin_wireless := false, mouse_drive := true) -> AssemblyBody:
 	def.input_group = &"player"
 	# 玩家载具的装甲不再单独加档：材质物理模型里装甲 = 材质密度 × 系数（DESIGN §22），
 	# 车体是装甲钢，本身就是全场最硬的一档。
@@ -2423,10 +2593,11 @@ func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float, builtin_wir
 	asm.position = pos
 	asm.rotation = rot
 	asm.controller_module = asm.modules[0]
-	if TEST_STAGE == 25:
+	if TEST_STAGE == 25 and mouse_drive:
 		# 概念示例关默认**鼠标驾驶**（阶段 8/9 同一套接线）：
 		# 车体 `turn` 的输入改由核心自己的 `steer` 输出供给，键盘 A/D 当帧失效；
 		# 在右下角信号面板里删掉这根接线，就换回键盘——两路同时只生效一路。
+		# 第二辆车（联机预演）不给这根接线：它要走键位，两套输入才验得出互不串味。
 		asm.set_signal_override(asm.controller_module, &"turn", asm.controller_module, &"steer")
 
 	var cam := Camera2D.new()
@@ -2529,14 +2700,13 @@ func _switch_chassis(model_index: int) -> void:
 	var asm := _make_player_assembly(d, pos, rot, TEST_STAGE >= 14)
 	player_assembly = asm
 	assemblies.append(asm)
-	if not controllers.is_empty():
-		var ctrl: Controller = controllers[0]
-		ctrl.source = _player_source(model_index)
-		ctrl.assemblies = [asm]
-	if signal_panel != null:
-		signal_panel.targets = []
-	if power_console != null:
-		power_console.body = asm
+	var hub = hubs[hub_focus] if hub_focus < hubs.size() else null
+	if hub != null:
+		hub.camera = _camera_of(asm)
+		if hub.controller != null:
+			hub.controller.assemblies = [asm]
+	# 新车带了一台新相机，而且默认是启用的：重钉焦点（顺带换回该型号的输入源、重置位姿基线）
+	_focus_hub(hub_focus)
 	if TEST_STAGE == 54:
 		_hint = "底盘：%s · %s" % [DemoDefs.model_name(model_index),
 			"悬浮不接触甲板：踩上去甲板纹丝不动" if d.chassis == ModuleDef.CHASSIS_HOVER
@@ -4221,15 +4391,22 @@ func _build_hud() -> void:
 	# 右下角的装配体信号面板（只读）：输入口显示当前从哪儿拿输入，输出口只列口
 	signal_panel = SignalPanelScript.new()
 	add_child(signal_panel)
-	signal_panel.targets = []
+	# 改接线 = 写路径：面板只报"哪块模块哪个口接到了哪"，落到哪由引擎这边决定
+	# （联机时这两行换成"发一条命令"，面板一行不用改）
+	signal_panel.on_signal_options = _signal_pick_options
+	signal_panel.on_signal_apply = _apply_signal_override
 	# 左侧出力控制台：滑条只写 output_scale / module_output，燃料由物理侧扣减
 	power_console = PowerConsoleScript.new()
 	add_child(power_console)
-	power_console.body = player_assembly
+	power_console.on_output_scale = _set_output_scale
+	power_console.on_module_output = _set_module_output
 	# 悬停指示必须画在所有车体之上，所以单独挂一个顶层节点
 	_hover_layer = HoverLayer.new()
 	_hover_layer.game = self
 	add_child(_hover_layer)
+	# 联机状态条（只有联机角色才建）：服务端看客户端数，客户端看连接与快照计数
+	if NetSession.mode != NetSession.SOLO:
+		add_child(NetOverlayScript.new())
 	_update_hud()
 
 
@@ -4372,6 +4549,10 @@ func _perf_end() -> void:
 
 
 func _physics_process(delta: float) -> void:
+	# 客户端观看模式：本机不模拟，只把快照套上位姿，然后照常刷 HUD
+	if _net_watch:
+		_net_watch_step(delta)
+		return
 	_perf_t0 = Time.get_ticks_usec()
 	for c in controllers:
 		c.tick(delta)
@@ -4440,10 +4621,9 @@ func _physics_process(delta: float) -> void:
 		_demo.tick(delta)
 
 	if is_instance_valid(player_assembly):
+		# 视图模型每帧重读一次，面板/读数都从它拿数据（不再各自摸刚体）。
 		# 信号面板的数据源是**整棵逻辑树**：按写入者溯源到本车核心的模块，
-		# 不管它嵌在哪台刚体上（电子战夺下的模块仍在对方车上，但已经在这棵树上）
-		if signal_panel != null:
-			signal_panel.targets = _signal_tree_groups()
+		# 不管它嵌在哪台刚体上（电子战夺下的模块仍在对方车上，但已经在这棵树上）。
 		_update_hud()
 	elif _demo != null:
 		# 载具被打毁后 player_assembly 会被置空，正常分支就不再刷 HUD；
@@ -4451,6 +4631,82 @@ func _physics_process(delta: float) -> void:
 		_update_hud()
 	_perf_mark("HUD/其它")
 	_perf_end()
+	# 服务端：收上行 + 按 20Hz 广播世界快照（客户端只观看，这里不发命令）
+	if NetSession.mode == NetSession.HOST:
+		_net_host_step(delta)
+
+
+## 客户端观看模式：冻结本地一切模拟，只留"套快照 + 刷 HUD"。
+## 冻结而不是删掉是因为客户端也要有自己的车体/地块来承接位姿——
+## 渲染用的是同一份关卡内容，服务器只补位姿与血量。
+func _net_enter_watch() -> void:
+	_net_watch = true
+	_net_buffer = SnapshotBuffer.new()
+	for a in assemblies:
+		if is_instance_valid(a):
+			a.freeze = true
+	for c in controllers:
+		c.source = null
+	print("[net] 观看模式：本地模拟已冻结（物理/AI/内容都不推进），等服务器快照")
+
+
+func _net_watch_step(delta: float) -> void:
+	# 快照先进缓冲，画面显示的是 DELAY_MS 之前那一刻——这样两帧之间永远有得插值
+	if NetSession.poll_client(delta) and _net_buffer != null:
+		_net_buffer.push(NetSession.snapshot, Time.get_ticks_msec())
+	if _net_buffer != null and _net_buffer.size() > 0:
+		PuppetWorld.apply(self, _net_buffer.sample(Time.get_ticks_msec()))
+	if is_instance_valid(player_assembly):
+		_update_hud()
+	# 状态行：让"到底有没有在收数据"这件事在控制台里也看得见
+	_net_log_t += delta
+	if _net_log_t >= 2.0:
+		_net_log_t = 0.0
+		var p := Vector2.ZERO
+		if is_instance_valid(player_assembly):
+			p = player_assembly.global_position
+		# 全场位姿之和：只要有一个实体在动，这个数就会变——
+		# 比只看本车更能证明"服务端的世界在持续流下来"
+		var sum := Vector2.ZERO
+		for e in NetSession.snapshot.get("bodies", []):
+			sum += e["pos"]
+		print("[net] 客户端：快照 %d · 刚体 %d · 未识别 %d · P1 (%.0f, %.0f) · 位姿和 (%.0f, %.0f)" % [
+			NetSession.snapshots, NetSession.snapshot.get("bodies", []).size(),
+			PuppetWorld.unknown, p.x, p.y, sum.x, sum.y])
+
+
+func _net_host_step(delta: float) -> void:
+	var t := NetSession.poll_server(delta)
+	if NetSession.clients.size() != _net_log_clients:
+		_net_log_clients = NetSession.clients.size()
+		print("[net] 服务端：客户端 %d" % _net_log_clients)
+	if t < 0:
+		return
+	NetSession.broadcast(SnapshotCodec.encode(PuppetWorld.capture(self), t))
+
+
+## 命令行联机开关（便于在同一台机器上开两个进程验收，也方便以后开无头服务端）：
+##   --host            当服务端
+##   --connect <ip>    当客户端（观看模式，默认 127.0.0.1）
+## 图形界面下的正常入口仍然是 `net/lobby.tscn` 的角色选择。
+func _net_read_cmdline() -> void:
+	if NetSession.mode != NetSession.SOLO:
+		return
+	var args := OS.get_cmdline_args()
+	for i in args.size():
+		match String(args[i]):
+			"--host":
+				var err := NetSession.start_host()
+				if err != "":
+					print("[net] %s" % err)
+			"--connect":
+				var ip := "127.0.0.1"
+				if i + 1 < args.size() and not String(args[i + 1]).begins_with("--"):
+					ip = String(args[i + 1])
+				# 命令行下没有人去点"连接"按钮，所以这里直接连（图形界面走 net/net_overlay.gd）
+				var err2 := NetSession.start_client(ip)
+				if err2 != "":
+					print("[net] %s" % err2)
 
 
 ## 潜行判定：被任意炮台锁定时累计暴露时间；走进撤离圈算成功。
@@ -4776,17 +5032,37 @@ func _update_scope_hud() -> void:
 
 func _update_hud() -> void:
 	_update_scope_hud()
-	var drift_txt := ""
-	if is_instance_valid(player_assembly) and player_assembly.drifting:
-		drift_txt = "    · 漂移"
+	# 视图模型：HUD 只认这一份纯数据，不再直读刚体/模块对象。
+	# 联机时客户端没有引擎对象，这一行换成"用下行快照填 ViewState"，下面的文案一个字不用改。
+	_view = ViewBuilderScript.build(player_assembly, {
+		"model_name": DemoDefs.model_name(_current_model),
+		"score": score,
+		"kills_goal": MINOTAUR_COUNT,
+		"destroyed": destroyed_count,
+	}, _signal_tree_groups())
+	# 面板只读视图模型：数据从哪来（本机引擎 / 下行快照）它们不关心
+	if signal_panel != null:
+		signal_panel.view = _view
+	if power_console != null:
+		# 控制台默认跟着焦点车；内容层 bind 过别的车时，给它做另一份视图
+		var ct = _console_target()
+		if ct == player_assembly:
+			power_console.view = _view
+		else:
+			power_console.view = ViewBuilderScript.build(ct, {
+				"model_name": DemoDefs.model_name(_current_model),
+				"score": score,
+				"kills_goal": MINOTAUR_COUNT,
+				"destroyed": destroyed_count,
+			})
+	var drift_txt := "    · 漂移" if _view.drift else ""
 	var bake_txt := ""
-	if is_instance_valid(player_assembly):
-		var asm = player_assembly
-		var com: Vector2 = asm.center_of_mass
+	if _view.has_vehicle:
+		var com: Vector2 = _view.com
 		bake_txt = "\n速度 %.0f px/s   模块 %d   形状 %d   质量 %.2f   质心 (%.1f, %.1f)   惯量 %.0f   ω %.2f" % [
-			asm.linear_velocity.length(),
-			asm.modules.size(), asm._shape_to_module.size(), asm.mass,
-			com.x, com.y, asm.inertia, asm.angular_velocity
+			_view.speed,
+			_view.module_count, _view.shape_count, _view.mass,
+			com.x, com.y, _view.inertia, _view.omega
 		]
 	var keys := "[F 对接 · G 解除 · U 无线连接 · 左键开火 · 右键点敌人=雷达锁定 · 右键点地=指挥 · H 打残骸 · Y 修复 · R 助推 · T 悬浮]"
 	if TEST_STAGE == 16:
@@ -4814,7 +5090,7 @@ func _update_hud() -> void:
 	if TEST_STAGE == 55:
 		keys = "[WASD 移动 · 左键开火 · 左侧滑条=总出力 · 5 加满燃料 · Y 修复]"
 	_label.text = "%s    击杀 %d / %d    析构 %d    %s%s%s%s%s%s%s%s%s%s%s%s" % [
-		DemoDefs.model_name(_current_model), score, MINOTAUR_COUNT, destroyed_count, keys, drift_txt, bake_txt, _shield_hud_text(), _stealth_hud_text(), _plane_hud_text(), _howitzer_hud_text(), _low_obstacle_hud_text(), _blast_settle_hud_text(), _orbit_hud_text(), _hinge_hud_text(), _chain_hud_text()
+		_view.model_name, _view.score, _view.kills_goal, _view.destroyed, keys, drift_txt, bake_txt, _shield_hud_text(), _stealth_hud_text(), _plane_hud_text(), _howitzer_hud_text(), _low_obstacle_hud_text(), _blast_settle_hud_text(), _orbit_hud_text(), _hinge_hud_text(), _chain_hud_text()
 	]
 	# 概念示例关的任务指引由 level 自己的独立标签显示（不跟这串读数抢位置、不会被覆盖）
 	if _hint != "":
@@ -4898,10 +5174,13 @@ func _shield_hud_text() -> String:
 
 
 func _on_assembly_destroyed(assembly) -> void:
-	if assembly == player_assembly:
-		player_assembly = null
-		_label.text = "载具损毁 · %s · 击杀 %d" % [DemoDefs.model_name(_current_model), score]
-		return
+	# 先把"这是谁的车"问清楚：车毁了不等于人没了，hub 留着等下一台车（联机重连就靠这个）。
+	for h in hubs:
+		if h.asm == assembly:
+			h.detach()
+			if h == hubs[hub_focus]:
+				_label.text = "载具损毁 · %s · 击杀 %d" % [DemoDefs.model_name(_current_model), score]
+			return
 	destroyed_count += 1
 	score += 1
 	_update_hud()

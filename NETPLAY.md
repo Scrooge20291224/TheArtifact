@@ -117,9 +117,102 @@ M6 = L7            观战 / 接管
 
 ## 3. 下一步（下次开工从这里接）
 
-1. 出 `PlayerHub` 接口草案 + 现有 `player_assembly` 引用点清单（只列清单，不改代码）
-2. 按清单把单数假设改掉，先在一台机器上跑通两个本地 hub
-3. 验收：两辆车各吃各的输入，互不串味
+**M0（L1）已完成 · 2026-12-12**
+- 新增 [player_hub.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/players/player_hub.gd)：`slot / 装配体(可空) / 输入源 / 相机 / 名字 / 阵营`
+- `game.player_assembly` 从单数变量变成**转发到焦点 hub 的属性**，几百处旧引用零改动
+- 引擎只新增会话级口子：`hubs` / `_open_hub()` / `_focus_hub()`，**不含任何测试分支**
+
+验收工具（与引擎隔离，正式场景 `arena.tscn` 不受影响）：
+- [hub_playtest.tscn](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/tools/hub_playtest.tscn)：instance `arena.tscn` + 挂一个工装节点，
+  **只有从这个场景启动才会出现第二个人**；删掉 `tools/` 里的两个文件，引擎行为一字不差
+- 工装自己维护：第二个 hub 的出生、第二套键位（IJKL / UO / `.` / `,`）、P 键交人、
+  鼠标驾驶接线随焦点搬 —— 这些**都不在 `game.gd` 里**
+- 引擎侧给工装的口子只有：`hubs` / `player_assembly` / `TEST_STAGE` / `_open_hub` / `_focus_hub` /
+  `_make_player_assembly` / `nature_rects()` / `_current_model` / `_player_needs_pose` / `_stage_builtin_wireless`
+
+验收通过：`arena.tscn` 跑出 1 个 hub；`hub_playtest.tscn` 跑出 2 个（headless 各 240/300 帧无报错）。
+
+**多人底层单元测试（同样在 tools/，引擎零引用）**
+- [netplay_unit.tscn](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/tools/tests/netplay_unit.tscn)：
+  `godot --headless --path . res://tools/tests/netplay_unit.tscn`，**退出码 = 失败条数**
+- 覆盖 5 类契约：槽位表（唯一发放 / 越界安全 / 核心↔槽位↔帧）、hub 身份（槽位唯一 + 核心绑自己）、
+  焦点转发（读只读焦点、写只落焦点）、输入隔离（只喂一台输入，另一台 < 2px）、
+  车毁后 hub 仍在（重连夺回的地基）
+- 24 条断言全过。用法上注意两点：物理用例要先把被测车挪到空地（否则分不清"没输入"和"被墙顶"），
+  销毁用例直接调引擎处理函数而不走 bus（走 bus 会触发音效，headless 退出时报资源占用）
+
+**M1（L5 部分）已完成 · 2026-12-12**
+- 新增 [view_state.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/view/view_state.gd)：纯数据视图模型
+  （车型/击杀/速度/质心/惯量/逐模块 hp·state·output/燃料/信号端口表），**规约：里面不许出现任何引擎对象**
+- 新增 [view_builder.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/view/view_builder.gd)：全局唯一"为了 HUD 摸引擎"的地方。
+  联机客户端不跑它，改由下行快照填同一份 `ViewState`
+- [game.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/game.gd) 的 `_update_hud` / 信号面板 / 出力控制台全部改读视图模型；
+  面板的**写路径**（改接线、拖出力滑条）改成回调：`_signal_pick_options` / `_apply_signal_override` /
+  `_set_output_scale` / `_set_module_output`——单机直接落引擎，联机换成发命令，面板一行不用改
+- 单元测试加到 **38 条**，新增硬契约：递归扫描视图模型的每个字段，确认**不含任何 Object 引用**
+  （这条是联机客户端的生死线：漏一个模块对象，客户端在"还没同步到"的那一帧就崩）
+- 剩余：历史分支 HUD（阶段 9 / 16–24 的 `*_hud_text`）仍在直读引擎，但它们只在测试场景跑；
+  正式内容（`TEST_STAGE = 25`）的读数已全部走视图模型
+- 验收：`arena.tscn` 240 帧、`hub_playtest.tscn` 300 帧、单测 38/38 全过，HUD 文案逐字未变
+
+下一步：M2 · L2 输入上行（一条链路只驱动一台车），协议单元 = `InputFrame`，测试套件照这个模式往上加。
+
+**M2a（L2 输入上行）已完成 · 2026-12-12**
+- 新增 [input_codec.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/input_codec.gd)：定长 20 字节
+  （魔数 + 版本 + 按键位 + tick + 三个 f32），只放输入不放按键
+- 新增 [input_inbox.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/input_inbox.gd)：服务器侧收件箱，
+  语义 = **最新覆盖**；重复 tick 与迟到旧包一律丢；收到 / 采纳 / 丢弃三个计数留给网络统计面板
+- `InputSources.Network`：第三类输入源（Human / AI / Network 同接口）。它不猜不外推，
+  链路没数据就交空帧——**传输层不在引擎里**，`receive(slot, bytes)` 谁来调都行
+- 坏包边界：魔数 / 版本 / 长度 / NaN 四道拒收，钳制只发生在网络边界一次，物理侧不用再怀疑输入
+- 单测 **55 条全过**，新增 19 条含端到端：把字节喂进收件箱 → 服务器上那台车真的动了（28.5 px）
+- 没开端口：测试用假线注入字节，链路语义与传输实现解耦
+
+下一步：M2b · 最小 L4（一台车的下行快照，直接填 `ViewState`），然后用一条本机假线把双端跑成一场比赛。
+
+**M2b（L4 最小下行 + 双端验收）已完成 · 2026-12-12**
+- 新增 [snapshot_codec.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/snapshot_codec.gd)：世界快照
+  （逐实体 id/位姿/速度 + 逐模块 hp·state），一帧 ≈ 200 字节；只传"变的东西"，形状/能力两端读同一份内容重建
+- 新增 [puppet_world.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/puppet_world.gd)：`capture`（服务端）/
+  `apply`（客户端，插值不外推）。实体 id = `AssemblyBody.net_id`，按创建顺序发号，两端摆场一致就指同一台车
+- 新增 [net_session.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/net_session.gd)：`PacketPeerUDP` 传输
+  （20Hz 快照 + 20Hz 上行心跳、3 秒超时清客户端），静态状态不占 autoload
+- 入口改成 [lobby.tscn](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/lobby.tscn)：单人 / 做服务 / 做客户端
+  三条分支；只有 `NetSession.mode` 不同，进的是同一个 arena
+- 客户端 = **观看模式**（[game.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/game.gd) `_net_watch`）：
+  刚体全部 `freeze`、控制器断输入源、`_physics_process` 只做"套快照 + 刷 HUD"；
+  连接按钮在进场之后（[net_overlay.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/net_overlay.gd)），相机仍跟第一台车（房主）
+- 顺手给了两个命令行开关（验收/无头服务端用）：`--host` / `--connect <ip>`
+- 单测 **61 条全过**（新增 6 条：快照往返、截断拒收、套用后位姿精确复原）
+
+人工验收（两个窗口）：
+1. 运行 → 联机入口
+2. 窗口 A 选「做服务（房主）」→ 顶部显示 `服务端 · 端口 27015 · 客户端 0`
+3. 窗口 B 选「做客户端（观看）」→ 画面冻结，顶部有地址框与「连接」按钮 → 点连接，
+   状态变 `已连接 · 快照 N · 只观看`
+4. 在 A 里开车：B 里那台车跟着动；B 不能操作（本地模拟已冻结）
+5. 已知边界：B 看到的是本机重建的同一关 + 服务器位姿/血量，子弹与特效不跟随
+
+下一步：M3 · L4 完整（实体增删事件、插值缓冲与丢包下的稳定，然后才是 L3 命令层）。
+
+**M3a（插值缓冲 + 实体销毁）已完成 · 2026-12-13**
+- 新增 [snapshot_buffer.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/snapshot_buffer.gd)：快照排队后
+  **延迟 120ms 显示**，两帧之间线性插值（位置/朝向/速度），**绝不外推**；丢一两个包只是插值区间变长，不会停住再瞬移
+- 客户端实体销毁：[puppet_world.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/puppet_world.gd) 里
+  "快照没有 = 服务端已销毁" → 本地**隐藏**（不 `node_free`，id 是创建序号，删了再接不上）；同 id 再现就重新显示
+- 本机没有的实体只记账（`PuppetWorld.unknown`），日志里能看到——这是"还画不出子弹/分裂碎片"的量化指标
+- 单测 **68 条全过**（新增 7 条：缓冲中点插值、120ms 延迟、不外推、销毁隐藏/再现恢复、未识别计数）
+- 两个真进程复验：`快照 37 → 77 · 刚体 7 · 未识别 0`
+
+下一步：M3b · **模块定义登记表**（`def id → ModuleDef`），让客户端能画出服务端运行时新生成的实体
+（子弹、分裂碎片、增援）；之后才是 L3 命令层。
+
+下一步：
+
+1. ~~（M1）HUD 改读视图层~~ 已完成；历史分支 HUD 等复活那些机制时再一起迁
+2. ~~（M2a）输入上行~~ 已完成；~~（M2b）下行快照 + 双端观看验收~~ 已完成
+3. ~~（M3a）插值缓冲 + 实体销毁~~ 已完成；下一步 M3b：def 登记表 → 客户端能画子弹/碎片
+4. 出 `PlayerHub` 的放手条件：车毁了 hub 留着，重连夺回还没做
 
 ## 4. 开工前需要用户拍板的
 

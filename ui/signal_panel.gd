@@ -6,10 +6,17 @@ extends CanvasLayer
 ## 不管连给了谁——输出是扇出的，运行时不记录去向（那只是后台日志，不是机制）。
 ## 面板只读：不提供连线，也不参与物理。
 
-## 被观察的**逻辑树**：每一项 `{body, modules}`——刚体 + 这棵树上属于它的那些模块。
-## 不能只列"本刚体 + 无线配对"：电子战夺下来的模块还嵌在对方刚体里，
-## 但写入者已经是我方核心，它就在这棵树上，必须列出来（同刚体的其他模块不能跟着列）。
-var targets: Array = []
+## 视图模型（NETPLAY L5）：面板只读这一份**纯数据**，不认刚体也不认模块对象。
+## 单机时由 ViewBuilder 每帧填；联机时由下行快照填，面板一行不改。
+## 它提供 `signal_inputs` / `signal_outputs` / `signal_module_total` / `signal_body_total`。
+var view = null
+
+## 写路径（改接线）走两个回调，面板只负责"用户点了什么"：
+##   on_signal_options.call(uid, port) -> [{label, uid, semantic}]
+##   on_signal_apply.call(uid, port, src_uid, semantic)      src_uid = -1 表示恢复默认
+## 单机时它们直接落到引擎；联机时它们变成一条命令上传。
+var on_signal_options = null
+var on_signal_apply = null
 
 var _panel: PanelContainer
 var _title: Label
@@ -129,74 +136,48 @@ func refresh() -> void:
 	if _collapsed:
 		_title.text = "信号"
 		return
-	var live: Array = []
-	for t in targets:
-		if is_instance_valid(t["body"]):
-			live.append(t)
-	if live.is_empty():
+	if view == null or int(view.signal_body_total) == 0:
 		_title.text = "装配体信号（无）"
+		_sig = ""
 		_clear()
 		return
-	var reps: Array = []
-	var sig := ""
-	var in_total := 0
-	var out_total := 0
-	var mod_total := 0
-	for t in live:
-		var body = t["body"]
-		var mods: Array = t["modules"]
-		var rep: Dictionary = body.signal_report(mods)
-		reps.append(rep)
-		in_total += rep["inputs"].size()
-		out_total += rep["outputs"].size()
-		mod_total += mods.size()
-		sig += "%d/%d/%d/%s|" % [
-			rep["inputs"].size(), rep["outputs"].size(),
-			mods.size(), str(body.controlled)
-		]
-	sig += _override_sig(live)
+	var ins: Array = view.signal_inputs
+	var outs: Array = view.signal_outputs
+	# 签名里带上"每一路现在听谁的 + 状态"：改了接线，来源文案就变了，面板必然重画。
+	var sig := "%d/%d/%d|" % [ins.size(), outs.size(), int(view.signal_module_total)]
+	for e in ins:
+		sig += "%d:%s=%s/%s;" % [e["uid"], e["port"], e["source"], e["state"]]
 	if sig == _sig:
 		return
 	_sig = sig
 
-	_title.text = "装配体信号    %d 模块 / %d 体" % [mod_total, live.size()]
+	_title.text = "装配体信号    %d 模块 / %d 体" % [
+		int(view.signal_module_total), int(view.signal_body_total)
+	]
 	_clear()
 
-	_in_head.text = "输入 (%d)    点一行改来源" % in_total
-	for rep in reps:
-		for e in rep["inputs"]:
-			_in_box.add_child(_src_button(e))
+	_in_head.text = "输入 (%d)    点一行改来源" % ins.size()
+	for e in ins:
+		_in_box.add_child(_src_button(e))
 
-	_out_head.text = "输出 (%d)" % out_total
-	for rep in reps:
-		for e in rep["outputs"]:
-			_out_box.add_child(_line("%s·%s  (%s)" % [
-				_short(e["module"]), String(e["port"]), String(e["shape"])
-			], Color(0.95, 0.85, 0.70)))
+	_out_head.text = "输出 (%d)" % outs.size()
+	for e in outs:
+		_out_box.add_child(_line("%s·%s  (%s)" % [
+			_short(e["module_id"]), String(e["port"]), String(e["shape"])
+		], Color(0.95, 0.85, 0.70)))
 
 
-func _short(m) -> String:
-	var id := String(m.def.id)
+func _short(id: String) -> String:
 	return id.substr(0, 10)
 
 
-## 覆盖表签名：绑定变了面板要立刻重画，否则点完下拉框界面还是旧的。
-func _override_sig(groups: Array) -> String:
-	var s := ""
-	for t in groups:
-		var body = t["body"]
-		for k in body.signal_overrides.keys():
-			s += "%s=%s;" % [k, String(body.signal_overrides[k]["semantic"])]
-	return s
-
-
-func _state_color(state: StringName) -> Color:
+func _state_color(state: String) -> Color:
 	match state:
-		&"override":
+		"override":
 			return Color(1.0, 0.86, 0.45)
-		&"broken":
+		"broken":
 			return Color(1.0, 0.55, 0.45)
-		&"off":
+		"off":
 			return Color(0.55, 0.55, 0.60)
 	return Color(0.80, 0.90, 1.0)
 
@@ -205,32 +186,26 @@ func _state_color(state: StringName) -> Color:
 ## 第二列显示的就是"这一路现在听谁的"，所以点击点在这一行上。
 func _src_button(e: Dictionary) -> Button:
 	var b := Button.new()
-	b.text = "%s·%s  ←  %s" % [_short(e["module"]), String(e["port"]), e["source"]]
+	b.text = "%s·%s  ←  %s" % [_short(e["module_id"]), String(e["port"]), e["source"]]
 	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	b.flat = true
 	b.add_theme_font_size_override("font_size", 11)
-	b.modulate = _state_color(e["state"])
-	b.set_meta("m", e["module"])
+	b.modulate = _state_color(String(e["state"]))
+	b.set_meta("uid", e["uid"])
 	b.set_meta("port", e["port"])
-	b.set_meta("pdef", e["pdef"])
 	b.set_meta("default_label", e["default_label"])
 	b.pressed.connect(_open_picker.bind(b))
 	return b
 
 
 func _open_picker(btn: Button) -> void:
-	var m = btn.get_meta("m")
-	var pdef = btn.get_meta("pdef")
-	if pdef == null or m == null or not is_instance_valid(m):
-		return
-	# 选项跨**整棵逻辑树**：源可以在别的刚体上（无线配对 / 夺取边建立的链路天然跨刚体），
-	# 所以要把面板上所有刚体的候选合起来，而不是只看这块模块自己那一体。
+	var uid := int(btn.get_meta("uid"))
+	var port := String(btn.get_meta("port"))
+	# 候选跨**整棵逻辑树**：源可以在别的刚体上（无线配对 / 夺取边建立的链路天然跨刚体）。
+	# 这份候选是"改接线"的写路径数据，点开时才向引擎要一次，不参与每帧视图。
 	var opts: Array = []
-	for t in targets:
-		var b2 = t.get("body")
-		if b2 == null or not is_instance_valid(b2):
-			continue
-		opts.append_array(b2.signal_source_options(m, pdef))
+	if on_signal_options != null:
+		opts = on_signal_options.call(uid, port)
 
 	var menu := PopupMenu.new()
 	add_child(menu)
@@ -242,8 +217,8 @@ func _open_picker(btn: Button) -> void:
 	for i in opts.size():
 		menu.add_item("接管 ← %s" % opts[i]["label"], i + 1)
 	menu.set_meta("opts", opts)
-	menu.set_meta("m", m)
-	menu.set_meta("port", btn.get_meta("port"))
+	menu.set_meta("uid", uid)
+	menu.set_meta("port", port)
 	menu.id_pressed.connect(_on_pick.bind(menu))
 	menu.popup_hide.connect(menu.queue_free)
 	var at := Vector2i(btn.global_position) + Vector2i(0, int(btn.size.y))
@@ -251,18 +226,15 @@ func _open_picker(btn: Button) -> void:
 
 
 func _on_pick(id: int, menu: PopupMenu) -> void:
-	var m = menu.get_meta("m")
-	var port = menu.get_meta("port")
+	if on_signal_apply == null:
+		return
+	var uid := int(menu.get_meta("uid"))
+	var port := String(menu.get_meta("port"))
 	var opts: Array = menu.get_meta("opts")
-	if m == null or not is_instance_valid(m):
-		return
-	var body = m.assembly
-	if body == null:
-		return
 	if id == 0:
-		body.set_signal_override(m, port, null, &"")
+		on_signal_apply.call(uid, port, -1, "")
 	elif id - 1 < opts.size():
-		body.set_signal_override(m, port, opts[id - 1]["module"], opts[id - 1]["semantic"])
+		on_signal_apply.call(uid, port, int(opts[id - 1]["uid"]), String(opts[id - 1]["semantic"]))
 	_sig = ""
 	refresh()
 

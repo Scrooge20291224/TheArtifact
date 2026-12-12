@@ -65,8 +65,8 @@ func set_hint(text: String) -> void:
 
 ## 把左侧出力控制台指向某台车。默认已指向玩家，内容层换车时才需要。
 func bind_console(body) -> void:
-	if game != null and game.power_console != null:
-		game.power_console.body = body
+	if game != null:
+		game.bind_console(body)
 
 
 ## 场上所有 Nature 阻挡块（世界坐标矩形）。

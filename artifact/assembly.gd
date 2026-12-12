@@ -27,6 +27,11 @@ const LOW_SPIN_DEADZONE := 0.02
 const DRIFT_FRICTION_SCALE := 0.5
 
 var modules: Array = []
+## 联机实体 id：按**创建顺序**发放。两端读同一份关卡、同样的摆场顺序，
+## 于是"同一个 id 指同一台车"，快照里只传 id 不用传整棵树。
+## 引擎逻辑一律不读它——物理/战斗永远按对象本身走，这个号只在 net/ 下用。
+var net_id := 0
+static var _net_seq := 0
 ## 整块染色：多模块装配体统一一个颜色，单模块保留各自的模块配色。
 ## 目的是一眼看出"贴着的东西到底是一块还是两块"——颜色相同就是同一刚体。
 var tint := Color.WHITE
@@ -140,6 +145,9 @@ var dock_guard_spin := 0.0
 func _ready() -> void:
 	gravity_scale = 0.0
 	can_sleep = false
+	# 联机实体 id：在 ready 里发号（此时场上的创建顺序已经定下来）
+	_net_seq += 1
+	net_id = _net_seq
 	# 材质 UV 会跨过 0 与 1，必须允许平铺，否则模块边缘会拉出一条被钳住的色带。
 	texture_repeat = CanvasItem.TEXTURE_REPEAT_ENABLED
 	collision_layer = Types.LAYER_ARTIFACT

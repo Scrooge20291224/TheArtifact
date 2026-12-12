@@ -6,11 +6,16 @@ extends CanvasLayer
 ## 不参与输入解析：所以转向、差速、步态的通道形状全部保持原样，
 ## 拧滑条得到的是"同样的动作、更小的出力"，不是另一套手感。
 ##
-## 面板只写两个字段：`body.output_scale` 与 `body.module_output[uid]`。
+## 面板只读视图模型（NETPLAY L5）；拖滑条走两个回调，不直接写刚体。
 ## 燃料的扣减完全在物理侧（AssemblyBody._burn_fuel），这里只读不写。
 
-## 被控制 / 被观察的装配体（玩家车）。为 null 时面板只显示空态。
-var body = null
+## 视图模型：`has_vehicle / has_fuel / fuel_ratio / fuel_left / output_scale / modules`
+## （modules 每项 {uid, id, thrusters, output}）
+var view = null
+
+## 写路径：面板只管"滑条被拖到多少"，落到哪儿由引擎（单机）或命令通道（联机）决定。
+var on_output_scale = null
+var on_module_output = null
 
 var _panel: PanelContainer
 var _fuel_bar: ProgressBar
@@ -116,24 +121,23 @@ func _on_toggle() -> void:
 
 
 func _on_master(v: float) -> void:
-	if body == null or not is_instance_valid(body):
-		return
-	body.output_scale = v
 	_master_text.text = "总出力 %d%%" % int(round(v * 100.0))
+	if on_output_scale != null:
+		on_output_scale.call(v)
 
 
 func _refresh_fuel() -> void:
-	if body == null or not is_instance_valid(body):
+	if view == null or not view.has_vehicle:
 		_fuel_text.text = "燃料 --"
 		_fuel_bar.value = 0.0
 		return
-	if not body.has_fuel_tank():
+	if not view.has_fuel:
 		_fuel_text.text = "无油箱（不限燃料）"
 		_fuel_text.modulate = Color(0.72, 0.76, 0.82)
 		_fuel_bar.value = 0.0
 		return
-	var ratio: float = body.fuel_ratio()
-	var left: float = body.fuel_left()
+	var ratio: float = view.fuel_ratio
+	var left: float = view.fuel_left
 	_fuel_bar.value = ratio
 	if left <= 0.0:
 		_fuel_text.text = "燃料 0% · 断油"
@@ -142,28 +146,29 @@ func _refresh_fuel() -> void:
 		_fuel_text.text = "燃料 %d%% · 剩 %.1f s（满推）" % [int(round(ratio * 100.0)), left]
 		_fuel_text.modulate = Color(1.0, 0.86, 0.45) if ratio < 0.25 else Color(0.86, 0.90, 0.95)
 	# 总控显示跟随实际值（阶段切换/重开可能重建了刚体）
-	if absf(body.output_scale - _master_slider.value) > 0.001:
-		_master_slider.set_value_no_signal(body.output_scale)
-	var pct := int(round(body.output_scale * 100.0))
+	if absf(view.output_scale - _master_slider.value) > 0.001:
+		_master_slider.set_value_no_signal(view.output_scale)
+	var pct := int(round(view.output_scale * 100.0))
 	_master_text.text = "总出力 %d%%" % pct
 
 
 ## 分模块列表：只列**带推进器**的模块——没有推力可限的模块列进来只会误导。
-func _thruster_modules() -> Array:
+## 数据来自视图模型，面板不再自己翻刚体的模块表。
+func _thruster_rows() -> Array:
 	var out: Array = []
-	if body == null or not is_instance_valid(body):
+	if view == null or not view.has_vehicle:
 		return out
-	for m in body.modules:
-		if not m.def.thrusters.is_empty():
+	for m in view.modules:
+		if bool(m["thrusters"]):
 			out.append(m)
 	return out
 
 
 func _rebuild_if_changed() -> void:
-	var mods := _thruster_modules()
+	var mods := _thruster_rows()
 	var sig := ""
 	for m in mods:
-		sig += "%d," % m.uid
+		sig += "%d," % int(m["uid"])
 	if sig == _sig:
 		return
 	_sig = sig
@@ -180,7 +185,7 @@ func _rebuild_if_changed() -> void:
 		_detail_box.add_child(_module_row(m))
 
 
-func _module_row(m) -> Control:
+func _module_row(m: Dictionary) -> Control:
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", 1)
 
@@ -193,16 +198,17 @@ func _module_row(m) -> Control:
 	slider.min_value = 0.0
 	slider.max_value = 1.0
 	slider.step = 0.01
-	slider.value = clampf(float(body.module_output.get(m.uid, 1.0)), 0.0, 1.0)
+	slider.value = clampf(float(m["output"]), 0.0, 1.0)
 	slider.custom_minimum_size = Vector2(0.0, 14.0)
 	col.add_child(slider)
 
+	var uid := int(m["uid"])
 	var label := func(v: float) -> void:
-		head.text = "%s  %d%%" % [String(m.def.id), int(round(v * 100.0))]
+		head.text = "%s  %d%%" % [String(m["id"]), int(round(v * 100.0))]
 	label.call(slider.value)
 	slider.value_changed.connect(func(v: float) -> void:
-		if body != null and is_instance_valid(body):
-			body.module_output[m.uid] = v
+		if on_module_output != null:
+			on_module_output.call(uid, v)
 		label.call(v)
 	)
 	return col
