@@ -139,6 +139,10 @@ const NetSession = preload("res://net/net_session.gd")
 const SnapshotCodec = preload("res://net/snapshot_codec.gd")
 const PuppetWorld = preload("res://net/puppet_world.gd")
 const NetOverlayScript = preload("res://net/net_overlay.gd")
+const DefRegistry = preload("res://net/def_registry.gd")
+## 特效统一入口：服务端所有纯视觉的东西（爆炸圈 / 激光束）都从这里画与下发
+const Fx = preload("res://net/fx.gd")
+const FxLayerScript = preload("res://net/fx_layer.gd")
 const SnapshotBuffer = preload("res://net/snapshot_buffer.gd")
 ## 客户端观看模式：本地不跑物理、不跑 AI、不跑内容推进，只套用下行快照。
 var _net_watch := false
@@ -4407,6 +4411,8 @@ func _build_hud() -> void:
 	# 联机状态条（只有联机角色才建）：服务端看客户端数，客户端看连接与快照计数
 	if NetSession.mode != NetSession.SOLO:
 		add_child(NetOverlayScript.new())
+	# 特效层：端到端唯一入口，跟着场景一起建（单机 / 服务端 / 客户端都有）
+	add_child(FxLayerScript.new())
 	_update_hud()
 
 
@@ -4654,6 +4660,8 @@ func _net_watch_step(delta: float) -> void:
 	# 快照先进缓冲，画面显示的是 DELAY_MS 之前那一刻——这样两帧之间永远有得插值
 	if NetSession.poll_client(delta) and _net_buffer != null:
 		_net_buffer.push(NetSession.snapshot, Time.get_ticks_msec())
+		# 特效不做插值：收到就并进同一个绘制入口，寿命到了自己消失
+		Fx.apply_remote(NetSession.snapshot.get("effects", []))
 	if _net_buffer != null and _net_buffer.size() > 0:
 		PuppetWorld.apply(self, _net_buffer.sample(Time.get_ticks_msec()))
 	if is_instance_valid(player_assembly):
@@ -4665,14 +4673,12 @@ func _net_watch_step(delta: float) -> void:
 		var p := Vector2.ZERO
 		if is_instance_valid(player_assembly):
 			p = player_assembly.global_position
-		# 全场位姿之和：只要有一个实体在动，这个数就会变——
-		# 比只看本车更能证明"服务端的世界在持续流下来"
-		var sum := Vector2.ZERO
-		for e in NetSession.snapshot.get("bodies", []):
-			sum += e["pos"]
-		print("[net] 客户端：快照 %d · 刚体 %d · 未识别 %d · P1 (%.0f, %.0f) · 位姿和 (%.0f, %.0f)" % [
+		var missing: Array = DefRegistry.missing_ids()
+		print("[net] 客户端：快照 %d · 刚体 %d · 影子 %d · 未识别 %d · 未登记 %d%s · P1 (%.0f, %.0f)" % [
 			NetSession.snapshots, NetSession.snapshot.get("bodies", []).size(),
-			PuppetWorld.unknown, p.x, p.y, sum.x, sum.y])
+			PuppetWorld.spawned, PuppetWorld.unknown, missing.size(),
+			("（%s）" % String(missing[0])) if not missing.is_empty() else "",
+			p.x, p.y])
 
 
 func _net_host_step(delta: float) -> void:
@@ -4682,7 +4688,10 @@ func _net_host_step(delta: float) -> void:
 		print("[net] 服务端：客户端 %d" % _net_log_clients)
 	if t < 0:
 		return
-	NetSession.broadcast(SnapshotCodec.encode(PuppetWorld.capture(self), t))
+	var snap: Dictionary = PuppetWorld.capture(self)
+	# 全局可见的纯视觉（爆炸圈 / 激光）跟快照一起下去；本机可见的不占带宽
+	snap["effects"] = Fx.net_list()
+	NetSession.broadcast(SnapshotCodec.encode(snap, t))
 
 
 ## 命令行联机开关（便于在同一台机器上开两个进程验收，也方便以后开无头服务端）：

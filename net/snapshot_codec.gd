@@ -1,25 +1,33 @@
 extends RefCounted
 
-## 世界快照编解码（NETPLAY L4 最小版）。一帧 = 场上所有装配体的位姿 + 逐模块血量。
+## 世界快照编解码（NETPLAY L4）。一帧 = 场上所有装配体的位姿 + 逐模块血量与几何信息。
 ##
 ## 布局：小端
 ##   [0..1]   魔数 'A' 'S'
-##   [2]      版本
+##   [2]      版本（2：模块带上 def id 与局部变换，客户端才能就地建出实体）
 ##   [3..6]   tick（u32）
 ##   [7..8]   实体数（u16）
 ##   每个实体：
-##     id(u16)  pos.x(f32) pos.y(f32)  rot(f32)  vel.x(f32) vel.y(f32)  模块数(u8)
-##     每个模块：uid(u32)  hp(f32)  state(u8)
+##     id(u16)  pos.x pos.y  rot  vel.x vel.y（全是 f32）  模块数(u8)
+##     每个模块：
+##       uid(u32)  hp(f32)  state(u8)
+##       局部变换 x.x x.y y.x y.y o.x o.y（6 × f32）
+##       def id 长度(u8) + UTF-8 字节（≤ 24）
 ##
-## 刻意**不带**的东西：形状、颜色、能力、AI 表——那些两端读同一份关卡内容就能重建。
-## 快照只传"变了的东西"，实体 id 由创建顺序决定（见 AssemblyBody.net_id）。
+## 为什么带 def id：客户端不跑内容推进，服务端运行时才生成的实体（子弹、分裂碎片、
+## 增援）在客户端**根本不存在**。给它 id + 局部变换，客户端就能用同一份模块定义
+## 现场烘一个只显示不模拟的影子体。
+##
+## 刻意**不带**的：形状/颜色/能力/AI 表——那些由 `def id` 在两端各自查表得到。
 
 const MAGIC_A := 65
 const MAGIC_S := 83
-const VERSION := 1
+## 3：末尾追加快照型特效表（爆炸圈 / 激光束）
+const VERSION := 3
 ## 一帧最多这么多实体：UDP 单个数据报有上限，超了会被拆包/丢弃。
-## 现阶段的关卡远达不到；真到了就该做视野裁剪或分片。
 const MAX_ENTITIES := 200
+const MAX_DEF_LEN := 24
+const MAX_EFFECTS := 64
 
 
 static func encode(snap: Dictionary, tick: int) -> PackedByteArray:
@@ -33,9 +41,9 @@ static func encode(snap: Dictionary, tick: int) -> PackedByteArray:
 	sp.put_u16(n)
 	for i in n:
 		var e: Dictionary = bodies[i]
-		sp.put_u16(int(e["id"]) & 0xFFFF)
 		var pos: Vector2 = e["pos"]
 		var vel: Vector2 = e["vel"]
+		sp.put_u16(int(e["id"]) & 0xFFFF)
 		sp.put_float(pos.x)
 		sp.put_float(pos.y)
 		sp.put_float(float(e["rot"]))
@@ -47,12 +55,46 @@ static func encode(snap: Dictionary, tick: int) -> PackedByteArray:
 			sp.put_u32(int(m["uid"]))
 			sp.put_float(float(m["hp"]))
 			sp.put_8(int(m["state"]) & 0xFF)
+			var xf: Transform2D = m.get("xf", Transform2D.IDENTITY)
+			sp.put_float(xf.x.x)
+			sp.put_float(xf.x.y)
+			sp.put_float(xf.y.x)
+			sp.put_float(xf.y.y)
+			sp.put_float(xf.origin.x)
+			sp.put_float(xf.origin.y)
+			var raw: PackedByteArray = String(m.get("def", "")).to_utf8_buffer()
+			var len: int = mini(raw.size(), MAX_DEF_LEN)
+			sp.put_8(len)
+			if len > 0:
+				sp.put_data(raw.slice(0, len))
+	# 特效表：只带服务端判定为"全局可见"的那些（见 net/fx.gd）
+	var fx: Array = snap.get("effects", [])
+	var nf: int = mini(fx.size(), MAX_EFFECTS)
+	sp.put_u16(nf)
+	for i in nf:
+		var e: Dictionary = fx[i]
+		sp.put_u32(int(e["key"]) & 0xFFFFFFFF)
+		sp.put_8(int(e["kind"]) & 0xFF)
+		var pos: Vector2 = e["pos"]
+		var size: Vector2 = e["size"]
+		var c: Color = e["color"]
+		sp.put_float(pos.x)
+		sp.put_float(pos.y)
+		sp.put_float(float(e["rot"]))
+		sp.put_float(float(e["radius"]))
+		sp.put_float(size.x)
+		sp.put_float(size.y)
+		sp.put_8(int(clampf(c.r, 0.0, 1.0) * 255.0))
+		sp.put_8(int(clampf(c.g, 0.0, 1.0) * 255.0))
+		sp.put_8(int(clampf(c.b, 0.0, 1.0) * 255.0))
+		sp.put_8(int(clampf(c.a, 0.0, 1.0) * 255.0))
+		sp.put_u16(int(clampf(float(e["ttl"]), 0.0, 3.0) * 1000.0))
 	return sp.data_array
 
 
 ## 解包，返回 {ok, tick, bodies}。坏包 ok=false（bodies 为空），调用方丢掉即可。
 static func decode(buf: PackedByteArray) -> Dictionary:
-	var bad := {"ok": false, "tick": -1, "bodies": []}
+	var bad := {"ok": false, "tick": -1, "bodies": [], "effects": []}
 	if buf.size() < 9:
 		return bad
 	var sp := StreamPeerBuffer.new()
@@ -78,9 +120,26 @@ static func decode(buf: PackedByteArray) -> Dictionary:
 		var nmods := int(sp.get_8())
 		var mods: Array = []
 		for j in nmods:
-			if sp.get_available_bytes() < 9:
+			if sp.get_available_bytes() < 35:
 				break
-			mods.append({"uid": int(sp.get_u32()), "hp": sp.get_float(), "state": int(sp.get_8())})
+			var sm := {}
+			sm["uid"] = int(sp.get_u32())
+			sm["hp"] = sp.get_float()
+			sm["state"] = int(sp.get_8())
+			var x0 := sp.get_float()
+			var x1 := sp.get_float()
+			var y0 := sp.get_float()
+			var y1 := sp.get_float()
+			var ox := sp.get_float()
+			var oy := sp.get_float()
+			sm["xf"] = Transform2D(Vector2(x0, x1), Vector2(y0, y1), Vector2(ox, oy))
+			var dlen := int(sp.get_8())
+			if dlen > 0 and sp.get_available_bytes() >= dlen:
+				var r = sp.get_data(dlen)
+				sm["def"] = (r[1] as PackedByteArray).get_string_from_utf8()
+			else:
+				sm["def"] = ""
+			mods.append(sm)
 		e["pos"] = Vector2(px, py)
 		e["rot"] = rot
 		e["vel"] = Vector2(vx, vy)
@@ -89,4 +148,28 @@ static func decode(buf: PackedByteArray) -> Dictionary:
 		if not (is_finite(px) and is_finite(py) and is_finite(rot)):
 			continue
 		bodies.append(e)
-	return {"ok": true, "tick": tick, "bodies": bodies}
+	# 特效表（可缺省：只有实体没有特效时也合法）
+	var effects: Array = []
+	if sp.get_available_bytes() >= 2:
+		var nf := int(sp.get_u16())
+		for i in nf:
+			if sp.get_available_bytes() < 32:
+				break
+			var fe := {}
+			fe["key"] = int(sp.get_u32())
+			fe["kind"] = int(sp.get_8())
+			var fx := sp.get_float()
+			var fy := sp.get_float()
+			fe["pos"] = Vector2(fx, fy)
+			fe["rot"] = sp.get_float()
+			fe["radius"] = sp.get_float()
+			fe["size"] = Vector2(sp.get_float(), sp.get_float())
+			var r := sp.get_8()
+			var g := sp.get_8()
+			var b := sp.get_8()
+			var a := sp.get_8()
+			fe["color"] = Color8(r, g, b, a)
+			fe["ttl"] = float(sp.get_u16()) / 1000.0
+			if is_finite(fx) and is_finite(fy):
+				effects.append(fe)
+	return {"ok": true, "tick": tick, "bodies": bodies, "effects": effects}

@@ -7,6 +7,8 @@ extends Area2D
 ##
 ## 爆炸 = 寿命极短的 DamageNature；
 ## 激光 = 由开火标志每帧维持的 DamageNature，停止开火立刻析构。
+## 视觉统一交给 `net/fx.gd`（见 `_emit_fx`），本类不再自己画。
+const Fx = preload("res://net/fx.gd")
 
 ## 每秒伤害。持续伤害不走撞击分摊，直接按 dps × 时间扣血。
 var dps := 0.0
@@ -148,6 +150,7 @@ func _physics_process(delta: float) -> void:
 
 func _physics_tick(delta: float) -> void:
 	_age += delta
+	_emit_fx()
 	if lifetime > 0.0 and _age >= lifetime:
 		queue_free()
 		return
@@ -365,8 +368,14 @@ func _break_body(b) -> void:
 		b.queue_free()
 
 
-func _draw() -> void:
+## 视觉不再自己画：交给 `net/fx.gd` 的统一特效入口（scope = GLOBAL）。
+## 这样爆炸圈 / 激光束在服务端和客户端走同一条绘制路径，
+## 服务端不会"只有我这边看得见"，客户端也不会各写一套。
+func _emit_fx() -> void:
+	var key := int(get_instance_id() & 0x7FFFFFFF)
 	if _size != Vector2.ZERO:
-		draw_rect(Rect2(-_size * 0.5, _size), color)
+		# 激光：寿命为 0 的区域每帧续命，ttl 只比一帧长一点，
+		# 光源一断（区域被释放）客户端的束也会自然消失
+		Fx.beam(global_position, rotation, _size, color, 0.15, Fx.GLOBAL, key)
 	elif _radius > 0.0:
-		draw_circle(Vector2.ZERO, _radius, color)
+		Fx.blast(global_position, _radius, color, maxf(lifetime - _age, 0.03), Fx.GLOBAL, key)

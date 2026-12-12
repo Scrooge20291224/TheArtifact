@@ -39,6 +39,7 @@ const InputInbox = preload("res://net/input_inbox.gd")
 const SnapshotCodec = preload("res://net/snapshot_codec.gd")
 const SnapshotBuffer = preload("res://net/snapshot_buffer.gd")
 const PuppetWorld = preload("res://net/puppet_world.gd")
+const Fx = preload("res://net/fx.gd")
 
 
 func _ready() -> void:
@@ -70,6 +71,8 @@ func _ready() -> void:
 	await _t_input_uplink()
 	await _t_snapshot()
 	await _t_snapshot_buffer()
+	await _t_bullet_proxy()
+	await _t_fx()
 	await _t_destroy_keeps_hub()
 
 	print("[test] 通过 %d · 失败 %d" % [_pass, _fail])
@@ -419,6 +422,33 @@ func _t_snapshot() -> void:
 		"套用后位置复原（%.1f, %.1f）" % [asm.global_position.x, asm.global_position.y])
 	_ok(absf(asm.rotation - 0.5) < 0.01, "套用后朝向复原（%.2f rad）" % asm.rotation)
 
+	# 模块要带 def id 与局部变换：客户端只有这两项才能把"本端没有的实体"建出来
+	var first_mod: Dictionary = {}
+	for e in back["bodies"]:
+		if int(e["id"]) == int(asm.net_id) and not e["modules"].is_empty():
+			first_mod = e["modules"][0]
+	_ok(not first_mod.is_empty() and String(first_mod["def"]) == String(asm.modules[0].def.id),
+		"快照带着模块 def id（%s）" % String(first_mod.get("def", "")))
+	_ok((first_mod["xf"] as Transform2D).origin.distance_to(asm.modules[0].local_xform.origin) < 0.01,
+		"快照带着模块局部变换")
+
+	# 客户端建影子体：本机没有的 id + 一个真实 def → 现场烘一个只显示不模拟的实体
+	var fake_id := 4242
+	PuppetWorld.apply(game, {"bodies": [{
+		"id": fake_id, "pos": Vector2(50.0, 50.0), "rot": 0.0, "vel": Vector2.ZERO,
+		"modules": [{"uid": 1, "hp": 1.0, "state": 0, "def": "bullet", "xf": Transform2D.IDENTITY}],
+	}]}, 1.0)
+	var proxy = null
+	for a in game.assemblies:
+		if is_instance_valid(a) and int(a.net_id) == fake_id:
+			proxy = a
+			break
+	_ok(proxy != null, "客户端能按 def id 现场建出服务端新实体（影子体）")
+	if proxy != null:
+		_ok(proxy.freeze and proxy.collision_layer == 0, "影子体冻结且不参与碰撞")
+		game.assemblies.erase(proxy)
+		proxy.queue_free()
+
 
 ## 插值缓冲与实体增删（L4 的关键语义）：
 ## 画面永远显示"过去某一刻"，且服务端销毁的实体在客户端必须跟着消失。
@@ -450,6 +480,66 @@ func _t_snapshot_buffer() -> void:
 	_ok(PuppetWorld.unknown == 1, "本机没有的实体只记账不崩（未识别 %d）" % PuppetWorld.unknown)
 	# 收尾：用真实快照把场上一切恢复显示，后面的用例还要用车
 	PuppetWorld.apply(game, PuppetWorld.capture(game), 1.0)
+
+
+## 真实子弹：服务端生成 → 快照 → 客户端（本机先删掉这颗弹）能按快照把它建回来。
+## 这条用例把"看不见子弹"拆成两半来定位：能建 = 客户端侧没问题，问题在链路；
+## 建不出来 = def 解析或烘体那条路有问题。
+func _t_bullet_proxy() -> void:
+	if game.combat == null:
+		_ok(false, "战斗服务在场")
+		return
+	game.combat.spawn_bullet(
+		Vector2(0.0, 300.0), Vector2.RIGHT, 300.0,
+		DemoDefs.bullet(), Types.Faction.HOSTILE, null)
+	var bullet = null
+	for a in game.assemblies:
+		if is_instance_valid(a) and a.modules.size() == 1 and bool(a.modules[0].def.ballistic):
+			bullet = a
+			break
+	if bullet == null:
+		_ok(false, "子弹被生成进 assemblies")
+		return
+	_ok(true, "子弹被生成进 assemblies（net_id=%d）" % bullet.net_id)
+	var bid := int(bullet.net_id)
+	var snap = PuppetWorld.capture(game)
+	# 模拟"客户端根本没有这颗子弹"
+	game.assemblies.erase(bullet)
+	bullet.queue_free()
+	await get_tree().process_frame
+	PuppetWorld.apply(game, snap, 1.0)
+	var back = null
+	for a in game.assemblies:
+		if is_instance_valid(a) and int(a.net_id) == bid:
+			back = a
+			break
+	_ok(back != null, "客户端能按快照建出子弹（影子体）")
+	_ok(back != null and back.modules.size() == 1 and String(back.modules[0].def.id) == "bullet",
+		"影子体的模块 def 与快照一致")
+	if back != null:
+		game.assemblies.erase(back)
+		back.queue_free()
+
+
+## 特效通道：爆炸圈 / 激光是"服务端裁决的视觉后果"，必须按 scope 决定下不下发。
+func _t_fx() -> void:
+	Fx.clear()
+	Fx.blast(Vector2(10.0, 20.0), 30.0, Color(1.0, 0.5, 0.2, 0.3), 0.2, Fx.GLOBAL, 77)
+	Fx.blast(Vector2(-5.0, 0.0), 8.0, Color.WHITE, 0.2, Fx.LOCAL, 78)
+	_ok(Fx.net_list().size() == 1, "只有全局特效进下行表（本机可见的不占带宽）")
+
+	var back := SnapshotCodec.decode(SnapshotCodec.encode({"bodies": [], "effects": Fx.net_list()}, 11))
+	var fx: Array = back["effects"]
+	_ok(back["ok"] and fx.size() == 1 and int(fx[0]["key"]) == 77, "特效随快照往返（key 不变）")
+	_ok(absf(float(fx[0]["radius"]) - 30.0) < 0.01, "特效半径往返一致（%.1f）" % float(fx[0]["radius"]))
+
+	Fx.clear()
+	Fx.apply_remote(fx)
+	Fx.apply_remote(fx)
+	_ok(Fx.count() == 1, "客户端按 key 去重（同一条激光续命不重复建）")
+	Fx.step(0.5)
+	_ok(Fx.count() == 0, "超过 ttl 自动消失（不需要销毁包）")
+	Fx.clear()
 
 
 func _body(id: int, pos: Vector2, rot: float) -> Dictionary:

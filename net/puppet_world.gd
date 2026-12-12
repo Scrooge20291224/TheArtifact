@@ -5,9 +5,14 @@ extends RefCounted
 ## 客户端不跑物理：所有刚体 `freeze = true`，位姿由快照写进来。
 ## 平滑由 `net/snapshot_buffer.gd` 负责（延迟 120ms 插值，绝不外推），这里只负责落位。
 
-## 上一帧快照里有、本机却画不出来的实体数（子弹 / 分裂碎片 / 后续增援）。
-## 这个数长期不为 0 就说明该做"def id → 模块定义"的登记表了。
+const DefRegistry = preload("res://net/def_registry.gd")
+
+## 上一帧快照里有、本机却建不出来的实体数（模块 id 没登记 / 烘不出来）。
 static var unknown := 0
+## 本地建出来的影子体计数（子弹 / 碎片）。客户端日志里看它涨不涨，
+## 就能区分"服务端没发"和"发了但客户端建不出来"。
+static var spawned := 0
+
 
 ## 服务端：把场上所有装配体读成一份纯数据（可直接进编解码）。
 static func capture(game) -> Dictionary:
@@ -17,7 +22,14 @@ static func capture(game) -> Dictionary:
 			continue
 		var mods: Array = []
 		for m in a.modules:
-			mods.append({"uid": int(m.uid), "hp": float(m.hp), "state": int(m.state)})
+			mods.append({
+				"uid": int(m.uid),
+				"hp": float(m.hp),
+				"state": int(m.state),
+				# def id + 局部变换：客户端要靠这两个把"本端没有的实体"现场建出来
+				"def": String(m.def.id),
+				"xf": m.local_xform,
+			})
 		bodies.append({
 			"id": int(a.net_id),
 			"pos": a.global_position,
@@ -42,10 +54,12 @@ static func apply(game, snap: Dictionary, smooth := 1.0) -> void:
 		seen[id] = true
 		var body = by_id.get(id)
 		if body == null:
-			# 服务端有、本机还没建出来的实体（子弹 / 分裂碎片 / 后续增援）。
-			# 现在画不出来，只记账——要画得先有"def id → 模块定义"的登记表。
-			unknown += 1
-			continue
+			# 服务端有、本机还没有的实体（子弹 / 分裂碎片 / 后续增援）：
+			# 用快照里的 def id + 局部变换就地烘一个**只显示不模拟**的影子体。
+			body = _spawn_proxy(game, e)
+			if body == null:
+				unknown += 1
+				continue
 		if not body.visible:
 			body.visible = true
 		var target: Vector2 = e["pos"]
@@ -66,6 +80,9 @@ static func apply(game, snap: Dictionary, smooth := 1.0) -> void:
 				continue
 			m.hp = float(sm["hp"])
 			m.state = int(sm["state"])
+		# 客户端这些刚体不跑自己的 `_process`，没人替它们申请重绘；
+		# 不主动排队就会出现"节点在、位姿也对、画布还是空的"（影子体尤其明显）。
+		body.queue_redraw()
 	# 快照里没有的实体 = 服务端已经销毁（打爆 / 分裂掉 / 子弹消失）：客户端隐藏它。
 	# 不 node_free：id 是创建顺序号，删掉以后再出现同 id 就接不上了。
 	for a in game.assemblies:
@@ -73,3 +90,38 @@ static func apply(game, snap: Dictionary, smooth := 1.0) -> void:
 			continue
 		if not seen.has(int(a.net_id)) and a.visible:
 			a.visible = false
+
+
+## 客户端就地建一个"影子体"：只用来显示，不参与任何模拟。
+## 建不出来（模块 id 没登记）返回 null，由调用方记进 `unknown`。
+static func _spawn_proxy(game, e: Dictionary):
+	if game == null or game.bake == null:
+		return null
+	var specs: Array = []
+	for sm in e.get("modules", []):
+		var d = DefRegistry.make_or_fallback(StringName(String(sm.get("def", ""))))
+		if d == null:
+			continue
+		specs.append({"def": d, "xform": sm.get("xf", Transform2D.IDENTITY)})
+	if specs.is_empty():
+		return null
+	var asm = game.bake.spawn_component(specs)
+	if asm == null or not is_instance_valid(asm):
+		return null
+	# 客户端自己烘出来的刚体不能用本地序号：它代表的是服务端那个实体
+	asm.net_id = int(e["id"])
+	# `spawn_component` 只建节点，不广播 assembly_spawned；客户端要自己登记，
+	# 否则下一帧还是认不出它，于是每帧都重建一遍。
+	if not game.assemblies.has(asm):
+		game.assemblies.append(asm)
+	asm.controlled = false
+	asm.freeze = true
+	# 影子体不参与碰撞：客户端不结算任何物理，留着碰撞只会让两套世界互相干扰
+	asm.collision_layer = 0
+	asm.collision_mask = 0
+	# 刚建出来的节点先画一次：影子体没有 `_process`，不主动重绘可能停在空白帧上。
+	# 用 deferred：`bake()` 里的模块装配可能还没落定，太早画会画出一张空画布。
+	asm.visible = true
+	asm.call_deferred("queue_redraw")
+	spawned += 1
+	return asm

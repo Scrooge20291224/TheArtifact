@@ -207,12 +207,41 @@ M6 = L7            观战 / 接管
 下一步：M3b · **模块定义登记表**（`def id → ModuleDef`），让客户端能画出服务端运行时新生成的实体
 （子弹、分裂碎片、增援）；之后才是 L3 命令层。
 
+**M3b（def 登记表 + 客户端建影子体）已完成 · 2026-12-13**
+- 新增 [def_registry.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/def_registry.gd)：`def id → ModuleDef`
+  的唯一解析入口。内容模块走 JSON 表（`content/prefabs/module_defs.gd`），内置件（`bullet` / `bullet_air`）补在 match 里
+- 快照升到 **v2**：每个模块多带 `def id` + 局部变换。客户端因此能对"本端根本不存在"的实体
+  现场烘一个**影子体**（冻结、`collision_layer=0`、不进控制器）——只显示，不模拟
+- `spawn_component` 不广播 `assembly_spawned`，客户端要自己登记，否则每帧都会重建一遍（已处理）
+- 快照体积：42 模块 ≈ 1.8KB/帧（20Hz ≈ 36KB/s，LAN 无压力；超过 MTU 会走 IP 分片，量测后
+  再决定要不要做 def 去重表）
+- 单测 **72 条全过**（新增 4 条：def id 往返、局部变换往返、影子体能建出来、影子体冻结不碰撞）
+- 两个真进程复验：v2 快照收发正常，`未识别 0`
+
+下一步：L3 命令层（客户端能真的按一下 → 服务器执行），以及快照按实体预算裁剪。
+
+**M3c（统一特效入口 + 爆炸/激光下行）已完成 · 2026-12-13**
+- 新增 [fx.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/fx.gd)：**唯一**的特效数据入口，每条自带
+  `scope`——`LOCAL` 只本机画（准星/悬停/瞄准预览，客户端自己算得出来，不占带宽）、
+  `GLOBAL` 两端都要看（爆炸圈/激光束，客户端没有这份数据）
+- 新增 [fx_layer.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/fx_layer.gd)：唯一绘制入口，
+  服务端与客户端共用；两端差别只在**数据从哪来**，不在画法
+- [damage_nature.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/nature/damage_nature.gd) 不再自己 `_draw`：
+  爆炸圈 / 激光束改为 `Fx.blast` / `Fx.beam`（GLOBAL），key = 实例 id——
+  激光每帧续命靠 key 去重，不重复建、不重复占带宽
+- 快照升到 **v3**：末尾追加特效表（key/kind/位姿/半径/尺寸/颜色/ttl）。客户端按 key 覆盖续命，
+  **靠 ttl 自然过期**，不需要销毁包
+- 单测 **80 条全过**（新增 5 条：只有 GLOBAL 上下行、特效往返、key 去重、ttl 过期）
+- 两个真进程复验：客户端 `特效收到 11（当前 1）`
+
 下一步：
 
 1. ~~（M1）HUD 改读视图层~~ 已完成；历史分支 HUD 等复活那些机制时再一起迁
 2. ~~（M2a）输入上行~~ 已完成；~~（M2b）下行快照 + 双端观看验收~~ 已完成
-3. ~~（M3a）插值缓冲 + 实体销毁~~ 已完成；下一步 M3b：def 登记表 → 客户端能画子弹/碎片
-4. 出 `PlayerHub` 的放手条件：车毁了 hub 留着，重连夺回还没做
+3. ~~（M3a）插值缓冲 + 实体销毁~~ 已完成；~~（M3b）def 登记表 + 影子体~~ 已完成
+4. ~~（M3c）统一特效入口 + 爆炸/激光下行~~ 已完成
+5. 下一步：L3 命令层 —— 客户端按键变成服务器上的一次操作（可靠有序 + 幂等）
+6. 出 `PlayerHub` 的放手条件：车毁了 hub 留着，重连夺回还没做
 
 ## 4. 开工前需要用户拍板的
 
