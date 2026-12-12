@@ -2489,6 +2489,9 @@ func _apply_thrust(raw: InputFrame) -> void:
 		# 上限放到 MAX_OUTPUT_SCALE：>1 就是超载档，推力可以超出额定值。
 		var lim: float = output_scale * float(module_output.get(t["module"].uid, 1.0))
 		amount *= clampf(lim, 0.0, MAX_OUTPUT_SCALE)
+		# 性能随损：开了 performance_scaling 的模块按**自己**的血量比例掉额定出力。
+		# 乘在 demand 之后，所以残血时的满油门就是"75% 的力"，输入波形完全不变。
+		amount *= t["module"].output_scale()
 		if amount <= 0.0:
 			continue
 		var f_local: Vector2 = dir * (amount * spec.max_force)

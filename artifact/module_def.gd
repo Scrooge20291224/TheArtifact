@@ -36,10 +36,10 @@ class ThrusterSpec:
 	var scope := Types.Scope.LOCAL
 
 	func _init(
-		p_offset: Vector2,
-		p_direction: Vector2,
-		p_force: float,
-		p_side: int,
+		p_offset: Vector2 = Vector2.ZERO,
+		p_direction: Vector2 = Vector2.RIGHT,
+		p_force := 0.0,
+		p_side := Types.Side.LEFT,
 		p_reverse := false,
 		p_channel: StringName = CH_TANK,
 		p_gimbal := 0.0,
@@ -90,6 +90,20 @@ var fuel_seconds := 0.0
 ## 残骸耐久：功能血量归零后还有第二段血量，归零才彻底消失。
 ## 0 表示按自动值（2× 功能血量）；显著大于 hp 是为了"打瘫容易、彻底消灭难"。
 var hp_wreck := 0.0
+## 性能随损（可选，默认关）。关着 = 旧逻辑：只有"功能血量 > 0 / = 0"两档，
+## 中间不掉任何性能。开着 = 出力按 `performance_curve` 分阶下降。
+##
+## "出力"是什么由**消费方**定义，定义层不关心：
+##   推进器 → 乘额定推力（满血 200N，半血 150N）
+##   武器   → 除冷却（满血 1 秒一发，半血 1.33 秒一发）
+## 以后新加的耗力部件读 `ArtifactModule.output_scale()` 即可，不必再改这里。
+var performance_scaling := false
+## 性能曲线：`[{"hp": 0.5, "scale": 0.75}, …]`。
+## `hp` = **血量降到这个比例（含）以下就进入这一档**，`scale` = 该档的出力系数。
+## 所以 `{"hp": 1.0, "scale": 1.0}` 是满血基准：半血（≤0.5）掉到 0.75，四分之一血（≤0.25）掉到 0.5。
+## 血量比例低于所有档时按最低档算——归零时模块本来就死了，不必再写 0 档。
+## 用字典而不是小类：JSON 可以直接把这个数组按字段名写进来，不需要中间转换层。
+var performance_curve: Array = []
 var is_core := false
 var color := Color(0.62, 0.62, 0.68)
 ## 材质类别（DESIGN §21.2）：外形仍由 `polygon` 决定，这一项只决定"表面长什么样"。
@@ -395,6 +409,33 @@ func add_output_port(id: StringName, semantic: StringName, shape: StringName = &
 ## 材质密度。未登记的材质按钢（装甲）算，保证总有值。
 func density() -> float:
 	return ArtifactMaterialsScript.density(material)
+
+
+## 性能随损：给定血量比例（0..1），返回这块模块的出力系数。
+## 纯函数——状态在模块实例上（ArtifactModule.output_scale），定义只描述曲线。
+##
+## 取档规则：在曲线里找 "hp ≥ 当前比例" 的**最小**一档（= 刚好还没跌破的那一档）。
+## 例：曲线 {1.0→1.0, 0.5→0.75, 0.25→0.5}，当前 75% 血 → 仍在 1.0 档；50% 血 → 0.75 档。
+## 当前比例比所有档都高时（曲线没写 1.0 基准）取最高档；曲线不必手写排序。
+func perf_scale_at(hp_ratio: float) -> float:
+	if not performance_scaling:
+		return 1.0
+	var picked := -1.0
+	var picked_hp := 2.0
+	var top := 1.0
+	var top_hp := -1.0
+	for e in performance_curve:
+		if not (e is Dictionary):
+			continue
+		var h := float(e.get("hp", 1.0))
+		var s := float(e.get("scale", 1.0))
+		if h >= hp_ratio and h < picked_hp:
+			picked_hp = h
+			picked = s
+		if h > top_hp:
+			top_hp = h
+			top = s
+	return top if picked_hp >= 2.0 else picked
 
 
 ## 多边形面积（鞋带公式，与绘制形状完全一致）。

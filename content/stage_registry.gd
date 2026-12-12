@@ -9,6 +9,7 @@ extends RefCounted
 
 const Stage55 = preload("res://content/stages/stage55.gd")
 const Stage56 = preload("res://content/stages/stage56.gd")
+const Stage57 = preload("res://content/stages/stage57.gd")
 
 
 static func make(stage: int):
@@ -17,4 +18,6 @@ static func make(stage: int):
 			return Stage55.new()
 		56:
 			return Stage56.new()
+		57:
+			return Stage57.new()
 	return null

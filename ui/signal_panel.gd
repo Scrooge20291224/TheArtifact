@@ -13,6 +13,9 @@ var targets: Array = []
 
 var _panel: PanelContainer
 var _title: Label
+var _arrow: Button
+## 展开时才显示的部分（两列端口表）。收起后只剩标题条，右下角不挡视野。
+var _body: HBoxContainer
 var _in_head: Label
 var _in_box: VBoxContainer
 var _out_head: Label
@@ -21,13 +24,19 @@ var _out_box: VBoxContainer
 var _sig := ""
 var _tick := 0.0
 
+## 收起状态。静态的：一局里手动展开过一次，重开关卡后仍然是展开的。
+static var _collapsed := true
+
 
 func _ready() -> void:
 	layer = 10
 	_panel = PanelContainer.new()
 	_panel.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	_panel.offset_left = -380.0
-	_panel.offset_top = -300.0
+	# 靠右下角长出来：宽高由内容决定，收起/展开时自动往左上收放，不用手算 offset。
+	_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_panel.offset_left = -12.0
+	_panel.offset_top = -12.0
 	_panel.offset_right = -12.0
 	_panel.offset_bottom = -12.0
 	add_child(_panel)
@@ -41,19 +50,34 @@ func _ready() -> void:
 	col.add_theme_constant_override("separation", 4)
 	margin.add_child(col)
 
+	# 标题行：箭头 + 标题。整条都能点（按钮只管箭头，标题条留着标"这是信号面板"）。
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 4)
+	col.add_child(head)
+
+	_arrow = Button.new()
+	_arrow.flat = true
+	_arrow.focus_mode = Control.FOCUS_NONE
+	_arrow.custom_minimum_size = Vector2(20.0, 20.0)
+	_arrow.add_theme_font_size_override("font_size", 12)
+	_arrow.tooltip_text = "收起 / 展开信号面板"
+	_arrow.pressed.connect(_toggle)
+	head.add_child(_arrow)
+
 	_title = Label.new()
 	_title.add_theme_font_size_override("font_size", 13)
-	col.add_child(_title)
+	_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(_title)
 
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 16)
-	row.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	col.add_child(row)
+	_body = HBoxContainer.new()
+	_body.add_theme_constant_override("separation", 16)
+	_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	col.add_child(_body)
 
 	var left := VBoxContainer.new()
 	left.add_theme_constant_override("separation", 2)
 	left.custom_minimum_size = Vector2(200.0, 0.0)
-	row.add_child(left)
+	_body.add_child(left)
 	_in_head = Label.new()
 	_in_head.add_theme_font_size_override("font_size", 12)
 	_in_head.modulate = Color(0.55, 0.85, 1.0)
@@ -65,7 +89,7 @@ func _ready() -> void:
 	var right := VBoxContainer.new()
 	right.add_theme_constant_override("separation", 2)
 	right.custom_minimum_size = Vector2(140.0, 0.0)
-	row.add_child(right)
+	_body.add_child(right)
 	_out_head = Label.new()
 	_out_head.add_theme_font_size_override("font_size", 12)
 	_out_head.modulate = Color(1.0, 0.78, 0.45)
@@ -73,6 +97,23 @@ func _ready() -> void:
 	_out_box = VBoxContainer.new()
 	_out_box.add_theme_constant_override("separation", 1)
 	right.add_child(_out_box)
+
+	_apply_collapsed()
+
+
+func _toggle() -> void:
+	_collapsed = not _collapsed
+	_apply_collapsed()
+
+
+## 收起时只留标题条（箭头 + "信号"），展开时把两列端口表放回来。
+## 箭头方向 = 点下去会发生什么：▸ 收起态（点开）、▾ 展开态（点收）。
+func _apply_collapsed() -> void:
+	_body.visible = not _collapsed
+	_arrow.text = "▸" if _collapsed else "▾"
+	# 收起期间不重建控件，展开时靠清签名强制重画一次。
+	_sig = ""
+	refresh()
 
 
 func _process(delta: float) -> void:
@@ -84,6 +125,10 @@ func _process(delta: float) -> void:
 
 
 func refresh() -> void:
+	# 收起时不做任何统计与重建：右下角只有一个小条，等展开再说。
+	if _collapsed:
+		_title.text = "信号"
+		return
 	var live: Array = []
 	for t in targets:
 		if is_instance_valid(t["body"]):

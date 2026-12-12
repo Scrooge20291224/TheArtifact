@@ -21,6 +21,13 @@ func trigger(_body, _module, _key: int) -> bool:
 	return false
 
 
+## 按模块当前出力系数拉长一个基础冷却：出力越低 → 冷却越长（= 射速下降）。
+## 性能随损的武器统一走这一条，免得每把武器各写一遍除法与钳位。
+## 系数下限 0.05：曲线把出力压到 0 时冷却变成 20 倍，而不是除零。
+func scaled_cooldown(module, base: float) -> float:
+	return base / maxf(module.output_scale(), 0.05)
+
+
 ## 该能力当前对整车抓地力的乘数。只有"会被玩家触发"的能力才需要实现它，
 ## 例如悬浮模式开启时把抓地降到 0.3。模块固有的物理属性不走这里。
 func grip_multiplier(_body, _module) -> float:

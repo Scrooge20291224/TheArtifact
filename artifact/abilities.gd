@@ -260,7 +260,8 @@ class Weapon extends ModuleAbility:
 		# 榴弹炮在炮管前方没有目标时会拒绝发射（空放不该上膛）。
 		if not _shoot(body, module, muzzle, forward, bdef, faction):
 			return
-		module.set_state(&"fire_cd", cooldown)
+		# 射速随损：残血的炮冷却按自己模块的血量档拉长；满血系数 1.0，和原逻辑一致。
+		module.set_state(&"fire_cd", scaled_cooldown(module, cooldown))
 		# 开火有声：哨戒雷达靠这一条在噪声窗口内穿透掩体锁定
 		body.mark_noise()
 
@@ -1596,7 +1597,8 @@ class TurretAI extends ModuleAbility:
 			return
 		if absf(err) > deg_to_rad(aim_tolerance_deg) or _cd > 0.0:
 			return
-		_cd = fire_interval
+		# 射速随损：与玩家武器同一条换算（满血系数 1.0 → 冷却不变）
+		_cd = scaled_cooldown(module, fire_interval)
 		# 开火有声：被这发子弹惊动的雷达，下一轮扫描可以隔着墙锁定
 		if makes_noise:
 			body.mark_noise()

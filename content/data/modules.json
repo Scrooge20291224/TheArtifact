@@ -1,11 +1,11 @@
 {
-	"schema": 1,
-	"comment": "模块定义表：一块 Artifact 的形状、材料、底盘、推进器与能力。材质只写 id（见 artifact_materials.json），质量/装甲/血量由材质密度 × 面积推出。能力用 type 选类型，其余字段直接是能力的参数名。",
+	"schema": 2,
+	"comment": "模块定义表。**键名就是 ModuleDef 的字段名**：引擎拿字符串去找字段，有就生效、没有就什么都不做。material 只写 id（见 artifact_materials.json），质量/装甲/血量由材质密度 × 面积推出。abilities 用 type 选类型，其余键是该能力的字段名。",
 	"modules": [
 		{
 			"id": "bullet",
 			"label": "硬芯弹",
-			"poly": [[-4, -4], [4, -4], [4, 4], [-4, 4]],
+			"polygon": [[-4, -4], [4, -4], [4, 4], [-4, 4]],
 			"mass": 0.008,
 			"armor": 30.0,
 			"hp": 0.6,
@@ -18,7 +18,7 @@
 		{
 			"id": "shell_heavy",
 			"label": "穿甲弹",
-			"poly": [[-4.5, -3.5], [4.5, -3.5], [4.5, 3.5], [-4.5, 3.5]],
+			"polygon": [[-4.5, -3.5], [4.5, -3.5], [4.5, 3.5], [-4.5, 3.5]],
 			"mass": 0.05,
 			"armor": 60.0,
 			"hp": 1.2,
@@ -39,7 +39,7 @@
 		{
 			"id": "grenade",
 			"label": "榴弹",
-			"poly": [[-5, -5], [5, -5], [5, 5], [-5, 5]],
+			"polygon": [[-5, -5], [5, -5], [5, 5], [-5, 5]],
 			"mass": 0.55,
 			"armor": 10.0,
 			"hp": 2.0,
@@ -60,19 +60,25 @@
 		{
 			"id": "hull_track",
 			"label": "履带底盘（车体）",
-			"comment": "material=armor：载具车体一直是装甲钢（7.8），不是玩家 T-001 的骨架钢（4.5）。改这里会让整车的质量/装甲/血量一起变。",
-			"poly": [[-26, -17], [26, -17], [26, 17], [-26, 17]],
+			"comment": "material=armor：载具车体一直是装甲钢（7.8），不是玩家 T-001 的骨架钢（4.5）。改这里会让整车的质量/装甲/血量一起变。性能随损开在这里，是因为推力全部由这块模块的推进器产生——它残血，整车就掉推力。",
+			"polygon": [[-26, -17], [26, -17], [26, 17], [-26, 17]],
 			"material": "armor",
 			"color": [0.30, 0.58, 0.95],
 			"chassis": "track",
 			"grip": 800.0,
 			"is_core": true,
 			"steer_gain": 0.3,
+			"performance_scaling": true,
+			"performance_curve": [
+				{"hp": 1.0, "scale": 1.0},
+				{"hp": 0.5, "scale": 0.75},
+				{"hp": 0.25, "scale": 0.5}
+			],
 			"thrusters": [
-				{"at": [0, -15], "dir": [1, 0], "force": 620.0, "side": "left"},
-				{"at": [0, 15], "dir": [1, 0], "force": 620.0, "side": "right"},
-				{"at": [0, -15], "dir": [-1, 0], "force": 496.0, "side": "left", "reverse": true},
-				{"at": [0, 15], "dir": [-1, 0], "force": 496.0, "side": "right", "reverse": true}
+				{"offset": [0, -15], "direction": [1, 0], "max_force": 620.0, "side": "left"},
+				{"offset": [0, 15], "direction": [1, 0], "max_force": 620.0, "side": "right"},
+				{"offset": [0, -15], "direction": [-1, 0], "max_force": 496.0, "side": "left", "reverse": true},
+				{"offset": [0, 15], "direction": [-1, 0], "max_force": 496.0, "side": "right", "reverse": true}
 			],
 			"abilities": [
 				{"type": "crush", "power": 10.0, "interval": 0.15}
@@ -89,10 +95,18 @@
 		{
 			"id": "turret_base",
 			"label": "炮塔底座",
-			"poly": [[-14, -10], [12, -10], [16, 0], [12, 10], [-14, 10], [-16, 0]],
+			"comment": "性能随损开在炮塔上：炮塔模块残血 → 冷却按曲线拉长（射速下降）。弹种/射速/射程由每台车的 ability 覆盖。",
+			"polygon": [[-14, -10], [12, -10], [16, 0], [12, 10], [-14, 10], [-16, 0]],
 			"material": "weapon",
 			"color": [0.42, 0.40, 0.38],
-			"barrel": [24, 8],
+			"barrel_len": 24.0,
+			"barrel_width": 8.0,
+			"performance_scaling": true,
+			"performance_curve": [
+				{"hp": 1.0, "scale": 1.0},
+				{"hp": 0.5, "scale": 0.75},
+				{"hp": 0.25, "scale": 0.5}
+			],
 			"abilities": [
 				{
 					"type": "turret_ai",
@@ -111,21 +125,21 @@
 		{
 			"id": "skirt",
 			"label": "侧裙",
-			"poly": [[-31, 0], [-26, -4.5], [26, -4.5], [31, 0], [26, 4.5], [-26, 4.5]],
+			"polygon": [[-31, 0], [-26, -4.5], [26, -4.5], [31, 0], [26, 4.5], [-26, 4.5]],
 			"material": "armor",
 			"color": [0.46, 0.48, 0.52]
 		},
 		{
 			"id": "glacis",
 			"label": "首上装甲",
-			"poly": [[-6, -13], [4, -8], [4, 8], [-6, 13]],
+			"polygon": [[-6, -13], [4, -8], [4, 8], [-6, 13]],
 			"material": "armor",
 			"color": [0.54, 0.56, 0.60]
 		},
 		{
 			"id": "engine_deck",
 			"label": "尾部引擎舱",
-			"poly": [[-8, -11], [8, -11], [8, 11], [-8, 11]],
+			"polygon": [[-8, -11], [8, -11], [8, 11], [-8, 11]],
 			"material": "engine",
 			"color": [0.58, 0.40, 0.30]
 		}

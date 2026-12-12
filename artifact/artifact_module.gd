@@ -13,6 +13,9 @@ var local_xform := Transform2D.IDENTITY
 var turret_vis := 0.0
 var state := Types.State.ACTIVE
 var hp := 0.0
+## 出厂血量（性能随损的分母）。只在构造时写一次：
+## 损伤只会把 hp 往下打，所以"当前 / 出厂"就是这块模块的完好度。
+var hp_max := 0.0
 ## 残骸耐久（第二段血量），功能血量归零后才开始扣
 var wreck_hp := 0.0
 ## 燃料余量（秒，满推口径）。只有油箱模块（def.fuel_seconds > 0）才有意义。
@@ -124,8 +127,23 @@ func _init(p_def: ModuleDef, p_uid: int) -> void:
 	def = p_def
 	uid = p_uid
 	hp = p_def.hp
+	hp_max = hp
 	wreck_hp = p_def.hp_wreck if p_def.hp_wreck > 0.0 else p_def.hp * 2.0
 	fuel = p_def.fuel_seconds
+
+
+## 这块模块现在还出多少力（系数）。没开 `performance_scaling` 的模块恒为 1.0——
+## 旧逻辑就是"活着满出力、死了不出力"，中间没有过渡。
+##
+## 谁该乘它：**一切按这块模块算的出力**——推进器乘额定推力，武器除冷却（降射速）。
+## 谁不该乘它：结构量（装甲、质量、血量上限）不受损；那是材质的属性，不是出力。
+func output_scale() -> float:
+	return def.perf_scale_at(hp_ratio())
+
+
+## 功能血量比例（0..1）。出厂血量未设置时按满血算，避免除零。
+func hp_ratio() -> float:
+	return clampf(hp / maxf(hp_max, 0.0001), 0.0, 1.0)
 
 
 ## 读私有状态，没有就用给定的默认值。

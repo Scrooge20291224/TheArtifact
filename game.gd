@@ -182,13 +182,13 @@ var _demo = null
 ##      这里只负责挂节点、每帧驱动与 HUD 拼接；不新增任何机制。
 ## 56 = 敌人视野（DESIGN §19）：两台敌车用与玩家相同的感知多边形识别 Nature/Artifact，
 ##      看见才靠近、看不见就停。场景装配在 content/stages/stage56.gd。
+## 57 = 性能随损验收：三台同款履带车，只有 performance_scaling / performance_curve 不同，
+##      按 F8 扣血看推力与速度的台阶式下降。场景装配在 content/stages/stage57.gd。
 ## 52 = 控制拓扑重构验收（DESIGN §16）。第一个场地只摆链式敌车 + 游离双模块，
 ##      验 P0-b / T4：打掉中间模块，物理分量应分裂，逻辑指针不应被改写。
 ##
-## 当前值 25 = 「第七码头」肃清战（试玩入口）。通关条件：打光场上所有敌人的核心。
-## 阶段 56 = 敌人视野验收场（已通过）；逐条验收时改回对应阶段号
-## （54 = 甲板/支撑，53 = 控制拓扑定版，52 = 物理分裂）。
-const TEST_STAGE := 25
+## 当前值 57 = 性能随损验收场（临时）。回到第七码头试玩入口就把这里改回 25。
+const TEST_STAGE := 57
 ## 阶段 52 的子场地：1 = 物理分裂（P0-b），2 = 强制对接（T3）。
 const STAGE52_VARIANT := 8
 ## 阶段 53 = 控制拓扑**定版**验收（DESIGN §16.6 定版）。子场景按 TESTPLAN 阶段 53 逐条推进。
@@ -1921,7 +1921,7 @@ func _ready() -> void:
 	# 火控测试要完全无遮挡的场地：网格保留（纯视觉），标柱与参照墙都不放。
 	# 概念示例关自己布场，参照标柱会挡在堆场里，也一并跳过。
 	# 阶段 56 要精确控制墙的位置（它就是在测"墙怎么挡视线"），也不能混进标柱。
-	if TEST_STAGE != 8 and TEST_STAGE != 25 and TEST_STAGE != 54 and TEST_STAGE != 56:
+	if TEST_STAGE != 8 and TEST_STAGE != 25 and TEST_STAGE != 54 and TEST_STAGE != 56 and TEST_STAGE != 57:
 		_spawn_reference()
 	_apply_test_stage()
 	_build_hud()
