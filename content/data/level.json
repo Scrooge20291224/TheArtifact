@@ -1,0 +1,21 @@
+{
+	"schema": 1,
+	"comment": "关卡表：一关 = 用哪张地图 + 在哪儿放哪些 NPC。加载顺序：地图 → NPC → 找玩家出生点 → 生成玩家 → 进物理帧。face=center 表示车头（+X）朝向世界原点，也可以直接写 rot（度）。",
+	"levels": [
+		{
+			"id": "dock_demo",
+			"label": "第七码头",
+			"map": "dock",
+			"mode": "story",
+			"player_rot": 0,
+			"npcs": [
+				{"npc": "hunter_scout", "pos": [820, 100], "face": "center"},
+				{"npc": "hunter_ifv", "pos": [820, -120], "face": "center"},
+				{"npc": "hunter_mbt", "pos": [1000, 260], "face": "center"},
+				{"npc": "hunter_spg", "pos": [1000, -330], "face": "center"},
+				{"npc": "hunter_aa", "pos": [1270, 150], "face": "center"},
+				{"npc": "hunter_bulwark", "pos": [1300, -400], "face": "center"}
+			]
+		}
+	]
+}

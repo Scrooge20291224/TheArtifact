@@ -6,6 +6,9 @@ extends RigidBody2D
 ## 节点被复用：重烘焙只换形状与质量参数，不新建节点。
 
 const MASS_EPS := 0.0001
+## 材质表（基色 / 贴图）在 `content/data/artifact_materials.json`。
+## 用 preload 而不是 class_name：headless 跑起来时新文件还不在全局类缓存里。
+const ArtifactMaterialsScript = preload("res://content/prefabs/artifact_materials.gd")
 ## 手感旋钮：整机质量缩放。模块定义的 mass 是"标称值"，烘焙时统一乘这个系数。
 ## 抛射体（子弹、炮弹）不缩放——弹道、后坐、伤害都按它们自己的质量标定过。
 const MASS_SCALE := 0.6
@@ -2704,26 +2707,21 @@ const MODULE_EDGE_LIGHT := Color(1.0, 1.0, 1.0, 0.12)
 
 ## UV 密度：局部坐标每 64px 走完一张纹理。数值越小纹理越细。
 const MAT_UV_TILE := 64.0
-## 材质基色：模块自己的 `color` 与它混合后作为顶点色（纹理本身是灰度的）。
-const MAT_COLORS := {
-	&"armor": Color(0.62, 0.66, 0.73),
-	&"weapon": Color(0.38, 0.40, 0.45),
-	&"frame": Color(0.50, 0.45, 0.38),
-	&"machine": Color(0.60, 0.54, 0.40),
-	&"electric": Color(0.34, 0.55, 0.60),
-	&"engine": Color(0.66, 0.42, 0.28),
-}
+## 材质基色住在 `artifact_materials.json`，这里只管"基色怎么用"。
 ## 模块配色对材质的让步比例：0.65 时材质主导演色，原 color 只提供倾向。
 const MAT_COLOR_BLEND := 0.65
 
 static var _mat_tex_cache := {}
 
 
-## 材质贴图：`assets/tex/mat_<material>.png`。加载失败返回 null，退回纯色块。
+## 材质贴图：路径由材质表给（默认 `assets/tex/mat_<material>.png`）。
+## 加载失败返回 null，退回纯色块。
 static func material_texture(mat: StringName) -> Texture2D:
 	if _mat_tex_cache.has(mat):
 		return _mat_tex_cache[mat]
-	var path := "res://assets/tex/mat_%s.png" % String(mat)
+	var path := ArtifactMaterialsScript.texture_path(mat)
+	if path.is_empty():
+		path = "res://assets/tex/mat_%s.png" % String(mat)
 	var tex: Texture2D = load(path) if ResourceLoader.exists(path) else null
 	_mat_tex_cache[mat] = tex
 	return tex
@@ -2732,7 +2730,7 @@ static func material_texture(mat: StringName) -> Texture2D:
 ## 一块模块的最终颜色：模块配色 → 材质基色 → 多模块再轻微并入整机 tint。
 func _module_draw_color(m, multi: bool) -> Color:
 	var col: Color = m.def.color
-	var mat: Color = MAT_COLORS.get(m.def.material, MAT_COLORS[&"armor"])
+	var mat: Color = ArtifactMaterialsScript.color(m.def.material)
 	col = col.lerp(mat, MAT_COLOR_BLEND)
 	if multi:
 		col = col.lerp(tint, 0.15)

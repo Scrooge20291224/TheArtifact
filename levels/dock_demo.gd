@@ -10,10 +10,10 @@ extends Node2D
 var host = null
 var bake = null
 
-## 会动的敌车：用与玩家同一套感知的 AI（阶段 56 的实现），看见才追、看见才打。
-const VisionAI = preload("res://content/ai/vision_ai.gd")
 ## 战斗音效（内容层）：只订阅事件，不改机制
 const SfxScript = preload("res://content/audio/sfx.gd")
+## 关卡加载器：地形、NPC、出生点全部来自 content/data/*.json。
+const LevelLoaderScript = preload("res://content/prefabs/level_loader.gd")
 var _sfx = null
 
 var _sentries: Array = []       # 哨戒 / 守望 / 侧翼：射程短、会锁定你
@@ -94,9 +94,9 @@ const DEBUG_TURNCOAT_TEST := false
 const HEAVY_VISION := 1300.0
 
 
-## 玩家出生点：箱庭最左侧（场地内沿 ±1500），车头朝 +X 正对敌方战场。
-## 敌人最西的一台在 x≈760，两边相距 1900px 以上，远大于任何一台的视野半径。
-const PLAYER_SPAWN := Vector2(-1180.0, 0.0)
+## 本关在 level.json 里的 id。地形、NPC 位置与出生点全部由它间接决定——
+## 想改场地/敌人，改 JSON，不用动这个文件。
+const LEVEL_ID := &"dock_demo"
 
 
 func setup(h) -> void:
@@ -144,19 +144,11 @@ func setup(h) -> void:
 		_test_player_tough()
 		_build_multi_foe_hack_test()
 	else:
-		# 出生点：整张箱庭的最左侧。敌人全部在右侧由厂房墙围出来的战场里，
-		# 两边相距 1900px 以上、中间还隔着厂房与压载带——开场谁也看不见谁，
-		# 玩家必须先穿过 A/B 两段地形才会被发现。
-		var pa = host.player_assembly
-		if is_instance_valid(pa):
-			pa.global_position = PLAYER_SPAWN
-			pa.rotation = 0.0
-		_build_terrain()
-		# 2026-12-11 临时：炮塔与空中靶全部撤掉，场上只剩两台会动的敌车——
-		# 用来单独看"移动敌人"的追击/停步/绕墙表现。恢复时把下面两行取消注释即可。
-		# _spawn_enemies()
-		_spawn_hunters()
-		# _spawn_air()
+		# 场地 → NPC → 出生点：全部由 content/data/*.json 决定。
+		# 出生点在地图里是一块 playerSpawn Nature，加载器把玩家放到它正中并按模式决定拆不拆。
+		var res: Dictionary = LevelLoaderScript.load_level(host, LEVEL_ID)
+		_hunters = res["hunters"]
+		_hunter_asms = res["hunter_asms"]
 		# 一次摆齐：敌人总数在这里定格，之后不再增援，清完即胜
 		_foe_total = _foe_list().size()
 		_build_intro()
@@ -1007,35 +999,15 @@ func _objective_line() -> String:
 
 # ---------------------------------------------------------------- 场地
 
-## 三个区。原则只有一条：**难度不叠加**。
+## 三个区的设计原则只有一条：**难度不叠加**。
 ## 路难走的地方不安排火力，有火力的地方一定留得出机动空间。
 ##   A 压载带：慢 = 安全。出生点正前方一条横贯的矮障碍带，一个会打的敌人都没有。
 ##   B 厂房双门：从背后接近守望塔（锥形视野的教学），出门才是侧翼交叉火力——
 ##     这一段是给"盾合拢成尖顶"用的冲锋段。
 ##   C 核心舱：掩体后的榴弹重炮（逼你绕后）+ 目标件近卫。这里是唯一的难度峰值。
-func _build_terrain() -> void:
-	# 场地边界：一圈**无敌墙**（armor 999，子弹一律打不穿）。
-	# 目的是把整块场地关起来：玩家和会动的敌车都跑不出去，也不会一路开出地面贴图之外。
-	# 内沿在 ±1500，正好是玩家视野半径——站在场地中央时，边界就是"看得见的尽头"。
-	const RING_INNER := 1500.0
-	const RING_THICK := 60.0
-	const RING_ARMOR := 999.0
-	var off: float = RING_INNER + RING_THICK * 0.5
-	var span: float = RING_INNER * 2.0 + RING_THICK * 2.0
-	host._add_wall(Vector2(0.0, -off), Vector2(span, RING_THICK), RING_ARMOR)
-	host._add_wall(Vector2(0.0, off), Vector2(span, RING_THICK), RING_ARMOR)
-	host._add_wall(Vector2(-off, 0.0), Vector2(RING_THICK, span), RING_ARMOR)
-	host._add_wall(Vector2(off, 0.0), Vector2(RING_THICK, span), RING_ARMOR)
-	# A 压载带：两侧只用低矮围挡标出场地边界，不做成隧道——窄和慢不能同时加在玩家身上
-	host._add_wall(Vector2(150.0, -300.0), Vector2(360.0, 40.0))
-	host._add_wall(Vector2(150.0, 300.0), Vector2(360.0, 40.0))
-	host._add_low_obstacle(Vector2(260.0, 0.0), Vector2(260.0, 420.0))
-	# B 厂房正面：一堵墙 + 南北两道 80px 的门。门窄，但门外是开阔地
-	host._add_wall(Vector2(620.0, 0.0), Vector2(60.0, 300.0))
-	host._add_wall(Vector2(620.0, -320.0), Vector2(60.0, 180.0))
-	host._add_wall(Vector2(620.0, 320.0), Vector2(60.0, 180.0))
-	# C 掩体：只挡重炮台正西方向。正面硬顶会被压制，绕到侧后才打得着它
-	host._add_wall(Vector2(1030.0, -190.0), Vector2(240.0, 40.0))
+##
+## 墙、矮障碍、出生点全部在 `content/data/map.json`；NPC 的位置在 `level.json`。
+## 想改场地或敌人，改那两张表，不用动这个文件。
 
 
 # ---------------------------------------------------------------- 敌人
@@ -1130,61 +1102,13 @@ func _spawn_air() -> void:
 
 
 # ---------------------------------------------------------------- 会动的敌车
-
-## 六台"有人操作的敌车"，直接用 `VehiclePrefabs` 的六种模板各生成一台：
-## 车体 + 侧裙 + 首上 + 引擎舱 + 炮塔，和玩家的车同一级别的模块精细度。
-## 位置是绕场地一圈的六个点（都离墙 ≥100px，墙表见 `_build_terrain()`），
-## 车头一律朝向场地中心——玩家出生就在它们的视野边缘，出门即多点接触。
-## 它们用**与玩家完全相同的那套感知**（`content/ai/vision_ai.gd`）：
-##   · 车头看得见你 → 转正、靠近；你一躲到墙后 → 立刻停火停步（没有记忆追踪）；
-##   · **炮塔独立旋转**：车头没对准也能把炮口转过去打，射界全向。
-## 车体自己不再扣扳机（can_fire = false），所有火力都从炮塔出——
-## 否则会出现"车身炮与炮塔炮"两套瞄准，难以解释也难平衡。
-func _spawn_hunters() -> void:
-	for spec in [
-		# 东北：侦察车（视野最远，负责先发现你）
-		{"id": &"scout", "pos": Vector2(820.0, 100.0)},
-		# 正东：步战车（高射速机炮压制）
-		{"id": &"ifv", "pos": Vector2(820.0, -120.0)},
-		# 东南：主战坦克（重炮，最硬）
-		{"id": &"mbt", "pos": Vector2(1000.0, 260.0)},
-		# 西北：自行火炮（隔墙抛榴弹，逼你去切对空/走位）
-		{"id": &"spg", "pos": Vector2(1000.0, -330.0)},
-		# 西南：防空车（炮塔甩得最快，贴脸也甩得掉）
-		{"id": &"aa", "pos": Vector2(1270.0, 150.0)},
-		# 正北：突击车（短射程厚甲，逼你保持距离）
-		{"id": &"bulwark", "pos": Vector2(1300.0, -400.0)},
-	]:
-		var prefab: Dictionary = VehiclePrefabs.get_prefab(spec["id"])
-		var asm = bake.spawn_component(prefab["specs"])
-		if asm == null:
-			continue
-		asm.position = spec["pos"]
-		# 车头（+X）朝向场地中心
-		asm.rotation = (Vector2.ZERO - spec["pos"]).angle()
-		asm.controller_module = asm.modules[int(prefab["hull_index"])]
-		host.assemblies.append(asm)
-
-		var ai = VisionAI.new()
-		ai.setup(asm, host.player_assembly, host.nature_rects())
-		ai.can_fire = false
-		var cfg: Dictionary = prefab["ai"]
-		ai.radius = float(cfg.get("vision", 1400.0))
-		ai.stop_distance = float(cfg.get("stop", 340.0))
-		ai.brake_band = float(cfg.get("brake", 170.0))
-		# 车上炮塔正常上班：车头负责"往哪开"、炮塔负责"打谁"，两者解耦。
-		var turret = VehiclePrefabs.turret_of(asm, int(prefab["turret_index"]))
-		if turret != null:
-			ai.add_turret(turret)
-		var ctrl := Controller.new()
-		ctrl.slot = host.players.claim_slot()
-		ctrl.players = host.players
-		ctrl.source = ai
-		ctrl.assemblies = [asm]
-		host.controllers.append(ctrl)
-
-		_hunters.append(ai)
-		_hunter_asms.append(asm)
+#
+# 六台"有人操作的敌车"（侦察 / 步战 / 主战 / 自行火炮 / 防空 / 突击）不在这里摆了：
+# 载具形状在 vehicles.json，NPC（载具 + AI + 关系）在 npcs.json，
+# 摆在哪个点、朝哪边在 level.json。加载器统一装配：
+#   · 车头看得见你 → 转正、靠近；你一躲到墙后 → 立刻停火停步（没有记忆追踪）；
+#   · **炮塔独立旋转**：车头没对准也能把炮口转过去打，射界全向；
+#   · 车体自己不再扣扳机（can_fire = false），所有火力都从炮塔出。
 
 
 # ---------------------------------------------------------------- 每帧

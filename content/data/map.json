@@ -1,0 +1,30 @@
+{
+	"schema": 1,
+	"comment": "地图表：一张地图 = 一堆『材质 id + 矩形区域』。rect 是 [x, y, 宽, 高]（左上角 + 尺寸，世界坐标）。材质说什么就建什么：wall 建墙、low_obstacle 建矮障碍、ground 只登记区域特性、marker 只放标记。",
+	"maps": [
+		{
+			"id": "dock",
+			"label": "第七码头",
+			"regions": [
+				{"material": "ground", "rect": [-1560, -1560, 3120, 3120]},
+
+				{"material": "wall_boundary", "rect": [-1560, -1560, 3120, 60]},
+				{"material": "wall_boundary", "rect": [-1560, 1500, 3120, 60]},
+				{"material": "wall_boundary", "rect": [-1560, -1560, 60, 3120]},
+				{"material": "wall_boundary", "rect": [1500, -1560, 60, 3120]},
+
+				{"material": "wall", "rect": [-30, -320, 360, 40]},
+				{"material": "wall", "rect": [-30, 280, 360, 40]},
+				{"material": "low_obstacle", "rect": [130, -210, 260, 420]},
+
+				{"material": "wall", "rect": [590, -150, 60, 300]},
+				{"material": "wall", "rect": [590, -410, 60, 180]},
+				{"material": "wall", "rect": [590, 230, 60, 180]},
+
+				{"material": "wall", "rect": [910, -210, 240, 40]},
+
+				{"material": "player_spawn", "rect": [-1300, -120, 240, 240]}
+			]
+		}
+	]
+}

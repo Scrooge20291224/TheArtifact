@@ -1,0 +1,359 @@
+extends RefCounted
+
+## 关卡加载器（数据层）：`map.json` + `npcs.json` + `level.json` → 场上的墙、NPC、玩家出生点。
+##
+## 加载顺序就是关卡的定义顺序：
+##   1. 读关卡，找到它用的地图；
+##   2. 按地图铺地形（墙 / 矮障碍 / 标记），顺手记下出生点标记；
+##   3. 按 NPC 表摆 NPC（载具 + AI 枚举 + 与玩家的关系）；
+##   4. 地图上有 player 出生点 → 把玩家放到它的正中；该模式下要"拆"的出生点随即析构；
+##   5. 返回本关清单，物理帧循环由引擎自己跑（内容层只负责摆场 + 每帧 tick）。
+##
+## `host` = game 节点（与 `levels/*.gd` 的约定一致），本文件只读它的公开面：
+## `bake` / `assemblies` / `controllers` / `players` / `player_assembly` / `nature_rects()`。
+##
+## AI 是**预制代码里的枚举**：JSON 只能从 `AI_KINDS` 里挑一个，不能凭空造行为。
+
+const MAP_PATH := "res://content/data/map.json"
+const NPC_PATH := "res://content/data/npcs.json"
+const LEVEL_PATH := "res://content/data/level.json"
+
+const NatureMaterialsScript = preload("res://content/prefabs/nature_materials.gd")
+const ModuleDefsScript = preload("res://content/prefabs/module_defs.gd")
+const VehiclePrefabsScript = preload("res://content/prefabs/vehicles.gd")
+const VisionAIScript = preload("res://content/ai/vision_ai.gd")
+const NatureMarkerScript = preload("res://nature/nature_marker.gd")
+
+## 可用的 AI 行为（预制枚举）。`hunter` = 看见玩家才追、车头开车、炮塔独立打；
+## `static` = 不挂控制器，只有炮塔自己转（哨戒/炮台）；`idle` = 什么都不做（摆件/友军）。
+const AI_KINDS := [&"hunter", &"static", &"idle"]
+
+static var _maps: Dictionary = {}
+static var _npcs: Dictionary = {}
+static var _levels: Dictionary = {}
+static var _loaded := false
+
+
+static func map_ids() -> Array:
+	_ensure()
+	return _maps.keys()
+
+
+static func npc_ids() -> Array:
+	_ensure()
+	return _npcs.keys()
+
+
+static func level_ids() -> Array:
+	_ensure()
+	return _levels.keys()
+
+
+## 载入一关。mode 留空则用 level.json 里写的 `mode`。
+## 返回：
+##   level / mode / spawn / spawn_consumed / spawns
+##   walls / low_obstacles / markers  → 建了多少块（自检用）
+##   npcs                            → 每个 NPC 的记录 {npc, asm, ai, controller, faction}
+##   hunters / hunter_asms           → 其中带追击 AI 的那些（关卡脚本要它们算胜负）
+static func load_level(host, level_id: StringName, mode := "") -> Dictionary:
+	_ensure()
+	var key := String(level_id)
+	var out := {
+		"level": key, "mode": mode, "spawn": null, "spawn_consumed": false, "spawns": {},
+		"walls": 0, "low_obstacles": 0, "markers": 0,
+		"npcs": [], "hunters": [], "hunter_asms": [],
+	}
+	if not _levels.has(key):
+		push_error("[level] 没有登记关卡 id=%s（%s）" % [key, LEVEL_PATH])
+		return out
+	var lv: Dictionary = _levels[key]
+	if mode.is_empty():
+		mode = String(lv.get("mode", "story"))
+	out["mode"] = mode
+	var map_res := _build_map(host, String(lv.get("map", "")))
+	out["walls"] = map_res["walls"]
+	out["low_obstacles"] = map_res["low_obstacles"]
+	out["markers"] = map_res["markers"]
+	out["spawns"] = map_res["spawns"]
+
+	for p in lv.get("npcs", []):
+		if not (p is Dictionary):
+			continue
+		var rec := _spawn_npc(host, p)
+		if rec.is_empty():
+			continue
+		out["npcs"].append(rec)
+		if rec["ai"] != null:
+			out["hunters"].append(rec["ai"])
+			out["hunter_asms"].append(rec["asm"])
+
+	_respawn_player(host, lv, map_res["spawns"], mode, out)
+	return out
+
+
+## 玩家出生：地图上有 player 出生点就站到正中，并对"该模式要拆"的出生点做析构。
+## 没有出生点标记时玩家留在原位（引擎已经把他生成在世界原点）。
+static func _respawn_player(host, lv: Dictionary, spawns: Dictionary, mode: String, out: Dictionary) -> void:
+	var marker = spawns.get("player", null)
+	if marker == null or not is_instance_valid(marker):
+		return
+	var sp: Vector2 = marker.position
+	out["spawn"] = sp
+	if is_instance_valid(host.player_assembly):
+		host.player_assembly.global_position = sp
+		host.player_assembly.rotation = deg_to_rad(float(lv.get("player_rot", 0.0)))
+	if NatureMaterialsScript.consumes_spawn(marker.material_id, mode):
+		marker.queue_free()
+		out["spawn_consumed"] = true
+
+
+# ---------------------------------------------------------------- 地图
+
+static func _build_map(host, map_id: String) -> Dictionary:
+	var out := {"walls": 0, "low_obstacles": 0, "markers": 0, "spawns": {}}
+	if not _maps.has(map_id):
+		push_error("[level] 没有登记地图 id=%s（%s）" % [map_id, MAP_PATH])
+		return out
+	var regions = _maps[map_id].get("regions", [])
+	if not (regions is Array):
+		push_error("[level] 地图 %s 的 regions 不是数组" % map_id)
+		return out
+	for i in regions.size():
+		var r = regions[i]
+		if not (r is Dictionary):
+			push_error("[level] %s 第 %d 块区域不是对象，跳过" % [map_id, i])
+			continue
+		var mat := StringName(String(r.get("material", "")))
+		if not NatureMaterialsScript.has(mat):
+			push_error("[level] %s 第 %d 块区域用了未登记的材质 %s（跳过）"
+				% [map_id, i, String(mat)])
+			continue
+		var rect := _rect(r.get("rect", []))
+		if rect.size.x <= 0.0 or rect.size.y <= 0.0:
+			push_error("[level] %s 第 %d 块区域的 rect 必须给正尺寸（跳过）" % [map_id, i])
+			continue
+		match NatureMaterialsScript.kind(mat):
+			&"wall":
+				host._add_wall(rect.get_center(), rect.size, NatureMaterialsScript.armor(mat))
+				out["walls"] = int(out["walls"]) + 1
+			&"low_obstacle":
+				host._add_low_obstacle(rect.get_center(), rect.size)
+				out["low_obstacles"] = int(out["low_obstacles"]) + 1
+			&"marker":
+				var tag := NatureMaterialsScript.spawn_tag(mat)
+				var m = NatureMarkerScript.new()
+				m.setup(rect, NatureMaterialsScript.visual(mat), tag, mat)
+				host.add_child(m)
+				out["markers"] = int(out["markers"]) + 1
+				if not tag.is_empty():
+					out["spawns"][tag] = m
+			_:
+				# ground：场地地面由引擎统一铺贴图，这里只登记区域，不建任何东西。
+				pass
+	return out
+
+
+# ---------------------------------------------------------------- NPC
+
+static func _spawn_npc(host, placement: Dictionary) -> Dictionary:
+	var npc_id := String(placement.get("npc", ""))
+	if not _npcs.has(npc_id):
+		push_error("[level] 没有登记 NPC id=%s（%s）" % [npc_id, NPC_PATH])
+		return {}
+	var a: Dictionary = _npcs[npc_id]
+	var relation := String(a.get("relation", "hostile"))
+	var faction := _faction(relation)
+	var ai_kind := StringName(String(a.get("ai", "idle")))
+	if not AI_KINDS.has(ai_kind):
+		push_error("[npc] %s 的 ai=%s 不在 %s 内（跳过）" % [npc_id, String(ai_kind), str(AI_KINDS)])
+		return {}
+	if ai_kind == &"hunter" and relation != "hostile":
+		push_error("[npc] %s 的 hunter AI 只会追玩家，非敌对关系请用 idle（已改为 idle）" % npc_id)
+		ai_kind = &"idle"
+
+	var asm = null
+	var prefab_ai := {}
+	var vehicle_id := String(a.get("vehicle", ""))
+	if vehicle_id.is_empty():
+		# 没有载具：单模块 NPC（炮台/摆件）。模块 id 直接写在 NPC 表里。
+		var def: ModuleDef = ModuleDefsScript.get_module(
+			StringName(String(a.get("module", ""))), {}, faction)
+		if def == null:
+			push_error("[npc] %s 既没有 vehicle 也没有合法 module（跳过）" % npc_id)
+			return {}
+		asm = host.bake.spawn_component([{
+			"def": def, "xform": Transform2D.IDENTITY, "faction": faction,
+		}])
+	else:
+		var prefab: Dictionary = VehiclePrefabsScript.get_prefab(StringName(vehicle_id), faction)
+		if prefab.is_empty():
+			push_error("[npc] %s 的载具 %s 造不出来（跳过）" % [npc_id, vehicle_id])
+			return {}
+		asm = host.bake.spawn_component(prefab["specs"])
+		prefab_ai = prefab["ai"]
+		if asm != null:
+			asm.controller_module = asm.modules[int(prefab["hull_index"])]
+	if asm == null:
+		push_error("[npc] %s 烘焙失败（跳过）" % npc_id)
+		return {}
+
+	var pos := _vec2(placement.get("pos", []), Vector2.ZERO)
+	asm.position = pos
+	asm.rotation = _face_rot(placement, pos)
+	host.assemblies.append(asm)
+	if asm.controller_module == null:
+		asm.controller_module = asm.modules[0]
+
+	var rec := {"npc": npc_id, "asm": asm, "ai": null, "controller": null, "faction": faction}
+	if ai_kind == &"hunter":
+		var ai = VisionAIScript.new()
+		ai.setup(asm, host.player_assembly, host.nature_rects())
+		# 车体只负责"往哪开"，所有火力从炮塔出：车头自带的炮不再扣扳机。
+		ai.can_fire = false
+		ai.radius = float(prefab_ai.get("vision", 1400.0))
+		ai.stop_distance = float(prefab_ai.get("stop", 340.0))
+		ai.brake_band = float(prefab_ai.get("brake", 170.0))
+		var turret = VehiclePrefabsScript.turret_of(asm, _turret_index_of(asm))
+		if turret != null:
+			ai.add_turret(turret)
+		var ctrl := Controller.new()
+		ctrl.slot = host.players.claim_slot()
+		ctrl.players = host.players
+		ctrl.source = ai
+		ctrl.assemblies = [asm]
+		host.controllers.append(ctrl)
+		rec["ai"] = ai
+		rec["controller"] = ctrl
+	return rec
+
+
+## 炮塔在装配体里的下标：按"这块模块带 turret_mount 的 TurretAI"找，
+## 不再依赖关卡脚本记住下标——载具的模块清单改了也不会错位。
+static func _turret_index_of(asm) -> int:
+	for i in asm.modules.size():
+		for ab in asm.modules[i].def.abilities:
+			if ab is Abilities.TurretAI and ab.turret_mount:
+				return i
+	return -1
+
+
+## 朝向：`face: "center"` 让车头（+X）对着世界原点，否则读 `rot`（度）。
+static func _face_rot(placement: Dictionary, pos: Vector2) -> float:
+	if String(placement.get("face", "")) == "center":
+		return (Vector2.ZERO - pos).angle()
+	return deg_to_rad(float(placement.get("rot", 0.0)))
+
+
+static func _faction(relation: String) -> int:
+	match relation:
+		"friendly", "ally":
+			return Types.Faction.PLAYER
+		"neutral", "trader":
+			return Types.Faction.NEUTRAL
+	return Types.Faction.HOSTILE
+
+
+# ---------------------------------------------------------------- 取值
+
+## [x, y, w, h] → Rect2（左上角 + 尺寸）。
+static func _rect(raw) -> Rect2:
+	if raw is Array and raw.size() >= 4:
+		return Rect2(float(raw[0]), float(raw[1]), float(raw[2]), float(raw[3]))
+	return Rect2()
+
+
+static func _vec2(raw, fallback: Vector2) -> Vector2:
+	if raw is Array and raw.size() >= 2:
+		return Vector2(float(raw[0]), float(raw[1]))
+	return fallback
+
+
+# ---------------------------------------------------------------- 加载与校验
+
+static func _ensure() -> void:
+	if _loaded:
+		return
+	_loaded = true
+	_load_table(MAP_PATH, "maps", _maps, _validate_map)
+	_load_table(NPC_PATH, "npcs", _npcs, _validate_npc)
+	_load_table(LEVEL_PATH, "levels", _levels, _validate_level)
+
+
+## 三张表骨架一样：{ "<key>": [ {id, ...}, … ] }。逐条校验，坏条目只跳过自己。
+static func _load_table(path: String, key: String, into: Dictionary, validator: Callable) -> void:
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		push_error("[level] 打不开 %s" % path)
+		return
+	var parsed = JSON.parse_string(f.get_as_text())
+	f.close()
+	if not (parsed is Dictionary):
+		push_error("[level] %s 不是合法 JSON 对象" % path)
+		return
+	var arr = parsed.get(key, [])
+	if not (arr is Array):
+		push_error("[level] %s 缺 %s 数组" % [path, key])
+		return
+	for i in arr.size():
+		var e = arr[i]
+		if not (e is Dictionary):
+			push_error("[level] %s 第 %d 条不是对象，跳过" % [path, i])
+			continue
+		var id := String(e.get("id", ""))
+		if id.is_empty():
+			push_error("[level] %s 第 %d 条缺 id，跳过" % [path, i])
+			continue
+		if into.has(id):
+			push_error("[level] %s 的 id=%s 重复，跳过后一条" % [path, id])
+			continue
+		var err: String = validator.call(e)
+		if not err.is_empty():
+			push_error("[level] %s 的 %s 不合法：%s（已跳过）" % [path, id, err])
+			continue
+		into[id] = e
+
+
+static func _validate_map(e: Dictionary) -> String:
+	var regions = e.get("regions", [])
+	if not (regions is Array) or regions.is_empty():
+		return "regions 必须是非空数组"
+	for r in regions:
+		if not (r is Dictionary):
+			return "regions 里有不是对象的条目"
+		var mat := StringName(String(r.get("material", "")))
+		if not NatureMaterialsScript.has(mat):
+			return "引用了未登记的 Nature 材质 %s" % String(mat)
+		if _rect(r.get("rect", [])).size.x <= 0.0:
+			return "rect 必须是 [x, y, 宽, 高] 且宽高为正"
+	return ""
+
+
+static func _validate_npc(e: Dictionary) -> String:
+	var ai := StringName(String(e.get("ai", "")))
+	if not AI_KINDS.has(ai):
+		return "ai=%s 不在 %s 内" % [String(ai), str(AI_KINDS)]
+	var vehicle := String(e.get("vehicle", ""))
+	if not vehicle.is_empty():
+		if not VehiclePrefabsScript.ids().has(StringName(vehicle)):
+			return "载具 %s 没登记" % vehicle
+	elif String(e.get("module", "")).is_empty():
+		return "需要 vehicle 或 module 二者之一"
+	return ""
+
+
+static func _validate_level(e: Dictionary) -> String:
+	var map_id := String(e.get("map", ""))
+	if map_id.is_empty():
+		return "缺 map"
+	if not _maps.has(map_id):
+		return "引用了未登记的地图 %s" % map_id
+	var placements = e.get("npcs", [])
+	if not (placements is Array):
+		return "npcs 必须是数组"
+	for p in placements:
+		if not (p is Dictionary):
+			return "npcs 里有不是对象的条目"
+		var npc_id := String(p.get("npc", ""))
+		if not _npcs.has(npc_id):
+			return "引用了未登记的 NPC %s" % npc_id
+	return ""

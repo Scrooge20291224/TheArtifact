@@ -6,6 +6,10 @@ extends RefCounted
 ## 满油门直行的合力作用线必然穿过质心，不允许自发偏航。
 ## 不对称型号要等多模块烘焙（配重）可用之后再做。
 
+## 模块表（`content/data/modules.json`）：HUD 悬停名优先从那里取，
+## 这样 JSON 里新加的模块不用回头补这张手写名字表。
+const ModuleDefsScript = preload("res://content/prefabs/module_defs.gd")
+
 const MODEL_NAMES := [
 	"T-001 坦克履带",
 	"T-002 单推进器直飞",
@@ -95,6 +99,8 @@ const NAMES := {
 static func name_of(def) -> String:
 	if def == null:
 		return ""
+	if ModuleDefsScript.has(def.id):
+		return ModuleDefsScript.label(def.id)
 	return String(NAMES.get(def.id, String(def.id)))
 
 const PLAYER_THRUST := 620.0

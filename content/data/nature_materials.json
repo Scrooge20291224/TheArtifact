@@ -1,0 +1,78 @@
+{
+	"schema": 1,
+	"comment": "Nature 材质表：地图上每一块区域都由这里的材质铺出来。kind 决定它『物理上是什么』（地面 / 实体墙 / 矮障碍 / 标记），armor 决定子弹打不打得穿，visual 决定怎么画。地图.json 只引用 id。",
+	"materials": [
+		{
+			"id": "ground",
+			"label": "混凝土地面",
+			"kind": "ground",
+			"armor": 0.0,
+			"visual": {
+				"fill": [0.0, 0.0, 0.0, 0.0],
+				"border": [0.0, 0.0, 0.0, 0.0],
+				"highlight": [0.0, 0.0, 0.0, 0.0],
+				"texture": "",
+				"tile": 0.0
+			}
+		},
+		{
+			"id": "wall",
+			"label": "厂房墙",
+			"kind": "wall",
+			"armor": 20.0,
+			"visual": {
+				"fill": [0.0, 0.0, 0.0, 0.0],
+				"border": [0.0, 0.0, 0.0, 0.85],
+				"highlight": [1.0, 1.0, 1.0, 0.07],
+				"texture": "res://assets/tex/wall.png",
+				"tile": 140.0
+			}
+		},
+		{
+			"id": "wall_boundary",
+			"label": "场地边界",
+			"kind": "wall",
+			"armor": 999.0,
+			"visual": {
+				"fill": [0.0, 0.0, 0.0, 0.0],
+				"border": [0.05, 0.05, 0.06, 0.95],
+				"highlight": [0.85, 0.55, 0.30, 0.12],
+				"texture": "res://assets/tex/wall.png",
+				"tile": 140.0
+			}
+		},
+		{
+			"id": "low_obstacle",
+			"label": "矮障碍（碎石台）",
+			"kind": "low_obstacle",
+			"armor": 0.0,
+			"visual": {
+				"fill": [0.30, 0.27, 0.21, 0.55],
+				"border": [0.0, 0.0, 0.0, 0.0],
+				"highlight": [0.62, 0.54, 0.36, 0.30],
+				"texture": "",
+				"tile": 0.0
+			}
+		},
+		{
+			"id": "player_spawn",
+			"label": "玩家出生点",
+			"kind": "marker",
+			"armor": 0.0,
+			"spawn": "player",
+			"comment": "载入关卡时玩家从这块区域的正中生成。consume 为真的模式里生成完就把它析构掉——故事局用掉一个出生点，训练局留着方便反复重开。",
+			"consume": {
+				"story": true,
+				"training": false,
+				"freeplay": false
+			},
+			"visual": {
+				"fill": [0.25, 0.85, 0.55, 0.22],
+				"border": [0.25, 0.95, 0.60, 0.85],
+				"highlight": [0.55, 1.0, 0.75, 0.18],
+				"texture": "",
+				"tile": 0.0
+			}
+		}
+	]
+}

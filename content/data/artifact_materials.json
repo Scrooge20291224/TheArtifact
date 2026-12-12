@@ -1,0 +1,54 @@
+{
+	"schema": 1,
+	"comment": "Artifact 材质表：模块的『材料』只决定密度与表面观感，质量/装甲/血量全部由密度 × 面积推出（见 artifact_materials.gd）。改这里就等于改所有引用该材质的模块，不用逐个模块调数值。",
+	"model": {
+		"comment": "物理模型系数：装甲 = 密度 × armor_per_density；血量 = 面积 × hp_per_area；质量 = 面积 × 密度 × mass_per_area_density。",
+		"armor_per_density": 8.0,
+		"hp_per_area": 0.03,
+		"mass_per_area_density": 0.0002
+	},
+	"materials": [
+		{
+			"id": "armor",
+			"label": "装甲钢",
+			"density": 7.8,
+			"color": [0.62, 0.66, 0.73],
+			"texture": "res://assets/tex/mat_armor.png"
+		},
+		{
+			"id": "weapon",
+			"label": "武器钢",
+			"density": 7.0,
+			"color": [0.38, 0.40, 0.45],
+			"texture": "res://assets/tex/mat_weapon.png"
+		},
+		{
+			"id": "frame",
+			"label": "骨架",
+			"density": 4.5,
+			"color": [0.50, 0.45, 0.38],
+			"texture": "res://assets/tex/mat_frame.png"
+		},
+		{
+			"id": "machine",
+			"label": "机械",
+			"density": 6.0,
+			"color": [0.60, 0.54, 0.40],
+			"texture": "res://assets/tex/mat_machine.png"
+		},
+		{
+			"id": "electric",
+			"label": "电路",
+			"density": 3.0,
+			"color": [0.34, 0.55, 0.60],
+			"texture": "res://assets/tex/mat_electric.png"
+		},
+		{
+			"id": "engine",
+			"label": "发动机",
+			"density": 5.0,
+			"color": [0.66, 0.42, 0.28],
+			"texture": "res://assets/tex/mat_engine.png"
+		}
+	]
+}

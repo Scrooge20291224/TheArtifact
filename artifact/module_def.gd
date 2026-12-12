@@ -1,6 +1,10 @@
 class_name ModuleDef
 extends RefCounted
 
+## 材质表（密度 / 基色 / 贴图）在 `content/data/artifact_materials.json`。
+## 用 preload 而不是 class_name：headless 跑起来时新文件还不在全局类缓存里。
+const ArtifactMaterialsScript = preload("res://content/prefabs/artifact_materials.gd")
+
 ## 模块定义（数据层）。只描述"是什么"，不持有任何运行时状态。
 
 ## 控制通道：决定"这个喷口跟随哪一路输入"以及"和谁同时开启"。
@@ -75,7 +79,7 @@ var no_collision := false
 ## 转向输入增益：缩放 `tank` 差速与 `turn` 纯转向通道的转向轴，不动油门。
 ## 重型/高抓地载具可以 <1，做出"加速快、转向沉"的手感，不必用质量同时兼顾两件事。
 var steer_gain := 1.0
-## 功能血量。2026-12-10 起由**多边形面积**推出（面积 × HP_PER_AREA），与材质无关；
+## 功能血量。2026-12-10 起由**多边形面积**推出（面积 × `hp_per_area`），与材质无关；
 ## 手写的值只在抛射体 / 可通行地形这类豁免件上生效。
 var hp := 10.0
 ## 燃料箱容量：**满出力可持续的秒数**（不是焦耳）。0 = 这块模块不是油箱。
@@ -138,7 +142,7 @@ var drift_restable := 0.0
 var drift_angle_trigger := 25.0
 var drift_angle_restable := 12.0
 ## 装甲值（硬度），与血量是两回事：它只削减每次命中的穿透威力，不参与存亡判定。
-## 2026-12-10 起由**材质密度**推出（密度 × ARMOR_PER_DENSITY），不再逐模块手写；
+## 2026-12-10 起由**材质密度**推出（密度 × `armor_per_density`），不再逐模块手写；
 ## 手写的值只在抛射体 / 可通行地形这类豁免件上生效。
 ## 烘焙后每个模块仍保留自己的多边形，命中哪个形状就查哪个模块的装甲，
 ## 所以同一辆车不同部位抗性不同——抗性差异现在来自"这一块是什么材料"。
@@ -376,32 +380,21 @@ func add_output_port(id: StringName, semantic: StringName, shape: StringName = &
 
 # ---------------------------------------------------------------- 材质物理模型
 #
-# 2026-12-10 定稿：**材质决定密度**，其余物理量全部由"密度 × 面积"推出，
-# 不再逐个模块手写。规则只有三条：
-#   装甲 = 密度 × ARMOR_PER_DENSITY   （硬度只看材料，不看大小）
-#   血量 = 面积 × HP_PER_AREA         （结构量只看大小，不看材料）
-#   质量 = 面积 × 密度 × MASS_PER_AREA_DENSITY
+# **材质决定密度**，其余物理量全部由"密度 × 面积"推出，不逐个模块手写。规则只有三条：
+#   装甲 = 密度 × armor_per_density   （硬度只看材料，不看大小）
+#   血量 = 面积 × hp_per_area         （结构量只看大小，不看材料）
+#   质量 = 面积 × 密度 × mass_per_area_density
+# 密度与三个系数都住在 `content/data/artifact_materials.json`，改那里即可，
+# 这个文件只保留公式——公式是机制，材质数值是内容。
 #
 # 两个豁免（它们不是"车体结构件"，数值是各自玩法的参数，不能被公式覆盖）：
 #   · 抛射体（`ballistic`）：质量/装甲是弹道与撞击分摊参数，`_bake_mass` 本来就不缩放它们；
 #   · 可通行地形（`no_collision`）：甲板质量决定"被蹬了会不会滑"，是关卡手感参数。
 
-const MATERIAL_DENSITY := {
-	&"armor": 7.8,
-	&"weapon": 7.0,
-	&"frame": 4.5,
-	&"machine": 6.0,
-	&"electric": 3.0,
-	&"engine": 5.0,
-}
-const ARMOR_PER_DENSITY := 8.0
-const HP_PER_AREA := 0.03
-const MASS_PER_AREA_DENSITY := 0.0002
-
 
 ## 材质密度。未登记的材质按钢（装甲）算，保证总有值。
 func density() -> float:
-	return MATERIAL_DENSITY.get(material, MATERIAL_DENSITY[MAT_ARMOR])
+	return ArtifactMaterialsScript.density(material)
 
 
 ## 多边形面积（鞋带公式，与绘制形状完全一致）。
@@ -422,6 +415,6 @@ func apply_physical_model() -> void:
 		return
 	var a := area()
 	var d := density()
-	mass = a * d * MASS_PER_AREA_DENSITY
-	armor = d * ARMOR_PER_DENSITY
-	hp = a * HP_PER_AREA
+	mass = a * d * ArtifactMaterialsScript.mass_per_area_density()
+	armor = d * ArtifactMaterialsScript.armor_per_density()
+	hp = a * ArtifactMaterialsScript.hp_per_area()

@@ -1,0 +1,50 @@
+{
+	"schema": 1,
+	"comment": "NPC 表：一个 NPC = 开什么载具（见 vehicles.json）+ 用哪套 AI（预制枚举，写在 content/prefabs/level_loader.gd 的 AI 注册表里）+ 跟玩家什么关系。位置与朝向不在这里，在 level.json。",
+	"ai_kinds": ["hunter", "static", "idle"],
+	"relations": ["hostile", "friendly", "neutral"],
+	"npcs": [
+		{
+			"id": "hunter_scout",
+			"label": "S-1 侦察车（猎手）",
+			"vehicle": "scout",
+			"ai": "hunter",
+			"relation": "hostile"
+		},
+		{
+			"id": "hunter_ifv",
+			"label": "I-3 步战车（猎手）",
+			"vehicle": "ifv",
+			"ai": "hunter",
+			"relation": "hostile"
+		},
+		{
+			"id": "hunter_mbt",
+			"label": "M-7 主战坦克（猎手）",
+			"vehicle": "mbt",
+			"ai": "hunter",
+			"relation": "hostile"
+		},
+		{
+			"id": "hunter_spg",
+			"label": "H-9 自行火炮（猎手）",
+			"vehicle": "spg",
+			"ai": "hunter",
+			"relation": "hostile"
+		},
+		{
+			"id": "hunter_aa",
+			"label": "A-5 防空车（猎手）",
+			"vehicle": "aa",
+			"ai": "hunter",
+			"relation": "hostile"
+		},
+		{
+			"id": "hunter_bulwark",
+			"label": "B-2 突击车（猎手）",
+			"vehicle": "bulwark",
+			"ai": "hunter",
+			"relation": "hostile"
+		}
+	]
+}

@@ -1,0 +1,296 @@
+{
+	"schema": 2,
+	"comment": "载具 prefab：一辆车 = 一份『模块 id + 相对位姿』清单。模块本体在 modules.json，这里只决定焊在哪、朝哪、每台车自己的涂装与炮塔参数。role 标出车体（核心）与炮塔，AI 与控制器靠它找目标。",
+	"vehicles": [
+		{
+			"id": "scout",
+			"label": "S-1 侦察车",
+			"ai": {"vision": 1350, "stop": 270, "brake": 150},
+			"modules": [
+				{
+					"module": "hull_track",
+					"role": "hull",
+					"pos": [0, 0],
+					"overrides": {
+						"poly": [[-30, -14], [22, -14], [30, -7], [30, 7], [22, 14], [-30, 14]],
+						"color": [0.86, 0.48, 0.30]
+					}
+				},
+				{
+					"module": "skirt",
+					"pos": [0, -18.5],
+					"overrides": {
+						"poly": [[-26, 0], [-21, -4.5], [21, -4.5], [26, 0], [21, 4.5], [-21, 4.5]]
+					}
+				},
+				{
+					"module": "skirt",
+					"pos": [0, 18.5],
+					"overrides": {
+						"poly": [[-26, 0], [-21, -4.5], [21, -4.5], [26, 0], [21, 4.5], [-21, 4.5]]
+					}
+				},
+				{"module": "glacis", "pos": [31, 0]},
+				{"module": "engine_deck", "pos": [-37, 0]},
+				{
+					"module": "turret_base",
+					"role": "turret",
+					"pos": [2, 0],
+					"overrides": {
+						"poly": [[-14, -10], [12, -10], [16, 0], [12, 10], [-14, 10], [-16, 0]],
+						"barrel": [24, 7],
+						"turret": {
+							"bullet": "bullet",
+							"bullet_speed": 900,
+							"fire_interval": 0.4,
+							"range_max": 560,
+							"turret_rate_deg": 360
+						}
+					}
+				}
+			]
+		},
+		{
+			"id": "mbt",
+			"label": "M-7 主战坦克",
+			"ai": {"vision": 1400, "stop": 390, "brake": 180},
+			"modules": [
+				{
+					"module": "hull_track",
+					"role": "hull",
+					"pos": [0, 0],
+					"overrides": {
+						"poly": [[-38, -19], [26, -19], [38, -11], [38, 11], [26, 19], [-38, 19]],
+						"color": [0.78, 0.28, 0.24]
+					}
+				},
+				{
+					"module": "skirt",
+					"pos": [0, -23.5],
+					"overrides": {
+						"poly": [[-34, 0], [-29, -4.5], [29, -4.5], [34, 0], [29, 4.5], [-29, 4.5]]
+					}
+				},
+				{
+					"module": "skirt",
+					"pos": [0, 23.5],
+					"overrides": {
+						"poly": [[-34, 0], [-29, -4.5], [29, -4.5], [34, 0], [29, 4.5], [-29, 4.5]]
+					}
+				},
+				{"module": "glacis", "pos": [39, 0]},
+				{"module": "engine_deck", "pos": [-45, 0]},
+				{
+					"module": "turret_base",
+					"role": "turret",
+					"pos": [2, 0],
+					"overrides": {
+						"poly": [[-20, -14], [16, -14], [22, 0], [16, 14], [-20, 14], [-22, 0]],
+						"barrel": [34, 9],
+						"turret": {
+							"bullet": "shell_heavy",
+							"bullet_speed": 820,
+							"fire_interval": 2.0,
+							"range_max": 760,
+							"turret_rate_deg": 150
+						}
+					}
+				}
+			]
+		},
+		{
+			"id": "ifv",
+			"label": "I-3 步战车",
+			"ai": {"vision": 1380, "stop": 340, "brake": 160},
+			"modules": [
+				{
+					"module": "hull_track",
+					"role": "hull",
+					"pos": [0, 0],
+					"overrides": {
+						"poly": [[-32, -16], [20, -16], [32, -8], [32, 8], [20, 16], [-32, 16]],
+						"color": [0.74, 0.36, 0.42]
+					}
+				},
+				{
+					"module": "skirt",
+					"pos": [0, -20.5],
+					"overrides": {
+						"poly": [[-31, 0], [-26, -4.5], [26, -4.5], [31, 0], [26, 4.5], [-26, 4.5]]
+					}
+				},
+				{
+					"module": "skirt",
+					"pos": [0, 20.5],
+					"overrides": {
+						"poly": [[-31, 0], [-26, -4.5], [26, -4.5], [31, 0], [26, 4.5], [-26, 4.5]]
+					}
+				},
+				{"module": "glacis", "pos": [33, 0]},
+				{"module": "engine_deck", "pos": [-39, 0]},
+				{
+					"module": "turret_base",
+					"role": "turret",
+					"pos": [2, 0],
+					"overrides": {
+						"poly": [[-17, -12], [13, -12], [19, 0], [13, 12], [-17, 12], [-19, 0]],
+						"barrel": [28, 7],
+						"turret": {
+							"bullet": "bullet",
+							"bullet_speed": 1000,
+							"fire_interval": 0.42,
+							"range_max": 620,
+							"turret_rate_deg": 420
+						}
+					}
+				}
+			]
+		},
+		{
+			"id": "spg",
+			"label": "H-9 自行火炮",
+			"ai": {"vision": 1500, "stop": 540, "brake": 200},
+			"modules": [
+				{
+					"module": "hull_track",
+					"role": "hull",
+					"pos": [0, 0],
+					"overrides": {
+						"poly": [[-41, -16], [30, -16], [41, -9], [41, 9], [30, 16], [-41, 16]],
+						"color": [0.62, 0.34, 0.66]
+					}
+				},
+				{
+					"module": "skirt",
+					"pos": [0, -20.5],
+					"overrides": {
+						"poly": [[-33, 0], [-28, -4.5], [28, -4.5], [33, 0], [28, 4.5], [-28, 4.5]]
+					}
+				},
+				{
+					"module": "skirt",
+					"pos": [0, 20.5],
+					"overrides": {
+						"poly": [[-33, 0], [-28, -4.5], [28, -4.5], [33, 0], [28, 4.5], [-28, 4.5]]
+					}
+				},
+				{"module": "glacis", "pos": [42, 0]},
+				{"module": "engine_deck", "pos": [-48, 0]},
+				{
+					"module": "turret_base",
+					"role": "turret",
+					"pos": [2, 0],
+					"overrides": {
+						"poly": [[-15, -12], [13, -12], [17, 0], [13, 12], [-15, 12], [-17, 0]],
+						"barrel": [16, 12],
+						"turret": {
+							"bullet": "grenade",
+							"bullet_speed": 650,
+							"fire_interval": 3.5,
+							"range_max": 900,
+							"turret_rate_deg": 110,
+							"lob": true
+						}
+					}
+				}
+			]
+		},
+		{
+			"id": "aa",
+			"label": "A-5 防空车",
+			"ai": {"vision": 1360, "stop": 320, "brake": 170},
+			"modules": [
+				{
+					"module": "hull_track",
+					"role": "hull",
+					"pos": [0, 0],
+					"overrides": {
+						"poly": [[-32, -17], [24, -17], [32, -10], [32, 10], [24, 17], [-32, 17]],
+						"color": [0.82, 0.58, 0.24]
+					}
+				},
+				{
+					"module": "skirt",
+					"pos": [0, -21.5],
+					"overrides": {
+						"poly": [[-30, 0], [-25, -4.5], [25, -4.5], [30, 0], [25, 4.5], [-25, 4.5]]
+					}
+				},
+				{
+					"module": "skirt",
+					"pos": [0, 21.5],
+					"overrides": {
+						"poly": [[-30, 0], [-25, -4.5], [25, -4.5], [30, 0], [25, 4.5], [-25, 4.5]]
+					}
+				},
+				{"module": "glacis", "pos": [33, 0]},
+				{"module": "engine_deck", "pos": [-39, 0]},
+				{
+					"module": "turret_base",
+					"role": "turret",
+					"pos": [2, 0],
+					"overrides": {
+						"poly": [[-17, -12], [13, -12], [19, 0], [13, 12], [-17, 12], [-19, 0]],
+						"barrel": [26, 8],
+						"turret": {
+							"bullet": "bullet",
+							"bullet_speed": 1100,
+							"fire_interval": 0.16,
+							"range_max": 640,
+							"turret_rate_deg": 540
+						}
+					}
+				}
+			]
+		},
+		{
+			"id": "bulwark",
+			"label": "B-2 突击车",
+			"ai": {"vision": 1260, "stop": 230, "brake": 140},
+			"modules": [
+				{
+					"module": "hull_track",
+					"role": "hull",
+					"pos": [0, 0],
+					"overrides": {
+						"poly": [[-36, -20], [18, -20], [36, -10], [36, 10], [18, 20], [-36, 20]],
+						"color": [0.70, 0.30, 0.34]
+					}
+				},
+				{
+					"module": "skirt",
+					"pos": [0, -24.5],
+					"overrides": {
+						"poly": [[-36, 0], [-31, -4.5], [31, -4.5], [36, 0], [31, 4.5], [-31, 4.5]]
+					}
+				},
+				{
+					"module": "skirt",
+					"pos": [0, 24.5],
+					"overrides": {
+						"poly": [[-36, 0], [-31, -4.5], [31, -4.5], [36, 0], [31, 4.5], [-31, 4.5]]
+					}
+				},
+				{"module": "glacis", "pos": [37, 0]},
+				{"module": "engine_deck", "pos": [-43, 0]},
+				{
+					"module": "turret_base",
+					"role": "turret",
+					"pos": [2, 0],
+					"overrides": {
+						"poly": [[-15, -11], [13, -11], [17, 0], [13, 11], [-15, 11], [-17, 0]],
+						"barrel": [18, 11],
+						"turret": {
+							"bullet": "bullet",
+							"bullet_speed": 780,
+							"fire_interval": 1.2,
+							"range_max": 430,
+							"turret_rate_deg": 200,
+							"spread_deg": 5.0
+						}
+					}
+				}
+			]
+		}
+	]
+}
