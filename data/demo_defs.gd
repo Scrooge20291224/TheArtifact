@@ -1745,6 +1745,25 @@ static func armor_plate() -> ModuleDef:
 ##   首上 10×26 的梯形，挂在车头 x = 39；
 ##   主炮是从车体里伸出去的炮闩 + 炮管，炮口在 x = 34。
 
+## 玩家侧的**性能随损**曲线（分阶，见 ModuleDef.perf_scale_at）。
+## 刻意做温和：半血只掉 10%，四分之一血掉 25%——被打残是"手感变沉"，不是"动不了"。
+## 敌方用的是更陡的一档（modules.json 里 hull_track/turret_base，以及 dock_demo 的炮台），
+## 所以同一场战斗里，"谁先被打残谁先废"的斜率是明显偏玩家的。
+static func player_perf_curve() -> Array:
+	return [
+		{"hp": 1.0, "scale": 1.0},
+		{"hp": 0.5, "scale": 0.9},
+		{"hp": 0.25, "scale": 0.75},
+	]
+
+
+## 给玩家自己的模块打开性能随损。敌人的同类模块走 JSON / 关卡侧，不经过这里。
+static func _player_perf(d: ModuleDef) -> ModuleDef:
+	d.performance_scaling = true
+	d.performance_curve = player_perf_curve()
+	return d
+
+
 ## 概念示例关的底盘：物理参数照抄履带底盘（推力、抓地、差速转向一个不改），
 ## 只把矩形换成车体多边形——车头收窄、车尾平直，一眼能分出前后。
 static func demo_hull() -> ModuleDef:
@@ -1764,7 +1783,7 @@ static func demo_hull() -> ModuleDef:
 	# 放在最后动手，是为了让 `tank_tread()` 保持原样——敌方 MBT 复用的是那份定义。
 	for t in d.thrusters:
 		t.max_force *= PLAYER_POWER_SCALE
-	return d
+	return _player_perf(d)
 
 
 ## 侧裙装甲：两头收尖的长条，贴在车体两侧。
@@ -1811,7 +1830,7 @@ static func demo_cannon() -> ModuleDef:
 	for ab in d.abilities:
 		if ab is Abilities.Weapon:
 			ab.muzzle_offset = Vector2(40.0, 0.0)
-	return d
+	return _player_perf(d)
 
 
 ## 燃料箱（DESIGN §17）：没有任何能力的结构件，唯一的职责是**存量燃料**。

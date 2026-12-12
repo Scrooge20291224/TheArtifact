@@ -14,6 +14,16 @@ var bake = null
 const SfxScript = preload("res://content/audio/sfx.gd")
 ## 关卡加载器：地形、NPC、出生点全部来自 content/data/*.json。
 const LevelLoaderScript = preload("res://content/prefabs/level_loader.gd")
+## 敌方的**性能随损**曲线（严厉版）：掉到 75% 就开始掉出力，25% 时只剩 0.35。
+## 玩家走的是 demo_defs 里那条温和曲线（半血只掉 10%），两边刻意不对称。
+## 数值和 content/data/modules.json 里 hull_track / turret_base 保持一致：
+## 载具读 JSON、静态炮台走这张表，同一关里敌人的"变弱曲线"必须是同一条。
+const ENEMY_PERF_CURVE := [
+	{"hp": 1.0, "scale": 1.0},
+	{"hp": 0.75, "scale": 0.8},
+	{"hp": 0.5, "scale": 0.6},
+	{"hp": 0.25, "scale": 0.35},
+]
 var _sfx = null
 
 var _sentries: Array = []       # 哨戒 / 守望 / 侧翼：射程短、会锁定你
@@ -44,6 +54,16 @@ var _dock_paired = null
 var _remote_foe = null          # 阶段 39：远程入侵的敌件
 var _dock_free = null
 var _dock_last := ""
+
+## ============================================================================
+## 【以下 9 个开关 = 冻结的机制，不是待清理的死代码】2026-12-12
+## 对接（物理焊接/解除）与电子战（无线链路/入侵/夺取/登舰/EMP/夺炮）已从**内容层**
+## 撤出：《第七码头》改成纯清剿，玩家侧不再有任何相关操作与教学文案。
+## **底层一行没删**，只靠这些 `DEBUG_*` 单独开出来——每个开关下面都写清了它验的是什么。
+## 保留原因：将来可能复活（也可能只让更强的 AI 用，玩家永远拿不到）。
+## 复活时先看 `game.gd` 顶部的《冻结机制总表》，那里有完整清单与文件索引。
+## 联机提醒：只要这些机制不暴露给客户端，就**不需要**"意图化 + 服务器裁决"。
+## ============================================================================
 
 ## 调试开关：只留两台墙后重炮，用来测"被发现 → 同时挨两种弹 → 半路拦截"。
 ## 关掉（改 false）即恢复完整关卡。
@@ -1053,6 +1073,10 @@ func _bulk(def: ModuleDef, scale: float) -> void:
 	def.polygon = poly
 	# 装甲钢的密度（7.8）> 武器钢（7.0），是"同体积更沉"的那一半来源
 	def.material = ModuleDef.MAT_ARMOR
+	# 敌方炮台统一吃**严厉版**性能随损（和载具的 modules.json 同一档）：
+	# 掉到 75% 就开始掉射速，25% 时只剩三分之一——挨打越久越打不动玩家。
+	def.performance_scaling = true
+	def.performance_curve = ENEMY_PERF_CURVE.duplicate(true)
 
 
 ## 教学局的炮台统一调软：扫描慢一点、开火慢一点、弹速低一点。
