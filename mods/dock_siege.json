@@ -1,0 +1,17 @@
+{
+	"id": "dock_siege",
+	"label": "第七码头 · 增援",
+	"map": "dock",
+	"mode": "story",
+	"player_rot": 0,
+	"npcs": [
+		{"npc": "hunter_scout", "pos": [820, 100], "face": "center"},
+		{"npc": "hunter_scout", "pos": [780, -260], "face": "center"},
+		{"npc": "hunter_ifv", "pos": [820, -120], "face": "center"},
+		{"npc": "hunter_mbt", "pos": [1000, 260], "face": "center"},
+		{"npc": "hunter_mbt", "pos": [1180, -180], "face": "center"},
+		{"npc": "hunter_spg", "pos": [1000, -330], "face": "center"},
+		{"npc": "hunter_aa", "pos": [1270, 150], "face": "center"},
+		{"npc": "hunter_bulwark", "pos": [1300, -400], "face": "center"}
+	]
+}

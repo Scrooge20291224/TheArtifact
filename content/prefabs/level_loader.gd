@@ -18,6 +18,8 @@ extends RefCounted
 const MAP_PATH := "data/map.json"
 const NPC_PATH := "data/npcs.json"
 const LEVEL_PATH := "data/level.json"
+## 单关文件目录：`data/levels/<id>.json`，整个文件就是一关（不套 levels 数组）。
+const LEVEL_DIR := "data/levels"
 
 const ContentResolver = preload("res://content/content_resolver.gd")
 const ContentManifestScript = preload("res://content/content_manifest.gd")
@@ -53,6 +55,50 @@ static func level_ids() -> Array:
 	return _levels.keys()
 
 
+## 单关文件的位置（相对 `content/`）。`data/levels/<id>.json` = 一关，
+## 地图 / NPC / 载具 / 模块全部照旧从各自的表里查 —— 所以"加一关"只是多一个文件。
+static func level_path(level_id: StringName) -> String:
+	return "%s/%s.json" % [LEVEL_DIR, String(level_id)]
+
+
+## 这一关的定义：**先看这一局选的关卡文件**（任意文件夹，整个文件就是一关），
+## 再看单关文件 `data/levels/<id>.json`，都没有才回 `level.json` 的 `levels` 表里查。
+static func level_def(level_id: StringName) -> Dictionary:
+	_ensure()
+	var active := ContentResolver.level_file()
+	if not active.is_empty():
+		return _parse_active(active)
+	var key := String(level_id)
+	var rel := level_path(level_id)
+	if not ContentResolver.source_of(rel).is_empty():
+		var text := ContentResolver.read_text(rel)
+		var parsed = JSON.parse_string(text) if not text.is_empty() else null
+		if not (parsed is Dictionary):
+			push_error("[level] %s 不是合法 JSON 对象" % rel)
+			return {}
+		if String(parsed.get("id", "")) != key:
+			push_error("[level] %s 的 id=%s 与文件名对不上（应为 %s）"
+				% [rel, String(parsed.get("id", "")), key])
+			return {}
+		return parsed
+	return _levels.get(key, {})
+
+
+## 读"这一局选的"关卡文件。它不在任何内容根里也没关系——是用户点名的那个文件。
+static func _parse_active(path: String) -> Dictionary:
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		push_error("[level] 打不开关卡文件 %s（错误码 %d）" % [path, FileAccess.get_open_error()])
+		return {}
+	var text := f.get_as_text()
+	f.close()
+	var parsed = JSON.parse_string(text)
+	if not (parsed is Dictionary):
+		push_error("[level] 关卡文件 %s 不是合法 JSON 对象" % path)
+		return {}
+	return parsed
+
+
 ## 载入一关。mode 留空则用 level.json 里写的 `mode`。
 ## 返回：
 ##   level / mode / spawn / spawn_consumed / spawns
@@ -71,10 +117,10 @@ static func load_level(host, level_id: StringName, mode := "") -> Dictionary:
 		"walls": 0, "low_obstacles": 0, "markers": 0,
 		"npcs": [], "hunters": [], "hunter_asms": [], "manifest": manifest,
 	}
-	if not _levels.has(key):
-		push_error("[level] 没有登记关卡 id=%s（%s）" % [key, LEVEL_PATH])
+	var lv: Dictionary = level_def(level_id)
+	if lv.is_empty():
+		push_error("[level] 没有可用的关卡 id=%s（%s 或 %s）" % [key, LEVEL_PATH, level_path(level_id)])
 		return out
-	var lv: Dictionary = _levels[key]
 	if mode.is_empty():
 		mode = String(lv.get("mode", "story"))
 	out["mode"] = mode

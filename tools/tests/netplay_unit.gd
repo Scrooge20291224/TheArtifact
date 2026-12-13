@@ -51,6 +51,7 @@ const ContentProtocol = preload("res://net/content_protocol.gd")
 const ContentCache = preload("res://net/content_cache.gd")
 const ContentHost = preload("res://net/content_host.gd")
 const ContentClient = preload("res://net/content_client.gd")
+const LevelLoader = preload("res://content/prefabs/level_loader.gd")
 
 
 func _ready() -> void:
@@ -95,8 +96,11 @@ func _ready() -> void:
 	await _t_override_loop()
 	await _t_content_resolver()
 	await _t_content_manifest()
+	await _t_external_level()
+	await _t_level_file()
 	await _t_content_protocol()
 	await _t_content_channel()
+	await _t_content_landing()
 	await _t_destroy_keeps_hub()
 
 	print("[test] 通过 %d · 失败 %d" % [_pass, _fail])
@@ -968,11 +972,12 @@ func _t_content_resolver() -> void:
 	_ok(ContentResolver.source_of("data/modules.json") == dir, "会话缓存的同名文件优先于 pck")
 	_ok(ContentResolver.read_text("data/modules.json").contains("session-wins"),
 		"读到的确实是外部那一份")
-	_ok(ContentResolver.source_of("data/vehicles.json") == pck, "外部没有的文件回落到 pck")
+	_ok(ContentResolver.source_of("data/vehicles.json") != dir,
+		"会话根里没有的文件回落到更低优先级的根（不一定是 pck：本机内容目录也会命中）")
 	_ok(ContentResolver.read_text("data/no_such_file.json").is_empty(),
 		"哪儿都没有的文件读成空串（交给 loader 报错）")
 	ContentResolver.set_session_root("")
-	_ok(ContentResolver.source_of("data/modules.json") == pck, "撤掉会话缓存后回到 pck")
+	_ok(ContentResolver.source_of("data/modules.json") != dir, "撤掉会话缓存后不再从会话根读")
 	DirAccess.remove_absolute(dir.path_join("data/modules.json"))
 	DirAccess.remove_absolute(dir.path_join("data"))
 	DirAccess.remove_absolute(dir)
@@ -1004,6 +1009,81 @@ func _t_content_manifest() -> void:
 		"未知关卡被点名（%s）" % (String(broken[0]["what"]) if broken.size() > 0 else "无"))
 	var chain: PackedStringArray = broken[0]["chain"] if broken.size() > 0 else PackedStringArray()
 	_ok(chain.has("data/level.json"), "未知关卡的链从 data/level.json 起")
+
+
+## 单关文件（第 5 步的验收缺口）：一关可以只存在于 `data/levels/<id>.json`，
+## 地图 / NPC / 载具 / 模块全部照旧复用。两条硬契约：
+##   1) 有单关文件时关卡定义从它读（不再查 level.json）；
+##   2) 清单必须把**这个文件本身**算进去——没有任何"引用"指向它，漏了客户端就不知道自己缺它。
+func _t_external_level() -> void:
+	var id := &"dock_demo"
+	var lf := "data/levels/dock_demo.json"
+	var base: Dictionary = ContentManifest.build(id)
+	_ok(not ContentManifest.names(base).has(lf), "出厂内容没有单关文件（走 level.json 的表）")
+	var dir := "user://test_level"
+	_rm_tree(dir)
+	var lv: Dictionary = LevelLoader.level_def(id).duplicate(true)
+	lv["_marker"] = "external"
+	if not _write_text(dir.path_join(lf), JSON.stringify(lv, "\t")):
+		_ok(false, "写得进外部关卡文件（%s）" % dir)
+		_rm_tree(dir)
+		return
+	ContentResolver.set_session_root(dir)
+	_ok(String(LevelLoader.level_def(id).get("_marker", "")) == "external",
+		"有单关文件时关卡定义从它读")
+	var m: Dictionary = ContentManifest.build(id)
+	_ok(ContentManifest.names(m).has(lf), "清单把单关文件算进去（%d 个文件）" % ContentManifest.names(m).size())
+	_ok(ContentManifest.names(m).size() == ContentManifest.names(base).size() + 1,
+		"只多这一个文件，其它引用全部复用")
+	_ok(ContentManifest.is_clean(m), "外部关卡的引用完整（地图 / NPC / 载具都在）")
+	ContentResolver.set_session_root("")
+	_rm_tree(dir)
+	_ok(String(LevelLoader.level_def(id).get("_marker", "")) == "", "撤掉会话根后回到内置关卡")
+
+
+## 关卡文件（第 5 步补）：**一个 .json 就是一关的入口**，可以从任意文件夹加载。
+## 三条契约：
+##   1) 它引用的子 json 先找它所在目录，再找 exe 根 / pck；
+##   2) 它**保留原名**发出去（`data/levels/<原名>`）并标 `kind=level`，客户端照名落、照标记加载；
+##   3) 撤掉之后立刻回内置关卡，不残留在会话里。
+func _t_level_file() -> void:
+	var src := "user://test_lvlfile"
+	_rm_tree(src)
+	var lv: Dictionary = LevelLoader.level_def(&"dock_demo").duplicate(true)
+	lv["id"] = "alt_level"
+	lv["_marker"] = "file"
+	var path := src.path_join("alt_level.json")
+	if not _write_text(path, JSON.stringify(lv, "\t")):
+		_ok(false, "写得进关卡文件（%s）" % path)
+		_rm_tree(src)
+		return
+	# 同一目录里放一份"改过的" NPC 表：这一关必须用它，而不是 pck 那份
+	_write_text(src.path_join("data/npcs.json"), ContentResolver.read_text("data/npcs.json") + "\n")
+	ContentResolver.set_level_file(path)
+	_ok(ContentResolver.level_file() == path, "关卡文件记住的是挑中的那个路径")
+	var d: Dictionary = LevelLoader.level_def(&"dock_demo")
+	_ok(String(d.get("id", "")) == "alt_level" and String(d.get("_marker", "")) == "file",
+		"关卡定义来自选中的文件（id=%s）" % String(d.get("id", "")))
+	_ok(ContentResolver.source_of("data/npcs.json") == src, "子 json 先找关卡所在目录")
+	_ok(ContentResolver.level_name() == "data/levels/alt_level.json",
+		"对外保留原名（%s）" % ContentResolver.level_name())
+	_ok(ContentResolver.size_of(ContentResolver.level_name()) == ContentCache.file_size(path),
+		"服务器按原名读得到那个文件")
+	var m: Dictionary = ContentManifest.build(&"dock_demo")
+	_ok(ContentManifest.names(m).has(ContentResolver.level_name()),
+		"清单按原名发这一个文件（%d 个文件）" % ContentManifest.names(m).size())
+	var kind := ""
+	for e in m["entries"]:
+		if String(e["name"]) == ContentResolver.level_name():
+			kind = String(e["kind"])
+	_ok(kind == "level", "这一条被标成 kind=level（客户端凭它知道加载哪个）")
+	_ok(ContentManifest.level_entry(m["entries"]) == ContentResolver.level_name(),
+		"客户端按目录就能认出这一局加载哪个（%s）" % ContentManifest.level_entry(m["entries"]))
+	_ok(ContentManifest.is_clean(m), "关卡文件的引用完整（地图 / NPC / 载具都在）")
+	ContentResolver.set_level_file("")
+	_ok(String(LevelLoader.level_def(&"dock_demo").get("_marker", "")) == "", "撤掉关卡文件后回内置关卡")
+	_ok(ContentResolver.source_of("data/npcs.json") != src, "关卡目录也一起撤了")
+	_rm_tree(src)
 
 
 ## 内容协议（NETPLAY 第 4 步）：两类契约——消息往返、半帧/坏帧的边界。
@@ -1038,11 +1118,12 @@ func _t_content_protocol() -> void:
 
 
 ## 内容通道（NETPLAY 第 4 步）：差集 + 真 TCP + 断线续传，全程本机 127.0.0.1。
+## 落盘位置就是本机内容目录（exe 同级 `content/`），所以这里连"写坏了怎么办"一起测：
+## 半截文件只能以 `.part` 存在 —— 内容目录是读根，绝不能让半截 JSON 露出去。
 func _t_content_channel() -> void:
 	var level := &"dock_demo"
 	var m: Dictionary = ContentManifest.build(level)
-	var fp: String = ContentManifest.fingerprint(m)
-	var dir: String = ContentCache.dir_for(fp)
+	var dir: String = ContentCache.root()
 	_wipe_cache(dir, m)
 	var host = ContentHost.new()
 	host.level_id = level
@@ -1059,23 +1140,25 @@ func _t_content_channel() -> void:
 	await _await_client(c1, 900)
 	_ok(c1.state == ContentClient.STATE_DONE, "第一次同步完成（%s）" % c1.error)
 	_ok(c1.bytes_rx == 0, "内容一致时差集命中：网络传输 0 字节（实收 %d）" % c1.bytes_rx)
-	_ok(ContentCache.is_complete(dir), "缓存完整（manifest.json + 每个文件大小都对）")
-	var same := true
+	_ok(c1.content_dir == dir, "落点是本机内容目录（%s）" % dir)
+	# 本机已有同尺寸的文件：不下也不复制，内容目录里一个都不该多出来
+	var extra := 0
 	for e in m["entries"]:
-		var rel0 := String(e["name"])
-		if FileAccess.get_file_as_bytes(dir.path_join(rel0)) != ContentResolver.read_bytes(rel0):
-			same = false
-	_ok(same, "缓存里的字节与服务器逐字节一致")
+		if ContentCache.file_size(dir.path_join(String(e["name"]))) >= 0:
+			extra += 1
+	_ok(extra == 0, "本机已有的文件既不下也不复制（内容目录新增 %d 个）" % extra)
 	c1.queue_free()
 
-	# 阶段 B：把模块表缓存砍成 1/4，模拟"上次传到一半断线"
+	# 阶段 B：模拟"上次传到一半断线"——盘上只有一个半截 `.part`
 	var rel := "data/modules.json"
 	var want := ContentResolver.size_of(rel)
 	var quarter := want / 4
-	var f := FileAccess.open(dir.path_join(rel), FileAccess.READ_WRITE)
-	f.resize(quarter)
-	f.close()
-	_ok(ContentCache.file_size(dir.path_join(rel)) == quarter, "准备：缓存里的模块表只剩 1/4")
+	var path := dir.path_join(rel)
+	var part := ContentCache.part_of(path)
+	ContentCache.discard(path)
+	ContentCache.discard(part)
+	ContentCache.write_at(part, 0, ContentResolver.read_bytes(rel).slice(0, quarter))
+	_ok(ContentCache.file_size(part) == quarter, "准备：半截文件只以 .part 存在（%d / %d）" % [quarter, want])
 
 	# 阶段 C：新客户端开始续传，收到第一块就掐线
 	var c2 = ContentClient.new()
@@ -1087,11 +1170,12 @@ func _t_content_channel() -> void:
 		guard += 1
 	c2.stop()
 	_ok(c2.bytes_rx > 0, "掐线前已经收到一块（%d 字节）" % c2.bytes_rx)
-	var mid := ContentCache.file_size(dir.path_join(rel))
-	_ok(mid > quarter and mid < want, "断线时盘上是半截（%d / %d 字节）" % [mid, want])
+	var mid := ContentCache.file_size(part)
+	_ok(mid > quarter and mid < want, "断线时盘上还是半截（%d / %d 字节）" % [mid, want])
+	_ok(ContentCache.file_size(path) == -1, "没写完之前正式文件不会出现（读根看不到半截）")
 	c2.queue_free()
 
-	# 阶段 D：再连一次 → 从半截处接着要，收完逐字节一致
+	# 阶段 D：再连一次 → 从半截处接着要，收完才改名成正式文件
 	var c3 = ContentClient.new()
 	add_child(c3)
 	c3.start("127.0.0.1", 27411)
@@ -1099,11 +1183,101 @@ func _t_content_channel() -> void:
 	_ok(c3.state == ContentClient.STATE_DONE, "续传完成（%s）" % c3.error)
 	_ok(c3.resumed_bytes >= quarter, "续传直接用上盘上的半截（%d 字节）" % c3.resumed_bytes)
 	_ok(c3.bytes_rx > 0 and c3.bytes_rx < want, "只补了缺的那段（%d / %d 字节）" % [c3.bytes_rx, want])
-	_ok(FileAccess.get_file_as_bytes(dir.path_join(rel)) == ContentResolver.read_bytes(rel),
+	_ok(ContentCache.file_size(path) == want, "收完才从 .part 改名成正式文件")
+	_ok(ContentCache.file_size(part) == -1, "半截文件不留在内容目录里")
+	_ok(FileAccess.get_file_as_bytes(path) == ContentResolver.read_bytes(rel),
 		"续传后的字节与服务器一致")
 	c3.queue_free()
 	host.queue_free()
 	_wipe_cache(dir, m)
+
+
+## 落盘位置（NETPLAY 第 5 步）：客户端缺的文件必须补进**本机内容目录**（exe 同级 `content/`），
+## 补完撤掉关卡选择也照样读得到 —— 这既是"玩过的人握着完整内容"，也是"自己就能开服"。
+## 注意：同进程里客户端与房主共用一个 ContentResolver，所以这里测的是**落盘与可读**；
+## 真正的线上字节由上一个用例的掐线续传、以及 NETPLAY.md 里的双进程验收负责。
+func _t_content_landing() -> void:
+	var level := &"dock_demo"
+	var base: Dictionary = ContentManifest.build(level)
+	if not ContentManifest.is_clean(base):
+		_ok(false, "出厂内容干净（缺文件，跳掉落盘测试）")
+		return
+	# 造一个"服务器点名要、本机哪儿都没有"的关卡文件（走关卡别名，不进任何读根）
+	var src := "user://test_landing"
+	_rm_tree(src)
+	var lv: Dictionary = LevelLoader.level_def(level).duplicate(true)
+	lv["id"] = "landing_level"
+	lv["_marker"] = "landing"
+	var path := src.path_join("landing_level.json")
+	if not _write_text(path, JSON.stringify(lv, "\t")):
+		_ok(false, "写得进关卡文件（%s）" % path)
+		_rm_tree(src)
+		return
+	ContentResolver.set_level_file(path)
+	var mod: Dictionary = ContentManifest.build(level)
+	var lname := ContentResolver.level_name()
+	var dir: String = ContentCache.root()
+	var landed := dir.path_join(lname)
+	ContentCache.discard(landed)
+	ContentCache.discard(ContentCache.part_of(landed))
+	_ok(ContentManifest.names(mod).has(lname),
+		"服务器清单里有这个关卡文件（%d 个文件）" % ContentManifest.names(mod).size())
+
+	var host = ContentHost.new()
+	host.level_id = level
+	host.port = 27412
+	add_child(host)
+	await get_tree().process_frame
+	_ok(host.error == "", "内容服务端监听 :27412（%s）" % host.error)
+	if host.error == "":
+		# 模拟"客户端是另一个进程"：它看不到房主点名的那个文件（房主已经把内容读进内存）
+		ContentResolver.set_level_file("")
+		var c = ContentClient.new()
+		add_child(c)
+		c.start("127.0.0.1", 27412)
+		await _await_client(c, 900)
+		_ok(c.state == ContentClient.STATE_DONE, "客户端同步完成（%s）" % c.error)
+		_ok(c.bytes_rx > 0, "缺的那份是真的走网络过来的（%d 字节）" % c.bytes_rx)
+		_ok(ContentCache.file_size(landed) == ContentCache.file_size(path),
+			"服务器独有的文件落进本机内容目录（%s）" % landed)
+		c.queue_free()
+	host.queue_free()
+	# 这份内容已经是"本机的"，必须直接从内容目录读到
+	_ok(ContentResolver.source_of(lname) == dir,
+		"从本机内容目录读（%s）" % ContentResolver.source_of(lname))
+	_ok(String(LevelLoader.level_def(&"landing_level").get("_marker", "")) == "landing",
+		"落盘那份能直接当关卡用（不用挂缓存）")
+	# 收尾：删掉这份"外来的"关卡文件与临时内容，别污染后面的冒烟
+	ContentCache.discard(landed)
+	ContentCache.discard(ContentCache.part_of(landed))
+	DirAccess.remove_absolute(dir.path_join("data/levels"))
+	_rm_tree(src)
+
+
+func _write_bytes(path: String, data: PackedByteArray) -> bool:
+	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		return false
+	f.store_buffer(data)
+	f.close()
+	return true
+
+
+func _write_text(path: String, text: String) -> bool:
+	return _write_bytes(path, text.to_utf8_buffer())
+
+
+## 递归删目录（不存在也照跑）。缓存目录里有 data/ 子目录，不能只删顶层文件。
+func _rm_tree(dir: String) -> void:
+	var d := DirAccess.open(dir)
+	if d == null:
+		return
+	for f in d.get_files():
+		DirAccess.remove_absolute(dir.path_join(f))
+	for sub in d.get_directories():
+		_rm_tree(dir.path_join(sub))
+	DirAccess.remove_absolute(dir)
 
 
 ## 等客户端跑到"完成"或"失败"（或超时放弃，交给断言报）
@@ -1114,11 +1288,12 @@ func _await_client(c, frames: int) -> void:
 		guard += 1
 
 
-## 清掉缓存目录里的条目文件与 manifest。目录不存在也照跑（全是容错删除）。
+## 清掉内容目录里这几个文件的落盘副本（正式文件 + `.part`）。目录不存在也照跑。
 func _wipe_cache(dir: String, m: Dictionary) -> void:
 	for e in m["entries"]:
-		ContentCache.discard(dir.path_join(String(e["name"])))
-	ContentCache.discard(dir.path_join(ContentCache.MANIFEST))
+		var p := dir.path_join(String(e["name"]))
+		ContentCache.discard(p)
+		ContentCache.discard(ContentCache.part_of(p))
 
 
 ## 冻结除指定车以外的一切刚体：让物理隔离测试不被 NPC / 碎片干扰。

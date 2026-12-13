@@ -46,6 +46,16 @@ func _ready() -> void:
 		return
 	_entries = m["entries"]
 	_fingerprint = ContentManifest.fingerprint(m)
+	# 起服这一刻就把内容读进内存：这一局发出去的就是这份，
+	# 之后会话根 / 关卡文件怎么变都不再影响它（无头用例也因此能模拟"两个进程"）。
+	for e in _entries:
+		var n := String(e["name"])
+		var b := ContentResolver.read_bytes(n)
+		if b.is_empty():
+			error = "内容文件 %s 读不出来，不开内容通道" % n
+			push_error("[content] %s" % error)
+			return
+		_blobs[n] = b
 	var err := _tcp.listen(port, "0.0.0.0")
 	if err != OK:
 		error = "内容端口 %d 监听失败（%s）" % [port, error_string(err)]

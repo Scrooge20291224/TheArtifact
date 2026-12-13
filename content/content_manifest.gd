@@ -22,6 +22,9 @@ extends RefCounted
 const ContentResolver = preload("res://content/content_resolver.gd")
 
 const F_LEVEL := "data/level.json"
+## 单关文件：`data/levels/<id>.json`（整个文件就是一关）。与 level_loader 同一套约定；
+## 这里不能 preload level_loader（它反过来 preload 本文件），所以路径规矩写两遍。
+const LEVEL_DIR := "data/levels"
 const F_MAP := "data/map.json"
 const F_NPCS := "data/npcs.json"
 const F_VEHICLES := "data/vehicles.json"
@@ -48,6 +51,21 @@ const KINDS := {
 const BULLET_KEYS := ["bullet", "bullet_def", "payload", "bullet_aa", "bullet_air"]
 
 
+## 单关文件的位置（相对 `content/`）。
+static func level_file(level_id: StringName) -> String:
+	return "%s/%s.json" % [LEVEL_DIR, String(level_id)]
+
+
+## 清单里哪一条是"这一局的关卡文件"（`data/levels/<原名>.json`）。
+## 一局最多一条：带 0 条 = 用内置关卡。客户端拿到服务器清单后靠它决定加载哪个文件
+## （WELCOME 只传 name/size，所以这里按目录认，不依赖 `kind`）。
+static func level_entry(entries: Array) -> String:
+	for e in entries:
+		if String(e["name"]).begins_with(LEVEL_DIR + "/"):
+			return String(e["name"])
+	return ""
+
+
 ## 走一关，返回清单：
 ##   level    → 关卡 id
 ##   entries  → [{name, kind, size}, …]（按读取顺序，稳定）
@@ -61,23 +79,51 @@ static func build(level_id: StringName) -> Dictionary:
 		"broken": [],   # 文件在，但里面的引用断了
 		"modules": {},  # 已展开的模块 id（防 base/弹药互相引用绕圈）
 	}
-	var root := PackedStringArray([F_LEVEL])
+	# 表本身永远算进清单：loader 起来先读它（关卡 id 表 / 其它关卡），
+	# 客户端和服务端看到的内容必须是同一份。
 	var lv = _json(ctx, F_LEVEL, PackedStringArray())
-	if lv is Dictionary:
-		var e = _find(lv, "levels", String(level_id))
+	var active := ContentResolver.level_file()
+	var lname := ContentResolver.level_name()
+	var lf := level_file(level_id)
+	var root := PackedStringArray([F_LEVEL])
+	var lid := String(level_id)
+	var e = null
+	if not active.is_empty():
+		# 这一局点了名要用某个关卡文件（任意文件夹）。**原名发出去**（`data/levels/<原名>`），
+		# 不同关卡各占一个文件名，客户端下载下来不会互相覆盖；
+		# 再打上 `kind=level`，客户端只凭清单就知道这一局该加载哪个文件。
+		root = PackedStringArray([lname])
+		var doc = _json(ctx, lname, PackedStringArray())
+		if doc is Dictionary:
+			e = doc
+			lid = String(doc.get("id", lid))
+			if ctx.files.has(lname):
+				ctx.files[lname]["kind"] = "level"
+		else:
+			_broken(ctx, "关卡文件 %s" % active, root)
+	elif not ContentResolver.source_of(lf).is_empty():
+		root = PackedStringArray([lf])
+		var doc = _json(ctx, lf, PackedStringArray())
+		if doc is Dictionary:
+			if String(doc.get("id", "")) != String(level_id):
+				_broken(ctx, "关卡 %s（%s 的 id 对不上）" % [String(level_id), lf], root)
+			else:
+				e = doc
+	elif lv is Dictionary:
+		e = _find(lv, "levels", String(level_id))
 		if e == null:
 			_broken(ctx, "关卡 %s" % String(level_id), root)
-		else:
-			var map = _json(ctx, F_MAP, root)
-			if map is Dictionary:
-				var m = _find(map, "maps", String(e.get("map", "")))
-				if m == null:
-					_broken(ctx, "地图 %s" % String(e.get("map", "")), _child(root, F_MAP))
-				else:
-					_walk_map(ctx, m, _child(root, F_MAP))
-			_walk_npcs(ctx, e.get("npcs", []), root)
-			_walk_vehicle(ctx, PLAYER_VEHICLE, root)
-	return _result(ctx, level_id)
+	if e != null:
+		var map = _json(ctx, F_MAP, root)
+		if map is Dictionary:
+			var m = _find(map, "maps", String(e.get("map", "")))
+			if m == null:
+				_broken(ctx, "地图 %s" % String(e.get("map", "")), _child(root, F_MAP))
+			else:
+				_walk_map(ctx, m, _child(root, F_MAP))
+		_walk_npcs(ctx, e.get("npcs", []), root)
+		_walk_vehicle(ctx, PLAYER_VEHICLE, root)
+	return _result(ctx, StringName(lid))
 
 
 ## 把清单打成人看的两行式：一行汇总，断掉的一条一行（带祖先链）。

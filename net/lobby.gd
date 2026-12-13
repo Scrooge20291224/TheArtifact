@@ -13,6 +13,8 @@ extends Control
 const NetSession = preload("res://net/net_session.gd")
 const ContentClient = preload("res://net/content_client.gd")
 const ContentHostScript = preload("res://net/content_host.gd")
+const ContentCache = preload("res://net/content_cache.gd")
+const ContentManifest = preload("res://content/content_manifest.gd")
 const ContentResolver = preload("res://content/content_resolver.gd")
 const ARENA := "res://arena.tscn"
 
@@ -23,6 +25,8 @@ var _port: LineEdit
 var _bar: ProgressBar
 var _sync = null
 var _buttons: Array = []
+## 关卡文件：可以从任意文件夹挑；留空 = 用内置关卡的 id 表
+var _level_edit: LineEdit
 
 
 func _ready() -> void:
@@ -65,6 +69,23 @@ func _ready() -> void:
 	_port.custom_minimum_size = Vector2(80.0, 0.0)
 	row2.add_child(_port)
 
+	# 关卡从哪个文件加载：留空 = 内置；填了（或浏览选）就从那个文件读，
+	# 它引用的子 json 先找它所在目录，再找 exe 根。
+	var row3 := HBoxContainer.new()
+	row3.add_theme_constant_override("separation", 8)
+	col.add_child(row3)
+	var lab3 := Label.new()
+	lab3.text = "关卡文件"
+	row3.add_child(lab3)
+	_level_edit = LineEdit.new()
+	_level_edit.placeholder_text = "留空 = 内置关卡"
+	_level_edit.custom_minimum_size = Vector2(240.0, 0.0)
+	row3.add_child(_level_edit)
+	var browse := Button.new()
+	browse.text = "浏览…"
+	browse.pressed.connect(_on_browse)
+	row3.add_child(browse)
+
 	_status = Label.new()
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_status.modulate = Color(1.0, 0.72, 0.5)
@@ -78,6 +99,25 @@ func _ready() -> void:
 	_bar.custom_minimum_size = Vector2(240.0, 18.0)
 	_bar.visible = false
 	col.add_child(_bar)
+
+	_maybe_auto_connect()
+
+
+## 命令行直连（无头验收用）：`godot ... res://net/lobby.tscn -- --connect <ip>`
+## 把"做客户端"整套流程直接走一遍（同步内容 → 挂缓存根 → 进 arena）；
+## 不传这个参数时行为与以前完全一样。
+func _maybe_auto_connect() -> void:
+	var args := OS.get_cmdline_args()
+	args.append_array(OS.get_cmdline_user_args())
+	for i in args.size():
+		if String(args[i]) != "--connect":
+			continue
+		var ip := "127.0.0.1"
+		if i + 1 < args.size() and not String(args[i + 1]).begins_with("--"):
+			ip = String(args[i + 1])
+		_ip.text = ip
+		_on_client()
+		return
 
 
 func _btn(text: String, fn: Callable) -> Button:
@@ -93,12 +133,26 @@ func _on_solo() -> void:
 	NetSession.stop()
 	# 单人不用服务器那份内容：撤掉上一次联机留下的会话根，免得缓存文件继续遮住 pck
 	ContentResolver.set_session_root("")
+	ContentResolver.set_level_file(_level_edit.text)
 	get_tree().change_scene_to_file(ARENA)
 
 
+func _on_browse() -> void:
+	var dlg := FileDialog.new()
+	dlg.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	dlg.access = FileDialog.ACCESS_FILESYSTEM
+	dlg.filters = PackedStringArray(["*.json ; 关卡 JSON"])
+	dlg.file_selected.connect(func(p: String) -> void: _level_edit.text = p)
+	add_child(dlg)
+	dlg.popup_centered(Vector2i(760, 520))
+
+
 func _on_host() -> void:
-	# 做服务端就是用本机内容，同样不该带着上一局的会话根
+	# 做服务端就是用本机内容：客户端同步过来的内容本来就落在这一份里（exe 同级 content/），
+	# 所以不存在"用缓存还是用本机"的选择，也不该带着上一局的会话根。
 	ContentResolver.set_session_root("")
+	# 关卡：填了就从那个文件加载（任意文件夹），留空就用内置关卡的 id 表
+	ContentResolver.set_level_file(_level_edit.text)
 	var err := NetSession.start_host(_port_value())
 	if err != "":
 		_status.text = err
@@ -142,8 +196,13 @@ func _on_sync_done(ok: bool, dir: String, message: String) -> void:
 		_bar.visible = false
 		_set_busy(false)
 		return
-	# 这一局用服务器那份内容：只挂**本次会话**，缓存目录本身不在加载路径上
-	ContentResolver.set_session_root(dir)
+	# 内容已经落进本机内容目录（exe 同级 `content/`），它本来就是读根里优先级最高的一份：
+	# 不需要挂会话根，把上一局可能留下的撤掉就行。
+	ContentResolver.set_session_root("")
+	# 服务端这一局若用的是某个关卡文件，清单里会多一条 `data/levels/<原名>.json`；
+	# 它已经落在本机内容目录里了，这一局就加载它；没有就回内置关卡。
+	var lvl_name := ContentManifest.level_entry(_sync.entries)
+	ContentResolver.set_level_file("" if lvl_name.is_empty() else ContentCache.root().path_join(lvl_name))
 	var err := NetSession.start_client(_ip.text.strip_edges(), _port_value())
 	if err != "":
 		_status.text = err
