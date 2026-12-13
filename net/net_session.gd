@@ -11,6 +11,9 @@ extends RefCounted
 
 const InputCodec = preload("res://net/input_codec.gd")
 const SnapshotCodec = preload("res://net/snapshot_codec.gd")
+const Command = preload("res://net/command.gd")
+const CommandOutbox = preload("res://net/command_outbox.gd")
+const CommandInbox = preload("res://net/command_inbox.gd")
 
 const SOLO := 0
 const HOST := 1
@@ -29,8 +32,19 @@ static var server_ip := "127.0.0.1"
 ## 服务端启动失败的原因（空 = 正常），入口场景直接显示
 static var error := ""
 
-## 服务端：已知客户端 "ip:port" -> {ip, port, seen}
+## 服务端：已知客户端 "ip:port" -> {ip, port, seen, slot}
 static var clients := {}
+## 服务端：新连接到达时问上层"这个连接归哪个 hub 槽位"。
+## 归属是**会话层**的事（L6 才做加入/选车），传输层不猜：没设回调就一律 -1。
+static var on_arrival: Callable = Callable()
+## 服务端：本帧解出来的命令，等上层执行 [{key, slot, cmd}]
+static var _commands: Array = []
+## 服务端：每个连接的收件箱（有序 + 幂等）"key" -> CommandInbox
+static var _inboxes := {}
+## 服务端：命令统计
+static var rx_commands := 0
+static var cmd_acked := 0
+static var cmd_rejected := 0
 static var _send_accum := 0.0
 static var _snapshot_tick := 0
 ## 服务端收到的上行包总数（统计）
@@ -46,6 +60,13 @@ static var connected := false
 ## 上行：现阶段客户端没有操作权，发空闲帧只为占住链路 + 让服务端记住地址
 static var _input_accum := 0.0
 static var _input_tick := 0
+## 客户端：命令队列（停等重发），连接前为 null
+static var outbox = null
+## 客户端：命令上行统计与最近一条回执
+static var tx_commands := 0
+static var rx_acks := 0
+static var last_ack_seq := 0
+static var last_ack_code := -1
 
 
 static func mode_name() -> String:
@@ -77,6 +98,7 @@ static func prepare_client(p := DEFAULT_PORT) -> void:
 	stop()
 	mode = CLIENT
 	port = p
+	outbox = CommandOutbox.new()
 
 
 ## 连服务器。UDP 没有握手：这一步只是记下目的地，收没收到快照由 `connected` 反映。
@@ -92,6 +114,7 @@ static func start_client(ip: String, p := DEFAULT_PORT) -> String:
 	peer = sock
 	mode = CLIENT
 	error = ""
+	outbox = CommandOutbox.new()
 	return ""
 
 
@@ -101,10 +124,20 @@ static func stop() -> void:
 	peer = null
 	mode = SOLO
 	clients.clear()
+	_inboxes.clear()
+	_commands.clear()
+	outbox = null
 	snapshot = {}
 	connected = false
 	snapshots = 0
 	rx_inputs = 0
+	rx_commands = 0
+	cmd_acked = 0
+	cmd_rejected = 0
+	tx_commands = 0
+	rx_acks = 0
+	last_ack_seq = 0
+	last_ack_code = -1
 	last_snapshot_bytes = 0
 	_send_accum = 0.0
 	_snapshot_tick = 0
@@ -113,26 +146,104 @@ static func stop() -> void:
 
 
 ## 服务端每帧调一次：收上行包（顺便记住客户端地址），返回这帧该发的快照 tick。
-## 返回 < 0 表示这帧不发（还没到 20Hz 的节拍）。
+## 返回 < 0 表示这帧不发（还没到 20Hz 的节拍）——**命令照样已经收进队列**，
+## 上层每帧都该把 `take_commands()` 抽干，别让命令跟着快照节拍一起等。
 static func poll_server(delta: float) -> int:
 	if mode != HOST or peer == null:
 		return -1
 	var now := Time.get_ticks_msec()
 	while peer.get_available_packet_count() > 0:
-		var _buf := peer.get_packet()
+		var buf := peer.get_packet()
 		var ip := peer.get_packet_ip()
 		var p := peer.get_packet_port()
-		clients["%s:%d" % [ip, p]] = {"ip": ip, "port": p, "seen": now}
-		rx_inputs += 1
+		var key := "%s:%d" % [ip, p]
+		if not clients.has(key):
+			# 新连接：槽位由上层给（没给就 -1，命令会被拒：不知道你是谁）
+			var slot := -1
+			if on_arrival.is_valid():
+				slot = int(on_arrival.call(key))
+			clients[key] = {"ip": ip, "port": p, "seen": now, "slot": slot}
+			_inboxes[key] = CommandInbox.new()
+		clients[key]["seen"] = now
+		if buf.size() < 2:
+			continue
+		if buf[0] == InputCodec.MAGIC_A and buf[1] == InputCodec.MAGIC_T:
+			# 输入是连续量：这里只记账，真正"最新覆盖"的语义在 InputInbox 里
+			rx_inputs += 1
+		elif buf[0] == Command.MAGIC_A and buf[1] == Command.MAGIC_C:
+			rx_commands += 1
+			_accept_command(key, buf)
 	for k in clients.keys():
 		if now - int(clients[k]["seen"]) > int(TIMEOUT * 1000.0):
 			clients.erase(k)
+			_inboxes.erase(k)
 	_send_accum += delta
 	if _send_accum < 1.0 / SEND_HZ:
 		return -1
 	_send_accum = 0.0
 	_snapshot_tick += 1
 	return _snapshot_tick
+
+
+## 收到一条命令：先过收件箱（有序 + 幂等），该执行的进队列，重复的当场补回执。
+static func _accept_command(key: String, buf: PackedByteArray) -> void:
+	var r := Command.decode(buf)
+	if not r["ok"]:
+		return
+	var ib = _inboxes.get(key)
+	if ib == null:
+		ib = CommandInbox.new()
+		_inboxes[key] = ib
+	var verdict: Dictionary = ib.receive(r["cmd"])
+	if verdict["accept"]:
+		_commands.append({"key": key, "slot": int(clients[key]["slot"]), "cmd": r["cmd"]})
+	elif verdict["ack"]:
+		# 重放 / 重复：这条早就执行过了，**绝不再执行一次**，只把当初的结果补回去
+		send_ack(key, int(r["cmd"]["seq"]), int(verdict["code"]))
+
+
+## 本帧收到的、待上层执行的命令。上层执行完必须调 `send_ack`。
+static func take_commands() -> Array:
+	var out := _commands
+	_commands = []
+	return out
+
+
+## 给某条连接回一条执行结果。结果码见 `net/command.gd`。
+static func send_ack(key: String, seq: int, code: int) -> void:
+	if mode != HOST or peer == null or seq <= 0:
+		return
+	var c = clients.get(key)
+	if c == null:
+		return
+	var ib = _inboxes.get(key)
+	if ib != null:
+		ib.note_code(seq, code)
+	if code == Command.OK:
+		cmd_acked += 1
+	else:
+		cmd_rejected += 1
+	peer.set_dest_address(String(c["ip"]), int(c["port"]))
+	peer.put_packet(Command.encode_ack(seq, code))
+
+
+## 客户端：把一条命令交给链路（seq 由 `CommandOutbox` 发号）。
+## 还没连上（没有 socket）时返回 -1 且不入队：排队等连接只会让上线瞬间刷一串旧操作。
+static func send_command(cmd: Dictionary) -> int:
+	if mode != CLIENT or outbox == null or peer == null:
+		return -1
+	var seq: int = outbox.push(cmd)
+	_flush_commands()
+	return seq
+
+
+## 客户端：到了重发间隔就把队首再发一次（停等：链路上同时只有这一条）。
+static func _flush_commands() -> void:
+	if peer == null or outbox == null:
+		return
+	for bytes in outbox.tick(Time.get_ticks_msec()):
+		if peer.put_packet(bytes) == OK:
+			tx_commands += 1
 
 
 ## 服务端：把同一份字节发给所有已知客户端。返回发出份数。
@@ -156,19 +267,33 @@ static func poll_client(delta: float) -> bool:
 	var got := false
 	while peer.get_available_packet_count() > 0:
 		var buf := peer.get_packet()
-		var snap := SnapshotCodec.decode(buf)
-		if snap["ok"]:
-			snapshot = snap
-			snapshots += 1
-			last_rx_ms = Time.get_ticks_msec()
-			connected = true
-			got = true
+		if buf.size() < 3:
+			continue
+		if buf[0] == SnapshotCodec.MAGIC_A and buf[1] == SnapshotCodec.MAGIC_S:
+			var snap := SnapshotCodec.decode(buf)
+			if snap["ok"]:
+				snapshot = snap
+				snapshots += 1
+				last_rx_ms = Time.get_ticks_msec()
+				connected = true
+				got = true
+		elif buf[0] == Command.MAGIC_A and buf[1] == Command.MAGIC_K:
+			# 回执只推进客户端的命令队列；玩不玩得转由上层看结果码决定
+			var a := Command.decode_ack(buf)
+			if a["ok"]:
+				rx_acks += 1
+				last_ack_seq = int(a["seq"])
+				last_ack_code = int(a["code"])
+				if outbox != null:
+					outbox.on_ack(last_ack_seq)
 	# 心跳 + 占位：服务端靠它认识"我在这个地址"
 	_input_accum += delta
 	if _input_accum >= 1.0 / SEND_HZ:
 		_input_accum = 0.0
 		_input_tick += 1
 		peer.put_packet(InputCodec.encode(InputFrame.new(), _input_tick))
+	# 命令重发：丢包 / 回执丢包都靠这里补上
+	_flush_commands()
 	if connected and Time.get_ticks_msec() - last_rx_ms > int(TIMEOUT * 1000.0):
 		connected = false
 	return got

@@ -40,6 +40,9 @@ const SnapshotCodec = preload("res://net/snapshot_codec.gd")
 const SnapshotBuffer = preload("res://net/snapshot_buffer.gd")
 const PuppetWorld = preload("res://net/puppet_world.gd")
 const Fx = preload("res://net/fx.gd")
+const CommandScript = preload("res://net/command.gd")
+const CommandOutbox = preload("res://net/command_outbox.gd")
+const CommandInbox = preload("res://net/command_inbox.gd")
 
 
 func _ready() -> void:
@@ -68,11 +71,13 @@ func _ready() -> void:
 	await _t_focus_forwarding()
 	await _t_input_isolation()
 	await _t_view_model()
+	await _t_local_vehicle_gate()
 	await _t_input_uplink()
 	await _t_snapshot()
 	await _t_snapshot_buffer()
 	await _t_bullet_proxy()
 	await _t_fx()
+	await _t_commands()
 	await _t_destroy_keeps_hub()
 
 	print("[test] 通过 %d · 失败 %d" % [_pass, _fail])
@@ -296,6 +301,31 @@ func _t_view_model() -> void:
 	var v3 = ViewBuilder.build(asm, session, game._signal_tree_groups())
 	_ok(_input_state(v3, int(slot["uid"]), String(slot["port"])) == "default",
 		"取消接线后回到 default（视图跟着回落）")
+
+
+## 「我的车」的边界：hub 不是本地人时，本机**没有**载具。
+## HUD / 信号面板 / 出力控制台都以它为准——没有车就必须是空的，
+## 绝不能拿"正在观看的那台车"冒充（否则客户端的接线会写到房主车上）。
+func _t_local_vehicle_gate() -> void:
+	var h0 = game.hubs[0]
+	var was := bool(h0.is_local)
+	h0.is_local = false
+	_ok(game._local_assembly() == null, "hub 不是本地人时本机没有载具")
+	_ok(game._signal_tree_groups().is_empty(), "没有本机载具时信号树为空（面板没有行）")
+	_ok(game._console_target() == null, "没有本机载具时出力控制台没有目标")
+	game._update_hud()
+	_ok(game._view != null and not game._view.has_vehicle, "没有本机载具时视图模型为空（HUD 不崩）")
+	_ok(game.signal_panel != null and not game.signal_panel.view.has_vehicle,
+		"客户端信号面板跟着变空")
+	_ok(game.power_console != null and not game.power_console.view.has_vehicle,
+		"客户端出力控制台跟着变空")
+	_ok(game._net_assign_slot("127.0.0.1:1") == -1, "还没有加入层的服务端不给客户端分配载具槽位")
+	_ok(game._net_apply_command(-1, CommandScript.make(CommandScript.T_REPAIR))
+		== CommandScript.NO_HUB, "没有槽位的连接发命令一律被拒（不会落到房主车上）")
+
+	h0.is_local = was
+	game._update_hud()
+	_ok(game._local_assembly() == game.player_assembly, "恢复 is_local 后仍是焦点那台车")
 
 
 func _input_state(v, uid: int, port: String) -> String:
@@ -544,6 +574,87 @@ func _t_fx() -> void:
 
 func _body(id: int, pos: Vector2, rot: float) -> Dictionary:
 	return {"id": id, "pos": pos, "rot": rot, "vel": Vector2.ZERO, "modules": []}
+
+
+## 命令层（L3）：协议往返 → 客户端停等 → 服务端有序幂等 → 真的落到引擎 → 越权拒绝。
+## 这一层的核心不是"能发出去"，而是"重发不能把炮塔切两次、也不能切到别人的车上"。
+func _t_commands() -> void:
+	var cmd := CommandScript.make(CommandScript.T_SIGNAL_OVERRIDE, 77, "turn", 88, "steer")
+	cmd["seq"] = 5
+	var back := CommandScript.decode(CommandScript.encode(cmd))
+	var g: Dictionary = back["cmd"]
+	_ok(back["ok"] and int(g["seq"]) == 5 and int(g["type"]) == CommandScript.T_SIGNAL_OVERRIDE,
+		"命令往返：seq / type 不变")
+	_ok(int(g["uid"]) == 77 and String(g["port"]) == "turn"
+		and int(g["src_uid"]) == 88 and String(g["semantic"]) == "steer",
+		"命令往返：接线载荷不变")
+	var plain := CommandScript.decode(CommandScript.encode(CommandScript.make(CommandScript.T_REPAIR)))
+	_ok(plain["ok"] and int(plain["cmd"]["uid"]) == -1 and int(plain["cmd"]["src_uid"]) == -1,
+		"不指定 uid 的命令往返后仍是 -1")
+	var bad := CommandScript.encode(cmd)
+	bad[0] = 0
+	_ok(not CommandScript.decode(bad)["ok"], "魔数不对的命令包被拒收")
+	_ok(not CommandScript.decode(CommandScript.encode(cmd).slice(0, 10))["ok"],
+		"截断的命令包被拒收（不崩）")
+	var ack := CommandScript.decode_ack(CommandScript.encode_ack(9, CommandScript.NOT_OWNED))
+	_ok(ack["ok"] and int(ack["seq"]) == 9 and int(ack["code"]) == CommandScript.NOT_OWNED,
+		"回执往返：seq + 结果码")
+
+	# 客户端停等：链路上同一时刻只有一条，回执队首才推进
+	var ob = CommandOutbox.new()
+	var s1: int = ob.push(CommandScript.make(CommandScript.T_REPAIR))
+	var s2: int = ob.push(CommandScript.make(CommandScript.T_SWITCH_CIWS))
+	_ok(s1 == 1 and s2 == 2, "seq 从 1 开始递增（%d, %d）" % [s1, s2])
+	_ok(ob.tick(1000).size() == 1, "第一次只发队首")
+	_ok(ob.tick(1050).size() == 0, "重发间隔没到不重复发")
+	_ok(ob.tick(1200).size() == 1 and ob.retransmits == 1,
+		"超时重发队首（重发 %d）" % ob.retransmits)
+	_ok(not ob.on_ack(s2), "非队首的回执不推进队列")
+	_ok(ob.on_ack(s1) and ob.tick(1300).size() == 1, "队首被确认后才发下一条")
+	_ok(ob.on_ack(s2) and ob.pending() == 0, "全部确认后队列清空")
+
+	# 服务端有序 + 幂等
+	var ib = CommandInbox.new()
+	_ok(ib.receive(_cmd_seq(1))["accept"], "seq=1 被采纳")
+	var dup: Dictionary = ib.receive(_cmd_seq(1))
+	_ok(not dup["accept"] and dup["ack"], "重复的 seq=1 不再执行，只补回执")
+	var gap: Dictionary = ib.receive(_cmd_seq(3))
+	_ok(not gap["accept"] and not gap["ack"], "跳号 seq=3 不执行也不回执（等前一条）")
+	_ok(ib.receive(_cmd_seq(2))["accept"], "seq=2 到了就接着执行")
+	_ok(ib.applied == 2 and ib.duplicates == 1 and ib.out_of_order == 1,
+		"收件箱统计对得上（执行 %d · 重复 %d · 乱序 %d）" % [
+			ib.applied, ib.duplicates, ib.out_of_order])
+
+	# 真的落到引擎：把第二台车的一块打成残骸，用命令修回来
+	var h = game.hubs[1] if game.hubs.size() > 1 else null
+	if h != null and is_instance_valid(h.asm) and h.asm.modules.size() > 1:
+		var m = h.asm.modules[h.asm.modules.size() - 1]
+		game.lifecycle.damage(h.asm, m, m.hp + 1.0)
+		_ok(m.state == Types.State.WRECK, "准备：末块模块被打成残骸")
+		var code: int = game._net_apply_command(int(h.slot),
+			CommandScript.make(CommandScript.T_REPAIR))
+		_ok(code == CommandScript.OK and m.state == Types.State.ACTIVE,
+			"修复命令真的落到服务器上的车（结果码 %d）" % code)
+	else:
+		_ok(false, "第二台车有可修复的模块（缺车，跳过落引擎测试）")
+
+	_ok(game._net_apply_command(9999, CommandScript.make(CommandScript.T_REPAIR))
+		== CommandScript.NO_HUB, "不存在的槽位被拒（NO_HUB）")
+	if h != null and is_instance_valid(h.asm) and is_instance_valid(game.hubs[0].asm):
+		var p1_uid: int = int(game.hubs[0].asm.modules[0].uid)
+		var code2: int = game._net_apply_command(int(h.slot), CommandScript.make(
+			CommandScript.T_SIGNAL_OVERRIDE, p1_uid, "turn", -1, ""))
+		_ok(code2 == CommandScript.NOT_OWNED,
+			"只能操作自己那棵树（拿 P1 的 uid 用 P2 的槽位 → %d）" % code2)
+	_ok(game._net_apply_command(int(game.hubs[0].slot),
+		CommandScript.make(CommandScript.T_RESERVED_DOCK)) == CommandScript.BAD_CMD,
+		"B 类命令号保留但未实现（回 BAD_CMD）")
+
+
+func _cmd_seq(seq: int) -> Dictionary:
+	var c := CommandScript.make(CommandScript.T_REPAIR)
+	c["seq"] = seq
+	return c
 
 
 # ---------------------------------------------------------------- 工具

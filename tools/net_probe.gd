@@ -16,10 +16,14 @@ const NetSession = preload("res://net/net_session.gd")
 const ModuleDefs = preload("res://content/prefabs/module_defs.gd")
 const PuppetWorld = preload("res://net/puppet_world.gd")
 const Fx = preload("res://net/fx.gd")
+const CommandScript = preload("res://net/command.gd")
 
 var game = null
 var _t := 0.0
 var _fired := 0
+## 客户端：每 2 秒发一条命令，用回执证明"按键 → 服务器执行 → 回执"整条链路通
+var _cmd_t := 0.0
+var _cmd_sent := 0
 
 
 func _ready() -> void:
@@ -59,6 +63,14 @@ func _physics_process(delta: float) -> void:
 
 
 func _probe_client(delta: float) -> void:
+	# 命令上行：不需要人按键，自动发一条"修复"——回执码就是链路通不通的证据
+	_cmd_t += delta
+	if _cmd_t >= 2.0:
+		_cmd_t = 0.0
+		var seq := NetSession.send_command(CommandScript.make(CommandScript.T_REPAIR))
+		if seq > 0:
+			_cmd_sent += 1
+			print("[probe] 客户端发了第 %d 条命令（seq=%d）" % [_cmd_sent, seq])
 	_t += delta
 	if _t < 2.0:
 		return
@@ -75,6 +87,12 @@ func _probe_client(delta: float) -> void:
 			visible += 1
 	print("[probe] 客户端子弹：在场 %d · 可见 %d · 特效收到 %d（当前 %d） · 未识别 %d" % [
 		total, visible, Fx.received, Fx.count(), PuppetWorld.unknown])
+	if NetSession.last_ack_seq > 0:
+		print("[probe] 客户端回执：命令 #%d → %s（结果码 %d）· 待确认 %d" % [
+			NetSession.last_ack_seq,
+			CommandScript.reason(NetSession.last_ack_code),
+			NetSession.last_ack_code,
+			NetSession.outbox.pending() if NetSession.outbox != null else -1])
 
 
 func _draw() -> void:

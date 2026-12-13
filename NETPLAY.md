@@ -240,8 +240,35 @@ M6 = L7            观战 / 接管
 2. ~~（M2a）输入上行~~ 已完成；~~（M2b）下行快照 + 双端观看验收~~ 已完成
 3. ~~（M3a）插值缓冲 + 实体销毁~~ 已完成；~~（M3b）def 登记表 + 影子体~~ 已完成
 4. ~~（M3c）统一特效入口 + 爆炸/激光下行~~ 已完成
-5. 下一步：L3 命令层 —— 客户端按键变成服务器上的一次操作（可靠有序 + 幂等）
-6. 出 `PlayerHub` 的放手条件：车毁了 hub 留着，重连夺回还没做
+5. ~~（M4 / L3）命令层~~ 已完成，见下
+6. 下一步：L6 会话（加入 / 选车 / 断线与重连夺回），L3 的临时归属就在那里换掉
+7. 出 `PlayerHub` 的放手条件：车毁了 hub 留着，重连夺回还没做
+
+**M4（L3 命令上行）已完成 · 2026-12-13**
+- 新增 [command.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/command.gd)：命令（切近防塔 / 切对空 /
+  面板接线 / 修复 / 打残骸 / 重开）+ 回执两套编解码。**命令包里没有槽位**——客户端在协议层面
+  就说不出"操作别人那台车"；B 类（对接 / 黑客）只占号（101/102），服务端回 BAD_CMD
+- 新增 [command_outbox.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/command_outbox.gd)：客户端
+  **停等**队列（一次只在链路上放一条，150ms 重发到有回执为止）。命令来自按键，一秒几条，
+  停等只多一个 RTT，换来服务器侧 seq 永远连续
+- 新增 [command_inbox.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/command_inbox.gd)：服务端
+  **有序 + 幂等**——`seq = 上一条 + 1` 才执行；`seq ≤ 上一条` 只补回执不再执行；跳号不回执等重发
+- [net_session.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/net_session.gd) 按魔数多路复用
+  （'AT' 输入 / 'AS' 快照 / 'AC' 命令 / 'AK' 回执）；新连接到达时用 `on_arrival` 问上层要槽位
+- 服务端执行与归属：[game.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/game.gd) `_net_apply_command`
+  按槽位查 hub，接线命令再验"目标与源都在这棵树上"；远端结果一律回执，日志逐条可见
+- 客户端：V/X/Y/H/Enter 改成发命令；**信号面板 / 出力控制台 / HUD 读数一律以"我自己那台车"为准**
+  （`_local_assembly()`：客户端把 hub 标成 `is_local = false`，没有车 → 面板为空），
+  绝不拿"正在观看的那台车"冒充，否则接线会写到房主车上
+- 状态条显示"发 / 重发 / 待确认 / 最后回执"
+- 单测 **112 条全过**（新增 23 条命令层 + 9 条"本机载具边界"）
+- 两个真进程复验：客户端每 2 秒发"修复"→ 服务端逐条打
+  `[net] 命令 #3 修复（槽位 -1）→ 这条连接还没有自己的 hub`，客户端收到同一条回执（结果码 1）
+- 已知边界：① 客户端**还没有自己的载具**——L6 的加入/选车没做，`_net_assign_slot` 一律 -1，
+  所以客户端的命令全部被拒、面板全空，相机只是跟着服务器那台车观看；
+  ② 客户端 V 与单机 V 不完全等价（阶段 25 单机 V 是浮游盾，盾不在 A 类枚举里）；
+  ③ 接线状态还没有下行（快照不带 signal_overrides）；等 L6 给客户端发车之后，
+  "客户端接线"才会真正出现，那时要一起补这根下行
 
 ## 4. 开工前需要用户拍板的
 

@@ -1,11 +1,13 @@
 extends CanvasLayer
 
-## 联机状态条（只有联机角色才存在）。服务端显示客户端数，客户端显示连接按钮与快照计数。
+## 联机状态条（只有联机角色才存在）。服务端显示客户端数与命令统计，客户端显示连接按钮、
+## 快照计数与**命令回执**（"我按的那一下服务器到底认不认"）。
 ##
 ## 客户端"先进场、后连接"：arena 已经按观看模式冻结在场上了，这里按下连接才开始收数据。
 ## 连接失败/对端没起来时画面不会动——这是预期，不是 bug。
 
 const NetSession = preload("res://net/net_session.gd")
+const Command = preload("res://net/command.gd")
 
 var _panel: PanelContainer
 var _status: Label
@@ -67,17 +69,34 @@ func _process(delta: float) -> void:
 
 func _refresh() -> void:
 	if NetSession.mode == NetSession.HOST:
-		_status.text = "服务端 · 端口 %d · 客户端 %d · 上行 %d · 快照 %d 字节" % [
+		_status.text = "服务端 · 端口 %d · 客户端 %d · 上行 %d · 快照 %d 字节 · 命令 收 %d 成 %d 拒 %d" % [
 			NetSession.port, NetSession.clients.size(), NetSession.rx_inputs,
-			NetSession.last_snapshot_bytes,
+			NetSession.last_snapshot_bytes, NetSession.rx_commands,
+			NetSession.cmd_acked, NetSession.cmd_rejected,
 		]
 		return
 	if NetSession.peer == null:
 		_status.text = "未连接 · 本地模拟已冻结（只观看）"
 		return
+	var cmd_txt := _command_text()
 	if NetSession.connected:
-		_status.text = "已连接 %s · 快照 %d · 只观看" % [NetSession.server_ip, NetSession.snapshots]
+		_status.text = "已连接 %s · 快照 %d · 只观看%s" % [
+			NetSession.server_ip, NetSession.snapshots, cmd_txt]
 		if _btn != null:
 			_btn.text = "重连"
 	else:
-		_status.text = "等服务器响应…（%s:%d）" % [NetSession.server_ip, NetSession.port]
+		_status.text = "等服务器响应…（%s:%d）%s" % [NetSession.server_ip, NetSession.port, cmd_txt]
+
+
+## 命令上行这一路的状态：发出多少、重发多少、最后一条回执是什么。
+## 回执是"服务器真的执行了"的唯一证据（快照里看不到开关状态）。
+func _command_text() -> String:
+	if NetSession.outbox == null:
+		return ""
+	var ob = NetSession.outbox
+	var txt := " · 命令 发 %d 重发 %d 待确认 %d" % [
+		ob.sent, ob.retransmits, ob.pending()]
+	if NetSession.last_ack_seq > 0:
+		txt += " · 回执 #%d %s" % [
+			NetSession.last_ack_seq, Command.reason(NetSession.last_ack_code)]
+	return txt

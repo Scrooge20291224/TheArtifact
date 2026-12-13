@@ -144,6 +144,8 @@ const DefRegistry = preload("res://net/def_registry.gd")
 const Fx = preload("res://net/fx.gd")
 const FxLayerScript = preload("res://net/fx_layer.gd")
 const SnapshotBuffer = preload("res://net/snapshot_buffer.gd")
+## 命令层（L3）：客户端"按了一下"在协议里的样子，以及结果码
+const CommandScript = preload("res://net/command.gd")
 ## 客户端观看模式：本地不跑物理、不跑 AI、不跑内容推进，只套用下行快照。
 var _net_watch := false
 ## 快照插值缓冲（延迟 120ms 显示，丢一两个包也不会停住）
@@ -151,6 +153,8 @@ var _net_buffer = null
 ## 联机状态打印节流（客户端每 2 秒一行；服务端只在客户端数变化时打）
 var _net_log_t := 0.0
 var _net_log_clients := 0
+## 客户端最近一条已显示的命令回执（避免每帧重复写同一句提示）
+var _net_ack_seen := 0
 ## 出力控制台盯着哪台车。null = 跟着焦点 hub 走（默认）。
 ## 内容层要让控制台指向别的车时用 `bind_console()`——控制台不认识刚体，
 ## 它只读视图模型，所以这里换的只是"给谁做视图"。
@@ -1995,11 +1999,16 @@ func _ready() -> void:
 	if TEST_STAGE != 8 and TEST_STAGE != 25 and TEST_STAGE != 54 and TEST_STAGE != 56 and TEST_STAGE != 57:
 		_spawn_reference()
 	_apply_test_stage()
-	_build_hud()
-	bus.assembly_destroyed.connect(_on_assembly_destroyed)
-	# 联机角色：客户端进场即冻结本地模拟（连接按钮按下之前什么都不动）
+	# 联机客户端：摆场全部完成之后、建 HUD 之前冻结本地模拟 + 交出"我的车"。
+	# 顺序有讲究：HUD 第一帧就该是空的（客户端不拥有载具），不能先闪一下房主的读数。
 	if NetSession.mode == NetSession.CLIENT:
 		_net_enter_watch()
+	_build_hud()
+	bus.assembly_destroyed.connect(_on_assembly_destroyed)
+	if NetSession.mode == NetSession.HOST:
+		# 命令归属：新连接到达时告诉传输层"这个连接归哪个槽位"（会话层的事）。
+		# L6 之前没有可分配的车，所以现在一律 -1（命令会被拒，面板为空）。
+		NetSession.on_arrival = _net_assign_slot
 	if NetSession.mode != NetSession.SOLO:
 		print("[net] 角色 = %s · 端口 %d" % [NetSession.mode_name(), NetSession.port])
 
@@ -2288,13 +2297,28 @@ func _dashed_arrow(a: Vector2, b: Vector2, col: Color) -> void:
 
 ## 面板的数据源：**整棵逻辑树上的模块**（按写入者溯源到本车核心）。
 ## 被电子战夺下来的模块还嵌在对方的刚体上，但 `signal_source` 已经是我方核心，
+## 本机玩家**自己名下**的那台车。
+## 单机 / 服务端 = 焦点 hub 的车（房里可能有别人的 hub，那些不算我的）；
+## 联机客户端 = **没有**：场上每一台车都是别人的，本机只是观看。
+## HUD / 信号面板 / 出力控制台都以这个为准——没有车就应该是空的，
+## 不能拿"正在看的那台车"冒充"我的车"（那样客户端的接线会写到房主车上）。
+func _local_assembly():
+	if hub_focus < 0 or hub_focus >= hubs.size():
+		return null
+	var h = hubs[hub_focus]
+	if not bool(h.is_local):
+		return null
+	return h.asm
+
+
 ## 它就在这棵树上，必须列出来；同一刚体上还在听对方的模块不能跟着列。
 ## 返回 [{body, modules}]：面板按刚体分组渲染，绑定仍写在那块模块自己的刚体上。
 func _signal_tree_groups() -> Array:
 	var out: Array = []
-	if not is_instance_valid(player_assembly):
+	var asm = _local_assembly()
+	if not is_instance_valid(asm):
 		return out
-	var my_core = player_assembly.controller_module
+	var my_core = asm.controller_module
 	if my_core == null:
 		return out
 	for a in assemblies:
@@ -2353,7 +2377,13 @@ func _signal_pick_options(uid: int, port: String) -> Array:
 
 
 ## 改接线：src_uid < 0 表示恢复默认。
+## 单机 = 直接落引擎；联机客户端 = 发一条命令（面板的写路径本来就是这个回调）。
 func _apply_signal_override(uid: int, port: String, src_uid: int, semantic: String) -> void:
+	if NetSession.mode == NetSession.CLIENT:
+		var seq := NetSession.send_command(CommandScript.make(
+			CommandScript.T_SIGNAL_OVERRIDE, uid, port, src_uid, semantic))
+		_hint = "接线命令没发出去（还没连上服务器）" if seq < 0 else "接线命令已发出 #%d" % seq
+		return
 	var m = _module_by_uid(uid)
 	if m == null:
 		return
@@ -2364,11 +2394,11 @@ func _apply_signal_override(uid: int, port: String, src_uid: int, semantic: Stri
 
 
 ## 出力控制台的写路径：只改乘数，不碰输入解析（手感不变）。
-## 落点 = 控制台正在看的那台车（默认就是焦点 hub 的车）。
+## 落点 = 控制台正在看的那台车（默认就是**我自己**那台，没有就什么都不改）。
 func _console_target():
 	if is_instance_valid(_console_asm):
 		return _console_asm
-	return player_assembly
+	return _local_assembly()
 
 
 ## 内容层：把出力控制台指向另一台车（默认已指向玩家）。
@@ -2625,6 +2655,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			_try_right_click(get_global_mouse_position())
 		return
 	if not (event is InputEventKey) or not event.pressed or event.echo:
+		return
+	# 联机客户端：A 类交互在服务器上是"一次操作"，本机只是影子世界，**不能在本地执行**。
+	# 键位映射留在客户端，服务器从头到尾只收到一条命令（它不认识按键）。
+	if NetSession.mode == NetSession.CLIENT and _net_client_key(event):
 		return
 	# 内容层先拿按键：关卡自己的按键（比如阶段 55 的"5 加满燃料"）由它消费，
 	# 消费掉就不再进引擎的按键表。
@@ -4006,7 +4040,9 @@ func _launch_missiles(group_body, targets: Dictionary, launcher) -> int:
 
 
 ## H 打一下：先打成残骸，再打才彻底消失。两段血量分别验证。
-func _hurt_first_module() -> void:
+## `body` 为空 = 焦点玩家（本地按键）；服务端执行远端命令时显式传那台车。
+func _hurt_first_module(body = null) -> bool:
+	var asm = body if is_instance_valid(body) else player_assembly
 	# 通用语义是"在自己身上试残骸/修复"，所以打的是玩家自己的第一块。
 	# 阶段 9 要验的却是"打瘫脚本模块后 UAV 只剩惯性"——这里必须打那台 UAV 的核心，
 	# 否则按 H 会把玩家自己打成残骸（用户实测踩过）。
@@ -4020,27 +4056,30 @@ func _hurt_first_module() -> void:
 			_hint = "UAV 脚本模块打成残骸：整机失控，只剩惯性"
 		elif u.state == Types.State.DESTROYED or not _orbit_uav.modules.has(u):
 			_hint = "UAV 脚本模块彻底消失：整机失控"
-		return
-	if not is_instance_valid(player_assembly) or player_assembly.modules.is_empty():
-		return
-	var m = player_assembly.modules[0]
+		return true
+	if not is_instance_valid(asm) or asm.modules.is_empty():
+		return false
+	var m = asm.modules[0]
 	if m.state == Types.State.ACTIVE:
-		lifecycle.damage(player_assembly, m, m.hp + 1.0)
+		lifecycle.damage(asm, m, m.hp + 1.0)
 		_hint = "%s 被打成残骸（可修）" % m.def.id
 	else:
-		lifecycle.damage(player_assembly, m, m.wreck_hp + 1.0)
+		lifecycle.damage(asm, m, m.wreck_hp + 1.0)
 		_hint = "%s 彻底消失" % m.def.id
+	return true
 
 
-func _repair_first_module() -> void:
-	if not is_instance_valid(player_assembly):
-		return
-	for m in player_assembly.modules:
+func _repair_first_module(body = null) -> bool:
+	var asm = body if is_instance_valid(body) else player_assembly
+	if not is_instance_valid(asm):
+		return false
+	for m in asm.modules:
 		if m.state == Types.State.WRECK:
-			if lifecycle.repair(player_assembly, m):
+			if lifecycle.repair(asm, m):
 				_hint = "已修复 %s" % m.def.id
-				return
+				return true
 	_hint = "没有需要修复的模块"
+	return false
 
 
 ## 触发监听该按键的载具能力。
@@ -4056,11 +4095,13 @@ func _use_ability(key: int) -> void:
 
 ## 玩家车上的近防塔（`TurretAI` + `projectile_only`）。没装就返回空数组。
 ## 按能力找而不是按 def.id：近防塔是内容层装上去的，引擎不该记住它叫什么。
-func _ciws_turrets() -> Array:
+## `body` 为空 = 焦点玩家；服务端执行远端命令时显式传那台车。
+func _ciws_turrets(body = null) -> Array:
 	var out: Array = []
-	if not is_instance_valid(player_assembly):
+	var asm = body if is_instance_valid(body) else player_assembly
+	if not is_instance_valid(asm):
 		return out
-	for m in player_assembly.modules:
+	for m in asm.modules:
 		for ab in m.def.abilities:
 			if ab is Abilities.TurretAI and ab.projectile_only:
 				out.append(ab)
@@ -4069,26 +4110,29 @@ func _ciws_turrets() -> Array:
 
 ## V：近防塔总开关。关掉只是不扣扳机——锁定、换弹、炮管转向照常，
 ## 所以重新打开时不用等冷却，也不会因为"关着的这段时间漏了一发"而丢锁。
-func _toggle_ciws() -> void:
-	var list := _ciws_turrets()
+func _toggle_ciws(body = null) -> bool:
+	var list := _ciws_turrets(body)
 	if list.is_empty():
 		_hint = "本车没有近防塔可切"
-		return
+		return false
 	var on: bool = not bool(list[0].enabled)
 	for ab in list:
 		ab.enabled = on
 	_hint = "近防塔 %s（V 切换）" % ("开" if on else "关")
+	return true
 
 
 ## X：切换对空/对地。对空是武器能力——没装对空武器的车按了不会有反应。
-func _toggle_aa() -> void:
-	if not is_instance_valid(player_assembly):
-		return
-	var n: int = player_assembly.try_abilities(KEY_X)
+func _toggle_aa(body = null) -> bool:
+	var asm = body if is_instance_valid(body) else player_assembly
+	if not is_instance_valid(asm):
+		return false
+	var n: int = asm.try_abilities(KEY_X)
 	if n > 0:
 		_hint = _plane_hud_text().strip_edges()
-	else:
-		_hint = "本车没有可切换的武器（对空是武器能力）"
+		return true
+	_hint = "本车没有可切换的武器（对空是武器能力）"
+	return false
 
 
 ## 右键：点中目标交给雷达锁定；点空白则下一条指挥命令（W2）。
@@ -4645,9 +4689,15 @@ func _physics_process(delta: float) -> void:
 ## 客户端观看模式：冻结本地一切模拟，只留"套快照 + 刷 HUD"。
 ## 冻结而不是删掉是因为客户端也要有自己的车体/地块来承接位姿——
 ## 渲染用的是同一份关卡内容，服务器只补位姿与血量。
+##
+## 同时把这些 hub 标成**不是我的**：场上每一台车都属于别人（房主 / 远端玩家）。
+## 身份语义（L1）为此早就有 `is_local` 字段——客户端不拥有载具，
+## 所以信号面板、出力控制台、HUD 读数都应该是空的，命令也全部会被服务器拒。
 func _net_enter_watch() -> void:
 	_net_watch = true
 	_net_buffer = SnapshotBuffer.new()
+	for h in hubs:
+		h.is_local = false
 	for a in assemblies:
 		if is_instance_valid(a):
 			a.freeze = true
@@ -4662,6 +4712,10 @@ func _net_watch_step(delta: float) -> void:
 		_net_buffer.push(NetSession.snapshot, Time.get_ticks_msec())
 		# 特效不做插值：收到就并进同一个绘制入口，寿命到了自己消失
 		Fx.apply_remote(NetSession.snapshot.get("effects", []))
+	# 回执是"服务器到底执行了没有"的唯一证据：一到就写在 HUD 提示行上
+	if NetSession.last_ack_seq != _net_ack_seen:
+		_net_ack_seen = NetSession.last_ack_seq
+		_hint = "命令 #%d：%s" % [_net_ack_seen, CommandScript.reason(NetSession.last_ack_code)]
 	if _net_buffer != null and _net_buffer.size() > 0:
 		PuppetWorld.apply(self, _net_buffer.sample(Time.get_ticks_msec()))
 	if is_instance_valid(player_assembly):
@@ -4683,6 +4737,15 @@ func _net_watch_step(delta: float) -> void:
 
 func _net_host_step(delta: float) -> void:
 	var t := NetSession.poll_server(delta)
+	# 命令跟快照节拍无关：收进来就执行、就回执，别让一次按键跟着 50ms 的广播等
+	for e in NetSession.take_commands():
+		var cmd: Dictionary = e["cmd"]
+		var slot := int(e["slot"])
+		var code := _net_apply_command(slot, cmd)
+		NetSession.send_ack(String(e["key"]), int(cmd["seq"]), code)
+		print("[net] 命令 #%d %s（槽位 %d）→ %s" % [
+			int(cmd["seq"]), CommandScript.type_name(int(cmd["type"])), slot,
+			CommandScript.reason(code)])
 	if NetSession.clients.size() != _net_log_clients:
 		_net_log_clients = NetSession.clients.size()
 		print("[net] 服务端：客户端 %d" % _net_log_clients)
@@ -4692,6 +4755,97 @@ func _net_host_step(delta: float) -> void:
 	# 全局可见的纯视觉（爆炸圈 / 激光）跟快照一起下去；本机可见的不占带宽
 	snap["effects"] = Fx.net_list()
 	NetSession.broadcast(SnapshotCodec.encode(snap, t))
+
+
+## 新连接归哪个槽位（传输层问的）。
+## **现在还没有**：L6 的加入/选车没做，服务端手上没有"这个人的车"。
+## 所以一律 -1——命令会被回 NO_HUB，客户端面板/控制台也是空的。
+## 把房主那台车借给客户端是错的：接线、修复、打残骸会直接落到别人车上。
+func _net_assign_slot(_key: String) -> int:
+	return -1
+
+
+## 服务端：执行一条客户端命令。**只认这条连接自己的槽位**——
+## 命令包里没有槽位字段，所以客户端在协议层面就说不出"操作别人那台车"。
+## 返回 `net/command.gd` 的结果码，原样回执给客户端。
+func _net_apply_command(slot: int, cmd: Dictionary) -> int:
+	var hub = null
+	for h in hubs:
+		if int(h.slot) == slot:
+			hub = h
+			break
+	if hub == null:
+		return CommandScript.NO_HUB
+	var t := int(cmd.get("type", 0))
+	if not CommandScript.is_known(t):
+		# B 类（对接 / 黑客）也走这里：号占住了，实现留给以后
+		return CommandScript.BAD_CMD
+	if t == CommandScript.T_RESTART:
+		# 整场重建比逐项复位可靠（墙、Nature、控制器、相机都在 _ready 里一次性装配）
+		get_tree().reload_current_scene()
+		return CommandScript.OK
+	var asm = hub.asm
+	if not is_instance_valid(asm):
+		return CommandScript.NO_VEHICLE
+	match t:
+		CommandScript.T_SWITCH_CIWS:
+			return CommandScript.OK if _toggle_ciws(asm) else CommandScript.NO_TARGET
+		CommandScript.T_SWITCH_AA:
+			return CommandScript.OK if _toggle_aa(asm) else CommandScript.NO_TARGET
+		CommandScript.T_REPAIR:
+			return CommandScript.OK if _repair_first_module(asm) else CommandScript.NO_TARGET
+		CommandScript.T_BREAK_WRECK:
+			return CommandScript.OK if _hurt_first_module(asm) else CommandScript.NO_TARGET
+		CommandScript.T_SIGNAL_OVERRIDE:
+			return _net_apply_signal(asm, cmd)
+	return CommandScript.BAD_CMD
+
+
+## 接线命令的归属校验：目标模块**和源模块**都必须在这条连接那棵逻辑树上。
+## 树上判据与信号面板一致：沿写入者溯源到这台车自己的核心。
+func _net_apply_signal(asm, cmd: Dictionary) -> int:
+	var uid := int(cmd.get("uid", -1))
+	var m = _module_by_uid(uid)
+	if m == null or not is_instance_valid(m.assembly):
+		return CommandScript.NO_TARGET
+	var core = asm.controller_module
+	if core == null or m.assembly.signal_source(m) != core:
+		return CommandScript.NOT_OWNED
+	var src_uid := int(cmd.get("src_uid", -1))
+	if src_uid >= 0:
+		var src = _module_by_uid(src_uid)
+		if src == null or not is_instance_valid(src.assembly):
+			return CommandScript.NO_TARGET
+		if src.assembly.signal_source(src) != core:
+			return CommandScript.NOT_OWNED
+	_apply_signal_override(uid, String(cmd.get("port", "")), src_uid, String(cmd.get("semantic", "")))
+	return CommandScript.OK
+
+
+## 客户端键位表：A 类交互 → 命令。返回是否被消费。
+## 注意这里**故意不与单机的 V 完全等价**：阶段 25 单机的 V 是浮游盾，而盾不在 A 类枚举里。
+## 等 L6 按载具能力分发后再统一；现在客户端按 V 就是"切近防塔"，服务器会回"没有可切"。
+func _net_client_key(event: InputEventKey) -> bool:
+	var t := -1
+	match event.physical_keycode:
+		KEY_V:
+			t = CommandScript.T_SWITCH_CIWS
+		KEY_X:
+			t = CommandScript.T_SWITCH_AA
+		KEY_Y:
+			t = CommandScript.T_REPAIR
+		KEY_H:
+			t = CommandScript.T_BREAK_WRECK
+		KEY_ENTER, KEY_KP_ENTER:
+			t = CommandScript.T_RESTART
+	if t < 0:
+		return false
+	var seq := NetSession.send_command(CommandScript.make(t))
+	if seq < 0:
+		_hint = "还没连上服务器，命令没发出去"
+	else:
+		_hint = "命令已发出 #%d（%s），等服务器回执" % [seq, CommandScript.type_name(t)]
+	return true
 
 
 ## 命令行联机开关（便于在同一台机器上开两个进程验收，也方便以后开无头服务端）：
@@ -5042,8 +5196,10 @@ func _update_scope_hud() -> void:
 func _update_hud() -> void:
 	_update_scope_hud()
 	# 视图模型：HUD 只认这一份纯数据，不再直读刚体/模块对象。
-	# 联机时客户端没有引擎对象，这一行换成"用下行快照填 ViewState"，下面的文案一个字不用改。
-	_view = ViewBuilderScript.build(player_assembly, {
+	# 数据源是**我自己**那台车：客户端没有车时这里就是空的（面板/读数全空），
+	# 不会拿"正在观看的那台车"冒充"我的车"。
+	var own = _local_assembly()
+	_view = ViewBuilderScript.build(own, {
 		"model_name": DemoDefs.model_name(_current_model),
 		"score": score,
 		"kills_goal": MINOTAUR_COUNT,
@@ -5053,9 +5209,9 @@ func _update_hud() -> void:
 	if signal_panel != null:
 		signal_panel.view = _view
 	if power_console != null:
-		# 控制台默认跟着焦点车；内容层 bind 过别的车时，给它做另一份视图
+		# 控制台默认跟着本机那台车；内容层 bind 过别的车时，给它做另一份视图
 		var ct = _console_target()
-		if ct == player_assembly:
+		if ct == own:
 			power_console.view = _view
 		else:
 			power_console.view = ViewBuilderScript.build(ct, {
