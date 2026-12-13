@@ -29,8 +29,8 @@ var _sync = null
 var _buttons: Array = []
 ## 关卡文件：可以从任意文件夹挑；留空 = 用内置关卡的 id 表
 var _level_edit: LineEdit
-## 载具配置：装配台导出的名字（`data/builds/<名字>.json`）；留空 = 出厂模板
-var _build_edit: LineEdit
+## 载具配置：装配台导出的那份车（`data/builds/<名字>.json`）；第一项「出厂模板」= 不配
+var _build_pick: OptionButton
 
 
 func _ready() -> void:
@@ -92,19 +92,27 @@ func _ready() -> void:
 	browse.pressed.connect(_on_browse)
 	row3.add_child(browse)
 
-	# 载具配置：装配台导出的那份车（DESIGN §23.9）。留空 = 用出厂模板；
-	# 名字写了但文件不存在也只是回落，只有"文件在却读不动"才会被拦在门外。
+	# 载具配置：装配台导出的那份车（DESIGN §23.9）。**列出来选，不靠手打名字**——
+	# 手打那版要玩家记住"装配台里起的名字"，打错一个字就静默回落到出厂车，
+	# 表现就是"我明明指定了自己的车，进游戏还是默认的"。列表由内容目录现扫，
+	# 从装配台返回时本场景会重建，新导出的车自动出现。
 	var row4 := HBoxContainer.new()
 	row4.add_theme_constant_override("separation", 8)
 	col.add_child(row4)
 	var lab4 := Label.new()
 	lab4.text = "载具配置"
 	row4.add_child(lab4)
-	_build_edit = LineEdit.new()
-	_build_edit.text = BuildFile.DEFAULT_NAME
-	_build_edit.placeholder_text = "留空 = 出厂模板"
-	_build_edit.custom_minimum_size = Vector2(240.0, 0.0)
-	row4.add_child(_build_edit)
+	_build_pick = OptionButton.new()
+	_build_pick.custom_minimum_size = Vector2(240.0, 0.0)
+	_build_pick.tooltip_text = "装配台导出的车（data/builds/*.json）；出厂模板 = 不配"
+	_fill_builds()
+	row4.add_child(_build_pick)
+	# 删除：玩家不该为了删一辆车去翻 AppData（那还是隐藏目录）
+	var del := Button.new()
+	del.text = "删除"
+	del.tooltip_text = "把选中的这辆车从内容目录删掉（会二次确认，删了撤不回来）"
+	del.pressed.connect(_on_delete_build)
+	row4.add_child(del)
 
 	_status = Label.new()
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -159,11 +167,66 @@ func _on_solo() -> void:
 	get_tree().change_scene_to_file(ARENA)
 
 
-## 载具配置这一道门（DESIGN §23.9）：配过车就**必须**读得动。
+## 删除选中的那辆车。**必须先问一句**：文件删掉就找不回来了。
+func _on_delete_build() -> void:
+	var name := String(_build_pick.get_item_metadata(_build_pick.selected))
+	if name.is_empty():
+		_status.text = "「出厂模板」不是文件，没有可删的"
+		return
+	var dlg := ConfirmationDialog.new()
+	dlg.title = "删除载具"
+	dlg.dialog_text = "删除载具「%s」？\n\n文件：%s\n删掉之后撤不回来（要再造一辆得回装配台）。" % [
+		name, BuildFile.rel_path(name)]
+	dlg.ok_button_text = "删除"
+	dlg.cancel_button_text = "算了"
+	dlg.confirmed.connect(func() -> void:
+		_delete_build(name)
+		dlg.queue_free())
+	dlg.canceled.connect(func() -> void: dlg.queue_free())
+	add_child(dlg)
+	dlg.popup_centered(Vector2i(460, 0))
+
+
+func _delete_build(name: String) -> void:
+	var err := BuildFile.discard(name)
+	if not err.is_empty():
+		_status.text = "删除失败：%s" % err
+		return
+	# 删掉的正好是这局要用的那辆：把选择清掉，免得下一个进场的门去读一个已经不存在的文件
+	if String(BuildFile.selected) == name:
+		BuildFile.selected = ""
+	_fill_builds()
+	_status.text = "已删除 %s" % BuildFile.rel_path(name)
+
+
+## 把内容目录里现有的 build 列进下拉框：第 0 项「出厂模板」的 metadata 是 ""。
+## 默认选中上次用过的那份（没有就选 `player`，再没有就选第一份 build）——
+## 玩家只要**不主动改**，开的就是自己造的车，不会再悄悄回落到出厂车。
+func _fill_builds() -> void:
+	_build_pick.clear()
+	_build_pick.add_item("出厂模板")
+	_build_pick.set_item_metadata(0, "")
+	var want := String(BuildFile.selected)
+	if want.is_empty():
+		want = BuildFile.DEFAULT_NAME
+	var picked := -1
+	for f in ContentResolver.list_files(BuildFile.DIR):
+		var n := f.get_file().get_basename()
+		var idx := _build_pick.item_count
+		_build_pick.add_item(n)
+		_build_pick.set_item_metadata(idx, n)
+		if n == want:
+			picked = idx
+	if picked < 0 and _build_pick.item_count > 1:
+		picked = 1
+	_build_pick.select(picked if picked >= 0 else 0)
+
+
+## 载具配置这一道门（DESIGN §23.9）：选了车就**必须**读得动。
 ## 读不动 = 停在入口、只报原因，不进战场（"带半台车进场"比"进不去"难查得多）。
-## 名字留空、或者文件不存在，都当作"用出厂模板"——那不是失败，状态栏提一句即可。
+## 选「出厂模板」不是失败，那是明确的"这局不配车"。
 func _gate_build() -> bool:
-	var name := _build_edit.text.strip_edges()
+	var name := String(_build_pick.get_item_metadata(_build_pick.selected))
 	if name.is_empty():
 		BuildFile.selected = ""
 		return true

@@ -4,7 +4,7 @@ extends RefCounted
 ##
 ## 一份 build = 玩家的车：`modules` 里每一条是「模块 id + 落在哪 + 朝哪 + 是不是镜像件 +
 ## 接在谁的哪个端口上」。它与 `vehicles.json` 的 prefab 同源同格式，差别只有两处：
-##   * 有 `mirror`（镜像件是运行时派生，只记一个布尔，见 §23.8）；
+##   * 有 `mirror`（镜像件是运行时派生，只记轴：false / "y" 左右 / "x" 上下，见 §23.8）；
 ##   * 有 `mate`（端口配对表，`to` 是 **modules 数组下标**，同 id 的模块会重复出现）。
 ##
 ## 为什么位置照样写 `pos/rot`，而不是只写 mate 表：
@@ -76,6 +76,12 @@ static func check(name: String) -> String:
 	return validate(parsed)
 
 
+## 一条模块记录里的镜像轴：`"mirror"` 可以是 `false` / `true`（老数据，= 左右翻）/ `"y"` / `"x"`。
+## 写成字符串是为了让"挂到车底"这件事有地方放（§23.8 两个轴的分工）。
+static func _mirror_of(m: Dictionary) -> StringName:
+	return ModuleDefsScript.mirror_axis_of(m.get("mirror", false))
+
+
 ## 纯校验（不碰文件）：装配台导出前自检、单测都直接喂字典。
 static func validate(data: Dictionary) -> String:
 	var mods = data.get("modules", [])
@@ -101,7 +107,7 @@ static func validate(data: Dictionary) -> String:
 			return "modules 第 %d 条缺 pos（[x, y]）" % i
 		if not (m.get("rot", 0.0) is float or m.get("rot", 0.0) is int):
 			return "modules 第 %d 条的 rot 不是数字" % i
-		var d = ModuleDefsScript.get_module(mid, {}, -1, bool(m.get("mirror", false)))
+		var d = ModuleDefsScript.get_module(mid, {}, -1, _mirror_of(m))
 		if d == null:
 			return "modules 第 %d 条的模块 %s 造不出来" % [i, String(mid)]
 		var mate = m.get("mate", null)
@@ -120,7 +126,7 @@ static func validate(data: Dictionary) -> String:
 		if not (peer is Dictionary):
 			return "modules 第 %d 条接到的第 %d 条不是对象" % [i, to]
 		var pd = ModuleDefsScript.get_module(
-			StringName(String(peer.get("module", ""))), {}, -1, bool(peer.get("mirror", false)))
+			StringName(String(peer.get("module", ""))), {}, -1, _mirror_of(peer))
 		if pd == null or pd.port(other) == null:
 			return "modules 第 %d 条的 mate.other=%s 不是第 %d 条的端口" % [i, String(other), to]
 		for key in ["%d:%s" % [i, String(mine)], "%d:%s" % [to, String(other)]]:
@@ -163,7 +169,7 @@ static func load_build(name: String, faction: int = Types.Faction.PLAYER) -> Dic
 		var m: Dictionary = mods[i]
 		var role := String(m.get("role", ""))
 		var def: ModuleDef = ModuleDefsScript.get_module(
-			StringName(String(m.get("module", ""))), {}, faction, bool(m.get("mirror", false)))
+			StringName(String(m.get("module", ""))), {}, faction, _mirror_of(m))
 		if def == null:
 			push_error("[build] %s 的模块造不出来，整台车跳过" % rel_path(name))
 			return {}
@@ -227,4 +233,16 @@ static func save(name: String, data: Dictionary) -> String:
 	f.close()
 	if not ContentCache.commit(part, abs):
 		return "改名失败：%s → %s" % [part, abs]
+	return ""
+
+
+## 删掉一份载具配置（入口界面那个「删除」按钮用）。"" = 删掉了，否则是给人看的原因。
+## 只删**可写内容目录**里那份：装配台导出就落在那里，玩家的车都在那儿。
+## 要是这份车只存在于只读内容里（pck），不动它——报出来比"点了没反应"强。
+static func discard(name: String) -> String:
+	var abs := abs_path(name)
+	if not FileAccess.file_exists(abs):
+		return "没有 %s（可能本来就不在可写内容目录里）" % rel_path(name)
+	if DirAccess.remove_absolute(abs) != OK:
+		return "删不掉 %s（文件可能被占用）" % abs
 	return ""

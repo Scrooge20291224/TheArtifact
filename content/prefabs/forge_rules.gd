@@ -291,12 +291,18 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 	var inputs: Array = []
 
 	if int(count.get(&"turret", 0)) > 0:
-		# 炮塔自带中控 AI：不接线也能自己打，这是"一个功能一个圆"最省事的那种
+		# 炮塔自带中控 AI：不接线也能自己打，这是"一个功能一个圆"最省事的那种。
+		# **`use_radar` 必须是 true**：写 false 时 `TurretAI.tick()` 只在"外部塞了 target"
+		# 时才动（那是 AI 车的 `vision_ai` 干的活），玩家车上没人塞 target，表现就是
+		# "炮塔不转也不开火"（2026-12-13 修）。自己扫雷达 = 有敌人靠近就转过去打。
+		# `scan_radius` 跟 `range_max` 对齐：看得见的距离就是打得着的距离，不会"看着不打"。
 		abilities.append({
 			"type": "turret_ai",
 			"turret_mount": true,
 			"turret_rate_deg": 360.0,
-			"use_radar": false,
+			"use_radar": true,
+			"scan_radius": 620.0,
+			"scan_interval": 0.35,
 			"bullet": "core:bullet",
 			"bullet_speed": 900.0,
 			"fire_interval": 0.5,
@@ -304,6 +310,12 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 			"aim_tolerance_deg": 3.0,
 			"spread_deg": 1.2,
 		})
+		# 两条线分开：**瞄**走 `aim_point`（默认来源 = 玩家 hub 的鼠标世界坐标，
+		# 所以玩家车上是"鼠标指哪打哪"；AI 车拿不到鼠标，自动落到雷达），
+		# **打**走 `fire`（和直射炮同一条扳机语义）。不接线时两条都按默认来源走，
+		# 所以玩家装上去就能用；以后要改成雷达接管，只改接线，不改这条数据。
+		inputs.append({"id": "aim", "semantic": "aim_point"})
+		inputs.append({"id": "trigger", "semantic": "fire"})
 		draw["barrel_len"] = 22.0
 		draw["barrel_width"] = 7.0
 	if int(count.get(&"weapon", 0)) > 0:

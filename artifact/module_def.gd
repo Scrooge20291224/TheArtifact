@@ -486,6 +486,12 @@ var mount_origin := Vector2.ZERO
 var has_mount_origin := false
 ## 这份定义是镜像派生出来的（只给调试/界面看，不参与任何逻辑）
 var mirrored := false
+## 镜像轴（DESIGN §23.8）：`&""` = 没镜像，`&"y"` = 关于局部 Y 轴**左右翻**，
+## `&"x"` = 关于局部 X 轴**上下翻**。两个轴都要有，因为"挂到对面"有两种对面：
+##   * 左右对面（左舷 ↔ 右舷）：关于 Y 轴翻；
+##   * 上下对面（车顶 ↔ 车底）：**只有关于 X 轴翻能让 +X 前进方向保持不变**——
+##     拿左右翻的件去挂车底，端口法线是反的，吸附公式会把它转 180°，炮管就朝后了。
+var mirror_axis: StringName = &""
 
 
 func add_mount_port(id: StringName, angle_deg: float) -> MountPort:
@@ -599,7 +605,8 @@ static func mated_xform(port: MountPort, target_pos: Vector2, target_normal: Vec
 	return Transform2D(rot, target_pos - port.pos.rotated(rot))
 
 
-## 就地镜像（关于模块局部 Y 轴，即左右翻转）。DESIGN §23.8。
+## 就地镜像（DESIGN §23.8）。`axis`：`&"y"` = 关于局部 Y 轴左右翻（默认），
+## `&"x"` = 关于局部 X 轴上下翻。
 ##
 ## 为什么不是"转到另一侧就行"：反射是反定向变换，旋转是保向的。只有本身对称的模块
 ## （例如菱形侧裙）旋转 180° 才等价于镜像；L 形首上、偏置炮塔这类**有手性**的件，
@@ -609,24 +616,45 @@ static func mated_xform(port: MountPort, target_pos: Vector2, target_normal: Vec
 ## （推进器 `basis_xform`、炮管 `get_rotation()`、炮塔视觉、绘制），负行列式会把这些
 ## 一处一处在只有装了镜像件时才错；`CollisionShape2D` 也不接受负缩放。
 ## 所以镜像只发生在数据层，引擎拿到的永远是一份"普通模块"。
-func mirror_in_place() -> void:
+##
+## 两个轴的分工（用户口径："上面一根翅膀、下面一根一模一样的翅膀，炮管都朝前"）：
+##   * 左右翻（Y）用于**左舷 ↔ 右舷**：件挂在车体两侧，+X 前进方向天然不变；
+##   * 上下翻（X）用于**车顶 ↔ 车底**：只有它能让 +X 保持不变。
+##     拿左右翻的件去挂车底，端口法线是反的，`mated_xform` 会把它转 180°，炮管朝后。
+func mirror_in_place(axis: StringName = &"y") -> void:
 	if mirrored:
 		return
 	mirrored = true
-	# 多边形：x 取反 + 反转点序（保绕向，否则凸包形状会退化）
+	mirror_axis = &"x" if String(axis) == "x" else &"y"
+	var about_x := mirror_axis == &"x"
+	# 多边形：翻一个轴 + 反转点序（保绕向，否则凸包形状会退化）
 	var flipped := PackedVector2Array()
 	for i in range(polygon.size() - 1, -1, -1):
-		flipped.append(Vector2(-polygon[i].x, polygon[i].y))
+		var v := polygon[i]
+		flipped.append(Vector2(v.x, -v.y) if about_x else Vector2(-v.x, v.y))
 	polygon = flipped
-	# 推进器：受力点与推力方向一起翻，舷别互换（镜像件本来就该在另一舷出力）
+	# 推进器：受力点与推力方向一起翻；舷别只跟左右翻有关（上下翻不改舷别）
 	for t in thrusters:
-		t.offset = Vector2(-t.offset.x, t.offset.y)
-		t.direction = Vector2(-t.direction.x, t.direction.y).normalized()
-		t.side = Types.Side.RIGHT if t.side == Types.Side.LEFT else Types.Side.LEFT
-	# 贴图朝向跟着翻，否则左右两件看起来一样
+		if about_x:
+			t.offset = Vector2(t.offset.x, -t.offset.y)
+			t.direction = Vector2(t.direction.x, -t.direction.y).normalized()
+		else:
+			t.offset = Vector2(-t.offset.x, t.offset.y)
+			t.direction = Vector2(-t.direction.x, t.direction.y).normalized()
+			t.side = Types.Side.RIGHT if t.side == Types.Side.LEFT else Types.Side.LEFT
+	# 枪口偏移也是模块局部坐标里的一个点，跟着翻；不翻的话偏置炮会"枪口留在另一边"
+	for ab in abilities:
+		if ab is Abilities.Weapon:
+			var m: Vector2 = ab.muzzle_offset
+			ab.muzzle_offset = Vector2(m.x, -m.y) if about_x else Vector2(-m.x, m.y)
+	# 射线原点（写死的那种）同理，它也是一个局部坐标点
+	if has_mount_origin:
+		mount_origin = Vector2(mount_origin.x, -mount_origin.y) if about_x \
+			else Vector2(-mount_origin.x, mount_origin.y)
+	# 贴图朝向跟着翻，否则两件看起来一模一样
 	visual_rotation_deg = -visual_rotation_deg
-	# 端口角度：关于 Y 轴翻 → 180° - angle（位置由多边形现算，因此自动跟上）
+	# 端口角度：关于 Y 轴翻 → 180° - angle；关于 X 轴翻 → -angle（位置由多边形现算，自动跟上）
 	for p in ports:
-		p.angle = fposmod(180.0 - p.angle, 360.0)
+		p.angle = fposmod(-p.angle if about_x else 180.0 - p.angle, 360.0)
 	# 多边形换了，交点也换了：必须重解
 	solve_ports()

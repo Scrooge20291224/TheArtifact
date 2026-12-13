@@ -106,6 +106,7 @@ func _ready() -> void:
 	await _t_content_channel()
 	await _t_content_landing()
 	await _t_ports_and_mirror()
+	await _t_mirror_axes()
 	await _t_garage_snap()
 	await _t_destroy_keeps_hub()
 	# 这两条会真往内容目录写文件、再真拼一台车出来，放最后跑，免得留下东西影响前面
@@ -451,6 +452,22 @@ func _t_garage_snap() -> void:
 	g._grab_at(g._center + Vector2(arm.xform.origin) * g._zoom)
 	_ok(not g._held.is_empty(), "放大后仍点得中（拿起来了）")
 	g._drop()
+	# 镜像件吸附：翻哪个轴由插座自动决定（用户报的"两根翅膀一前一后"就是这里）
+	var bot = hull.def.port(&"bottom")
+	if bot != null:
+		g._spawn(&"core:armor_L")
+		g._flip_held()
+		g._input(_motion(g._center + Vector2(hull.xform * bot.pos)))
+		_ok(g._held.has("snap"), "镜像件吸得到车底")
+		if g._held.has("snap"):
+			var want := ModuleDefs.upright_axis(
+				&"core:armor_L", StringName(String(g._held["snap"]["self_port"])), bot.normal)
+			_ok(String(g._held.def.mirror_axis) == String(want),
+				"翻哪个轴由插座自动选（%s）" % String(g._held.def.mirror_axis))
+			var xf: Transform2D = g._held["snap"]["xform"]
+			var rot := absf(wrapf(rad_to_deg(xf.get_rotation()), -180.0, 180.0))
+			_ok(rot < 179.0, "镜像件不会被转成 180°（炮管朝后），实际 %.1f°" % rot)
+		g._drop()
 	# 立刻 free（queue_free 要等下一帧，无头退出时会剩两个孤儿实例）
 	remove_child(g)
 	g.free()
@@ -463,6 +480,82 @@ func _motion(pos: Vector2) -> InputEventMouseMotion:
 
 
 # ---------------------------------------------------------------- 结构对接端口与镜像（DESIGN §23）
+
+## 镜像有两个轴（§23.8）：左右翻（Y）用于挂另一舷，上下翻（X）用于挂车顶/车底。
+## 用户口径："上面一根翅膀、下面一根一模一样的翅膀，两根炮管都朝前"——这只有上下翻能做，
+## 因为反射是反定向的：左右翻的件拿去挂车底，端口法线是反的，`mated_xform` 会把它转 180°，
+## 炮管就朝后了。
+func _t_mirror_axes() -> void:
+	# ① 轴的定义与老数据兼容：true 仍然是左右翻
+	var sy = ModuleDefs.get_module(&"core:glacis", {}, -1, true)
+	var sx = ModuleDefs.get_module(&"core:glacis", {}, -1, "x")
+	var sn = ModuleDefs.get_module(&"core:glacis", {}, -1, false)
+	_ok(sy != null and String(sy.mirror_axis) == "y", "true 仍按老语义 = 左右翻")
+	_ok(sx != null and String(sx.mirror_axis) == "x" and sx.mirrored, "\"x\" = 上下翻且带镜像标记")
+	_ok(sn != null and String(sn.mirror_axis).is_empty() and not sn.mirrored, "false = 不翻")
+
+	# ② 上下翻只动 y：多边形 y 取反、面积不变
+	var plain = ModuleDefs.get_module(&"core:glacis")
+	_ok(absf(sx.area() - plain.area()) < 0.001, "上下翻面积不变（%.3f）" % sx.area())
+	var mirrored_y := true
+	for i in plain.polygon.size():
+		var q: Vector2 = sx.polygon[plain.polygon.size() - 1 - i]
+		if q.distance_to(Vector2(plain.polygon[i].x, -plain.polygon[i].y)) > 0.01:
+			mirrored_y = false
+	_ok(mirrored_y, "上下翻 = 关于 X 轴反射（y 取反、点序反转）")
+
+	# ③ 关键一条：两种翻法挂到"对面"之后，炮管朝哪
+	#    本体端口在底面（90°）→ 挂车顶；上下翻后端口在顶面（-90°）→ 挂车底，都不需要额外旋转。
+	var up := _make_test_wing()
+	var xf_up: Transform2D = ModuleDef.mated_xform(
+		up.port(&"root"), Vector2(0.0, -20.0), Vector2.UP)
+	_ok(xf_up.basis_xform(Vector2.RIGHT).dot(Vector2.RIGHT) > 0.99,
+		"上面那根翅膀：炮管朝前")
+	var low := _make_test_wing()
+	low.mirror_in_place(&"x")
+	var xf_low: Transform2D = ModuleDef.mated_xform(
+		low.port(&"root"), Vector2(0.0, 20.0), Vector2.DOWN)
+	_ok(xf_low.basis_xform(Vector2.RIGHT).dot(Vector2.RIGHT) > 0.99,
+		"上下翻后挂到车底：炮管仍朝前（这才是用户要的）")
+	var wrong := _make_test_wing()
+	wrong.mirror_in_place(&"y")
+	var xf_wrong: Transform2D = ModuleDef.mated_xform(
+		wrong.port(&"root"), Vector2(0.0, 20.0), Vector2.DOWN)
+	_ok(xf_wrong.basis_xform(Vector2.RIGHT).dot(Vector2.RIGHT) < -0.99,
+		"左右翻的件挂车底会被转 180°（炮管朝后）——所以必须上下翻")
+
+	# ④ 自动选轴：同一个件挂车顶 vs 挂车底，正确答案正好相反（玩家不用记 H/J）
+	#    这是用户报的 bug：镜像件挂车底，炮管朝后。
+	_ok(String(ModuleDefs.upright_axis(&"core:armor_L", &"bottom", Vector2.DOWN)) == "x",
+		"挂车底（插座法线朝下）→ 自动改判成上下翻，避免被转 180°")
+	_ok(String(ModuleDefs.upright_axis(&"core:armor_L", &"front", Vector2.RIGHT)) == "y",
+		"挂车尾（插座法线朝前）→ 左右翻就够")
+	_ok(String(ModuleDefs.upright_axis(&"core:nope", &"nope", Vector2.DOWN)).is_empty(),
+		"不存在的模块不瞎选轴（返回空）")
+	# 不变量：不管挂哪一面，自动选的轴都让模块"正着贴"（自身旋转 0 = +X 仍朝前）
+	for combo in [[&"front", Vector2.RIGHT], [&"rear", Vector2.LEFT],
+			[&"top", Vector2.UP], [&"bottom", Vector2.DOWN]]:
+		var ax := ModuleDefs.upright_axis(&"core:armor_L", combo[0], combo[1])
+		var dd = ModuleDefs.get_module(&"core:armor_L", {}, -1, ax)
+		var xf: Transform2D = ModuleDef.mated_xform(dd.port(combo[0]), Vector2.ZERO, combo[1])
+		_ok(absf(wrapf(rad_to_deg(xf.get_rotation()), -180.0, 180.0)) < 0.01,
+			"镜像件贴到 %s 面：正着贴，方向不会被转反" % String(combo[0]))
+
+	# ⑤ 幂等 + 不会翻第二次（界面会跳）
+	low.mirror_in_place(&"x")
+	_ok(String(low.mirror_axis) == "x", "重复镜像不再翻（轴不变）")
+
+
+## 测试用"带一根炮管的翅膀"：矩形 + 底面一个端口（就是挂车体的那个面）。
+func _make_test_wing() -> ModuleDef:
+	var w := ModuleDef.new()
+	w.polygon = PackedVector2Array([
+		Vector2(-20.0, -6.0), Vector2(20.0, -6.0), Vector2(20.0, 6.0), Vector2(-20.0, 6.0)])
+	w.barrel_len = 18.0
+	w.add_mount_port(&"root", 90.0)
+	w.solve_ports()
+	return w
+
 
 ## 端口只用角度描述：位置 = 质心射线与边界的**最近交点**，朝向 = 该边的**外法线**。
 ## 镜像则是"同一条定义翻面"：多边形、推进器、舷别、端口角度一起翻，
@@ -1607,6 +1700,9 @@ func _t_build_file() -> void:
 	_ok(err == "", "导出成功（%s）" % err)
 	_ok(BuildFile.exists("__unit_build"),
 		"导出文件在内容根里读得到（%s）" % BuildFile.rel_path("__unit_build"))
+	# 入口那个下拉框就是从这条清单建起来的：列不出来 = 玩家选不到自己的车
+	_ok(ContentResolver.list_files(BuildFile.DIR).has(BuildFile.rel_path("__unit_build")),
+		"载具下拉框能列出刚导出的车")
 	var again: String = BuildFile.check("__unit_build")
 	_ok(again == "", "导出文件自己校验通过（%s）" % again)
 
@@ -1661,10 +1757,11 @@ func _t_build_file() -> void:
 	BuildFile.selected = BuildFile.DEFAULT_NAME
 
 	# 收尸：测试产物不能留在玩家内容目录里，否则下一局默认车会变成它
+	# （顺便走一遍入口「删除」按钮用的那条 API）
 	for n2 in ["__unit_build", "__unit_bad"]:
-		var p := BuildFile.abs_path(n2)
-		if FileAccess.file_exists(p):
-			DirAccess.remove_absolute(p)
+		_ok(BuildFile.discard(n2) == "", "删除 %s 成功" % n2)
+	_ok(not BuildFile.exists("__unit_build"), "删掉之后这个载具就查不到了")
+	_ok(BuildFile.discard("__unit_none") != "", "删不存在的载具会报原因，不静默")
 	remove_child(g)
 	g.free()
 
@@ -1741,11 +1838,27 @@ func _t_forge_rules() -> void:
 		if String(ab.get("type", "")) == "turret_ai":
 			has_turret = true
 	_ok(has_turret, "炮塔功能变成 turret_ai 能力")
+	# 炮塔必须**自己扫雷达**：写 false 时它只会等外部塞 target（那是 AI 车干的活），
+	# 玩家车上没人塞，表现就是"不转也不开火"（用户报的 bug）
+	for ab in sim.get("abilities", []):
+		if String(ab.get("type", "")) == "turret_ai":
+			_ok(bool(ab.get("use_radar", false)), "炮塔自力扫雷达（use_radar = true）")
+			_ok(float(ab.get("scan_radius", 0.0)) >= float(ab.get("range_max", 0.0)),
+				"探测半径不小于射程（看得见就打得到）")
 	var thr: Array = sim.get("thrusters", [])
 	_ok(thr.size() == 2, "一个推进器功能 = 一对喷口（%d 个）" % thr.size())
 	_ok((entry["forge"]["functions"] as Array).size() == 2, "功能圆位置记在 forge.functions 里")
 	_ok((entry["mount"]["ports"] as Array).size() == 1, "端口写进 mount.ports")
 	_ok((entry["draw"]["polygon"] as Array).size() == 4, "多边形写进 draw.polygon")
+	# 两路接线分开留：**瞄** = aim_point（默认来源是玩家 hub 的鼠标世界坐标），
+	# **打** = fire。玩家车上是"鼠标指哪打哪"，AI 车拿不到鼠标就落到雷达。
+	var ins: Array = (entry.get("wiring", {}) as Dictionary).get("inputs", [])
+	var sems := {}
+	for i2 in ins:
+		sems[String(i2.get("semantic", ""))] = true
+	_ok(sems.has("aim_point"), "炮塔留出瞄准接线（aim_point → 玩家鼠标）")
+	_ok(sems.has("fire"), "炮塔留出扳机接线（fire）")
+	_ok(Abilities.TurretAI.new().aim_port == &"aim", "TurretAI 的瞄准口默认叫 aim")
 
 
 ## 锻造间那条真链路：画 → 闭合 → 放功能 → 加端口 → 锻造 → 回读 → 装配间能拿到。
@@ -1810,9 +1923,13 @@ func _t_forge_file() -> void:
 		_ok(d.area() > ForgeRules.MIN_AREA, "面积过了下限（%.0f）" % d.area())
 
 	# 收尸：锻造件不能留在玩家内容目录里，否则托盘里会多一件假零件
-	ForgeFile.discard("__unit_forged")
+	# （走的正是锻造间界面上那个「删除」按钮同一条 API）
+	_ok(ForgeFile.discard("__unit_forged") == "", "删除锻造件成功")
+	_ok(ForgeFile.discard("__unit_nope") != "", "删不存在的零件会报原因，不静默")
 	ModuleDefs.reload()
 	_ok(not ModuleDefs.has(id), "删掉文件后托盘里也不再有了")
+	_ok(not ContentResolver.list_files(ForgeFile.DIR).has(ForgeFile.rel_path("__unit_forged")),
+		"锻造间的零件列表里也消失了")
 	remove_child(g)
 	g.free()
 

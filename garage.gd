@@ -7,7 +7,7 @@ extends Control
 ##   * 左键点托盘里的模块 → 它跟着鼠标走；
 ##   * 靠近任意一个**空闲端口**（绿点）就自动吸附，预览就是最终位姿，松开落位；
 ##   * 按住已经装好的模块拖远 → 从车上拿下来（子件就地留在屏幕上，可以再捡起来）；
-##   * 滚轮转 15°，H 翻转（镜像件是运行时派生对象，不落盘）。
+##   * 滚轮转 15°，H 镜像（翻哪个轴由吸附自动选，镜像件是运行时派生对象，不落盘）。
 ##
 ## 位姿算法全在 `ModuleDef` 那一侧：端口位置与法线由多边形现算（§23.3），
 ## 吸附只做一件事——让两块的端口点重合、法线相反：
@@ -133,7 +133,7 @@ func _build_ui() -> void:
 	col.add_child(back)
 
 	_hint = Label.new()
-	_hint.text = "点托盘 → 跟着鼠标 · 靠近绿点自动吸附 · 拿着滚轮转 15° · H 镜像 · 空手滚轮缩放 · 按住已装好的拖远=拆下 · 空处松手=丢弃 · 左侧下方「导出 JSON」存成 data/builds/<名字>.json"
+	_hint.text = "点托盘 → 跟着鼠标 · 靠近绿点自动吸附 · 拿着滚轮转 15° · H 镜像（翻哪个轴自动选） · 空手滚轮缩放 · 按住已装好的拖远=拆下 · 空处松手=丢弃 · 左侧下方「导出 JSON」存成 data/builds/<名字>.json"
 	_hint.modulate = Color(1.0, 1.0, 1.0, 0.75)
 	add_child(_hint)
 
@@ -179,7 +179,7 @@ func _export_json(name: String) -> String:
 		mods.append({
 			"module": String(it.def.id),
 			"role": _role_of(it),
-			"mirror": bool(it.def.mirrored),
+			"mirror": _mirror_value(it.def),
 			"pos": [snappedf(it.xform.origin.x, 0.01), snappedf(it.xform.origin.y, 0.01)],
 			"rot": snappedf(rad_to_deg(it.xform.get_rotation()), 0.01),
 			"mate": mate,
@@ -187,7 +187,7 @@ func _export_json(name: String) -> String:
 	var data := {
 		"schema": BuildFile.SCHEMA,
 		"id": name.strip_edges(),
-		"comment": "装配台导出（garage.gd）。mirror = 镜像派生件（§23.8，不落盘、只记这个布尔）；mate.to 是 modules 数组下标。",
+		"comment": "装配台导出（garage.gd）。mirror = 镜像派生件（§23.8，不落盘、只记轴：false / \"y\" 左右 / \"x\" 上下）；mate.to 是 modules 数组下标。",
 		"vision": BuildFile.DEFAULT_VISION,
 		"exported": Time.get_datetime_string_from_system(),
 		"modules": mods,
@@ -213,6 +213,12 @@ func _role_of(it: Dictionary) -> String:
 	return ""
 
 
+## 导出的镜像字段：没镜像写 `false`，镜像了写轴（`"y"` 左右 / `"x"` 上下）。
+static func _mirror_value(d) -> Variant:
+	var axis := String(d.mirror_axis)
+	return false if axis.is_empty() else axis
+
+
 # ---------------------------------------------------------------- 放置与抓取
 
 func _place_core() -> void:
@@ -234,7 +240,7 @@ func _spawn(id: StringName) -> void:
 		return
 	_held = {
 		"def": d, "xform": Transform2D(0.0, _to_local(_mouse)),
-		"grab": Vector2.ZERO, "mirrored": false,
+		"grab": Vector2.ZERO, "mirror": &"",
 	}
 	_update_held()
 	queue_redraw()
@@ -255,7 +261,7 @@ func _grab_at(pos: Vector2) -> void:
 		_placed.remove_at(i)
 		_held = {
 			"def": it.def, "xform": it.xform, "grab": local,
-			"mirrored": bool(it.def.mirrored),
+			"mirror": it.def.mirror_axis,
 		}
 		_update_held()
 		queue_redraw()
@@ -320,6 +326,18 @@ func _update_held() -> void:
 	if p == null:
 		_held.erase("snap")
 		return
+	# 镜像件：**翻哪个轴不让玩家记**，由插座法线算（§23.8）——
+	# 挂到车顶那对插座和车底那对，正确答案正好相反，背下来不如算出来。
+	var mir := StringName(_held.get("mirror", &""))
+	if not String(mir).is_empty():
+		var ax := ModuleDefs.upright_axis(_held.def.id, p.id, Vector2(target.normal))
+		if not String(ax).is_empty() and ax != mir:
+			var nd = ModuleDefs.get_module(_held.def.id, {}, -1, ax)
+			var np = nd.port(p.id) if nd != null else null
+			if np != null:
+				_held.def = nd
+				_held["mirror"] = ax
+				p = np
 	# 法线相反、端口点重合：公式在 ModuleDef 那一侧（与以后的自动拼装共用一份）
 	_held["snap"] = {
 		"parent": int(target.uid), "parent_port": String(target.id), "self_port": String(p.id),
@@ -365,17 +383,20 @@ func _zoom_by(factor: float) -> void:
 	queue_redraw()
 
 
-## H：翻转成镜像件。镜像在数据层派生（DESIGN §23.8），所以这里只是换一份定义。
+## H：把手上的件变成镜像件 / 变回来。**翻哪个轴不用玩家管**——吸附时按"贴上去最正"
+## 自动选（`ModuleDefs.upright_axis`）：挂车顶那对插座和车底那对，正确答案正好相反，
+## 记这个等于让人记住旋转矩阵。镜像在数据层派生（§23.8），这里只是换一份定义。
 func _flip_held() -> void:
 	if _held.is_empty():
 		return
 	var id: StringName = _held.def.id
-	var want := not bool(_held.get("mirrored", false))
+	var cur := StringName(_held.get("mirror", &""))
+	var want: StringName = &"" if not String(cur).is_empty() else &"y"
 	var d = ModuleDefs.get_module(id, {}, -1, want)
 	if d == null:
 		return
 	_held.def = d
-	_held.mirrored = want
+	_held["mirror"] = want
 	_update_held()
 	queue_redraw()
 
@@ -455,3 +476,13 @@ func _draw_module(d, xf: Transform2D, alpha: float) -> void:
 	var loop := pts.duplicate()
 	loop.append(pts[0])
 	draw_polyline(loop, Color(1.0, 1.0, 1.0, 0.55 * alpha), 1.5)
+	# 炮管也画出来：不画的话"这根炮朝哪"只能导出进游戏才知道，
+	# 而镜像后炮管朝后正是这样被发现的（§23.8）
+	if d.barrel_len > 0.0:
+		var dir: Vector2 = xf.basis_xform(Vector2.RIGHT).normalized()
+		var base: Vector2 = _center + (xf * Vector2.ZERO) * _zoom
+		var half: Vector2 = Vector2(-dir.y, dir.x) * (d.barrel_width * 0.5 * _zoom)
+		var tip: Vector2 = base + dir * (d.barrel_len * _zoom)
+		draw_colored_polygon(PackedVector2Array([
+			base + half, tip + half, tip - half, base - half]),
+			Color(0.13, 0.13, 0.16, alpha))

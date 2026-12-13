@@ -85,10 +85,11 @@ static func is_ballistic(id: StringName) -> bool:
 ## 不会污染表里的原始数据（这也让"同一底盘、不同涂装"可以共存）。
 ## overrides 的键和 JSON 一样是字段名，规则也一样：有就写，没有就跳过。
 ## faction ≥ 0 时把所有炮塔的开火归属改成它（子弹不能打自己人）。
-## mirror = true 时返回**镜像派生件**：就地翻面，不落盘、不登记、不进内容清单
-## （DESIGN §23.8）。两侧各自从同一份 JSON 派生，结果必然一致。
+## mirror 返回**镜像派生件**：就地翻面，不落盘、不登记、不进内容清单（DESIGN §23.8）。
+## 两侧各自从同一份 JSON 派生，结果必然一致。三种写法都收：
+##   false / ""  = 不翻；true / "y" = 左右翻；"x" = 上下翻（挂到车底用这个）。
 static func get_module(id: StringName, overrides: Dictionary = {}, faction: int = -1,
-		mirror := false) -> ModuleDef:
+		mirror: Variant = false) -> ModuleDef:
 	_ensure()
 	var key := String(qualify(id))
 	if not _db.has(key):
@@ -106,9 +107,45 @@ static func get_module(id: StringName, overrides: Dictionary = {}, faction: int 
 	var perr := d.solve_ports()
 	if not perr.is_empty():
 		push_error("[module] %s" % perr)
-	if mirror:
-		d.mirror_in_place()
+	var axis := mirror_axis_of(mirror)
+	if not String(axis).is_empty():
+		d.mirror_in_place(axis)
 	return d
+
+
+## 镜像件吸附时该翻哪个轴（§23.8）：两个轴里选"贴上去之后自身旋转最小"的那个，
+## 也就是让模块的 +X 尽量与车体前进方向一致——**炮管朝后就是这里选错了轴**。
+##
+## 为什么不给玩家两个键让他自己记：正确答案由**插座法线 + 自身端口角度**共同决定，
+## 同一个件挂车顶和挂车底答案正好相反。让人记这个等于让人记住旋转矩阵。
+## "" = 这个 id 或端口不存在（调用方原样不动）。
+static func upright_axis(id: StringName, port_id: StringName, socket_normal: Vector2) -> StringName:
+	var best := &""
+	var best_deg := INF
+	for axis in [&"y", &"x"]:
+		var d := get_module(id, {}, -1, axis)
+		var p = d.port(port_id) if d != null else null
+		if p == null:
+			continue
+		# 与 `ModuleDef.mated_xform` 同一个公式：端口法线转到与插座法线相反所需的角
+		var deg := absf(wrapf(rad_to_deg((-socket_normal).angle() - p.normal.angle()), -180.0, 180.0))
+		if deg < best_deg:
+			best_deg = deg
+			best = axis
+	return best
+
+
+## 镜像参数的三种写法 → 轴。`true` 沿用老语义 = 左右翻（`"y"`），老数据不用改。
+static func mirror_axis_of(v) -> StringName:
+	if v is bool:
+		return &"y" if v else &""
+	if v is String or v is StringName:
+		var s := String(v).strip_edges()
+		if s == "x" or s == "X" or s == "上下":
+			return &"x"
+		if s == "y" or s == "Y" or s == "true" or s == "左右":
+			return &"y"
+	return &""
 
 
 ## 把炮弹的开火归属改成 faction。TurretAI 默认 HOSTILE，玩家侧的炮塔必须显式改，

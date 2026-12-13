@@ -1399,6 +1399,12 @@ class TurretAI extends ModuleAbility:
 	## 车体的前向视野决定"能不能看见"，炮塔只负责补角度。
 	var turret_mount := false
 	var turret_rate_deg := 540.0
+	## 瞄准点输入口：**玩家手动瞄的那条线**。默认来源是玩家 hub 的鼠标世界坐标
+	## （`player.mouse_world`），所以玩家车上不接线也是"鼠标指哪打哪"；
+	## AI 车上这个口没有默认来源（`_default_point` 会拒绝给非玩家树鼠标），
+	## 返回 Inf，自然落到下面的雷达 / 外部 target 分支。
+	## 触发源与瞄准源分开，正是"玩家 = 鼠标、AI = 敌人"这件事的落点。
+	var aim_port: StringName = &"aim"
 	## 自动换平面：目标在 AIR 层就用对空弹，否则用对地弹。
 	## 近防塔不需要玩家按 X——它自己按目标**所在的物理层**切。
 	## 不用高度阈值：榴弹在 altitude ≥ H_AIR 时整块切进 AIR 层，
@@ -1545,8 +1551,13 @@ class TurretAI extends ModuleAbility:
 		_cd = maxf(_cd - delta, 0.0)
 		if body.bus == null:
 			return
+		# ① 信号瞄准优先：玩家 hub 的鼠标点。有它 = 这一发听玩家的，下面雷达/target 全部让位。
+		var sig: Vector2 = body.point_value(module, aim_port)
+		var manual := sig.is_finite()
 		var aim := Vector2.INF
-		if projectile_only:
+		if manual:
+			aim = sig
+		elif projectile_only:
 			_scan_cd = maxf(_scan_cd - delta, 0.0)
 			if _scan_cd <= 0.0:
 				_scan_cd = scan_interval
@@ -1603,6 +1614,10 @@ class TurretAI extends ModuleAbility:
 			body.apply_torque(clampf(alpha, -max_alpha, max_alpha) * body.inertia)
 		# V 键关掉近防塔：只停在扳机这一道，前面的锁/换弹/转向全部照跑
 		if not enabled:
+			return
+		# 手动瞄（玩家鼠标）：**转到位不等于扣扳机**。扳机走玩家自己的 `fire` 轴，
+		# 和直射炮同一条语义——鼠标点哪它转哪，按左键才打。
+		if manual and not bool(body.module_axes(module)["fire"]):
 			return
 		if absf(err) > deg_to_rad(aim_tolerance_deg) or _cd > 0.0:
 			return

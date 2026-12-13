@@ -68,8 +68,12 @@ static func verify(name: String) -> String:
 	return ""
 
 
-## 删掉一件锻造件（测试收尸用；界面上不提供删除，玩家想删直接去文件夹）。
-static func discard(name: String) -> void:
+## 删掉一件锻造件（锻造间界面上的「删除」按钮用它）。"" = 删掉了，否则是给人看的原因。
+## 只删**可写内容目录**里那份：锻造间就写在那里，玩家的零件都在那儿。
+static func discard(name: String) -> String:
 	var abs := abs_path(name)
-	if FileAccess.file_exists(abs):
-		DirAccess.remove_absolute(abs)
+	if not FileAccess.file_exists(abs):
+		return "没有 %s（可能本来就不在可写内容目录里）" % rel_path(name)
+	if DirAccess.remove_absolute(abs) != OK:
+		return "删不掉 %s（文件可能被占用）" % abs
+	return ""

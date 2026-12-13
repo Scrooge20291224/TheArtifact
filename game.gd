@@ -118,6 +118,8 @@ var score := 0
 var _rng := RandomNumberGenerator.new()
 var _wall_centers: Array = []
 var _label: Label
+## HUD 的 CanvasLayer：「回主菜单」按钮与确认框都挂在它下面（Control 挂在 Node2D 下面位置会跑）
+var _hud_layer: CanvasLayer = null
 ## 右上角的「可夺取 scope」面板：列出当前 capture_scope 里的候选模块。
 var _scope_label: Label = null
 ## 阶段 54：甲板的初始位置框（世界坐标）。甲板滑走后框留在原地，作为位移参照。
@@ -2696,6 +2698,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if not (event is InputEventKey) or not event.pressed or event.echo:
 		return
+	# ESC = 回主菜单（要先问一句：这一局就这么结束了，联机会话也会断）
+	if event.keycode == KEY_ESCAPE:
+		_ask_back_to_menu()
+		get_viewport().set_input_as_handled()
+		return
 	# 联机客户端：A 类交互在服务器上是"一次操作"，本机只是影子世界，**不能在本地执行**。
 	# 键位映射留在客户端，服务器从头到尾只收到一条命令（它不认识按键）。
 	if NetSession.mode == NetSession.CLIENT and _net_client_key(event):
@@ -4469,6 +4476,7 @@ func _radar_hint() -> String:
 
 func _build_hud() -> void:
 	var layer := CanvasLayer.new()
+	_hud_layer = layer
 	add_child(layer)
 	_label = Label.new()
 	_label.position = Vector2(16, 12)
@@ -4500,7 +4508,39 @@ func _build_hud() -> void:
 		add_child(NetOverlayScript.new())
 	# 特效层：端到端唯一入口，跟着场景一起建（单机 / 服务端 / 客户端都有）
 	add_child(FxLayerScript.new())
+	# 局内退出：左下角常驻按钮（四个角只有这里是空的）+ ESC 快捷方式。
+	# 以前进了局就没有出口，只能关进程——那对玩家来说不叫"能退出"。
+	var back := Button.new()
+	back.text = "回主菜单"
+	back.tooltip_text = "ESC（会先问一句）"
+	back.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	back.offset_left = 16.0
+	back.offset_top = -52.0
+	back.offset_right = 140.0
+	back.offset_bottom = -16.0
+	back.pressed.connect(_ask_back_to_menu)
+	layer.add_child(back)
 	_update_hud()
+
+
+## 回主菜单（入口）。**必须先 `NetSession.stop()`**：不断会话的话，下一局还会挂在
+## 上一局的 host/client 上（端口没释放、静态状态还是上一局的人）。
+## 先问一句：误按 ESC 不该直接丢掉一整局。
+func _ask_back_to_menu() -> void:
+	var dlg := ConfirmationDialog.new()
+	dlg.title = "回主菜单"
+	dlg.dialog_text = "结束这一局，回到入口？\n（联机会话会断开，本局的载具与战果都不保留）"
+	dlg.ok_button_text = "回主菜单"
+	dlg.cancel_button_text = "继续玩"
+	dlg.confirmed.connect(func() -> void:
+		NetSession.stop()
+		get_tree().change_scene_to_file("res://net/lobby.tscn"))
+	# 挂 HUD 层：Control 直接挂在 Node2D 下面会跟着世界坐标跑
+	if is_instance_valid(_hud_layer):
+		_hud_layer.add_child(dlg)
+	else:
+		add_child(dlg)
+	dlg.popup_centered(Vector2i(420, 0))
 
 
 var _last_good_player_pos := Vector2.ZERO

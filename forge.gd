@@ -21,6 +21,7 @@ const ModuleDefs = preload("res://content/prefabs/module_defs.gd")
 const ForgeRules = preload("res://content/prefabs/forge_rules.gd")
 const ForgeFile = preload("res://content/prefabs/forge_file.gd")
 const ArtifactMaterialsScript = preload("res://content/prefabs/artifact_materials.gd")
+const ContentResolver = preload("res://content/content_resolver.gd")
 
 ## 拾取半径（屏幕像素）：顶点/端口/功能圆/箭头各一套，手感不同
 const HIT_VERTEX := 12.0
@@ -60,6 +61,8 @@ var _drag: Dictionary = {}
 
 var _material: StringName = &"armor"
 var _mat_pick: OptionButton
+## 已有零件列表（每行一个「名字 + 删除」）
+var _forged_list: VBoxContainer
 var _name_edit: LineEdit
 var _count_label: Label
 var _hint: Label
@@ -170,6 +173,20 @@ func _build_ui() -> void:
 	reset.pressed.connect(_reset)
 	col.add_child(reset)
 
+	# 已有零件：能造就必须能删——玩家不该为了删一件去翻 AppData（那还是隐藏目录）
+	var list_title := Label.new()
+	list_title.text = "已有零件（%s）" % ForgeFile.DIR
+	col.add_child(list_title)
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(226.0, 92.0)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	col.add_child(scroll)
+	_forged_list = VBoxContainer.new()
+	_forged_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_forged_list.add_theme_constant_override("separation", 2)
+	scroll.add_child(_forged_list)
+	_refresh_forged()
+
 	var back := Button.new()
 	back.text = "返回入口"
 	back.pressed.connect(func(): get_tree().change_scene_to_file("res://net/lobby.tscn"))
@@ -181,6 +198,64 @@ func _build_ui() -> void:
 	add_child(_hint)
 	_refresh_counts()
 	_set_hint("左键逐点点出形状，点回起点或回车闭合；凹角会自动削平（只能造凸形）", false)
+
+
+## 列出内容目录里现有的锻造件（`data/forged/*.json`），每行一个「名字 + 删除」。
+## 从锻造间返回/重进都会重建这个场景，所以新造的件自动出现，不用手动刷新。
+func _refresh_forged() -> void:
+	if _forged_list == null:
+		return
+	for c in _forged_list.get_children():
+		_forged_list.remove_child(c)
+		c.queue_free()
+	var files := ContentResolver.list_files(ForgeFile.DIR)
+	if files.is_empty():
+		var none := Label.new()
+		none.text = "（还没有）"
+		none.modulate = Color(1.0, 1.0, 1.0, 0.5)
+		_forged_list.add_child(none)
+		return
+	for f in files:
+		var n := f.get_file().get_basename()
+		var row := HBoxContainer.new()
+		var lab := Label.new()
+		lab.text = n
+		lab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lab.clip_text = true
+		lab.tooltip_text = ForgeFile.rel_path(n)
+		row.add_child(lab)
+		var del := Button.new()
+		del.text = "删除"
+		del.pressed.connect(_ask_delete_forged.bind(n))
+		row.add_child(del)
+		_forged_list.add_child(row)
+
+
+## 删零件必须先问一句：文件删掉就找不回来了（已经装在车上的那辆车也会读不到这件）。
+func _ask_delete_forged(name: String) -> void:
+	var dlg := ConfirmationDialog.new()
+	dlg.title = "删除零件"
+	dlg.dialog_text = "删除零件「%s」？\n\n文件：%s\n\n删掉之后撤不回来；已经装了这件零件的载具会读不到它（装配台会拦在入口）。" % [
+		name, ForgeFile.rel_path(name)]
+	dlg.ok_button_text = "删除"
+	dlg.cancel_button_text = "算了"
+	dlg.confirmed.connect(func() -> void:
+		_delete_forged(name)
+		dlg.queue_free())
+	dlg.canceled.connect(func() -> void: dlg.queue_free())
+	add_child(dlg)
+	dlg.popup_centered(Vector2i(470, 0))
+
+
+func _delete_forged(name: String) -> void:
+	var err := ForgeFile.discard(name)
+	if not err.is_empty():
+		_show("删除失败：%s" % err, true)
+		return
+	# 让 ModuleDefs 重新扫一遍：托盘（装配台）里那一件要立刻消失
+	ModuleDefs.reload()
+	_refresh_forged()
+	_show("已删除 %s" % ForgeFile.rel_path(name), false)
 
 
 func _refresh_counts() -> void:
@@ -539,6 +614,7 @@ func _on_forge() -> void:
 		return
 	_show("已锻造 → %s（装配间托盘里已经有了）" % ProjectSettings.globalize_path(
 		ForgeFile.abs_path(name)), false)
+	_refresh_forged()
 
 
 
