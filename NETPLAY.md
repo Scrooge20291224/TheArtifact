@@ -341,7 +341,7 @@ M6 = L7            观战 / 接管
 - **传输**：内容同步走**独立 TCP 通道**（可靠、可续传），UDP 只跑游戏流量
 - **导出**：`include_filter` 必须含 `*.json`，否则 pck 里没有内容（现在的预设是坏的）
 
-### 实施计划（按序，每步独立可验收；当前：全部未开始）
+### 实施计划（按序，每步独立可验收；当前：第 1 步完成，下一步第 2 步）
 
 | # | 做什么 | 验收 |
 |---|---|---|
@@ -359,3 +359,24 @@ M6 = L7            观战 / 接管
 - 目标人数与是否分屏
 - 视野是否裁剪（影响 L4 与反作弊口径）
 - 玩家扮演 NPC 是"开局选车"还是"随时热接管"（决定 L1 是否要支持移交）
+
+---
+
+## 第 1 步完成记录 · 内容全量 JSON 化 · 2026-12-13
+
+- **schema 拆三段**：`modules.json` 每条按 `draw`（形状/涂装/炮管，客户端只靠这段就能画）/
+  `sim`（质量/抓地/底盘/推进器/能力）/ `wiring`（信号口）写；加载时摊平成一层，
+  运行期只有一条读取路径。新增 `base` 继承（只写差异），`ability` 覆盖支持按 `type` 选目标。
+- **命名空间**：内置内容一律 `core:` 前缀。查找入口 `ModuleDefs.qualify()` 自动补前缀，
+  所以调用点写不写前缀都能查到同一条；跨端传的 id（快照 def id）一律带前缀。
+- **代码件搬完**：`demo_hull / demo_skirt / demo_glacis / demo_cannon / w2_ciws /
+  w3_ciws_turret / wl1_link / s1_aim / r1_radar / r2_radar_lead`，外加它们依赖的弹种
+  （bullet / bullet_air / shell_semiauto(+air) / ciws_bullet(+air) / shell_grenade_flat）。
+  `demo_defs.gd` 里只剩"按 id 取的短名入口"，不再有第二份数值。
+- **阶段 25 出厂清单**搬进 `vehicles.json` 的 `player_demo`：装哪几块、焊在哪、
+  出厂接线（`turn ← 自己的 steer` = 鼠标驾驶）、视野半径 1500 全是数据；
+  `_make_player_assembly` 只照着摆，接线用**角色名**（hull）寻址而不是下标。
+- **def_registry** 改成 JSON 优先；只有 4 个还没搬的代码弹种
+  （shell_pellet / shell_bouncer / emp_round / test_slug）留在 match 兜底，搬一条删一行。
+- 验收：单测 **148 条全过**（新增 4 条：清单五块 / 顺序与 JSON 一致 / 出厂接线在 /
+  视野半径来自模板）；`arena.tscn` 240 帧、`hub_playtest.tscn` 300 帧无 ERROR。

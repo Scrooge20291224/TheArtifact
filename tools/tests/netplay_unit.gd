@@ -113,6 +113,29 @@ func _silence() -> void:
 
 # ---------------------------------------------------------------- 用例
 
+## 出厂内容：概念示例关的玩家车必须真是 `vehicles.json` 里那张清单
+## （模块、顺序、出厂接线、视野半径）。内容搬家时漏一块，这里当场报。
+func _t_player_prefab() -> void:
+	var asm = game.player_assembly
+	_ok(is_instance_valid(asm) and asm.modules.size() >= 5, "玩家车清单至少 5 块模块")
+	if not is_instance_valid(asm) or asm.modules.size() < 5:
+		return
+	var want := [
+		"core:demo_hull", "core:demo_cannon", "core:demo_skirt",
+		"core:demo_skirt", "core:demo_glacis",
+	]
+	var got: Array = []
+	for i in 5:
+		got.append(String(asm.modules[i].def.id))
+	_ok(got == want, "模块与顺序和 vehicles.json 一致")
+	var hull = asm.modules[0]
+	var w = asm.get_signal_override(hull, &"turn")
+	_ok(w != null and String(w["semantic"]) == "steer" and w["module"] == hull,
+		"出厂接线 turn ← 自己的 steer（鼠标驾驶）")
+	_ok(is_equal_approx(float(game._vision_radius), 1500.0),
+		"视野半径从载具模板读出来（1500）")
+
+
 ## 槽位表：顺序发放、越界不崩、取帧不串。
 func _t_slots() -> void:
 	var p = game.players
