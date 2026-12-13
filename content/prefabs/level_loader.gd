@@ -14,9 +14,13 @@ extends RefCounted
 ##
 ## AI 是**预制代码里的枚举**：JSON 只能从 `AI_KINDS` 里挑一个，不能凭空造行为。
 
-const MAP_PATH := "res://content/data/map.json"
-const NPC_PATH := "res://content/data/npcs.json"
-const LEVEL_PATH := "res://content/data/level.json"
+## 相对内容根（`content/`）的路径：外部同名文件优先，由 ContentResolver 决定从哪读。
+const MAP_PATH := "data/map.json"
+const NPC_PATH := "data/npcs.json"
+const LEVEL_PATH := "data/level.json"
+
+const ContentResolver = preload("res://content/content_resolver.gd")
+const ContentManifestScript = preload("res://content/content_manifest.gd")
 
 const NatureMaterialsScript = preload("res://content/prefabs/nature_materials.gd")
 const ModuleDefsScript = preload("res://content/prefabs/module_defs.gd")
@@ -56,12 +60,16 @@ static func level_ids() -> Array:
 ##   npcs                            → 每个 NPC 的记录 {npc, asm, ai, controller, faction}
 ##   hunters / hunter_asms           → 其中带追击 AI 的那些（关卡脚本要它们算胜负）
 static func load_level(host, level_id: StringName, mode := "") -> Dictionary:
+	# 先走一遍内容清单：缺文件 / 断引用时能给出**祖先链**（谁引用了它），
+	# 比逐个 loader 各报一句更好定位；清单本身也留给联机做内容差集。
+	var manifest := ContentManifestScript.build(level_id)
+	ContentManifestScript.report(manifest)
 	_ensure()
 	var key := String(level_id)
 	var out := {
 		"level": key, "mode": mode, "spawn": null, "spawn_consumed": false, "spawns": {},
 		"walls": 0, "low_obstacles": 0, "markers": 0,
-		"npcs": [], "hunters": [], "hunter_asms": [],
+		"npcs": [], "hunters": [], "hunter_asms": [], "manifest": manifest,
 	}
 	if not _levels.has(key):
 		push_error("[level] 没有登记关卡 id=%s（%s）" % [key, LEVEL_PATH])
@@ -281,12 +289,11 @@ static func _ensure() -> void:
 
 ## 三张表骨架一样：{ "<key>": [ {id, ...}, … ] }。逐条校验，坏条目只跳过自己。
 static func _load_table(path: String, key: String, into: Dictionary, validator: Callable) -> void:
-	var f := FileAccess.open(path, FileAccess.READ)
-	if f == null:
-		push_error("[level] 打不开 %s" % path)
+	var text := ContentResolver.read_text(path)
+	if text.is_empty():
+		push_error("[level] 所有内容根里都没有 %s" % path)
 		return
-	var parsed = JSON.parse_string(f.get_as_text())
-	f.close()
+	var parsed = JSON.parse_string(text)
 	if not (parsed is Dictionary):
 		push_error("[level] %s 不是合法 JSON 对象" % path)
 		return

@@ -208,6 +208,8 @@ const PlayerHubScript = preload("res://players/player_hub.gd")
 ## 由内容脚本摆场/驱动；没登记的仍走 `_apply_test_stage` 里的历史分支（逐关搬迁）。
 const StageRegistryScript = preload("res://content/stage_registry.gd")
 const ContentAPIScript = preload("res://content/api.gd")
+## 内容解析器：所有内容 JSON 的唯一读取入口（外部同名优先，pck 兜底）。
+const ContentResolver = preload("res://content/content_resolver.gd")
 ## 内容层的引擎能力开关（DESIGN §18.6）：屏蔽对某几类引擎功能的入口，
 ## 引擎实现一律保留。默认由内容层给（当前 demo 关掉电子战与对接）。
 const ContentCapsScript = preload("res://content/capabilities.gd")
@@ -2008,6 +2010,9 @@ func _ready() -> void:
 	if TEST_STAGE != 8 and TEST_STAGE != 25 and TEST_STAGE != 54 and TEST_STAGE != 56 and TEST_STAGE != 57:
 		_spawn_reference()
 	_apply_test_stage()
+	# 摆场会触发内容加载（关卡/载具/模块/材质），这里汇总一次"内容从哪儿来的"：
+	# 外部同名文件优先，看这几行就知道这一局用的是外置内容还是 pck 内置。
+	ContentResolver.report()
 	# 联机客户端：摆场全部完成之后、建 HUD 之前冻结本地模拟 + 交出"我的车"。
 	# 顺序有讲究：HUD 第一帧就该是空的（客户端不拥有载具），不能先闪一下房主的读数。
 	if NetSession.mode == NetSession.CLIENT:

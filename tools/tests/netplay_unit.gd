@@ -45,6 +45,8 @@ const NetSession = preload("res://net/net_session.gd")
 const DefRegistry = preload("res://net/def_registry.gd")
 const CommandOutbox = preload("res://net/command_outbox.gd")
 const CommandInbox = preload("res://net/command_inbox.gd")
+const ContentResolver = preload("res://content/content_resolver.gd")
+const ContentManifest = preload("res://content/content_manifest.gd")
 
 
 func _ready() -> void:
@@ -87,6 +89,8 @@ func _ready() -> void:
 	await _t_client_vision()
 	await _t_client_panel()
 	await _t_override_loop()
+	await _t_content_resolver()
+	await _t_content_manifest()
 	await _t_destroy_keeps_hub()
 
 	print("[test] 通过 %d · 失败 %d" % [_pass, _fail])
@@ -937,6 +941,63 @@ func _t_join() -> void:
 
 
 # ---------------------------------------------------------------- 工具
+
+## 内容解析器（NETPLAY 第 2 步）：外部同名优先、缺文件回落 pck。
+## 只测解析顺序本身；"loader 真的走它"由启动日志里的 `[content] ... ← 根` 验收。
+func _t_content_resolver() -> void:
+	var pck := "res://content"
+	var roots: PackedStringArray = ContentResolver.roots()
+	_ok(roots.size() >= 3 and roots[roots.size() - 1] == pck, "pck 永远是最后一个根（兜底）")
+	_ok(roots.has("user://content"), "user://content 在根列表里")
+	# 造一份"外置模块表"：内容只要能被原样读回，就说明解析顺序生效了
+	var dir := "user://test_content"
+	DirAccess.make_dir_recursive_absolute(dir.path_join("data"))
+	var f := FileAccess.open(dir.path_join("data/modules.json"), FileAccess.WRITE)
+	if f == null:
+		_ok(false, "写得进临时内容目录（%s）" % dir)
+		return
+	f.store_string("{\"modules\": [], \"marker\": \"session-wins\"}")
+	f.close()
+	ContentResolver.set_session_root(dir)
+	_ok(ContentResolver.source_of("data/modules.json") == dir, "会话缓存的同名文件优先于 pck")
+	_ok(ContentResolver.read_text("data/modules.json").contains("session-wins"),
+		"读到的确实是外部那一份")
+	_ok(ContentResolver.source_of("data/vehicles.json") == pck, "外部没有的文件回落到 pck")
+	_ok(ContentResolver.read_text("data/no_such_file.json").is_empty(),
+		"哪儿都没有的文件读成空串（交给 loader 报错）")
+	ContentResolver.set_session_root("")
+	_ok(ContentResolver.source_of("data/modules.json") == pck, "撤掉会话缓存后回到 pck")
+	DirAccess.remove_absolute(dir.path_join("data/modules.json"))
+	DirAccess.remove_absolute(dir.path_join("data"))
+	DirAccess.remove_absolute(dir)
+
+
+## 内容清单（NETPLAY 第 3 步）：一关要哪些文件、每个文件什么角色/多大、
+## 引用断了能不能顺着祖先链找到"是谁引用的"。
+func _t_content_manifest() -> void:
+	var m: Dictionary = ContentManifest.build(&"dock_demo")
+	var names: PackedStringArray = ContentManifest.names(m)
+	_ok(names.size() == 7, "清单覆盖 7 个内容文件（当前 %d）" % names.size())
+	for want in ["data/level.json", "data/map.json", "data/npcs.json", "data/vehicles.json",
+			"data/modules.json", "data/artifact_materials.json", "data/nature_materials.json"]:
+		_ok(names.has(want), "清单含 %s" % want)
+	var all_draw := true
+	var size_ok := true
+	for e in m["entries"]:
+		if String(e["kind"]) != "draw":
+			all_draw = false
+		if int(e["size"]) <= 0:
+			size_ok = false
+	_ok(all_draw, "当前 7 个文件都是 draw（客户端缺了画不出来）")
+	_ok(size_ok, "每个条目都带正的文件大小（指纹的地基）")
+	_ok(ContentManifest.is_clean(m), "出厂内容没有缺文件 / 断引用")
+	# 报错定位：不存在的关卡要被点名，并带上"从 level.json 走下来"的链
+	var bad: Dictionary = ContentManifest.build(&"no_such_level")
+	var broken: Array = bad["broken"]
+	_ok(broken.size() == 1 and String(broken[0]["what"]).contains("no_such_level"),
+		"未知关卡被点名（%s）" % (String(broken[0]["what"]) if broken.size() > 0 else "无"))
+	var chain: PackedStringArray = broken[0]["chain"] if broken.size() > 0 else PackedStringArray()
+	_ok(chain.has("data/level.json"), "未知关卡的链从 data/level.json 起")
 
 ## 冻结除指定车以外的一切刚体：让物理隔离测试不被 NPC / 碎片干扰。
 func _freeze_others(keep: Array) -> void:

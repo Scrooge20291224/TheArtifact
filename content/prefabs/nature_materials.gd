@@ -16,10 +16,13 @@ extends RefCounted
 ## 地图层不认"第七码头"这类具体关卡名，只认这些材质 id；
 ## 换一张地图 = 换一份 JSON，不需要改代码。
 
-const DATA_PATH := "res://content/data/nature_materials.json"
+## 相对内容根（`content/`）的路径：外部同名文件优先，由 ContentResolver 决定从哪读。
+const DATA_PATH := "data/nature_materials.json"
 
 ## 合法 kind：决定建场路径，不在表内的条目直接判为非法。
 const KINDS := [&"ground", &"wall", &"low_obstacle", &"marker"]
+
+const ContentResolver = preload("res://content/content_resolver.gd")
 
 static var _db: Dictionary = {}
 static var _loaded := false
@@ -90,12 +93,11 @@ static func _ensure() -> void:
 	if _loaded:
 		return
 	_loaded = true
-	var f := FileAccess.open(DATA_PATH, FileAccess.READ)
-	if f == null:
-		push_error("[nature] 打不开 %s" % DATA_PATH)
+	var text := ContentResolver.read_text(DATA_PATH)
+	if text.is_empty():
+		push_error("[nature] 所有内容根里都没有 %s" % DATA_PATH)
 		return
-	var parsed = JSON.parse_string(f.get_as_text())
-	f.close()
+	var parsed = JSON.parse_string(text)
 	if not (parsed is Dictionary):
 		push_error("[nature] %s 不是合法 JSON 对象" % DATA_PATH)
 		return

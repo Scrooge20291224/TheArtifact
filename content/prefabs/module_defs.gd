@@ -31,10 +31,12 @@ extends RefCounted
 ##
 ## 单条不合法只跳过那一条并报错，不牵连整份文件。
 
-const DATA_PATH := "res://content/data/modules.json"
+## 相对内容根（`content/`）的路径：外部同名文件优先，由 ContentResolver 决定从哪读。
+const DATA_PATH := "data/modules.json"
 
 ## 材质表只用来校验 material id；共用同一份预加载，避免两处各读一遍文件。
 const ArtifactMaterialsScript = preload("res://content/prefabs/artifact_materials.gd")
+const ContentResolver = preload("res://content/content_resolver.gd")
 
 static var _db: Dictionary = {}
 static var _loaded := false
@@ -420,12 +422,11 @@ static func _ensure() -> void:
 	if _loaded:
 		return
 	_loaded = true
-	var f := FileAccess.open(DATA_PATH, FileAccess.READ)
-	if f == null:
-		push_error("[module] 打不开 %s" % DATA_PATH)
+	var text := ContentResolver.read_text(DATA_PATH)
+	if text.is_empty():
+		push_error("[module] 所有内容根里都没有 %s" % DATA_PATH)
 		return
-	var parsed = JSON.parse_string(f.get_as_text())
-	f.close()
+	var parsed = JSON.parse_string(text)
 	if not (parsed is Dictionary):
 		push_error("[module] %s 不是合法 JSON 对象" % DATA_PATH)
 		return

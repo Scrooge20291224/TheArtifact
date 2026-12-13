@@ -21,10 +21,12 @@ extends RefCounted
 ##   var ai := VisionAI.new(); ai.setup(asm, player, rects)
 ##   ai.add_turret(VehiclePrefabs.turret_of(asm, p["turret_index"]))
 
-const DATA_PATH := "res://content/data/vehicles.json"
+## 相对内容根（`content/`）的路径：外部同名文件优先，由 ContentResolver 决定从哪读。
+const DATA_PATH := "data/vehicles.json"
 
 ## 模块表（形状/材料/能力）。用 preload 而不是 class_name：headless 不扫全局类。
 const ModuleDefsScript = preload("res://content/prefabs/module_defs.gd")
+const ContentResolver = preload("res://content/content_resolver.gd")
 
 ## id → 原始 JSON 条目（Dictionary 保持文件顺序，所以 ids() 稳定）
 static var _db: Dictionary = {}
@@ -81,12 +83,11 @@ static func _ensure() -> void:
 	if _loaded:
 		return
 	_loaded = true
-	var f := FileAccess.open(DATA_PATH, FileAccess.READ)
-	if f == null:
-		push_error("[prefab] 打不开 %s" % DATA_PATH)
+	var text := ContentResolver.read_text(DATA_PATH)
+	if text.is_empty():
+		push_error("[prefab] 所有内容根里都没有 %s" % DATA_PATH)
 		return
-	var parsed = JSON.parse_string(f.get_as_text())
-	f.close()
+	var parsed = JSON.parse_string(text)
 	if not (parsed is Dictionary):
 		push_error("[prefab] %s 不是合法 JSON 对象" % DATA_PATH)
 		return

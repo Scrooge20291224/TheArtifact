@@ -8,7 +8,10 @@ extends RefCounted
 ## 单条不合法只跳过那一条并报错，不牵连整份文件；文件读不出来时整表回落到内置默认值，
 ## 引擎照常跑（材质缺失不该让游戏起不来）。
 
-const DATA_PATH := "res://content/data/artifact_materials.json"
+## 相对内容根（`content/`）的路径：外部同名文件优先，由 ContentResolver 决定从哪读。
+const DATA_PATH := "data/artifact_materials.json"
+
+const ContentResolver = preload("res://content/content_resolver.gd")
 
 ## 文件读不出来时的兜底：与 JSON 里那一版同值，保证"没有数据也有游戏"。
 const DEFAULT_MATERIALS := {
@@ -90,12 +93,11 @@ static func _ensure() -> void:
 		return
 	_loaded = true
 	_db = DEFAULT_MATERIALS.duplicate(true)
-	var f := FileAccess.open(DATA_PATH, FileAccess.READ)
-	if f == null:
-		push_error("[material] 打不开 %s，用内置默认材质表" % DATA_PATH)
+	var text := ContentResolver.read_text(DATA_PATH)
+	if text.is_empty():
+		push_error("[material] 所有内容根里都没有 %s，用内置默认材质表" % DATA_PATH)
 		return
-	var parsed = JSON.parse_string(f.get_as_text())
-	f.close()
+	var parsed = JSON.parse_string(text)
 	if not (parsed is Dictionary):
 		push_error("[material] %s 不是合法 JSON 对象，用内置默认材质表" % DATA_PATH)
 		return

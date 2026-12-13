@@ -341,7 +341,7 @@ M6 = L7            观战 / 接管
 - **传输**：内容同步走**独立 TCP 通道**（可靠、可续传），UDP 只跑游戏流量
 - **导出**：`include_filter` 必须含 `*.json`，否则 pck 里没有内容（现在的预设是坏的）
 
-### 实施计划（按序，每步独立可验收；当前：第 1 步完成，下一步第 2 步）
+### 实施计划（按序，每步独立可验收；当前：第 3 步完成，下一步第 4 步）
 
 | # | 做什么 | 验收 |
 |---|---|---|
@@ -354,6 +354,47 @@ M6 = L7            观战 / 接管
 
 护栏（第 4/5 步一起做）：缓存不在加载路径上；开服前同意书；`manifest.json` 保证"缓存能原样再发出去"；单文件/整包上限 + 按最近使用淘汰。
 待确认：内容同步是否允许开第二个 TCP 端口（当前按"允许"预设）。
+
+### 第 2 步完成记录 · 2026-12-13
+
+- 新增 [content_resolver.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/content/content_resolver.gd)：
+  内容 JSON 的**唯一**读取入口。根优先级 `--content-root → 会话缓存 → <exe>/content → user://content → res://content`，
+  **同名外部优先**，外部没有才回落到 pck；`read_text / exists / source_of / roots / hits / report`。
+  每个文件来自哪个根只打印一行，`report()` 启动汇总一次（根列表 + 各自命中数），不刷屏。
+- 5 个 loader 全部改走它（[module_defs.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/content/prefabs/module_defs.gd)、
+  [vehicles.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/content/prefabs/vehicles.gd)、
+  [artifact_materials.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/content/prefabs/artifact_materials.gd)、
+  [nature_materials.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/content/prefabs/nature_materials.gd)、
+  [level_loader.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/content/prefabs/level_loader.gd)）：
+  路径常量改成相对 `content/` 的（`data/modules.json`），`FileAccess` 直读全部删掉，行为不变。
+- `--content-root <path>` **必须写在 `--` 之后**（`godot ... -- --content-root C:/x`）：
+  写在 `--` 之前引擎会当成未知参数直接退出，轮不到我们的代码。
+- [export_presets.cfg](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/export_presets.cfg) `include_filter` 补 `*.json`。
+- 验收：单测 **155 条全过**（新增 7 条：根顺序 / 会话根同名优先 / 回落 pck / 空串交给 loader 报错 / 撤根复原）；
+  `arena.tscn` 240 帧、`hub_playtest.tscn` 300 帧无 ERROR，启动各打一行 `[content] 根 = … → res://content(7)`。
+  外置验证两次：`--content-root` 与 `user://content` 各放一份改过 id 的 `modules.json`，
+  都命中外部那份并让 loader 当场报"引用了未登记的模块"——即**改外部同名文件立即生效**。
+- 未验证：本机没装导出模板，`打包 exe 能读到内容` 这条留到有模板的机器上跑一次。
+
+### 第 3 步完成记录 · 2026-12-13
+
+- 新增 [content_manifest.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/content/content_manifest.gd)：
+  从一关出发顺着真实引用走一遍（`level → map → nature_materials`、`level → npcs → vehicles → modules →
+  artifact_materials`，模块内部再解析 `base` 继承与弹药 id），产出
+  `entries[{name, kind, size}]` + `missing[]` + `broken[]`（两条带**祖先链**）。
+  只读 + 对 id，不构造 ModuleDef、不建节点 —— 跑清单不改变引擎状态。
+- `kind` 当前 7 个文件全是 `draw`（客户端跑同一个关卡场景，缺哪份都画不出来）；
+  `sim`（只有跑逻辑的一端要）留给以后的平衡/参数表，表在 `KINDS` 里一行改。
+- [level_loader.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/content/prefabs/level_loader.gd)
+  `load_level` 第一件事就是建清单并打印，清单同时塞进返回值（`out.manifest`）留给第 4 步做差集。
+- 报错格式：`[manifest] 缺 data/modules.json ← data/vehicles.json ← data/npcs.json ← data/level.json`
+  （近的在前，读起来就是"谁引用了它"）；断 id 同格式，写成 `断引用：模块 core:xxx ← …`。
+- 验收：单测 **168 条全过**（新增 13 条：7 个文件都在清单里、全 draw、size > 0、内容干净、
+  未知关卡被点名且链从 `data/level.json` 起）；`arena` 240 帧、`hub_playtest` 300 帧无 ERROR，
+  启动各打一行 `[manifest] 关卡 dock_demo · 7 个文件 · 31.8 KB`。
+- 真"删一个 JSON"复验：把 `content/data/modules.json` 临时改名后跑 arena，
+  输出上面那行完整链（文件数从 7 降到 5：模块表没了，材质表也跟着不再被引用），
+  跑完已还原、`git status` 里该文件无改动。
 
 ## 4. 开工前需要用户拍板的
 - 目标人数与是否分屏
