@@ -21,6 +21,8 @@ const DEFAULT_MATERIALS := {
 	&"machine": {"density": 6.0, "color": Color(0.60, 0.54, 0.40), "texture": "res://assets/tex/mat_machine.png"},
 	&"electric": {"density": 3.0, "color": Color(0.34, 0.55, 0.60), "texture": "res://assets/tex/mat_electric.png"},
 	&"engine": {"density": 5.0, "color": Color(0.66, 0.42, 0.28), "texture": "res://assets/tex/mat_engine.png"},
+	&"composite": {"density": 2.4, "color": Color(0.70, 0.72, 0.64), "texture": ""},
+	&"alloy": {"density": 2.7, "color": Color(0.56, 0.62, 0.70), "texture": ""},
 }
 const DEFAULT_ARMOR_PER_DENSITY := 8.0
 const DEFAULT_HP_PER_AREA := 0.03

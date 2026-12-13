@@ -52,6 +52,10 @@ const ContentCache = preload("res://net/content_cache.gd")
 const ContentHost = preload("res://net/content_host.gd")
 const ContentClient = preload("res://net/content_client.gd")
 const LevelLoader = preload("res://content/prefabs/level_loader.gd")
+const ModuleDefs = preload("res://content/prefabs/module_defs.gd")
+const BuildFile = preload("res://content/prefabs/build_file.gd")
+const ForgeRules = preload("res://content/prefabs/forge_rules.gd")
+const ForgeFile = preload("res://content/prefabs/forge_file.gd")
 
 
 func _ready() -> void:
@@ -101,7 +105,15 @@ func _ready() -> void:
 	await _t_content_protocol()
 	await _t_content_channel()
 	await _t_content_landing()
+	await _t_ports_and_mirror()
+	await _t_garage_snap()
 	await _t_destroy_keeps_hub()
+	# 这两条会真往内容目录写文件、再真拼一台车出来，放最后跑，免得留下东西影响前面
+	await _t_module_catalog()
+	await _t_build_file()
+	# 锻造间同样会写内容目录（data/forged），也放最后
+	await _t_forge_rules()
+	await _t_forge_file()
 
 	print("[test] 通过 %d · 失败 %d" % [_pass, _fail])
 	# 退出前收尸：声卡上还挂着的播放流会报 "ObjectDB instances were leaked"
@@ -367,6 +379,191 @@ func _t_destroy_keeps_hub() -> void:
 	_ok(h1.asm == null, "P2 的车毁了，hub 的装配体置空")
 	_ok(game.hubs.size() >= 2, "hub 数量不变（人还在）")
 	_ok(is_instance_valid(game.hubs[0].asm), "P1 的车完全不受影响")
+
+
+# ---------------------------------------------------------------- 装配台：拖拽 → 吸附 → 拆下
+
+## 装配台是纯 Control 的配置界面（没有物理），所以可以在无头里直接驱动它的输入函数：
+## 拖近空闲端口必须自动吸附；落位后两端端口都占用（1:1）；再抓起那块必须把端口释放。
+func _t_garage_snap() -> void:
+	var g = load("res://garage.tscn").instantiate()
+	add_child(g)
+	await get_tree().process_frame
+	_ok(g._placed.size() == 1, "装配台只有一块基准车体（%d）" % g._placed.size())
+	var hull: Dictionary = g._placed[0]
+	var rear = hull.def.port(&"rear")
+	if rear == null:
+		_ok(false, "基准车体有 rear 端口（没有就跳过）")
+		g.queue_free()
+		return
+
+	# 从托盘点一块侧裙 → 它跟着鼠标走
+	g._spawn(&"core:skirt")
+	_ok(not g._held.is_empty(), "点托盘后手上有一块模块")
+	# 鼠标拖到 rear 端口附近（差 6px）→ 不按键也该自动吸附
+	var target: Vector2 = g._center + Vector2(hull.xform * rear.pos) + Vector2(0.0, 6.0)
+	g._input(_motion(target))
+	_ok(g._held.has("snap"), "靠近空闲端口就吸附")
+	g._drop()
+	_ok(g._placed.size() == 2, "松手落位（%d 块）" % g._placed.size())
+	_ok(g._used.size() == 2, "两端端口都占用（%d）" % g._used.size())
+
+	# 1:1：已经用掉的端口不再出现在空闲表里
+	var reused := false
+	for f in g._free_ports():
+		if int(f["uid"]) == int(hull.uid) and String(f["id"]) == "rear":
+			reused = true
+	_ok(not reused, "已占用的端口从空闲表里消失（1:1）")
+
+	# 按住已装好的那块拖远 → 端口释放、变回手上的模块
+	var placed: Dictionary = g._placed[1]
+	g._grab_at(g._center + Vector2(placed.xform.origin))
+	_ok(not g._held.is_empty(), "按在已装好的模块上就把它拿起来")
+	_ok(g._placed.size() == 1, "拿起来后车上只剩车体（%d）" % g._placed.size())
+	_ok(g._used.is_empty(), "拿起来后端口全部释放（%d）" % g._used.size())
+	# 拖远到吸附半径外：没有吸附，松手即丢弃
+	g._input(_motion(g._center + Vector2(0.0, 400.0)))
+	_ok(not g._held.has("snap"), "拖远之后不再吸附")
+	g._drop()
+	_ok(g._held.is_empty() and g._placed.size() == 1, "空白处松手 = 丢弃")
+
+	# 基准车体是固定的：按在它身上不会把它拿起来
+	g._grab_at(g._center)
+	_ok(g._held.is_empty(), "基准车体抓不动")
+
+	# 旋转决定"用哪张脸"：转 180° 之后贴上去的端口应当换一个
+	g._spawn(&"core:crane")
+	var near: Vector2 = g._center + Vector2(hull.xform * rear.pos) + Vector2(4.0, 0.0)
+	g._input(_motion(near))
+	var face1: String = String(g._held["snap"]["self_port"]) if g._held.has("snap") else ""
+	g._rotate_held(180.0)
+	g._input(_motion(near))
+	var face2: String = String(g._held["snap"]["self_port"]) if g._held.has("snap") else ""
+	_ok(not face1.is_empty() and not face2.is_empty() and face1 != face2,
+		"转 180° 换一张脸贴上去（%s → %s）" % [face1, face2])
+	g._drop()
+	_ok(g._placed.size() == 2, "吊臂落位（%d 块）" % g._placed.size())
+
+	# 空手滚轮缩放：放大只影响画，点选仍按屏幕坐标换算
+	g._zoom_by(1.5)
+	_ok(absf(g._zoom - 1.5) < 0.001, "空手滚轮放大（%.2f）" % g._zoom)
+	var arm: Dictionary = g._placed[1]
+	g._grab_at(g._center + Vector2(arm.xform.origin) * g._zoom)
+	_ok(not g._held.is_empty(), "放大后仍点得中（拿起来了）")
+	g._drop()
+	# 立刻 free（queue_free 要等下一帧，无头退出时会剩两个孤儿实例）
+	remove_child(g)
+	g.free()
+
+
+func _motion(pos: Vector2) -> InputEventMouseMotion:
+	var e := InputEventMouseMotion.new()
+	e.position = pos
+	return e
+
+
+# ---------------------------------------------------------------- 结构对接端口与镜像（DESIGN §23）
+
+## 端口只用角度描述：位置 = 质心射线与边界的**最近交点**，朝向 = 该边的**外法线**。
+## 镜像则是"同一条定义翻面"：多边形、推进器、舷别、端口角度一起翻，
+## 面积/质量不变，`local_xform` 仍是纯旋转（引擎全程不知道自己在用镜像件）。
+func _t_ports_and_mirror() -> void:
+	var hull := ModuleDefs.get_module(&"core:hull_track")
+	_ok(hull != null, "车体造得出来")
+	if hull == null:
+		return
+	_ok(hull.ports.size() == 4, "车体 4 个端口（%d）" % hull.ports.size())
+	var front = hull.port(&"front")
+	_ok(front != null, "front 端口存在")
+	if front != null:
+		_ok(front.pos.distance_to(Vector2(26.0, 0.0)) < 0.01, "front 落在右边中点（%s）" % front.pos)
+		_ok(front.normal.dot(Vector2.RIGHT) > 0.99, "front 法线朝外（%s）" % front.normal)
+	var top = hull.port(&"top")
+	_ok(top != null and top.normal.dot(Vector2.UP) > 0.99, "top 法线朝外（-90° = 屏幕上方）")
+
+	# 角度 = 轮廓上的一个方向：45° 落在下右角那条边上，法线朝下
+	var diag := ModuleDefs.get_module(&"core:hull_track")
+	var d45 = diag.add_mount_port(&"diag", 45.0)
+	var derr := diag.solve_ports()
+	_ok(derr == "", "后加的 45° 端口解得出（%s）" % derr)
+	_ok(d45.pos.distance_to(Vector2(17.0, 17.0)) < 0.01, "45° 落在下边（%s）" % d45.pos)
+	_ok(d45.normal.dot(Vector2.DOWN) > 0.99, "45° 的法线朝下（%s）" % d45.normal)
+
+	# 端口为空不是错误：弹药/雷达本来就不装配，编辑器按"有没有端口"筛托盘
+	var bullet := ModuleDefs.get_module(&"core:bullet")
+	_ok(bullet != null and bullet.ports.is_empty(), "弹药没有端口（本来就不装配）")
+
+	# 镜像：同一份定义就地翻面
+	var plain := ModuleDefs.get_module(&"core:glacis")
+	var mir := ModuleDefs.get_module(&"core:glacis", {}, -1, true)
+	_ok(mir != null and mir.mirrored, "镜像件带 mirrored 标记")
+	if mir == null or plain == null:
+		_ok(false, "镜像件与本体都要造得出来")
+		return
+	_ok(absf(mir.area() - plain.area()) < 0.001,
+		"镜像后面积不变（%.3f / %.3f）" % [mir.area(), plain.area()])
+	_ok(mir.polygon[0].distance_to(Vector2(6.0, 13.0)) < 0.01,
+		"多边形 x 取反且点序反转（首点 %s）" % mir.polygon[0])
+	var mfront = mir.port(&"front")
+	_ok(mfront != null, "镜像件的端口还在")
+	if mfront != null:
+		_ok(mfront.pos.distance_to(Vector2(-4.0, 0.0)) < 0.01, "端口翻到对面（%s）" % mfront.pos)
+		_ok(mfront.normal.dot(Vector2.LEFT) > 0.99, "端口法线一起翻（%s）" % mfront.normal)
+
+	# 推进器：受力点与推力方向 x 取反、舷别互换、质量（面积 × 密度）不变
+	var hm := ModuleDefs.get_module(&"core:hull_track", {}, -1, true)
+	_ok(hm.thrusters.size() == hull.thrusters.size(), "推进器数量不变")
+	if hm.thrusters.size() == hull.thrusters.size() and hm.thrusters.size() > 0:
+		var a0 = hull.thrusters[0]
+		var b0 = hm.thrusters[0]
+		_ok(absf(b0.offset.x + a0.offset.x) < 0.001 and absf(b0.offset.y - a0.offset.y) < 0.001,
+			"受力点 x 取反（%s → %s）" % [a0.offset, b0.offset])
+		_ok(absf(b0.direction.x + a0.direction.x) < 0.001, "推力方向 x 取反（%s）" % b0.direction)
+		_ok(b0.side != a0.side, "舷别互换")
+	hull.apply_physical_model()
+	hm.apply_physical_model()
+	_ok(absf(hm.mass - hull.mass) < 1e-9, "镜像件质量不变（%.4f / %.4f）" % [hm.mass, hull.mass])
+
+	# 幂等：同一份镜像件不会被翻第二次（否则"点了两次翻转"会回到原样，界面会跳）
+	mir.mirror_in_place()
+	_ok(mir.polygon[0].distance_to(Vector2(6.0, 13.0)) < 0.01, "重复镜像不再翻（幂等）")
+
+	# 吸附公式（配置器与以后的自动拼装共用同一份）：端口点重合、法线相反
+	var rear = hull.port(&"rear")
+	var glacis := ModuleDefs.get_module(&"core:glacis")
+	var gport = glacis.port(&"front")
+	if rear != null and gport != null:
+		var gx: Transform2D = ModuleDef.mated_xform(gport, rear.pos, rear.normal)
+		_ok((gx * gport.pos).distance_to(rear.pos) < 0.001,
+			"吸附后端口点重合（%s / %s）" % [gx * gport.pos, rear.pos])
+		_ok(gport.normal.rotated(gx.get_rotation()).dot(rear.normal) < -0.99,
+			"吸附后两法线相反（%s）" % gport.normal.rotated(gx.get_rotation()))
+
+	# 左手件（给 H 翻转看的）：轮廓本身左右不对称，而且四个面都有端口
+	for id in [&"core:armor_L", &"core:turret_offset", &"core:crane"]:
+		var a = ModuleDefs.get_module(id)
+		if a == null:
+			_ok(false, "%s 造得出来" % String(id))
+			continue
+		_ok(a.ports.size() == 4, "%s 四个面都有端口（%d）" % [String(id), a.ports.size()])
+		var sym := true
+		for p in a.polygon:
+			var found := false
+			for q in a.polygon:
+				if q.distance_to(Vector2(-p.x, p.y)) < 0.01:
+					found = true
+					break
+			if not found:
+				sym = false
+				break
+		_ok(not sym, "%s 轮廓左右不对称（镜像看得出来）" % String(id))
+		# 镜像后端口仍要落在新轮廓上：位置反号、法线反向
+		var b = ModuleDefs.get_module(id, {}, -1, true)
+		var ap = a.port(&"front")
+		var bp = b.port(&"front")
+		_ok(ap != null and bp != null and absf(bp.pos.x + ap.pos.x) < 0.01,
+			"%s 镜像后端口 x 反号（%s → %s）" % [String(id), ap.pos if ap else Vector2.ZERO,
+				bp.pos if bp else Vector2.ZERO])
 
 
 ## 视图模型（L5）：HUD 唯一的数据源必须是**纯数据**。
@@ -1352,3 +1549,270 @@ func _ok(cond: bool, what: String) -> void:
 	else:
 		_fail += 1
 		print("[test] FAIL  %s" % what)
+
+
+# ---------------------------------------------------------------- 模块清单与 build 文件（DESIGN §23.9）
+
+## 托盘里每一件都必须是"真能装"的：端口写得出来、解得出位置、镜像后一个不少。
+## 加模块是这一节最常做的事——少这条，坏端口要等玩家把件拖上去才发现，而且只是"吸不住"。
+func _t_module_catalog() -> void:
+	var with_ports := 0
+	var kinds := {}
+	for id in ModuleDefs.ids():
+		var d = ModuleDefs.get_module(id)
+		if d == null:
+			_ok(false, "模块 %s 造不出来" % String(id))
+			continue
+		if d.ports.is_empty():
+			continue
+		with_ports += 1
+		kinds[d.ports.size()] = true
+		var solved := true
+		for p in d.ports:
+			if p.pos.length() < 0.001:
+				solved = false
+		_ok(solved, "%s 的 %d 个端口都解得出位置" % [String(id), d.ports.size()])
+		var mir = ModuleDefs.get_module(id, {}, -1, true)
+		_ok(mir != null and mir.ports.size() == d.ports.size(),
+			"%s 镜像后端口一个不少" % String(id))
+	_ok(with_ports >= 18, "可装配模块 ≥ 18 件（%d 件）" % with_ports)
+	_ok(kinds.size() >= 4, "端口个数至少有 4 种取值（%d 种）" % kinds.size())
+
+
+## 装配台产物：导出 → 回读 → 进场用的形状；坏配置必须在 `check()` 就挡住。
+## 这条链路是"配置台"与"战场"之间唯一的缝，缝漏了就是"玩家配的车进游戏变成别的车"。
+func _t_build_file() -> void:
+	var g = load("res://garage.tscn").instantiate()
+	add_child(g)
+	await get_tree().process_frame
+	var hull: Dictionary = g._placed[0]
+	# 一件普通件接车尾
+	g._spawn(&"core:demo_pod")
+	g._input(_motion(g._center + Vector2(hull.xform * hull.def.port(&"rear").pos) + Vector2(-6.0, 0.0)))
+	g._drop()
+	_ok(g._placed.size() == 2, "装配台摆好一件（%d 块）" % g._placed.size())
+	# 一件镜像件接车头：H 之后还吸得住，说明端口角度确实跟着翻了
+	g._spawn(&"core:demo_fin")
+	g._flip_held()
+	g._input(_motion(g._center + Vector2(hull.xform * hull.def.port(&"front").pos) + Vector2(6.0, 0.0)))
+	g._drop()
+	_ok(g._placed.size() == 3, "镜像件也吸得上（%d 块）" % g._placed.size())
+	var mirrored := 0
+	for it in g._placed:
+		if bool(it.def.mirrored):
+			mirrored += 1
+	_ok(mirrored == 1, "车上有且只有一件镜像件（%d）" % mirrored)
+
+	var err: String = g._export_json("__unit_build")
+	_ok(err == "", "导出成功（%s）" % err)
+	_ok(BuildFile.exists("__unit_build"),
+		"导出文件在内容根里读得到（%s）" % BuildFile.rel_path("__unit_build"))
+	var again: String = BuildFile.check("__unit_build")
+	_ok(again == "", "导出文件自己校验通过（%s）" % again)
+
+	var b: Dictionary = BuildFile.load_build("__unit_build", Types.Faction.PLAYER)
+	_ok(not b.is_empty(), "能载入成进场用的 specs")
+	if not b.is_empty():
+		var specs: Array = b["specs"]
+		_ok(specs.size() == 3, "载入的模块数与装配台一致（%d）" % specs.size())
+		_ok(int(b["hull_index"]) == 0 and String(specs[0]["def"].id) == "core:demo_hull",
+			"车体排在第一位（%s）" % String(specs[0]["def"].id))
+		var m := 0
+		for s in specs:
+			if bool(s["def"].mirrored):
+				m += 1
+		_ok(m == 1, "mirror 跟着 JSON 走（%d 件镜像）" % m)
+		_ok(is_equal_approx(float(b["vision"]), BuildFile.DEFAULT_VISION), "视野半径是内容数据")
+		_ok((b["wiring"] as Array).size() == 1, "车体带鼠标瞄准就给一条出厂接线")
+
+	# 坏配置：四种典型，全部要在 check()/validate() 这一步就拒绝
+	_ok(BuildFile.validate({"modules": [{"module": "core:demo_skirt", "pos": [0, 0]}]}) != "",
+		"缺 role=hull 报错")
+	_ok(BuildFile.validate({"modules": [{"module": "core:nope", "role": "hull", "pos": [0, 0]}]}) != "",
+		"未登记的模块报错")
+	_ok(BuildFile.validate({"modules": []}) != "", "空 modules 报错")
+	var dup := {"modules": [
+		{"module": "core:demo_hull", "role": "hull", "pos": [0, 0],
+			"mate": {"to": 1, "self": "rear", "other": "front"}},
+		{"module": "core:demo_skirt", "pos": [-40, 0],
+			"mate": {"to": 0, "self": "front", "other": "rear"}},
+		{"module": "core:demo_skirt", "pos": [-70, 0],
+			"mate": {"to": 0, "self": "front", "other": "rear"}},
+	]}
+	_ok(BuildFile.validate(dup) != "", "同一个端口接两次报错")
+
+	# 非法 JSON：文件在，但读不成对象 —— 入场界面必须拦在门外
+	var bad_path := BuildFile.abs_path("__unit_bad")
+	DirAccess.make_dir_recursive_absolute(bad_path.get_base_dir())
+	var f := FileAccess.open(bad_path, FileAccess.WRITE)
+	f.store_string("{ 这不是 JSON")
+	f.close()
+	_ok(BuildFile.check("__unit_bad") != "", "非法 JSON 在 check() 就被挡住")
+	_ok(BuildFile.check("__unit_missing") == "", "没配过车不算失败（走出厂车）")
+
+	# 真让引擎走一遍进场那条路：`selected` 指向这份配置，玩家车就该从它拼出来
+	BuildFile.selected = "__unit_build"
+	var asm = game._make_player_assembly(DemoDefs.demo_hull(), Vector2(600.0, 600.0), 0.0, false)
+	var n: int = asm.modules.size() if is_instance_valid(asm) else -1
+	_ok(n == 3, "进场的车就是从 build 拼出来的（%d 块）" % n)
+	if is_instance_valid(asm):
+		_ok(String(asm.modules[0].def.id) == "core:demo_hull", "车体仍然排第一（控制器挂它）")
+		asm.queue_free()
+	BuildFile.selected = BuildFile.DEFAULT_NAME
+
+	# 收尸：测试产物不能留在玩家内容目录里，否则下一局默认车会变成它
+	for n2 in ["__unit_build", "__unit_bad"]:
+		var p := BuildFile.abs_path(n2)
+		if FileAccess.file_exists(p):
+			DirAccess.remove_absolute(p)
+	remove_child(g)
+	g.free()
+
+
+# ---------------------------------------------------------------- 锻造间（DESIGN §24）
+
+## 锻造间的几何规则：这些判断是玩家唯一能感受到的"能不能造"，错了就是造出来一块废铁。
+## 削角 / 自交 / 圆的内切与互斥 / 正向归一化 / 产物条目，五件事一次测完。
+func _t_forge_rules() -> void:
+	# 凹角：五边形里有一个内凹的顶点，削角必须把形状绷直成矩形
+	var dent := PackedVector2Array([
+		Vector2(-60, -30), Vector2(60, -30), Vector2(60, 30), Vector2(-60, 30), Vector2(20, 10)])
+	_ok(ForgeRules.reflex_index(dent) == 4, "能指出凹角在哪（%d）" % ForgeRules.reflex_index(dent))
+	var fixed := ForgeRules.carve(dent)
+	_ok(fixed.size() == 4, "削角后是 4 个顶点（%d）" % fixed.size())
+	_ok(ForgeRules.reflex_index(fixed) < 0, "削完没有凹角了")
+	_ok(is_equal_approx(absf(ForgeRules.signed_area(fixed)), 7200.0),
+		"削角后面积是矩形（%.1f）" % absf(ForgeRules.signed_area(fixed)))
+	var res := ForgeRules.fix_shape(dent)
+	_ok(int(res["carved"]) == 1 and String(res["error"]) == "",
+		"fix_shape 报出削了 1 个凹角且没有错误（%s）" % String(res["error"]))
+
+	# 自交：像蝴蝶结那样画，削角救不了，必须拒收
+	var bowtie := PackedVector2Array([
+		Vector2(-60, -30), Vector2(60, 30), Vector2(60, -30), Vector2(-60, 30)])
+	_ok(not ForgeRules.crossings(bowtie).is_empty(), "自交能被查出来")
+	var bad := ForgeRules.fix_shape(bowtie)
+	_ok(String(bad["error"]) != "" and not (bad["crossings"] as Array).is_empty(),
+		"自交轮廓给出错误（%s）" % String(bad["error"]))
+
+	# 太小的形状：面积下限之外的不收
+	var tiny := PackedVector2Array([Vector2(0, 0), Vector2(10, 0), Vector2(10, 10), Vector2(0, 10)])
+	_ok(String(ForgeRules.fix_shape(tiny)["error"]) != "", "面积太小的轮廓被拒")
+
+	# 圆：整圆在内 + 圆之间不相交
+	var box := PackedVector2Array([
+		Vector2(-50, -25), Vector2(50, -25), Vector2(50, 25), Vector2(-50, 25)])
+	var r := ForgeRules.radius_of(&"turret")
+	_ok(ForgeRules.circle_inside(box, Vector2.ZERO, r), "居中放得下炮塔（半径 %.0f）" % r)
+	_ok(not ForgeRules.circle_inside(box, Vector2(46.0, 0.0), r), "贴到右边缘就露出来了")
+	_ok(not ForgeRules.circle_inside(box, Vector2(60.0, 0.0), r), "圆心在形状外直接不算")
+	var placed := [{"type": &"turret", "at": Vector2.ZERO}]
+	_ok(not ForgeRules.circle_fits(box, placed, Vector2(10.0, 0.0), 4.0), "两个圆压住了就不行")
+	_ok(ForgeRules.circle_fits(box, placed, Vector2(40.0, 0.0), 4.0), "隔开了就能放第二个")
+
+	# 端口：位置由质心射线现算（与进场后是同一份代码）
+	var right := ForgeRules.port_pos(box, 0.0)
+	_ok(absf(right.x - 50.0) < 0.01 and absf(right.y) < 0.01,
+		"0° 端口落在 +X 那条边上（%s）" % str(right))
+
+	# 正向归一化：把"朝上"的形状转到 +X，端口角度一起转
+	var tall := PackedVector2Array([
+		Vector2(-10, -50), Vector2(10, -50), Vector2(10, 50), Vector2(-10, 50)])
+	var norm := ForgeRules.normalize_forward(tall, [{"id": "p1", "angle": 90.0}], 90.0)
+	var np: PackedVector2Array = norm["polygon"]
+	var minx := INF
+	var maxx := -INF
+	for v in np:
+		minx = minf(minx, v.x)
+		maxx = maxf(maxx, v.x)
+	_ok(absf((maxx - minx) - 100.0) < 0.01, "归一化后长边朝 +X（%.1f）" % (maxx - minx))
+	_ok(absf(float(norm["ports"][0]["angle"])) < 0.01,
+		"指向正前方的端口归一化后是 0°（%.2f）" % float(norm["ports"][0]["angle"]))
+
+	# 产物条目：功能 → 能力/推进器，功能圆位置只作记录
+	var entry := ForgeRules.build_entry("样例", np, &"alloy",
+		norm["ports"], [{"type": &"turret", "at": Vector2.ZERO},
+			{"type": &"thruster", "at": Vector2(0, 5)}])
+	_ok(String(entry["id"]) == "forged:样例", "条目 id 带 forged: 前缀（%s）" % String(entry["id"]))
+	_ok(String(entry["material"]) == "alloy", "材质写进条目")
+	var sim: Dictionary = entry["sim"]
+	var has_turret := false
+	for ab in sim.get("abilities", []):
+		if String(ab.get("type", "")) == "turret_ai":
+			has_turret = true
+	_ok(has_turret, "炮塔功能变成 turret_ai 能力")
+	var thr: Array = sim.get("thrusters", [])
+	_ok(thr.size() == 2, "一个推进器功能 = 一对喷口（%d 个）" % thr.size())
+	_ok((entry["forge"]["functions"] as Array).size() == 2, "功能圆位置记在 forge.functions 里")
+	_ok((entry["mount"]["ports"] as Array).size() == 1, "端口写进 mount.ports")
+	_ok((entry["draw"]["polygon"] as Array).size() == 4, "多边形写进 draw.polygon")
+
+
+## 锻造间那条真链路：画 → 闭合 → 放功能 → 加端口 → 锻造 → 回读 → 装配间能拿到。
+## 这条缝一漏，玩家就是"以为自己造好了，托盘里却没有"。
+func _t_forge_file() -> void:
+	var g = load("res://forge.tscn").instantiate()
+	add_child(g)
+	await get_tree().process_frame
+
+	# 画一个 120×60 的矩形；最后一下是手抖的凹角，应当被自动削掉
+	for p in [Vector2(-60, -30), Vector2(60, -30), Vector2(60, 30), Vector2(-60, 30)]:
+		g._add_point(p)
+	g._add_point(Vector2(20, 10))
+	_ok(g._points.size() == 4, "手抖的凹角被自动削掉（%d 个顶点）" % g._points.size())
+	g._close_shape()
+	_ok(g._closed, "形状闭合成功（%s）" % String(g._hint.text))
+
+	# 功能：炮塔半径 8，120×60 的矩形内切半径 30，放得下；第二个同尺寸的就压上了
+	g._add_function(&"turret")
+	_ok(g._functions.size() == 1, "放了一个炮塔圆")
+	g._add_function(&"turret")
+	_ok(g._functions.size() == 1, "第二个炮塔圆压在第一个上，被拒（%d 个）" % g._functions.size())
+	_ok(g._bad_function() < 0, "已放的功能圆全部合规")
+
+	# 端口：点右边缘 → 角度约 0°
+	g._add_port(g._center + Vector2(60.0, 0.0))
+	_ok(g._ports.size() == 1 and absf(float(g._ports[0]["angle"])) < 1.0,
+		"点边缘加了一个 0° 端口（%.1f）" % float(g._ports[0]["angle"]))
+
+	# 自交的形状不能闭合（同一个界面，换一份数据）
+	g._reset()
+	for p in [Vector2(-60, -30), Vector2(60, 30), Vector2(60, -30), Vector2(-60, 30)]:
+		g._add_point(p)
+	_ok(not g._crossings.is_empty(), "自交的边被标出来")
+	g._close_shape()
+	_ok(not g._closed, "自交形状挡在闭合这一步")
+
+	# 回到合法形状真锻造一次
+	g._reset()
+	for p in [Vector2(-60, -30), Vector2(60, -30), Vector2(60, 30), Vector2(-60, 30)]:
+		g._add_point(p)
+	g._close_shape()
+	g._add_function(&"turret")
+	# 底盘圆半径 6：放在炮塔右边（同一个位置会被"圆与圆不相交"挡住）
+	var c_at := Vector2(40.0, 0.0)
+	_ok(g._placeable(&"chassis", c_at), "底盘圆放在炮塔右侧放得下")
+	g._functions.append({"type": &"chassis", "at": c_at})
+	_ok(g._bad_function() < 0, "两个功能圆都不相交")
+	g._name_edit.text = "__unit_forged"
+	g._on_forge()
+	_ok(ForgeFile.exists("__unit_forged"), "锻造文件落在内容目录里（%s）" % ForgeFile.rel_path("__unit_forged"))
+
+	var id := StringName("forged:__unit_forged")
+	_ok(ModuleDefs.has(id), "ModuleDefs 认得这件锻造件（托盘的来源）")
+	var d = ModuleDefs.get_module(id)
+	_ok(d != null, "锻造件能造出模块定义")
+	if d != null:
+		_ok(d.polygon.size() == 4, "形状是玩家画的 4 边形（%d）" % d.polygon.size())
+		_ok(d.ports.size() == 0, "这份没加端口，就不该有端口（%d）" % d.ports.size())
+		_ok(d.abilities.size() >= 1, "炮塔功能变成了能力（%d 个）" % d.abilities.size())
+		_ok(d.chassis == ModuleDef.CHASSIS_TRACK, "底盘功能写进了 chassis（%s）" % String(d.chassis))
+		_ok(d.area() > ForgeRules.MIN_AREA, "面积过了下限（%.0f）" % d.area())
+
+	# 收尸：锻造件不能留在玩家内容目录里，否则托盘里会多一件假零件
+	ForgeFile.discard("__unit_forged")
+	ModuleDefs.reload()
+	_ok(not ModuleDefs.has(id), "删掉文件后托盘里也不再有了")
+	remove_child(g)
+	g.free()
+

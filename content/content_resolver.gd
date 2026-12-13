@@ -127,6 +127,33 @@ static func read_bytes(rel: String) -> PackedByteArray:
 	return bytes
 
 
+## 列一个目录里的文件：返回**相对 `content/` 的路径**（`data/forged/x.json`），已排序。
+## 只列直接子文件，不递归；目录不存在就跳过那一个根。
+## 同名文件按根优先级合并（高优先的赢）——所以外置一份就能"顶掉" pck 里的同名件，
+## 与 `read_text()` 的"外部同名优先"是同一条规矩，不能在这里换一套。
+## 用途：扫玩家锻造出来的 `data/forged/*.json`（DESIGN §24.4），这类"目录里的东西"
+## 没法在代码里写死文件名。
+static func list_files(rel: String) -> PackedStringArray:
+	_build_roots()
+	var dir := _abs(rel)
+	var out := PackedStringArray()
+	var seen := {}
+	for r in _roots:
+		var d := DirAccess.open(r.path_join(dir))
+		if d == null:
+			continue
+		d.list_dir_begin()
+		var name := d.get_next()
+		while not name.is_empty():
+			if not d.current_is_dir() and not name.begins_with(".") and not seen.has(name):
+				seen[name] = true
+				out.append(dir.path_join(name))
+			name = d.get_next()
+		d.list_dir_end()
+	out.sort()
+	return out
+
+
 ## 文件字节数（-1 = 所有根都没有）。清单指纹用它，不用字符串长度（BOM/换行会差）。
 static func size_of(rel: String) -> int:
 	_build_roots()

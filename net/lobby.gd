@@ -16,6 +16,8 @@ const ContentHostScript = preload("res://net/content_host.gd")
 const ContentCache = preload("res://net/content_cache.gd")
 const ContentManifest = preload("res://content/content_manifest.gd")
 const ContentResolver = preload("res://content/content_resolver.gd")
+## 装配台产物（`data/builds/<名字>.json`）：进场景前在这里过一道校验（DESIGN §23.9）
+const BuildFile = preload("res://content/prefabs/build_file.gd")
 const ARENA := "res://arena.tscn"
 
 var _status: Label
@@ -27,6 +29,8 @@ var _sync = null
 var _buttons: Array = []
 ## 关卡文件：可以从任意文件夹挑；留空 = 用内置关卡的 id 表
 var _level_edit: LineEdit
+## 载具配置：装配台导出的名字（`data/builds/<名字>.json`）；留空 = 出厂模板
+var _build_edit: LineEdit
 
 
 func _ready() -> void:
@@ -46,6 +50,8 @@ func _ready() -> void:
 	col.add_child(_btn("单人（本机）", _on_solo))
 	col.add_child(_btn("做服务（房主）", _on_host))
 	col.add_child(_btn("做客户端（观看）", _on_client))
+	col.add_child(_btn("装配台（试验）", _on_garage))
+	col.add_child(_btn("锻造间（试验）", _on_forge))
 
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
@@ -85,6 +91,20 @@ func _ready() -> void:
 	browse.text = "浏览…"
 	browse.pressed.connect(_on_browse)
 	row3.add_child(browse)
+
+	# 载具配置：装配台导出的那份车（DESIGN §23.9）。留空 = 用出厂模板；
+	# 名字写了但文件不存在也只是回落，只有"文件在却读不动"才会被拦在门外。
+	var row4 := HBoxContainer.new()
+	row4.add_theme_constant_override("separation", 8)
+	col.add_child(row4)
+	var lab4 := Label.new()
+	lab4.text = "载具配置"
+	row4.add_child(lab4)
+	_build_edit = LineEdit.new()
+	_build_edit.text = BuildFile.DEFAULT_NAME
+	_build_edit.placeholder_text = "留空 = 出厂模板"
+	_build_edit.custom_minimum_size = Vector2(240.0, 0.0)
+	row4.add_child(_build_edit)
 
 	_status = Label.new()
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -130,11 +150,34 @@ func _btn(text: String, fn: Callable) -> Button:
 
 
 func _on_solo() -> void:
+	if not _gate_build():
+		return
 	NetSession.stop()
 	# 单人不用服务器那份内容：撤掉上一次联机留下的会话根，免得缓存文件继续遮住 pck
 	ContentResolver.set_session_root("")
 	ContentResolver.set_level_file(_level_edit.text)
 	get_tree().change_scene_to_file(ARENA)
+
+
+## 载具配置这一道门（DESIGN §23.9）：配过车就**必须**读得动。
+## 读不动 = 停在入口、只报原因，不进战场（"带半台车进场"比"进不去"难查得多）。
+## 名字留空、或者文件不存在，都当作"用出厂模板"——那不是失败，状态栏提一句即可。
+func _gate_build() -> bool:
+	var name := _build_edit.text.strip_edges()
+	if name.is_empty():
+		BuildFile.selected = ""
+		return true
+	if not BuildFile.exists(name):
+		BuildFile.selected = ""
+		_status.text = "没有 %s，用出厂车进场" % BuildFile.rel_path(name)
+		return true
+	var err := BuildFile.check(name)
+	if err.is_empty():
+		BuildFile.selected = name
+		return true
+	BuildFile.selected = ""
+	_status.text = "载具配置加载失败：%s —— 已停在入口，未进入战场。" % err
+	return false
 
 
 func _on_browse() -> void:
@@ -148,6 +191,8 @@ func _on_browse() -> void:
 
 
 func _on_host() -> void:
+	if not _gate_build():
+		return
 	# 做服务端就是用本机内容：客户端同步过来的内容本来就落在这一份里（exe 同级 content/），
 	# 所以不存在"用缓存还是用本机"的选择，也不该带着上一局的会话根。
 	ContentResolver.set_session_root("")
@@ -158,6 +203,20 @@ func _on_host() -> void:
 		_status.text = err
 		return
 	get_tree().change_scene_to_file(ARENA)
+
+
+## 装配台（DESIGN §23 · 实验版）：纯配置界面，目前不落盘，只看拖拽/吸附的手感。
+func _on_garage() -> void:
+	NetSession.stop()
+	ContentResolver.set_session_root("")
+	get_tree().change_scene_to_file("res://garage.tscn")
+
+
+## 锻造间（DESIGN §24 · 实验版）：玩家自己画零件，产物进装配间托盘。
+func _on_forge() -> void:
+	NetSession.stop()
+	ContentResolver.set_session_root("")
+	get_tree().change_scene_to_file("res://forge.tscn")
 
 
 func _on_client() -> void:
@@ -203,6 +262,11 @@ func _on_sync_done(ok: bool, dir: String, message: String) -> void:
 	# 它已经落在本机内容目录里了，这一局就加载它；没有就回内置关卡。
 	var lvl_name := ContentManifest.level_entry(_sync.entries)
 	ContentResolver.set_level_file("" if lvl_name.is_empty() else ContentCache.root().path_join(lvl_name))
+	# 客户端本机也有一台"影子车"要摆：配置读不动同样不进场
+	if not _gate_build():
+		_bar.visible = false
+		_set_busy(false)
+		return
 	var err := NetSession.start_client(_ip.text.strip_edges(), _port_value())
 	if err != "":
 		_status.text = err

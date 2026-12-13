@@ -33,6 +33,11 @@ extends RefCounted
 
 ## 相对内容根（`content/`）的路径：外部同名文件优先，由 ContentResolver 决定从哪读。
 const DATA_PATH := "data/modules.json"
+## 玩家锻造出来的零件（DESIGN §24.4）：**一个文件一条模块**，id 一律 `forged:<文件名>`。
+## 与 `data/modules.json` 的条目同 schema，所以装配/进场那些下游代码一行不改。
+const FORGED_DIR := "data/forged"
+## 锻造件的命名空间前缀（内置件是 `core:`）
+const FORGED_PREFIX := "forged:"
 
 ## 材质表只用来校验 material id；共用同一份预加载，避免两处各读一遍文件。
 const ArtifactMaterialsScript = preload("res://content/prefabs/artifact_materials.gd")
@@ -80,7 +85,10 @@ static func is_ballistic(id: StringName) -> bool:
 ## 不会污染表里的原始数据（这也让"同一底盘、不同涂装"可以共存）。
 ## overrides 的键和 JSON 一样是字段名，规则也一样：有就写，没有就跳过。
 ## faction ≥ 0 时把所有炮塔的开火归属改成它（子弹不能打自己人）。
-static func get_module(id: StringName, overrides: Dictionary = {}, faction: int = -1) -> ModuleDef:
+## mirror = true 时返回**镜像派生件**：就地翻面，不落盘、不登记、不进内容清单
+## （DESIGN §23.8）。两侧各自从同一份 JSON 派生，结果必然一致。
+static func get_module(id: StringName, overrides: Dictionary = {}, faction: int = -1,
+		mirror := false) -> ModuleDef:
 	_ensure()
 	var key := String(qualify(id))
 	if not _db.has(key):
@@ -93,6 +101,13 @@ static func get_module(id: StringName, overrides: Dictionary = {}, faction: int 
 		_apply_field(d, String(k), overrides[k])
 	if faction >= 0:
 		_apply_faction(d, faction)
+	# 端口位置依赖**最终**多边形（overrides 可能换壳），所以放在最后解；
+	# 镜像则必须在解之后，因为它自己会改多边形与端口角度。
+	var perr := d.solve_ports()
+	if not perr.is_empty():
+		push_error("[module] %s" % perr)
+	if mirror:
+		d.mirror_in_place()
 	return d
 
 
@@ -138,6 +153,8 @@ static func _apply_field(d: ModuleDef, key: String, v) -> void:
 			_add_ports(d, v, false)
 		"ability":
 			_patch_ability(d, v)
+		"mount":
+			_add_mount(d, v)
 		_:
 			if key in d:
 				d.set(key, _coerce(d.get(key), v))
@@ -198,6 +215,32 @@ static func _add_ports(d: ModuleDef, v, is_input: bool) -> void:
 			d.add_input_port(pid, sem, shape, StringName(String(raw.get("default", ""))))
 		else:
 			d.add_output_port(pid, sem, shape)
+
+
+## 结构对接端口（DESIGN §23）：`{"ports": [{"id": "front", "angle": 0}, …], "origin": [x, y]}`。
+## 只认两个键：端口自己的 id / angle，和可选的射线原点覆盖。位置与法线不写——
+## 那是从多边形现算的，写死会在 `overrides.polygon` 换壳后飘到车体外。
+static func _add_mount(d: ModuleDef, v) -> void:
+	if not (v is Dictionary):
+		return
+	var o = v.get("origin", null)
+	if o is Array and o.size() >= 2:
+		d.mount_origin = Vector2(float(o[0]), float(o[1]))
+		d.has_mount_origin = true
+	var arr = v.get("ports", [])
+	if not (arr is Array):
+		return
+	for raw in arr:
+		if not (raw is Dictionary):
+			continue
+		var pid := StringName(String(raw.get("id", "")))
+		if pid.is_empty():
+			push_error("[module] %s 的 mount.ports 有一条缺 id（已跳过）" % String(d.id))
+			continue
+		if d.port(pid) != null:
+			push_error("[module] %s 的端口 id=%s 重复（已跳过）" % [String(d.id), String(pid)])
+			continue
+		d.add_mount_port(pid, float(raw.get("angle", 0.0)))
 
 
 ## 覆盖已有能力的一段参数（改这一份，不新增）。
@@ -455,6 +498,54 @@ static func _ensure() -> void:
 		_db[id] = e
 	if _db.is_empty():
 		push_error("[module] %s 里一条合法模块都没有" % DATA_PATH)
+	_load_forged()
+
+
+## 扫 `data/forged/*.json`：**一个文件一条模块**，id 用文件名（`forged:<名字>`），
+## 文件里的 `id` 一律被覆盖——玩家改文件名就等于改 id，两个 id 同源没必要各写一份。
+## 单条坏只跳过那一条（与 modules.json 同一套容错）。
+static func _load_forged() -> void:
+	for rel in ContentResolver.list_files(FORGED_DIR):
+		if not rel.ends_with(".json"):
+			continue
+		var text := ContentResolver.read_text(rel)
+		if text.strip_edges().is_empty():
+			push_error("[module] %s 读不出来或内容为空（跳过）" % rel)
+			continue
+		var parsed = JSON.parse_string(text)
+		if not (parsed is Dictionary):
+			push_error("[module] %s 不是合法 JSON 对象（跳过）" % rel)
+			continue
+		# 允许两种写法：整条就是一个条目，或者包一层 `{"modules": [ … ]}`（取第一条）
+		var raw = parsed
+		if parsed.has("modules") and parsed["modules"] is Array and not (parsed["modules"] as Array).is_empty():
+			raw = (parsed["modules"] as Array)[0]
+		if not (raw is Dictionary):
+			push_error("[module] %s 里没有模块条目（跳过）" % rel)
+			continue
+		var name := rel.get_file().get_basename()
+		var id := FORGED_PREFIX + name
+		if _db.has(id):
+			push_error("[module] id=%s 重复，跳过后一条（%s）" % [id, rel])
+			continue
+		var e := _flatten(raw)
+		e["id"] = id
+		# 没写 label 就用文件名：玩家在托盘里看到的是自己起的名字，不是一串 id
+		if String(e.get("label", "")).is_empty():
+			e["label"] = name
+		var err := _validate(e)
+		if not err.is_empty():
+			push_error("[module] %s 不合法：%s（已跳过）" % [id, err])
+			continue
+		_db[id] = e
+
+
+## 扔掉缓存重新读一遍。锻造间写完盘之后调它，新件当场出现在装配间托盘里
+## （静态缓存跨场景保留，不重读就要重启才看得见）。
+static func reload() -> void:
+	_db = {}
+	_loaded = false
+	_ensure()
 
 
 ## 只校验"字段化填不出来"的必要结构：形状、材质、底盘、能力类型、性能曲线。

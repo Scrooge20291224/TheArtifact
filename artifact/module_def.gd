@@ -459,3 +459,174 @@ func apply_physical_model() -> void:
 	mass = a * d * ArtifactMaterialsScript.mass_per_area_density()
 	armor = d * ArtifactMaterialsScript.armor_per_density()
 	hp = a * ArtifactMaterialsScript.hp_per_area()
+
+
+# ---------------------------------------------------------------- 结构对接端口
+#
+# DESIGN §23：装配的连接**只认端口**，几何上碰到一起不算连接（两块模块在拐角压住是正常搭法）。
+# 端口只用**一个角度**描述，位置与朝向都由多边形现算：
+#   角度 → 从射线原点（默认质心）打一条射线，与边界的**最近交点** = 端口位置；
+#   那个交点所在的边 → **朝外法线** = 端口朝向。
+# 好处：`overrides.polygon` 换了壳，端口自动跟着新轮廓走，不会飘到车体外。
+# 与 `SignalPort`（inputs/outputs）是两回事：那个管"收发信号"，这里管"焊在哪儿"。
+
+## 一个结构对接端口。`angle` 是作者写的，`pos/normal` 是 `solve_ports()` 算出来的。
+class MountPort:
+	var id: StringName = &""
+	## 模块局部角度（度）：0° = 局部 +X（车头方向），**顺时针为正**（与 Godot `rotation` 同向）
+	var angle := 0.0
+	## 派生量：模块局部坐标下的位置与朝外法线
+	var pos := Vector2.ZERO
+	var normal := Vector2.RIGHT
+
+var ports: Array = []
+## 射线原点覆盖：凹多边形（C 形装甲）的面积质心可能落在轮廓外，从那儿打射线会从外面穿进来。
+## 写了就用它，没写用质心；质心在轮廓外又没写，`solve_ports()` 会报错而不是静默猜。
+var mount_origin := Vector2.ZERO
+var has_mount_origin := false
+## 这份定义是镜像派生出来的（只给调试/界面看，不参与任何逻辑）
+var mirrored := false
+
+
+func add_mount_port(id: StringName, angle_deg: float) -> MountPort:
+	var p := MountPort.new()
+	p.id = id
+	p.angle = angle_deg
+	ports.append(p)
+	return p
+
+
+func port(id: StringName) -> MountPort:
+	for p in ports:
+		if p.id == id:
+			return p
+	return null
+
+
+## 求所有端口的 `pos` / `normal`。返回 "" = 都算出来了，否则是错误说明。
+## 必须在多边形定稿之后调用（`get_module()` 在应用 overrides 之后、镜像之后各调一次）。
+## 没有端口不报错：弹药、雷达这类本来就不装配，编辑器那边按"有没有端口"筛托盘即可。
+func solve_ports() -> String:
+	if ports.is_empty():
+		return ""
+	var origin := mount_origin if has_mount_origin else polygon_centroid()
+	if polygon.size() >= 3 and not Geometry2D.is_point_in_polygon(origin, polygon):
+		return "模块 %s 的射线原点落在轮廓外（凹形件请写 mount.origin）" % String(id)
+	for p in ports:
+		var dir := Vector2(cos(deg_to_rad(p.angle)), sin(deg_to_rad(p.angle)))
+		var hit := ray_hit(origin, dir)
+		if hit.is_empty():
+			return "模块 %s 的端口 %s（%.1f°）打不到多边形边界" % [String(id), String(p.id), p.angle]
+		p.pos = hit["pos"]
+		p.normal = hit["normal"]
+	return ""
+
+
+## 射线与多边形边界求交：`{"pos": Vector2, "normal": Vector2}`，打不到返回 {}。
+## 射线正好穿过顶点时会同时命中两条边：把"距离几乎一样"的命中一起收集、法线取平均
+## （此时两条边都算合理，平均不会偏到哪一侧）。
+func ray_hit(origin: Vector2, dir: Vector2) -> Dictionary:
+	var n := polygon.size()
+	if n < 3:
+		return {}
+	var hits: Array = []
+	for i in n:
+		var a := polygon[i]
+		var b := polygon[(i + 1) % n]
+		var e := b - a
+		var den := dir.cross(e)
+		if absf(den) < 1e-9:
+			continue  # 与这条边平行，没有唯一交点
+		var diff := a - origin
+		var t := diff.cross(e) / den
+		var s := diff.cross(dir) / den
+		if t <= 1e-6 or s < -1e-6 or s > 1.0 + 1e-6:
+			continue
+		hits.append({"t": t, "pos": origin + dir * t, "edge": i})
+	if hits.is_empty():
+		return {}
+	hits.sort_custom(func(x, y): return float(x["t"]) < float(y["t"]))
+	var best: Dictionary = hits[0]
+	var acc := Vector2.ZERO
+	var count := 0
+	for h in hits:
+		if absf(float(h["t"]) - float(best["t"])) > 0.05:
+			break
+		acc += _edge_normal(int(h["edge"]), origin)
+		count += 1
+	if count <= 0:
+		return {"pos": best["pos"], "normal": dir}
+	return {"pos": best["pos"], "normal": (acc / float(count)).normalized()}
+
+
+## 第 i 条边的**朝外**法线：方向用"边中点相对射线原点"定向，
+## 所以顺时针、逆时针写的多边形都能得到朝外的法线（不依赖顶点绕向）。
+func _edge_normal(i: int, origin: Vector2) -> Vector2:
+	var n := polygon.size()
+	var a := polygon[i]
+	var b := polygon[(i + 1) % n]
+	var nrm := (b - a).orthogonal().normalized()
+	if nrm.dot((a + b) * 0.5 - origin) < 0.0:
+		nrm = -nrm
+	return nrm
+
+
+## 面积质心（鞋带公式；与 `area()` 同一套顶点）。退化成一条线时退回顶点平均。
+func polygon_centroid() -> Vector2:
+	var n := polygon.size()
+	if n < 3:
+		return Vector2.ZERO
+	var a2 := 0.0
+	var acc := Vector2.ZERO
+	for i in n:
+		var p := polygon[i]
+		var q := polygon[(i + 1) % n]
+		var cr := p.cross(q)
+		a2 += cr
+		acc += (p + q) * cr
+	if absf(a2) < 1e-6:
+		var s := Vector2.ZERO
+		for p in polygon:
+			s += p
+		return s / float(n)
+	return acc / (3.0 * a2)
+
+
+## 求"把自己的 `port` 插到目标端口上"时的位姿：**端口点重合、法线相反**（DESIGN §23.4）。
+## 配置器与以后的自动拼装共用这一处，避免两边各写一遍公式走样。
+static func mated_xform(port: MountPort, target_pos: Vector2, target_normal: Vector2) -> Transform2D:
+	var rot := (-target_normal).angle() - port.normal.angle()
+	return Transform2D(rot, target_pos - port.pos.rotated(rot))
+
+
+## 就地镜像（关于模块局部 Y 轴，即左右翻转）。DESIGN §23.8。
+##
+## 为什么不是"转到另一侧就行"：反射是反定向变换，旋转是保向的。只有本身对称的模块
+## （例如菱形侧裙）旋转 180° 才等价于镜像；L 形首上、偏置炮塔这类**有手性**的件，
+## 旋转过去是另一个形状。
+##
+## 为什么翻"定义"而不是给 `local_xform` 塞反射：`local_xform` 在引擎里被当作**纯旋转**用
+## （推进器 `basis_xform`、炮管 `get_rotation()`、炮塔视觉、绘制），负行列式会把这些
+## 一处一处在只有装了镜像件时才错；`CollisionShape2D` 也不接受负缩放。
+## 所以镜像只发生在数据层，引擎拿到的永远是一份"普通模块"。
+func mirror_in_place() -> void:
+	if mirrored:
+		return
+	mirrored = true
+	# 多边形：x 取反 + 反转点序（保绕向，否则凸包形状会退化）
+	var flipped := PackedVector2Array()
+	for i in range(polygon.size() - 1, -1, -1):
+		flipped.append(Vector2(-polygon[i].x, polygon[i].y))
+	polygon = flipped
+	# 推进器：受力点与推力方向一起翻，舷别互换（镜像件本来就该在另一舷出力）
+	for t in thrusters:
+		t.offset = Vector2(-t.offset.x, t.offset.y)
+		t.direction = Vector2(-t.direction.x, t.direction.y).normalized()
+		t.side = Types.Side.RIGHT if t.side == Types.Side.LEFT else Types.Side.LEFT
+	# 贴图朝向跟着翻，否则左右两件看起来一样
+	visual_rotation_deg = -visual_rotation_deg
+	# 端口角度：关于 Y 轴翻 → 180° - angle（位置由多边形现算，因此自动跟上）
+	for p in ports:
+		p.angle = fposmod(180.0 - p.angle, 360.0)
+	# 多边形换了，交点也换了：必须重解
+	solve_ports()

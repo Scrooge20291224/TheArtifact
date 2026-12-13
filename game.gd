@@ -1,4 +1,4 @@
-﻿extends Node2D
+extends Node2D
 
 ## 「猎杀牛头人」重制版：用新架构的最小可跑组装。
 ## 玩家 = 单模块载具（核心 + 控制器 + 四推进器），牛头人 = 单模块逃跑 AI，
@@ -202,6 +202,9 @@ var _hijack_held_prev := false
 const DockDemoScript = preload("res://levels/dock_demo.gd")
 ## 载具模板表（content/data/vehicles.json）：模块 id + 相对位姿 + 出厂接线 + 视野。
 const VehiclePrefabsScript = preload("res://content/prefabs/vehicles.gd")
+## 装配台产物（content/prefabs/build_file.gd，`data/builds/<名字>.json`）：
+## 玩家自己配的车优先于出厂模板（DESIGN §23.9）。
+const BuildFileScript = preload("res://content/prefabs/build_file.gd")
 ## 阶段 52 的场景声明表（玩家装什么只在那张表里写一次）
 const Stage52Data = preload("res://data/stage52.gd")
 ## 玩家身份层（NETPLAY L1）：一台车 = 可换的载具，一个人 = 常驻的 hub。
@@ -2590,10 +2593,20 @@ func _prefab_role_module(asm, role: String, hull_index: int):
 func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float, builtin_wireless := false, mouse_drive := true) -> AssemblyBody:
 	# 概念示例关的出厂清单住在 `vehicles.json`（`player_demo`）：装哪几块、焊在哪、
 	# 出厂接线、视野半径全是内容数据，引擎只负责照着摆。
+	# **玩家在装配台配过车就用玩家的**（`data/builds/<名字>.json`，§23.9）；
+	# 没配过（文件不存在）才回落到出厂模板。配置存在但坏了这件事应该在入口界面就被拦住，
+	# 这里再坏一次说明那道门漏了——报错并回落，至少不带着半台车进战场。
 	# 其余阶段仍是"单块底盘 + 内置枪"的测试件，走下面的历史分支。
 	var prefab: Dictionary = {}
 	if TEST_STAGE == 25:
-		prefab = VehiclePrefabsScript.get_prefab(&"player_demo", Types.Faction.PLAYER)
+		prefab = BuildFileScript.load_build(BuildFileScript.selected, Types.Faction.PLAYER)
+		if not prefab.is_empty():
+			# 一行指认"这局开的是玩家配的车"：没它的话，配装生效与否只能靠数模块猜
+			print("[build] 用玩家配装 %s：%d 块模块" % [
+				BuildFileScript.rel_path(BuildFileScript.selected),
+				(prefab["specs"] as Array).size()])
+		else:
+			prefab = VehiclePrefabsScript.get_prefab(&"player_demo", Types.Faction.PLAYER)
 	var specs: Array = []
 	var wiring: Array = []
 	var hull_index := 0
@@ -5512,4 +5525,3 @@ func _random_safe_position() -> Vector2:
 		if ok:
 			return pos
 	return fallback
-

@@ -199,6 +199,14 @@
 			"id": "core:hull_track",
 			"label": "履带底盘（车体）",
 			"material": "armor",
+			"mount": {
+				"ports": [
+					{"id": "front", "angle": 0},
+					{"id": "rear", "angle": 180},
+					{"id": "top", "angle": -90},
+					{"id": "bottom", "angle": 90}
+				]
+			},
 			"comment": "material=armor：载具车体一直是装甲钢（7.8），不是玩家 T-001 的骨架钢（4.5）。改这里会让整车的质量/装甲/血量一起变。性能随损开在这里，是因为推力全部由这块模块的推进器产生——它残血，整车就掉推力。",
 			"draw": {
 				"polygon": [[-26, -17], [26, -17], [26, 17], [-26, 17]],
@@ -241,6 +249,12 @@
 			"id": "core:turret_base",
 			"label": "炮塔底座",
 			"material": "weapon",
+			"mount": {
+				"ports": [
+					{"id": "front", "angle": 0},
+					{"id": "rear", "angle": 180}
+				]
+			},
 			"comment": "性能随损开在炮塔上：炮塔模块残血 → 冷却按曲线拉长（射速下降）。弹种/射速/射程由每台车的 ability 覆盖。",
 			"draw": {
 				"polygon": [[-14, -10], [12, -10], [16, 0], [12, 10], [-14, 10], [-16, 0]],
@@ -276,6 +290,12 @@
 			"id": "core:skirt",
 			"label": "侧裙",
 			"material": "armor",
+			"mount": {
+				"ports": [
+					{"id": "front", "angle": 0},
+					{"id": "rear", "angle": 180}
+				]
+			},
 			"draw": {
 				"polygon": [[-31, 0], [-26, -4.5], [26, -4.5], [31, 0], [26, 4.5], [-26, 4.5]],
 				"color": [0.46, 0.48, 0.52]
@@ -285,15 +305,81 @@
 			"id": "core:glacis",
 			"label": "首上装甲",
 			"material": "armor",
+			"mount": {
+				"ports": [
+					{"id": "front", "angle": 0},
+					{"id": "rear", "angle": 180}
+				]
+			},
 			"draw": {
 				"polygon": [[-6, -13], [4, -8], [4, 8], [-6, 13]],
 				"color": [0.54, 0.56, 0.60]
 			}
 		},
 		{
+			"id": "core:armor_L",
+			"label": "L 形侧甲",
+			"material": "armor",
+			"comment": "左手件：轮廓左右不对称，按 H 镜像后是反 L。四个面都能挂",
+			"mount": {
+				"ports": [
+					{"id": "front", "angle": 0},
+					{"id": "rear", "angle": 180},
+					{"id": "top", "angle": -90},
+					{"id": "bottom", "angle": 90}
+				]
+			},
+			"draw": {
+				"polygon": [[-14, -10], [6, -10], [6, -2], [-4, -2], [-4, 10], [-14, 10]],
+				"color": [0.62, 0.58, 0.42]
+			}
+		},
+		{
+			"id": "core:turret_offset",
+			"label": "偏置炮塔基座",
+			"material": "weapon",
+			"comment": "右手件：右半边是直的、左半边斜切，镜像后缺口换到另一侧",
+			"mount": {
+				"ports": [
+					{"id": "front", "angle": 0},
+					{"id": "rear", "angle": 180},
+					{"id": "top", "angle": -90},
+					{"id": "bottom", "angle": 90}
+				]
+			},
+			"draw": {
+				"polygon": [[-12, -9], [12, -9], [12, 9], [-4, 9], [-12, 4]],
+				"color": [0.50, 0.55, 0.62]
+			}
+		},
+		{
+			"id": "core:crane",
+			"label": "单侧吊臂",
+			"material": "armor",
+			"comment": "最明显的一件：长臂只往右边伸，镜像后整条臂翻到左边",
+			"mount": {
+				"ports": [
+					{"id": "front", "angle": 0},
+					{"id": "rear", "angle": 180},
+					{"id": "top", "angle": -90},
+					{"id": "bottom", "angle": 90}
+				]
+			},
+			"draw": {
+				"polygon": [[-6, -4], [18, -4], [18, 0], [26, 0], [26, 6], [-6, 6]],
+				"color": [0.70, 0.50, 0.30]
+			}
+		},
+		{
 			"id": "core:engine_deck",
 			"label": "尾部引擎舱",
 			"material": "engine",
+			"mount": {
+				"ports": [
+					{"id": "front", "angle": 0},
+					{"id": "rear", "angle": 180}
+				]
+			},
 			"draw": {
 				"polygon": [[-8, -11], [8, -11], [8, 11], [-8, 11]],
 				"color": [0.58, 0.40, 0.30]
@@ -336,6 +422,14 @@
 			"id": "core:demo_hull",
 			"label": "车体",
 			"material": "armor",
+			"mount": {
+				"ports": [
+					{"id": "front", "angle": 0},
+					{"id": "rear", "angle": 180},
+					{"id": "top", "angle": -90},
+					{"id": "bottom", "angle": 90}
+				]
+			},
 			"comment": "概念示例关的玩家车体：物理参数照抄 T-001 履带（抓地/差速转向一个不改），只把矩形换成车头收窄的车体多边形。推力已含玩家动力倍率 1.33（620→824.6，反推 496→659.68），所以这里写死数值，不再乘系数。核心带鼠标瞄准能力：是否接管转向由接线决定（turn ← 自己的 steer）。",
 			"draw": {
 				"polygon": [[-34, -16], [24, -16], [34, -8], [34, 8], [24, 16], [-34, 16]],
@@ -381,6 +475,15 @@
 			"id": "core:demo_skirt",
 			"label": "侧裙",
 			"material": "armor",
+			"comment": "四个面都能挂：玩家车出厂时是直接烘焙在车体两侧的，加了端口之后装配台也能拿它当侧裙板用。",
+			"mount": {
+				"ports": [
+					{"id": "front", "angle": 0},
+					{"id": "rear", "angle": 180},
+					{"id": "top", "angle": -90},
+					{"id": "bottom", "angle": 90}
+				]
+			},
 			"draw": {
 				"polygon": [[-29, 0], [-24, -4.5], [24, -4.5], [29, 0], [24, 4.5], [-24, 4.5]],
 				"color": [0.42, 0.46, 0.53]
@@ -390,6 +493,13 @@
 			"id": "core:demo_glacis",
 			"label": "首上装甲",
 			"material": "armor",
+			"comment": "只给前后两个端口：这块是楔形件，上下两条面是斜的（法线朝上下偏外），挂上去会把子件带斜，所以不提供竖直方向的插口。",
+			"mount": {
+				"ports": [
+					{"id": "front", "angle": 0},
+					{"id": "rear", "angle": 180}
+				]
+			},
 			"draw": {
 				"polygon": [[-6, -14], [4, -8], [4, 8], [-6, 14]],
 				"color": [0.52, 0.56, 0.62]
@@ -400,6 +510,12 @@
 			"label": "主炮",
 			"base": "core:w4_semiauto",
 			"comment": "半自动炮的玩家版：只换外形与炮口位置。多边形必须是凸的（引擎直接塞进 ConvexPolygonShape2D），所以炮管用一段长斜面收窄。muzzle_offset 跟着炮管尖走，否则子弹从炮管中段蹦出来。",
+			"mount": {
+				"ports": [
+					{"id": "front", "angle": 0},
+					{"id": "rear", "angle": 180}
+				]
+			},
 			"draw": {
 				"polygon": [[-20, -8], [0, -8], [30, -2.5], [30, 2.5], [0, 8], [-20, 8]]
 			},
@@ -414,6 +530,165 @@
 			"ability": {
 				"type": "weapon",
 				"muzzle_offset": [40, 0]
+			}
+		},
+		{
+			"id": "core:demo_wedge",
+			"label": "楔形车首",
+			"material": "composite",
+			"comment": "只有一个 rear 端口：车首本来就是路的尽头，多给端口反而让人以为还能往前接。陶瓷复合，轻、薄、装甲低——装配台上换这一件整车质量明显变轻。",
+			"mount": {
+				"ports": [
+					{"id": "rear", "angle": 180}
+				]
+			},
+			"draw": {
+				"polygon": [[-12, -13], [2, -13], [14, -5], [14, 5], [2, 13], [-12, 13]],
+				"color": [0.66, 0.70, 0.58]
+			}
+		},
+		{
+			"id": "core:demo_hex_deck",
+			"label": "六边甲板",
+			"material": "frame",
+			"comment": "六个面全开（前后上下 + 两个 45° 斜面），是托盘里端口最多的一件：拿它当中枢，别的件能往八个方向接。骨架材质，质量中等。",
+			"mount": {
+				"ports": [
+					{"id": "front", "angle": 0},
+					{"id": "rear", "angle": 180},
+					{"id": "top", "angle": -90},
+					{"id": "bottom", "angle": 90},
+					{"id": "ne", "angle": -45},
+					{"id": "se", "angle": 45}
+				]
+			},
+			"draw": {
+				"polygon": [[-22, -8], [0, -16], [22, -8], [22, 8], [0, 16], [-22, 8]],
+				"color": [0.50, 0.62, 0.52]
+			}
+		},
+		{
+			"id": "core:demo_light_turret",
+			"label": "轻型炮塔",
+			"material": "weapon",
+			"comment": "只有 front 与 bottom 两个端口：bottom 插在车体的 top 上，front 是炮口方向。带 turret_ai，进游戏会自动索敌开火——装配台上它只是块形状。",
+			"mount": {
+				"ports": [
+					{"id": "front", "angle": 0},
+					{"id": "bottom", "angle": 90}
+				]
+			},
+			"draw": {
+				"polygon": [[-12, -8], [8, -8], [14, 0], [8, 8], [-12, 8], [-14, 0]],
+				"color": [0.55, 0.52, 0.46],
+				"barrel_len": 18.0,
+				"barrel_width": 6.0
+			},
+			"sim": {
+				"abilities": [
+					{
+						"type": "turret_ai",
+						"turret_mount": true,
+						"turret_rate_deg": 400.0,
+						"use_radar": false,
+						"bullet": "core:bullet",
+						"bullet_speed": 950.0,
+						"fire_interval": 0.45,
+						"range_max": 600.0,
+						"aim_tolerance_deg": 3.0,
+						"spread_deg": 1.0
+					}
+				]
+			}
+		},
+		{
+			"id": "core:demo_radar_mast",
+			"label": "雷达桅杆",
+			"material": "electric",
+			"comment": "一根竖杆，只有 bottom 一个端口：立着插在甲板上。电路材质，密度最低，基本不压车。",
+			"mount": {
+				"ports": [
+					{"id": "bottom", "angle": 90}
+				]
+			},
+			"draw": {
+				"polygon": [[-4, -12], [4, -12], [4, 4], [-4, 4]],
+				"color": [0.38, 0.78, 0.82]
+			},
+			"sim": {
+				"abilities": [
+					{"type": "radar"}
+				]
+			}
+		},
+		{
+			"id": "core:demo_pod",
+			"label": "侧挂舱",
+			"material": "machine",
+			"comment": "三个端口（前/后/上）：挂在车体侧面后还能继续往前接一件、或者在上头再叠一块。机械材质，密度介于骨架与装甲之间。",
+			"mount": {
+				"ports": [
+					{"id": "front", "angle": 0},
+					{"id": "rear", "angle": 180},
+					{"id": "top", "angle": -90}
+				]
+			},
+			"draw": {
+				"polygon": [[-10, -6], [10, -6], [10, 6], [-10, 6]],
+				"color": [0.62, 0.56, 0.42]
+			}
+		},
+		{
+			"id": "core:demo_fin",
+			"label": "尾翼",
+			"material": "alloy",
+			"comment": "轮廓左右不对称（下宽上窄、右边多出一截），H 镜像之后翻到另一边；三个端口（前/上/下），用来验证不对称件也能随便接。",
+			"mount": {
+				"ports": [
+					{"id": "front", "angle": 0},
+					{"id": "top", "angle": -90},
+					{"id": "bottom", "angle": 90}
+				]
+			},
+			"draw": {
+				"polygon": [[-6, -4], [10, -4], [10, -18], [-2, -18]],
+				"color": [0.60, 0.64, 0.72]
+			}
+		},
+		{
+			"id": "core:demo_stern",
+			"label": "尾部配重舱",
+			"material": "engine",
+			"comment": "八角形、四个面（前/后/上/下）：切角是为了让它在装配台上跟别的方块一眼分得开。发动机材质，密度高，放车尾能把质心压回去。",
+			"mount": {
+				"ports": [
+					{"id": "front", "angle": 0},
+					{"id": "rear", "angle": 180},
+					{"id": "top", "angle": -90},
+					{"id": "bottom", "angle": 90}
+				]
+			},
+			"draw": {
+				"polygon": [[-6, -12], [6, -12], [12, -6], [12, 6], [6, 12], [-6, 12], [-12, 6], [-12, -6]],
+				"color": [0.60, 0.44, 0.34]
+			}
+		},
+		{
+			"id": "core:demo_plate",
+			"label": "长侧板",
+			"material": "composite",
+			"comment": "又细又长的一块板，四个面（前/后/上/下）。当横梁用：从左舷接到右舷、或者把两块件串成一条线。陶瓷复合，长而不沉。",
+			"mount": {
+				"ports": [
+					{"id": "front", "angle": 0},
+					{"id": "rear", "angle": 180},
+					{"id": "top", "angle": -90},
+					{"id": "bottom", "angle": 90}
+				]
+			},
+			"draw": {
+				"polygon": [[-32, -5], [32, -5], [32, 5], [-32, 5]],
+				"color": [0.74, 0.68, 0.52]
 			}
 		},
 		{

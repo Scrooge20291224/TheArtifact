@@ -49,6 +49,19 @@
 			"density": 5.0,
 			"color": [0.66, 0.42, 0.28],
 			"texture": "res://assets/tex/mat_engine.png"
+		},
+		{
+			"id": "composite",
+			"label": "陶瓷复合",
+			"comment": "轻而硬：密度只有装甲钢的三成，装甲值随之掉，但同样面积的质量小得多。装配台上最容易看出差别的一种——同一块板换它，整车明显变轻。没有贴图，画纯色（assembly.material_texture 找不到就退回顶点色）。",
+			"density": 2.4,
+			"color": [0.70, 0.72, 0.64]
+		},
+		{
+			"id": "alloy",
+			"label": "轻合金",
+			"density": 2.7,
+			"color": [0.56, 0.62, 0.70]
 		}
 	]
 }
