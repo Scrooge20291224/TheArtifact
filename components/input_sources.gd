@@ -61,11 +61,19 @@ class Network extends InputSource:
 	## `net/input_inbox.gd` 的实例（鸭子类型：只要有 latest(slot) 即可）
 	var inbox = null
 	var slot := -1
+	## 这台车：收到带瞄准点的帧就写进 `mouse_world`（转向/炮口都读它）。
+	## 不写的话，服务端会用**自己**的鼠标给它瞄准——客户端就会看到
+	## "车对着服务端那边的坐标转"。
+	var body = null
 
 	func poll(_delta: float) -> InputFrame:
 		if inbox == null:
 			return InputFrame.new()
-		return inbox.latest(slot)
+		# 带上当前时刻：链路断了以后不能拿"最后一帧满油门"一直开下去
+		var f: InputFrame = inbox.latest(slot, Time.get_ticks_msec())
+		if is_instance_valid(body) and f.has_aim():
+			body.mouse_world = f.mouse_world
+		return f
 
 
 ## 原地打转：只给转向、不给油门。左右两端反向喷口的差动会形成力偶，

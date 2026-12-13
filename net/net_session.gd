@@ -10,6 +10,7 @@ extends RefCounted
 ## 可靠性（重连 / 幂等命令）留给会话层 L6，这里不为个别包做重传。
 
 const InputCodec = preload("res://net/input_codec.gd")
+const InputInbox = preload("res://net/input_inbox.gd")
 const SnapshotCodec = preload("res://net/snapshot_codec.gd")
 const Command = preload("res://net/command.gd")
 const CommandOutbox = preload("res://net/command_outbox.gd")
@@ -34,11 +35,16 @@ static var error := ""
 
 ## 服务端：已知客户端 "ip:port" -> {ip, port, seen, slot}
 static var clients := {}
-## 服务端：新连接到达时问上层"这个连接归哪个 hub 槽位"。
-## 归属是**会话层**的事（L6 才做加入/选车），传输层不猜：没设回调就一律 -1。
+## 服务端：新连接到达时问上层"这个连接归哪个 hub 槽位、哪台车"。
+## 归属是**会话层**的事（加入 / 选车），传输层不猜：回调返回 {slot, net_id}，
+## 返回 {slot: -1} 表示"现在没有车"——命令会被拒，客户端面板为空。
 static var on_arrival: Callable = Callable()
+## 服务端：所有远端玩家的输入收件箱（slot -> 最新帧），hub 的 Network 源直接读它
+static var input_inbox = InputInbox.new()
 ## 服务端：本帧解出来的命令，等上层执行 [{key, slot, cmd}]
 static var _commands: Array = []
+## 服务端：本帧掉线的连接 [{key, slot}]，等上层回收
+static var _departed: Array = []
 ## 服务端：每个连接的收件箱（有序 + 幂等）"key" -> CommandInbox
 static var _inboxes := {}
 ## 服务端：命令统计
@@ -62,6 +68,9 @@ static var _input_accum := 0.0
 static var _input_tick := 0
 ## 客户端：命令队列（停等重发），连接前为 null
 static var outbox = null
+## 客户端：服务端分给我的身份（hello 下行）。-1 = 还没有车
+static var my_slot := -1
+static var my_net_id := -1
 ## 客户端：命令上行统计与最近一条回执
 static var tx_commands := 0
 static var rx_acks := 0
@@ -126,10 +135,14 @@ static func stop() -> void:
 	clients.clear()
 	_inboxes.clear()
 	_commands.clear()
+	_departed.clear()
+	input_inbox = InputInbox.new()
 	outbox = null
 	snapshot = {}
 	connected = false
 	snapshots = 0
+	my_slot = -1
+	my_net_id = -1
 	rx_inputs = 0
 	rx_commands = 0
 	cmd_acked = 0
@@ -158,23 +171,35 @@ static func poll_server(delta: float) -> int:
 		var p := peer.get_packet_port()
 		var key := "%s:%d" % [ip, p]
 		if not clients.has(key):
-			# 新连接：槽位由上层给（没给就 -1，命令会被拒：不知道你是谁）
+			# 新连接：问上层要"这个人是谁"（槽位 + 载具 id）。上层开了车就回槽位，
+			# 传输层立刻把 hello 发过去——客户端拿到它之前不知道自己有车。
 			var slot := -1
+			var net_id := -1
 			if on_arrival.is_valid():
-				slot = int(on_arrival.call(key))
+				var r = on_arrival.call(key)
+				if r is Dictionary:
+					slot = int(r.get("slot", -1))
+					net_id = int(r.get("net_id", -1))
 			clients[key] = {"ip": ip, "port": p, "seen": now, "slot": slot}
 			_inboxes[key] = CommandInbox.new()
+			if slot >= 0:
+				send_hello(key, slot, net_id)
 		clients[key]["seen"] = now
 		if buf.size() < 2:
 			continue
 		if buf[0] == InputCodec.MAGIC_A and buf[1] == InputCodec.MAGIC_T:
-			# 输入是连续量：这里只记账，真正"最新覆盖"的语义在 InputInbox 里
+			# 输入是连续量：只有已经有车（槽位 >= 0）的连接才收，否则没人会读它
 			rx_inputs += 1
+			var s := int(clients[key]["slot"])
+			if s >= 0:
+				input_inbox.receive(s, buf, now)
 		elif buf[0] == Command.MAGIC_A and buf[1] == Command.MAGIC_C:
 			rx_commands += 1
 			_accept_command(key, buf)
 	for k in clients.keys():
 		if now - int(clients[k]["seen"]) > int(TIMEOUT * 1000.0):
+			# 掉线：把槽位交回上层，由它回收那台车（传输层不认识车）
+			_departed.append({"key": k, "slot": int(clients[k]["slot"])})
 			clients.erase(k)
 			_inboxes.erase(k)
 	_send_accum += delta
@@ -209,6 +234,14 @@ static func take_commands() -> Array:
 	return out
 
 
+## 本帧掉线的连接 [{key, slot}]。上层据此回收那台车——不回收就会看到
+## "旧的还在、新的又来，两台都还听同一个客户端"。
+static func take_departures() -> Array:
+	var out := _departed
+	_departed = []
+	return out
+
+
 ## 给某条连接回一条执行结果。结果码见 `net/command.gd`。
 static func send_ack(key: String, seq: int, code: int) -> void:
 	if mode != HOST or peer == null or seq <= 0:
@@ -225,6 +258,17 @@ static func send_ack(key: String, seq: int, code: int) -> void:
 		cmd_rejected += 1
 	peer.set_dest_address(String(c["ip"]), int(c["port"]))
 	peer.put_packet(Command.encode_ack(seq, code))
+
+
+## 服务端 → 客户端：你是谁（槽位 + 载具 net_id）。
+static func send_hello(key: String, slot: int, net_id: int) -> void:
+	if mode != HOST or peer == null:
+		return
+	var c = clients.get(key)
+	if c == null:
+		return
+	peer.set_dest_address(String(c["ip"]), int(c["port"]))
+	peer.put_packet(Command.encode_hello(slot, net_id))
 
 
 ## 客户端：把一条命令交给链路（seq 由 `CommandOutbox` 发号）。
@@ -261,7 +305,8 @@ static func broadcast(bytes: PackedByteArray) -> int:
 
 
 ## 客户端每帧调一次。返回这帧是否拿到了新快照。
-static func poll_client(delta: float) -> bool:
+## `frame` = 本机玩家这一帧的输入（键位翻译留在客户端）；服务端只见到推力与转向。
+static func poll_client(delta: float, frame: InputFrame = null) -> bool:
 	if mode != CLIENT or peer == null:
 		return false
 	var got := false
@@ -286,12 +331,18 @@ static func poll_client(delta: float) -> bool:
 				last_ack_code = int(a["code"])
 				if outbox != null:
 					outbox.on_ack(last_ack_seq)
+		elif buf[0] == Command.MAGIC_A and buf[1] == Command.MAGIC_H:
+			# 服务端给我开了车：记住"我是谁"。之后 HUD / 面板 / 命令都有了归属
+			var hh := Command.decode_hello(buf)
+			if hh["ok"]:
+				my_slot = int(hh["slot"])
+				my_net_id = int(hh["net_id"])
 	# 心跳 + 占位：服务端靠它认识"我在这个地址"
 	_input_accum += delta
 	if _input_accum >= 1.0 / SEND_HZ:
 		_input_accum = 0.0
 		_input_tick += 1
-		peer.put_packet(InputCodec.encode(InputFrame.new(), _input_tick))
+		peer.put_packet(InputCodec.encode(frame if frame != null else InputFrame.new(), _input_tick))
 	# 命令重发：丢包 / 回执丢包都靠这里补上
 	_flush_commands()
 	if connected and Time.get_ticks_msec() - last_rx_ms > int(TIMEOUT * 1000.0):

@@ -16,10 +16,13 @@ extends RefCounted
 
 const MAGIC_A := 65
 const MAGIC_T := 84
-const VERSION := 1
-const SIZE := 20
+## v2：加了瞄准点（8 字节）。字段表一变就 +1，服务器据此拒收旧客户端。
+const VERSION := 2
+const SIZE := 28
 const BIT_FIRE := 1
 const BIT_HANDBRAKE := 2
+## 下面 8 字节的瞄准点是否有效（无鼠标环境 / AI 输入没有瞄准点）
+const BIT_AIM := 4
 
 
 static func encode(f: InputFrame, tick: int) -> PackedByteArray:
@@ -32,11 +35,16 @@ static func encode(f: InputFrame, tick: int) -> PackedByteArray:
 		bits |= BIT_FIRE
 	if f.handbrake:
 		bits |= BIT_HANDBRAKE
+	if f.has_aim():
+		bits |= BIT_AIM
 	sp.put_8(bits)
 	sp.put_u32(tick & 0xFFFFFFFF)
 	sp.put_float(f.throttle)
 	sp.put_float(f.steer)
 	sp.put_float(f.strafe)
+	# 瞄准点是世界坐标：两边是同一张图、同一套坐标，直接原样传
+	sp.put_float(f.mouse_world.x)
+	sp.put_float(f.mouse_world.y)
 	return sp.data_array
 
 
@@ -62,6 +70,13 @@ static func decode(buf: PackedByteArray) -> Dictionary:
 	f.throttle = sp.get_float()
 	f.steer = sp.get_float()
 	f.strafe = sp.get_float()
+	var ax := sp.get_float()
+	var ay := sp.get_float()
+	if (bits & BIT_AIM) != 0:
+		var aim := Vector2(ax, ay)
+		# 坏掉的瞄准点等价于"没有瞄准点"：不能让它把车转向算爆
+		if aim.is_finite():
+			f.mouse_world = aim
 	if not (is_finite(f.throttle) and is_finite(f.steer) and is_finite(f.strafe)):
 		return bad
 	# 网络边界：只在边界上做一次钳制，物理侧就不用再怀疑输入是否合法

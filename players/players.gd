@@ -38,6 +38,12 @@ func slot_of_core(core) -> int:
 	return int(_slot_of_core.get(core, -1))
 
 
+## 人走了：把核心从槽位表里摘掉。车要回收，映射不能留着悬空引用。
+func unbind_core(core) -> void:
+	if core != null:
+		_slot_of_core.erase(core)
+
+
 ## 这颗核心绑定的槽位帧；没有绑定（无人兵器）返回 null，调用方据此回落到本刚体帧。
 func frame_of_core(core):
 	if core == null or not _slot_of_core.has(core):

@@ -24,6 +24,7 @@ var _fired := 0
 ## 客户端：每 2 秒发一条命令，用回执证明"按键 → 服务器执行 → 回执"整条链路通
 var _cmd_t := 0.0
 var _cmd_sent := 0
+var _logged_body := -1
 
 
 func _ready() -> void:
@@ -63,14 +64,21 @@ func _physics_process(delta: float) -> void:
 
 
 func _probe_client(delta: float) -> void:
-	# 命令上行：不需要人按键，自动发一条"修复"——回执码就是链路通不通的证据
+	# 命令上行：不需要人按键，自动发"打残骸 / 修复"交替——回执码就是链路通不通的证据，
+	# 而且这两条只会作用在服务端**给我开的那台车**上（不会碰房主的车）。
 	_cmd_t += delta
 	if _cmd_t >= 2.0:
 		_cmd_t = 0.0
-		var seq := NetSession.send_command(CommandScript.make(CommandScript.T_REPAIR))
+		var t := CommandScript.T_BREAK_WRECK if (_cmd_sent % 2) == 0 else CommandScript.T_REPAIR
+		var seq := NetSession.send_command(CommandScript.make(t))
 		if seq > 0:
 			_cmd_sent += 1
-			print("[probe] 客户端发了第 %d 条命令（seq=%d）" % [_cmd_sent, seq])
+			print("[probe] 客户端发了第 %d 条命令（%s seq=%d）" % [
+				_cmd_sent, CommandScript.type_name(t), seq])
+	if NetSession.my_net_id >= 0 and NetSession.my_net_id != _logged_body:
+		_logged_body = NetSession.my_net_id
+		print("[probe] 客户端拿到身份：槽位 %d · 我的车 net_id %d" % [
+			NetSession.my_slot, NetSession.my_net_id])
 	_t += delta
 	if _t < 2.0:
 		return

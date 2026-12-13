@@ -26,12 +26,16 @@ extends RefCounted
 const MAGIC_A := 65
 const MAGIC_C := 67
 const MAGIC_K := 75
+## 'H'：服务端下行"你是谁"（槽位 + 载具 id）
+const MAGIC_H := 72
 const VERSION := 1
 ## 端口名 / 语义名上限：都是 `StringName` 级的小标识，24 字节足够
 const MAX_STR := 24
 ## 最小包长：2 + 1 + 4 + 1 + 4 + 4 + 1 + 1
 const MIN_SIZE := 18
 const ACK_SIZE := 8
+## hello：2 + 1 + 2 + 4
+const HELLO_SIZE := 9
 
 ## A 类（现在就能执行）。B 类只占号不实现，见下。
 const T_SWITCH_CIWS := 1
@@ -143,6 +147,32 @@ static func decode(buf: PackedByteArray) -> Dictionary:
 	cmd["port"] = port
 	cmd["semantic"] = semantic
 	return {"ok": true, "cmd": cmd, "why": ""}
+
+
+## 服务端 → 客户端：告诉这条连接"你现在是哪一号槽位、哪一台车"。
+## 布局：'A' 'H' | 版本 | slot(u16) | net_id(u32)
+## 在客户端拿到 hello 之前，它没有任何"我的车"，HUD/面板是空的、命令会被拒。
+static func encode_hello(slot: int, net_id: int) -> PackedByteArray:
+	var sp := StreamPeerBuffer.new()
+	sp.put_8(MAGIC_A)
+	sp.put_8(MAGIC_H)
+	sp.put_8(VERSION)
+	sp.put_16(slot & 0xFFFF)
+	sp.put_u32(net_id & 0xFFFFFFFF)
+	return sp.data_array
+
+
+static func decode_hello(buf: PackedByteArray) -> Dictionary:
+	var bad := {"ok": false, "slot": -1, "net_id": -1}
+	if buf.size() != HELLO_SIZE:
+		return bad
+	var sp := StreamPeerBuffer.new()
+	sp.data_array = buf
+	if sp.get_8() != MAGIC_A or sp.get_8() != MAGIC_H:
+		return bad
+	if sp.get_8() != VERSION:
+		return bad
+	return {"ok": true, "slot": int(sp.get_u16()), "net_id": int(sp.get_u32())}
 
 
 static func encode_ack(seq: int, code: int) -> PackedByteArray:

@@ -66,6 +66,10 @@ func _mix(a: Dictionary, b: Dictionary, k: float) -> Dictionary:
 			"rot": eb["rot"],
 			"vel": eb["vel"],
 			"modules": eb["modules"],
+			# 接线覆盖不是连续量，直接取后一帧。**不能漏**：
+			# 漏了这一路，插值出来的每一帧都会被当成"没有接线"，
+			# 客户端的信号面板就会一直显示旧接线（而车是按新接线开的）。
+			"ov": eb.get("ov", []),
 		}
 		if ba.has(id):
 			var ea: Dictionary = ba[id]

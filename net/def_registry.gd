@@ -39,6 +39,25 @@ static func make(id: StringName):
 			return DemoDefs.grenade_direct()
 		"test_slug":
 			return DemoDefs.test_slug()
+		# 概念示例关的玩家车：车体 / 侧裙 / 首上 / 主炮都是**代码里拿多边形拼的**，
+		# 不在 JSON 模块表里。不登记的话，客户端给这台车烘影子体只会得到一串通用弹体
+		# ——看起来就是"只有几个点"，而服务端一切正常。
+		"demo_hull":
+			return DemoDefs.demo_hull()
+		"demo_skirt":
+			return DemoDefs.demo_skirt()
+		"demo_glacis":
+			return DemoDefs.demo_glacis()
+		"demo_cannon":
+			return DemoDefs.demo_cannon()
+		# 近防塔 / 拦截塔：同样是代码拼的件，玩家车出厂就带，客户端必须认得
+		"w2_ciws":
+			return DemoDefs.weapon_ciws()
+		"w3_ciws_turret":
+			return DemoDefs.ciws_turret()
+		# 无线模块：玩家车出厂带一块（无线配对），客户端也要认得
+		"wl1_link":
+			return DemoDefs.wireless()
 	if ModuleDefsScript.has(id):
 		return ModuleDefsScript.get_module(id)
 	return null

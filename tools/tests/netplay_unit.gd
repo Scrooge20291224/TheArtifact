@@ -41,6 +41,8 @@ const SnapshotBuffer = preload("res://net/snapshot_buffer.gd")
 const PuppetWorld = preload("res://net/puppet_world.gd")
 const Fx = preload("res://net/fx.gd")
 const CommandScript = preload("res://net/command.gd")
+const NetSession = preload("res://net/net_session.gd")
+const DefRegistry = preload("res://net/def_registry.gd")
 const CommandOutbox = preload("res://net/command_outbox.gd")
 const CommandInbox = preload("res://net/command_inbox.gd")
 
@@ -76,8 +78,14 @@ func _ready() -> void:
 	await _t_snapshot()
 	await _t_snapshot_buffer()
 	await _t_bullet_proxy()
+	await _t_proxy_uid()
 	await _t_fx()
 	await _t_commands()
+	await _t_join()
+	await _t_leave()
+	await _t_client_vision()
+	await _t_client_panel()
+	await _t_override_loop()
 	await _t_destroy_keeps_hub()
 
 	print("[test] 通过 %d · 失败 %d" % [_pass, _fail])
@@ -202,6 +210,114 @@ func _t_input_isolation() -> void:
 
 
 ## 车毁不等于人没：只清掉那个 hub 的载具，hub 留着等重连。
+## 可见性归客户端（DESIGN：服务端只广播坐标，镜头与遮挡各端自己算）。
+## 黑幕的眼睛必须是"本机玩家那台车"，联机客户端就是 hello 分给我的影子体。
+func _t_client_vision() -> void:
+	if game._fog == null:
+		_ok(false, "有黑幕层可测（缺，跳过）")
+		return
+	if not game.vision_limited():
+		_ok(true, "本关不限制视野（黑幕本就不该出现）")
+		return
+	var prev_mode: int = NetSession.mode
+	var asm = game.hubs[0].asm
+	NetSession.mode = NetSession.CLIENT
+	NetSession.my_net_id = 4242
+	game._net_my_body = asm
+	game._update_player_vision(0.016)
+	_ok(game._fog.enabled, "客户端：黑幕按自己那台车在本地算（不靠服务端）")
+	# 没有自己的车 = 不画黑幕（否则会拿别人车的位置当眼睛）
+	game._net_my_body = null
+	game._update_player_vision(0.016)
+	_ok(not game._fog.enabled, "客户端还没有自己的车时不画黑幕")
+	NetSession.my_net_id = -1
+	NetSession.mode = prev_mode
+
+
+## 客户端面板：影子体必须能"改接线"——行是 default/override，不是一片"未接入"。
+func _t_client_panel() -> void:
+	var prev_mode: int = NetSession.mode
+	var src = game.hubs[0].asm
+	var e: Dictionary = {}
+	for b in PuppetWorld.capture(game)["bodies"]:
+		if int(b["id"]) == int(src.net_id):
+			e = b.duplicate(true)
+	if e.is_empty():
+		_ok(false, "抓得到本机车的快照体（缺，跳过）")
+		return
+	e["id"] = 9090
+	PuppetWorld.apply(game, {"bodies": [e]})
+	var proxy = null
+	for a in game.assemblies:
+		if is_instance_valid(a) and int(a.net_id) == 9090:
+			proxy = a
+	_ok(proxy != null, "自己的车作为影子体建出来了")
+	if proxy == null:
+		return
+	NetSession.mode = NetSession.CLIENT
+	NetSession.my_net_id = 9090
+	game._net_my_body = null
+	game._net_track_my_body()
+	_ok(game._net_my_body == proxy and bool(proxy.controlled),
+		"客户端认领自己的车，并恢复控制权语义")
+	# 认领之后必须可编辑：不再是一片"未接入"（off）
+	var v2 = ViewBuilder.build(proxy, {"model_name": "X"}, game._signal_tree_groups())
+	var off := 0
+	for row in v2.signal_inputs:
+		if String(row["state"]) == "off":
+			off += 1
+	_ok(v2.signal_inputs.size() > 0 and off == 0,
+		"客户端自己的车：面板行都可编辑（%d 行，%d 行未接入）" % [v2.signal_inputs.size(), off])
+	# 收尾：相机搬回本机车、恢复可见性
+	var cam = game.hubs[0].camera
+	if is_instance_valid(cam) and is_instance_valid(game.hubs[0].asm):
+		cam.reparent(game.hubs[0].asm, false)
+		cam.position = Vector2.ZERO
+	game._net_my_body = null
+	NetSession.my_net_id = -1
+	NetSession.mode = prev_mode
+	for a in game.assemblies:
+		if is_instance_valid(a):
+			a.visible = true
+
+
+## 接线的完整回路：服务端改 → 捕获 → 编码 → 解码 → 影子体写回。
+## 任何一环断了，客户端就是"车按新接线开，面板还显示旧的"。
+func _t_override_loop() -> void:
+	var asm = game.hubs[1].asm
+	if not is_instance_valid(asm):
+		_ok(false, "P2 有车可改接线（缺，跳过）")
+		return
+	var core = asm.controller_module
+	asm.set_signal_override(core, &"turn", core, &"steer")
+	var snap: Dictionary = PuppetWorld.capture(game)
+	var keep: Array = []
+	for b in snap["bodies"]:
+		if int(b["id"]) == int(asm.net_id):
+			var c: Dictionary = b.duplicate(true)
+			c["id"] = 8080
+			keep.append(c)
+	_ok(keep.size() == 1 and keep[0]["ov"].size() == 1, "捕获里带上了接线覆盖")
+	var back = SnapshotCodec.decode(SnapshotCodec.encode({"bodies": keep}, 1))
+	_ok(back["ok"] and back["bodies"][0]["ov"].size() == 1
+		and String(back["bodies"][0]["ov"][0]["port"]) == "turn",
+		"接线覆盖经过编解码还在")
+	PuppetWorld.apply(game, back)
+	var proxy = null
+	for a in game.assemblies:
+		if is_instance_valid(a) and int(a.net_id) == 8080:
+			proxy = a
+	_ok(proxy != null and proxy.get_signal_override(proxy.modules[0], &"turn") != null,
+		"接线覆盖落到影子体（面板读到的就是它）")
+	# 收尾
+	asm.set_signal_override(core, &"turn", null, &"")
+	for a in game.assemblies:
+		if is_instance_valid(a):
+			a.visible = true
+	if proxy != null:
+		proxy.visible = false
+
+
 func _t_destroy_keeps_hub() -> void:
 	var h1 = game.hubs[1]
 	var asm = h1.asm
@@ -319,9 +435,8 @@ func _t_local_vehicle_gate() -> void:
 		"客户端信号面板跟着变空")
 	_ok(game.power_console != null and not game.power_console.view.has_vehicle,
 		"客户端出力控制台跟着变空")
-	_ok(game._net_assign_slot("127.0.0.1:1") == -1, "还没有加入层的服务端不给客户端分配载具槽位")
 	_ok(game._net_apply_command(-1, CommandScript.make(CommandScript.T_REPAIR))
-		== CommandScript.NO_HUB, "没有槽位的连接发命令一律被拒（不会落到房主车上）")
+		== CommandScript.NO_HUB, "没有槽位的连接发命令一律被拒（不会落到别人的车上）")
 
 	h0.is_local = was
 	game._update_hud()
@@ -368,6 +483,13 @@ func _t_input_uplink() -> void:
 	_ok(is_equal_approx(g.throttle, 0.6) and is_equal_approx(g.steer, -0.4)
 		and is_equal_approx(g.strafe, 0.2), "往返后油门/转向/横移一致")
 	_ok(g.fire and g.handbrake, "按键位往返正确")
+	# 瞄准点（v2）：世界坐标随帧上行，服务端拿它替玩家瞄准（绝不拿自己的鼠标）
+	var fa := InputFrame.new()
+	fa.mouse_world = Vector2(120.0, -40.0)
+	var ra := InputCodec.decode(InputCodec.encode(fa, 44))
+	_ok(ra["ok"] and Vector2(ra["frame"].mouse_world).distance_to(Vector2(120.0, -40.0)) < 0.01,
+		"瞄准点随输入帧往返")
+	_ok(not InputFrame.new().has_aim(), "没有瞄准点的帧 = 不提供鼠标（回落到空帧语义）")
 
 	# 坏包 = "这一帧没收到"，不是"收到一堆零"，更不能崩
 	var bad1 := buf.duplicate()
@@ -495,6 +617,13 @@ func _t_snapshot_buffer() -> void:
 	_ok(absf(dx - 10.0) < 1.5, "按 120ms 延迟取样（x≈%.0f）" % dx)
 	var clamped: Dictionary = buf.sample(9000, 0)
 	_ok((clamped["bodies"][0]["pos"] as Vector2).x > 99.0, "超出最新帧不外推（钳在最后一帧）")
+	# 接线覆盖不是连续量，但插值也**不能丢**：丢了面板会一直显示旧接线（车却按新接线开）
+	var wired := _body(5, Vector2(200, 0), 0.0)
+	wired["ov"] = [{"uid": 1, "src": 1, "port": "turn", "sem": "steer"}]
+	buf.push({"bodies": [wired]}, 1100)
+	var mixed: Dictionary = buf.sample(1075, 0)
+	_ok(mixed["bodies"][0].get("ov", []).size() == 1,
+		"插值后接线覆盖还在（面板不会退回旧接线）")
 
 	# 实体增删：快照里没有 = 服务端销毁了
 	var asm = game.player_assembly
@@ -552,6 +681,58 @@ func _t_bullet_proxy() -> void:
 
 
 ## 特效通道：爆炸圈 / 激光是"服务端裁决的视觉后果"，必须按 scope 决定下不下发。
+## 影子体的模块 uid 必须等于服务端快照里的 uid：
+## hp/state 是按 uid 回写的，命令里的 uid 也要对得上服务器——错了就"看着有车，血条不动"。
+func _t_proxy_uid() -> void:
+	var src = game.hubs[0].asm.modules[0]
+	var e := {
+		"id": 4242, "pos": Vector2(400.0, 0.0), "rot": 0.0, "vel": Vector2.ZERO,
+		"modules": [{
+			"uid": 77777, "hp": 3.0, "state": 0, "def": String(src.def.id),
+			"xf": Transform2D.IDENTITY,
+		}],
+	}
+	PuppetWorld.apply(game, {"bodies": [e]})
+	var proxy = null
+	for a in game.assemblies:
+		if is_instance_valid(a) and int(a.net_id) == 4242:
+			proxy = a
+			break
+	_ok(proxy != null, "影子体按快照就地建出来了")
+	if proxy == null:
+		return
+	_ok(int(proxy.modules[0].uid) == 77777,
+		"影子体模块 uid 跟服务端一致（%d）" % int(proxy.modules[0].uid))
+	_ok(absf(float(proxy.modules[0].hp) - 3.0) < 0.001,
+		"影子体血量按快照写入（%.1f）" % float(proxy.modules[0].hp))
+	# 接线随快照下来：客户端面板要显示"服务端真实接线"，自己推不出来
+	var e2: Dictionary = e.duplicate(true)
+	e2["ov"] = [{"uid": 77777, "src": 77777, "port": "turn", "sem": "steer"}]
+	PuppetWorld.apply(game, {"bodies": [e2]})
+	_ok(proxy.get_signal_override(proxy.modules[0], &"turn") != null,
+		"快照里的接线覆盖写进了影子体")
+	var port_turn = null
+	for p in proxy.modules[0].def.input_ports:
+		if p.id == &"turn":
+			port_turn = p
+	if port_turn != null:
+		_ok(String(proxy.resolve_source(proxy.modules[0], port_turn)["state"]) == "override",
+			"面板看到的是 override（不是本地默认值）")
+	# 玩家车用的每一块 def 都必须在登记表里：缺一个，客户端就会把整块画成通用弹体
+	# （症状：服务端车完整，客户端"只有几个点"）。
+	var missing: Array = []
+	for m in game.hubs[0].asm.modules:
+		if DefRegistry.make(m.def.id) == null:
+			missing.append(String(m.def.id))
+	_ok(missing.is_empty(), "玩家车的每块 def 都登记过%s" % (
+		"" if missing.is_empty() else "（缺：%s）" % String(", ".join(missing))))
+	# 收尾：apply 会把快照里没有的实体隐藏，这里恢复，别影响后面的用例
+	for a in game.assemblies:
+		if is_instance_valid(a):
+			a.visible = true
+	proxy.queue_free()
+
+
 func _t_fx() -> void:
 	Fx.clear()
 	Fx.blast(Vector2(10.0, 20.0), 30.0, Color(1.0, 0.5, 0.2, 0.3), 0.2, Fx.GLOBAL, 77)
@@ -599,6 +780,9 @@ func _t_commands() -> void:
 	var ack := CommandScript.decode_ack(CommandScript.encode_ack(9, CommandScript.NOT_OWNED))
 	_ok(ack["ok"] and int(ack["seq"]) == 9 and int(ack["code"]) == CommandScript.NOT_OWNED,
 		"回执往返：seq + 结果码")
+	var hello := CommandScript.decode_hello(CommandScript.encode_hello(3, 77))
+	_ok(hello["ok"] and int(hello["slot"]) == 3 and int(hello["net_id"]) == 77,
+		"hello 往返：槽位 + 载具 id")
 
 	# 客户端停等：链路上同一时刻只有一条，回执队首才推进
 	var ob = CommandOutbox.new()
@@ -651,10 +835,81 @@ func _t_commands() -> void:
 		"B 类命令号保留但未实现（回 BAD_CMD）")
 
 
+## 离开层（L6b 第一半）：掉线 = 那台车被回收。
+## 不回收就会出现"旧的没消失、重连又来一台、两台都还挂着同一个客户端"。
+func _t_leave() -> void:
+	var hub_count: int = game.hubs.size()
+	var slot := -1
+	var asm = null
+	if hub_count > 1:
+		var h = game.hubs[hub_count - 1]
+		slot = int(h.slot)
+		asm = h.asm
+	if slot < 0:
+		_ok(false, "有可回收的远端 hub（缺，跳过离开测试）")
+		return
+	var core = asm.controller_module
+	game._net_leave(slot)
+	_ok(game.hubs.size() == hub_count - 1, "掉线后 hub 被回收（%d）" % game.hubs.size())
+	var still := false
+	for h in game.hubs:
+		if int(h.slot) == slot:
+			still = true
+	_ok(not still, "槽位 %d 不再有 hub" % slot)
+	_ok(not game.assemblies.has(asm), "那台车已从场上摘掉（快照里不会再出现）")
+	_ok(game.players.slot_of_core(core) == -1, "核心与槽位的绑定也摘掉了（不留悬空引用）")
+
+
 func _cmd_seq(seq: int) -> Dictionary:
 	var c := CommandScript.make(CommandScript.T_REPAIR)
 	c["seq"] = seq
 	return c
+
+
+## 加入层（L6a）：来了一条连接 → 服务端开一台**新的**车给他（不是把房主的车借出去），
+## 槽位 / 载具 id 回传；他的输入帧进他自己的槽位；命令也只落在自己那台车上。
+func _t_join() -> void:
+	var hub_count: int = game.hubs.size()
+	var r: Dictionary = game._net_join("127.0.0.1:9999")
+	_ok(int(r["slot"]) >= 0 and int(r["net_id"]) >= 0,
+		"加入：拿到槽位 %d · 载具 net_id %d" % [int(r["slot"]), int(r["net_id"])])
+	_ok(game.hubs.size() == hub_count + 1, "加入：多了一个 hub（%d）" % game.hubs.size())
+	if game.hubs.size() <= hub_count:
+		return
+	var hub = game.hubs[game.hubs.size() - 1]
+	_ok(int(hub.slot) == int(r["slot"]) and is_instance_valid(hub.asm), "新 hub 有自己的车")
+	_ok(not bool(hub.is_local), "远端玩家的车不是本机的（不抢相机 / HUD）")
+	_ok(is_instance_valid(hub.camera) and not hub.camera.enabled,
+		"远端玩家的相机不抢 current（房主视角不变）")
+	_ok(is_instance_valid(game.hubs[0].asm)
+		and hub.asm.global_position.distance_to(game.hubs[0].asm.global_position) > 100.0,
+		"出生点没和 P1 叠在一起（%.0f px）" % (
+			hub.asm.global_position.distance_to(game.hubs[0].asm.global_position)))
+
+	# 输入上行：帧进收件箱 → 他自己的 Network 源立刻读到
+	var f := InputFrame.new()
+	f.throttle = 0.5
+	f.steer = -0.25
+	var t0 := Time.get_ticks_msec()
+	NetSession.input_inbox.receive(int(hub.slot), InputCodec.encode(f, 1), t0)
+	var got: InputFrame = hub.source.poll(0.0)
+	_ok(absf(got.throttle - 0.5) < 0.001 and absf(got.steer + 0.25) < 0.001,
+		"远端输入通过收件箱进了他自己的车（%.2f / %.2f）" % [got.throttle, got.steer])
+	# 断链后不能拿"最后一帧满油门"一直开下去
+	var stale: InputFrame = NetSession.input_inbox.latest(int(hub.slot), t0 + 600)
+	_ok(absf(stale.throttle) < 0.001 and absf(stale.steer) < 0.001,
+		"超过 %.0f 秒没新帧 = 松开一切（不保留旧油门）" % 0.5)
+	var p1: InputFrame = game.hubs[0].source.poll(0.0)
+	_ok(absf(p1.throttle) < 0.001 and absf(p1.steer) < 0.001, "P1 的输入不被串到")
+
+	# 命令：落到他自己那台车上
+	var m = hub.asm.modules[hub.asm.modules.size() - 1]
+	game.lifecycle.damage(hub.asm, m, m.hp + 1.0)
+	_ok(m.state == Types.State.WRECK, "准备：他的末块模块被打成残骸")
+	var code: int = game._net_apply_command(int(hub.slot),
+		CommandScript.make(CommandScript.T_REPAIR))
+	_ok(code == CommandScript.OK and m.state == Types.State.ACTIVE,
+		"命令落在自己那台车上（结果码 %d）" % code)
 
 
 # ---------------------------------------------------------------- 工具

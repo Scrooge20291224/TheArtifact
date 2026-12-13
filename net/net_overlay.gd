@@ -79,13 +79,17 @@ func _refresh() -> void:
 		_status.text = "未连接 · 本地模拟已冻结（只观看）"
 		return
 	var cmd_txt := _command_text()
+	var who := ""
+	if NetSession.my_net_id >= 0:
+		who = " · 我的车 #%d（槽位 %d）" % [NetSession.my_net_id, NetSession.my_slot]
 	if NetSession.connected:
-		_status.text = "已连接 %s · 快照 %d · 只观看%s" % [
-			NetSession.server_ip, NetSession.snapshots, cmd_txt]
+		_status.text = "已连接 %s · 快照 %d%s%s" % [
+			NetSession.server_ip, NetSession.snapshots, who, cmd_txt]
 		if _btn != null:
 			_btn.text = "重连"
 	else:
-		_status.text = "等服务器响应…（%s:%d）%s" % [NetSession.server_ip, NetSession.port, cmd_txt]
+		_status.text = "等服务器响应…（%s:%d）%s%s" % [
+			NetSession.server_ip, NetSession.port, who, cmd_txt]
 
 
 ## 命令上行这一路的状态：发出多少、重发多少、最后一条回执是什么。

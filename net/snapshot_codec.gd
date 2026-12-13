@@ -23,11 +23,14 @@ extends RefCounted
 const MAGIC_A := 65
 const MAGIC_S := 83
 ## 3：末尾追加快照型特效表（爆炸圈 / 激光束）
-const VERSION := 3
+## 4：每个实体后面追加"输入槽接线覆盖"表——客户端面板要看的是**服务端真实接线**
+const VERSION := 4
 ## 一帧最多这么多实体：UDP 单个数据报有上限，超了会被拆包/丢弃。
 const MAX_ENTITIES := 200
 const MAX_DEF_LEN := 24
 const MAX_EFFECTS := 64
+## 每个实体最多带这么多条接线覆盖（概念示例关实际只有 1~2 条）
+const MAX_OVERRIDES := 8
 
 
 static func encode(snap: Dictionary, tick: int) -> PackedByteArray:
@@ -67,6 +70,25 @@ static func encode(snap: Dictionary, tick: int) -> PackedByteArray:
 			sp.put_8(len)
 			if len > 0:
 				sp.put_data(raw.slice(0, len))
+		# 接线覆盖：客户端要显示"这块模块的哪个输入口被哪块模块接管"，
+		# 而接线只存在于服务器（信号图不是可推导数据），只能随快照带下去
+		var ovs: Array = e.get("ov", [])
+		var nov: int = mini(ovs.size(), MAX_OVERRIDES)
+		sp.put_8(nov & 0xFF)
+		for k in nov:
+			var o: Dictionary = ovs[k]
+			sp.put_u32(int(o["uid"]) & 0xFFFFFFFF)
+			sp.put_u32(int(o["src"]) & 0xFFFFFFFF)
+			var pb: PackedByteArray = String(o.get("port", "")).to_utf8_buffer()
+			var plen: int = mini(pb.size(), 16)
+			sp.put_8(plen)
+			if plen > 0:
+				sp.put_data(pb.slice(0, plen))
+			var sb: PackedByteArray = String(o.get("sem", "")).to_utf8_buffer()
+			var slen: int = mini(sb.size(), 16)
+			sp.put_8(slen)
+			if slen > 0:
+				sp.put_data(sb.slice(0, slen))
 	# 特效表：只带服务端判定为"全局可见"的那些（见 net/fx.gd）
 	var fx: Array = snap.get("effects", [])
 	var nf: int = mini(fx.size(), MAX_EFFECTS)
@@ -140,6 +162,32 @@ static func decode(buf: PackedByteArray) -> Dictionary:
 			else:
 				sm["def"] = ""
 			mods.append(sm)
+		# 接线覆盖表（v4；缺省 / 截断都当"没有覆盖"，不影响位姿与血量）
+		var ovs: Array = []
+		if sp.get_available_bytes() >= 1:
+			var nov := int(sp.get_8())
+			for j in nov:
+				if sp.get_available_bytes() < 10:
+					break
+				var o := {}
+				o["uid"] = int(sp.get_u32())
+				o["src"] = int(sp.get_u32())
+				var plen := int(sp.get_8())
+				if plen > 0 and sp.get_available_bytes() >= plen:
+					var pr = sp.get_data(plen)
+					o["port"] = (pr[1] as PackedByteArray).get_string_from_utf8()
+				else:
+					o["port"] = ""
+				if sp.get_available_bytes() < 1:
+					break
+				var slen := int(sp.get_8())
+				if slen > 0 and sp.get_available_bytes() >= slen:
+					var sr = sp.get_data(slen)
+					o["sem"] = (sr[1] as PackedByteArray).get_string_from_utf8()
+				else:
+					o["sem"] = ""
+				ovs.append(o)
+		e["ov"] = ovs
 		e["pos"] = Vector2(px, py)
 		e["rot"] = rot
 		e["vel"] = Vector2(vx, vy)

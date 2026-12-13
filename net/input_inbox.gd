@@ -11,10 +11,17 @@ extends RefCounted
 
 const InputCodec = preload("res://net/input_codec.gd")
 
+## 多久没收到这个槽位的包就当"松手了"（毫秒）。
+## 关键：链路断了但最后一帧是"满油门"，没有这条，那台车会**一直开下去**
+## ——重连时旧车"还在受控制"其实就是这个原因。
+const STALE_MS := 500
+
 ## slot -> 已接受的 tick。只有更大的 tick 才接受：重复包、乱序旧包一律丢。
 var _last_tick := {}
 ## slot -> 最新一帧
 var _latest := {}
+## slot -> 最后一次收到包的时刻（毫秒，调用方给）
+var _last_ms := {}
 ## 统计（网络统计面板直接读）
 var received := 0
 var accepted := 0
@@ -22,7 +29,8 @@ var dropped := 0
 
 
 ## 收到一个包。返回是否被采纳（调试与测试用，游戏逻辑不依赖返回值）。
-func receive(slot: int, buf: PackedByteArray) -> bool:
+## `now_ms` 由调用方给（-1 = 不做新鲜度判断，测试/离线用）。
+func receive(slot: int, buf: PackedByteArray, now_ms := -1) -> bool:
 	received += 1
 	var r = InputCodec.decode(buf)
 	if not r["ok"]:
@@ -34,15 +42,20 @@ func receive(slot: int, buf: PackedByteArray) -> bool:
 		return false
 	_last_tick[slot] = tick
 	_latest[slot] = r["frame"]
+	_last_ms[slot] = now_ms
 	accepted += 1
 	return true
 
 
-## 这个槽位最新可用的输入帧。没收到过 = 空帧（松开一切）。
-func latest(slot: int) -> InputFrame:
-	if _latest.has(slot):
-		return _latest[slot]
-	return InputFrame.new()
+## 这个槽位最新可用的输入帧。没收到过 / 太久没收到 = 空帧（松开一切）。
+func latest(slot: int, now_ms := -1) -> InputFrame:
+	if not _latest.has(slot):
+		return InputFrame.new()
+	if now_ms >= 0 and _last_ms.has(slot):
+		var last := int(_last_ms[slot])
+		if last >= 0 and now_ms - last > STALE_MS:
+			return InputFrame.new()
+	return _latest[slot]
 
 
 func last_tick(slot: int) -> int:

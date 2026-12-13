@@ -241,8 +241,8 @@ M6 = L7            观战 / 接管
 3. ~~（M3a）插值缓冲 + 实体销毁~~ 已完成；~~（M3b）def 登记表 + 影子体~~ 已完成
 4. ~~（M3c）统一特效入口 + 爆炸/激光下行~~ 已完成
 5. ~~（M4 / L3）命令层~~ 已完成，见下
-6. 下一步：L6 会话（加入 / 选车 / 断线与重连夺回），L3 的临时归属就在那里换掉
-7. 出 `PlayerHub` 的放手条件：车毁了 hub 留着，重连夺回还没做
+6. ~~（M5 / L6a）加入：客户端连上 = 服务端给一台车 + 下发身份~~ 已完成，见下
+7. 下一步：L6b（断线重连夺回 / 车毁了 hub 留着 / 离开时回收），再接驾驶手感（预测或输入回滚）
 
 **M4（L3 命令上行）已完成 · 2026-12-13**
 - 新增 [command.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/command.gd)：命令（切近防塔 / 切对空 /
@@ -265,10 +265,62 @@ M6 = L7            观战 / 接管
 - 两个真进程复验：客户端每 2 秒发"修复"→ 服务端逐条打
   `[net] 命令 #3 修复（槽位 -1）→ 这条连接还没有自己的 hub`，客户端收到同一条回执（结果码 1）
 - 已知边界：① 客户端**还没有自己的载具**——L6 的加入/选车没做，`_net_assign_slot` 一律 -1，
-  所以客户端的命令全部被拒、面板全空，相机只是跟着服务器那台车观看；
+  所以客户端的命令全部被拒、面板全空，相机只是跟着服务器那台车观看（**已被 M5 覆盖**）；
   ② 客户端 V 与单机 V 不完全等价（阶段 25 单机 V 是浮游盾，盾不在 A 类枚举里）；
   ③ 接线状态还没有下行（快照不带 signal_overrides）；等 L6 给客户端发车之后，
   "客户端接线"才会真正出现，那时要一起补这根下行
+
+**M5（L6a 加入）已完成 · 2026-12-13**
+- 服务端 `_net_join(key)`：来一条连接就**开一台新车**（`_make_player_assembly` + `_open_hub`，
+  与本地开局同一条路），出生点 `_net_free_spot()` 绕原点找不压地形、不贴其他车的空地；
+  这台 hub `is_local = false`、相机 `enabled = false`——不抢房主的视角
+- 身份下行：新包 `'AH'`（hello）= 槽位 + 载具 net_id，由 [command.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/command.gd)
+  编解码；客户端拿到它之前"HUD 空、命令被拒"，拿到之后就知道哪台是自己的
+- 输入上行接通：服务端一个 `InputInbox`（slot → 最新帧），远端 hub 的 `Network` 源直接读它；
+  客户端把本机键位（`Human` / `HumanMech`）的帧 20Hz 发上去——**服务端至今没见过任何按键**
+- 客户端认领：[game.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/game.gd) `_net_track_my_body()`
+  按 net_id 找到影子体当"我的车"，相机 `reparent` 过去（沿用同一份平滑/缩放配置）；
+  `_local_assembly()` 在客户端返回它，HUD / 面板 / 控制台从此读自己的车
+- 影子体 uid 修正：[puppet_world.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/puppet_world.gd)
+  把服务端快照里的模块 uid 原样搬回影子体——hp/state 回写与命令里的 uid 都靠它对齐
+- 影子体 def 补齐：[def_registry.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/def_registry.gd)
+  登记了概念示例关玩家车的代码件（demo_hull / demo_skirt / demo_glacis / demo_cannon）
+  和近防塔（w2_ciws / w3_ciws_turret）。**症状对照**：服务端车完整、客户端"只有几个点"
+  = 那几块 def 没登记，影子体退化成了通用弹体；单测里加了一条"玩家车每块 def 都必须登记"的回归断言
+- 掉线回收（重连不再是"两台车"）：`NetSession` 把超时的连接连同槽位交回上层，
+  [game.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/game.gd) `_net_leave(slot)` 摘 hub / 车 /
+  核心绑定；重连 = 旧车没了 + 新车上出生点。**车被摧毁 ≠ 人走了**：车毁时 hub 留着
+- 远端输入会过期：[input_inbox.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/input_inbox.gd)
+  超过 0.5s 没新帧就返回空帧——否则掉线前最后那个"满油门"会让那台车一直开下去，
+  看起来就像"旧车还在受同一个客户端控制"
+- 单测 **131 条全过**（新增 14 条：hello 往返、加入开新车 / 不抢相机 / 不叠车、输入进自己槽位、
+  命令落自己车、影子体 uid 对齐、玩家车 def 全部登记、掉线回收、输入过期）
+- 两个真进程复验：服务端 `[net] 加入：127.0.0.1:63001 → 槽位 7 · 载具 net_id 17`，
+  随后 `命令 #1 打残骸（槽位 7）→ 已执行`、`#2 修复（槽位 7）→ 已执行`；
+  客户端 `认领自己的载具 net_id 17`，回执全为 `已执行`
+- 已知边界：① 掉线不回收（hub 与车留在场上）；② 还没做"车毁了 hub 留着、重连夺回"；
+  ③ 客户端接线面板仍是空的（快照不带 signal_overrides），但**现在有车了**，
+  接线命令会带着正确的 uid 落到服务器（单机端可见生效）
+
+**M6（客户端本地视野 / 鼠标瞄准 / 接线下行）已完成 · 2026-12-13**
+- **可见性归客户端**：黑幕不是"服务端替某个客户端算"的东西。
+  `_update_player_vision` 的眼睛改成 `_local_assembly()`（单机/服务端 = 焦点车，
+  客户端 = hello 分给我的影子体），客户端在 `_net_watch_step` 里自己调；
+  没有自己的车就不画黑幕。相机同样在客户端本地跟车
+- **瞄准点随输入帧上行**（输入协议 v2，28 字节）：`InputFrame.mouse_world` 是**输入**，
+  客户端算自己的鼠标世界坐标发上去，服务端写进那台车的 `mouse_world`。
+  以前远端车用服务端自己的鼠标 → 车对着服务端窗口里的坐标转；现在对着玩家的鼠标转
+- 远端车按本机同一套驾驶接线（`turn ← steer`），两边手感一致
+- **接线随快照下行**（快照 v4）：每个实体附带 `signal_overrides`（模块 uid / 端口 /
+  源 uid / 语义），影子体按 uid 写回本地，信号面板显示的就是服务端真实接线；
+  客户端改接线命令里的 uid 也因此对得上
+- def 登记表补了 `wl1_link`（无线模块），客户端不再把它画成通用弹体
+- 单测 **137 条全过**（新增：瞄准点往返、接线覆盖写回影子体 / 面板状态、客户端黑幕跟着自己车）
+- 影子体的"控制权"：认领自己的车时置 `controlled = true`。影子体默认是"别人家的刚体"，
+  面板会一律显示**未接入 / 灰色且不可改**——这台代表的是本机玩家，必须恢复控制权语义
+- 单测 **140 条全过**（+3：客户端自己那台车的面板行不再是 off、认领后 controlled 为真）
+- 已知边界：视线遮挡用**本机同一张图**的 Nature 几何（客户端跑同一个关卡场景，坐标天然一致）。
+  将来若支持"客户端不加载关卡 / 专用服务端"，再补一包静态地图下行
 
 ## 4. 开工前需要用户拍板的
 

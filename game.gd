@@ -155,6 +155,10 @@ var _net_log_t := 0.0
 var _net_log_clients := 0
 ## 客户端最近一条已显示的命令回执（避免每帧重复写同一句提示）
 var _net_ack_seen := 0
+## 客户端："我自己"那台车（服务端 hello 给的 net_id 对应的影子体）
+var _net_my_body = null
+## 客户端：本机键位 → 输入帧（帧上行；服务端从头到尾不知道按了什么键）
+var _net_local_source = null
 ## 出力控制台盯着哪台车。null = 跟着焦点 hub 走（默认）。
 ## 内容层要让控制台指向别的车时用 `bind_console()`——控制台不认识刚体，
 ## 它只读视图模型，所以这里换的只是"给谁做视图"。
@@ -2006,9 +2010,8 @@ func _ready() -> void:
 	_build_hud()
 	bus.assembly_destroyed.connect(_on_assembly_destroyed)
 	if NetSession.mode == NetSession.HOST:
-		# 命令归属：新连接到达时告诉传输层"这个连接归哪个槽位"（会话层的事）。
-		# L6 之前没有可分配的车，所以现在一律 -1（命令会被拒，面板为空）。
-		NetSession.on_arrival = _net_assign_slot
+		# 命令/输入归属：新连接到达时告诉传输层"这个人是谁"（会话层的事）。
+		NetSession.on_arrival = _net_join
 	if NetSession.mode != NetSession.SOLO:
 		print("[net] 角色 = %s · 端口 %d" % [NetSession.mode_name(), NetSession.port])
 
@@ -2299,10 +2302,12 @@ func _dashed_arrow(a: Vector2, b: Vector2, col: Color) -> void:
 ## 被电子战夺下来的模块还嵌在对方的刚体上，但 `signal_source` 已经是我方核心，
 ## 本机玩家**自己名下**的那台车。
 ## 单机 / 服务端 = 焦点 hub 的车（房里可能有别人的 hub，那些不算我的）；
-## 联机客户端 = **没有**：场上每一台车都是别人的，本机只是观看。
+## 联机客户端 = 服务端 hello 分给我的那个 net_id 对应的影子体（还没到 = 没有）。
 ## HUD / 信号面板 / 出力控制台都以这个为准——没有车就应该是空的，
 ## 不能拿"正在看的那台车"冒充"我的车"（那样客户端的接线会写到房主车上）。
 func _local_assembly():
+	if NetSession.mode == NetSession.CLIENT:
+		return _net_my_body if is_instance_valid(_net_my_body) else null
 	if hub_focus < 0 or hub_focus >= hubs.size():
 		return null
 	var h = hubs[hub_focus]
@@ -4166,7 +4171,10 @@ var _fog_tick := 0
 func _update_player_vision(delta: float) -> void:
 	if _fog == null:
 		return
-	if not vision_limited() or not is_instance_valid(player_assembly) or _fog_debug_off:
+	# 视野是**本机玩家**的东西：单机/服务端是焦点那台车，联机客户端是 hello 分给我的那台。
+	# 服务端从不替客户端算可见性——它只广播坐标，镜头与黑幕各端自己算。
+	var car = _local_assembly()
+	if not vision_limited() or not is_instance_valid(car) or _fog_debug_off:
 		_fog.enabled = false
 		_fog_ready = false
 		_fog.queue_redraw()
@@ -4187,10 +4195,10 @@ func _update_player_vision(delta: float) -> void:
 	if _fog_ready and _fog_tick % 2 != 0:
 		_fog.enabled = true
 		return
-	var eye: Vector2 = player_assembly.global_transform * player_assembly.center_of_mass
+	var eye: Vector2 = car.global_transform * car.center_of_mass
 	# 方向性视野：正面最远、侧面中等、背面很短（角度余弦平滑衰减）。
 	# 朝向取控制前向——不是车头贴图朝向，倒车/侧移时"看着哪"仍按操控方向算。
-	var facing: Vector2 = player_assembly.get_control_forward()
+	var facing: Vector2 = car.get_control_forward()
 	# 站着不动、也没转向时不重算也不重绘：黑幕是一整屏的绘制，省下来的是纯帧时间
 	var moved: bool = not _fog_ready or _fog.eye.distance_to(eye) > 0.75
 	var turned: bool = not _fog_ready or _fog_facing.angle_to(facing) > 0.012
@@ -4690,9 +4698,9 @@ func _physics_process(delta: float) -> void:
 ## 冻结而不是删掉是因为客户端也要有自己的车体/地块来承接位姿——
 ## 渲染用的是同一份关卡内容，服务器只补位姿与血量。
 ##
-## 同时把这些 hub 标成**不是我的**：场上每一台车都属于别人（房主 / 远端玩家）。
-## 身份语义（L1）为此早就有 `is_local` 字段——客户端不拥有载具，
-## 所以信号面板、出力控制台、HUD 读数都应该是空的，命令也全部会被服务器拒。
+## 同时把这些 hub 标成**不是我的**：场上的车都属于别人（房主 / 远端玩家）。
+## 身份语义（L1）为此早就有 `is_local` 字段——客户端不拥有场上的任何一台车，
+## 它在等服务端 hello 告诉它"你自己那台是新开出来的 net_id N"。
 func _net_enter_watch() -> void:
 	_net_watch = true
 	_net_buffer = SnapshotBuffer.new()
@@ -4703,12 +4711,19 @@ func _net_enter_watch() -> void:
 			a.freeze = true
 	for c in controllers:
 		c.source = null
-	print("[net] 观看模式：本地模拟已冻结（物理/AI/内容都不推进），等服务器快照")
+	# 本机玩家的键位翻译留在客户端：原样轮询，把帧发上去（服务端只见到推力与转向）
+	_net_local_source = _player_source(_current_model)
+	print("[net] 观看模式：本地模拟已冻结（物理/AI/内容都不推进），等服务器快照与 hello")
 
 
 func _net_watch_step(delta: float) -> void:
 	# 快照先进缓冲，画面显示的是 DELAY_MS 之前那一刻——这样两帧之间永远有得插值
-	if NetSession.poll_client(delta) and _net_buffer != null:
+	var frame: InputFrame = _net_local_source.poll(delta) if _net_local_source != null else null
+	# 瞄准点是"本机玩家的眼睛"：在客户端算，随帧上行。服务端只把它写进那台车，
+	# 绝不拿自己的鼠标替别人瞄准（否则车会对着服务端窗口里的坐标转）。
+	if frame != null:
+		frame.mouse_world = get_global_mouse_position()
+	if NetSession.poll_client(delta, frame) and _net_buffer != null:
 		_net_buffer.push(NetSession.snapshot, Time.get_ticks_msec())
 		# 特效不做插值：收到就并进同一个绘制入口，寿命到了自己消失
 		Fx.apply_remote(NetSession.snapshot.get("effects", []))
@@ -4718,7 +4733,11 @@ func _net_watch_step(delta: float) -> void:
 		_hint = "命令 #%d：%s" % [_net_ack_seen, CommandScript.reason(NetSession.last_ack_code)]
 	if _net_buffer != null and _net_buffer.size() > 0:
 		PuppetWorld.apply(self, _net_buffer.sample(Time.get_ticks_msec()))
-	if is_instance_valid(player_assembly):
+	# hello 到了、影子体也已经建出来 → 相机跟到自己那台车，HUD 读它
+	_net_track_my_body()
+	# 黑幕也在本地算：服务端只广播坐标，遮挡用的是本机这张图和自己的车
+	_update_player_vision(delta)
+	if is_instance_valid(player_assembly) or is_instance_valid(_net_my_body):
 		_update_hud()
 	# 状态行：让"到底有没有在收数据"这件事在控制台里也看得见
 	_net_log_t += delta
@@ -4746,6 +4765,8 @@ func _net_host_step(delta: float) -> void:
 		print("[net] 命令 #%d %s（槽位 %d）→ %s" % [
 			int(cmd["seq"]), CommandScript.type_name(int(cmd["type"])), slot,
 			CommandScript.reason(code)])
+	for e in NetSession.take_departures():
+		_net_leave(int(e["slot"]))
 	if NetSession.clients.size() != _net_log_clients:
 		_net_log_clients = NetSession.clients.size()
 		print("[net] 服务端：客户端 %d" % _net_log_clients)
@@ -4757,12 +4778,114 @@ func _net_host_step(delta: float) -> void:
 	NetSession.broadcast(SnapshotCodec.encode(snap, t))
 
 
-## 新连接归哪个槽位（传输层问的）。
-## **现在还没有**：L6 的加入/选车没做，服务端手上没有"这个人的车"。
-## 所以一律 -1——命令会被回 NO_HUB，客户端面板/控制台也是空的。
-## 把房主那台车借给客户端是错的：接线、修复、打残骸会直接落到别人车上。
-func _net_assign_slot(_key: String) -> int:
-	return -1
+## 新连接到达：给他开一台车 + 一个 hub，把 {slot, net_id} 交回传输层下发 hello。
+## 引擎里没有"网络"这个概念：这不过是"再来一个玩家"，和本地开局走同一个 `_open_hub`。
+## 返回 {slot: -1} = 这台机器不给车（关掉联机角色时），命令会被拒。
+func _net_join(key: String) -> Dictionary:
+	var base_def: ModuleDef = DemoDefs.demo_hull() if TEST_STAGE == 25 \
+		else DemoDefs.model_def(_current_model, _player_needs_pose())
+	var asm := _make_player_assembly(base_def, _net_free_spot(), 0.0, true)
+	var src := InputSources.Network.new()
+	src.inbox = NetSession.input_inbox
+	src.body = asm
+	# 注意：`_open_hub` 里面才发槽位，所以 src.slot 只能开完再补
+	var hub = _open_hub(asm, src, "远端 %s" % key)
+	src.slot = int(hub.slot)
+	# 这台车不是本机玩家：不抢相机、不抢 HUD、不吃本机键位
+	hub.is_local = false
+	if is_instance_valid(hub.camera):
+		hub.camera.enabled = false
+	# 新开出来的相机刚刚可能抢了 current：把相机还给原来的焦点
+	_focus_hub(hub_focus)
+	print("[net] 加入：%s → 槽位 %d · 载具 net_id %d" % [key, hub.slot, asm.net_id])
+	return {"slot": int(hub.slot), "net_id": int(asm.net_id)}
+
+
+## 服务端：这条连接掉线了 → 回收那台车与 hub。
+## 不回收的后果就是"旧车没消失、重连又来一台，两台都还挂着同一个客户端"。
+## 注意：**车被摧毁 ≠ 人走了**——车毁时 hub 留着（重连夺回的地基），只有掉线才回收。
+func _net_leave(slot: int) -> void:
+	for i in hubs.size():
+		var hub = hubs[i]
+		if int(hub.slot) != slot:
+			continue
+		if is_instance_valid(hub.asm):
+			players.unbind_core(hub.asm.controller_module)
+			assemblies.erase(hub.asm)
+			hub.asm.queue_free()
+		if hub.controller != null:
+			controllers.erase(hub.controller)
+		hubs.remove_at(i)
+		if hub_focus > i:
+			hub_focus -= 1
+		elif hub_focus == i:
+			hub_focus = 0
+		if not hubs.is_empty():
+			_focus_hub(clampi(hub_focus, 0, hubs.size() - 1))
+		print("[net] 离开：槽位 %d 的车已回收（剩 %d 个 hub）" % [slot, hubs.size()])
+		return
+
+
+## 出生点：绕原点一圈圈找一块没有地形、也不贴着别人的空地。
+## 宁可贴墙出生，也不要和现有车叠在同一点（叠在一起物理会互推，看起来像"卡住"）。
+func _net_free_spot() -> Vector2:
+	var rects: Array = nature_rects()
+	var reach := 190.0 * float(maxi(hubs.size(), 1))
+	for k in 16:
+		var p: Vector2 = Vector2.from_angle(float(k) * TAU / 16.0) * reach
+		var probe := Rect2(p - Vector2(62.0, 32.0), Vector2(124.0, 64.0))
+		var clear := true
+		for r in rects:
+			if (r as Rect2).intersects(probe):
+				clear = false
+				break
+		if not clear:
+			continue
+		for a in assemblies:
+			if is_instance_valid(a) and a.global_position.distance_to(p) < 140.0:
+				clear = false
+				break
+		if clear:
+			return p
+	return Vector2(-reach, -reach)
+
+
+## 客户端：hello 里的 net_id 对应的影子体一出现就认下来，并把相机搬过去。
+func _net_track_my_body() -> void:
+	if NetSession.my_net_id < 0:
+		# 断线/重连中：身份已清空，"我的车"也要跟着清空（等新的 hello）
+		_net_my_body = null
+		return
+	if is_instance_valid(_net_my_body) and int(_net_my_body.net_id) == NetSession.my_net_id:
+		return
+	_net_my_body = null
+	for a in assemblies:
+		if is_instance_valid(a) and int(a.net_id) == NetSession.my_net_id:
+			_net_my_body = a
+			# 这台车是我的：信号面板要能读、更要能改。
+			# 影子体默认是"别人家的刚体"（controlled=false，面板一律显示未接入/灰），
+			# 但这一台代表的是本机玩家的车，恢复控制权语义后行才可编辑。
+			a.controlled = true
+			_net_follow(a)
+			print("[net] 客户端：认领自己的载具 net_id %d（槽位 %d）" % [
+				NetSession.my_net_id, NetSession.my_slot])
+			return
+
+
+## 相机跟到"我自己"那台车上：直接 reparent，平滑参数/缩放/限制全都沿用，
+## 不用复制第二份相机配置（复制出来的那份迟早和主相机走散）。
+func _net_follow(body) -> void:
+	if not is_instance_valid(body) or hubs.is_empty():
+		return
+	var cam = hubs[0].camera
+	if not is_instance_valid(cam):
+		return
+	if cam.get_parent() == body:
+		return
+	cam.reparent(body, false)
+	cam.position = Vector2.ZERO
+	cam.enabled = true
+	cam.make_current()
 
 
 ## 服务端：执行一条客户端命令。**只认这条连接自己的槽位**——

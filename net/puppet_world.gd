@@ -36,8 +36,60 @@ static func capture(game) -> Dictionary:
 			"rot": a.rotation,
 			"vel": a.linear_velocity,
 			"modules": mods,
+			# 接线覆盖：面板显示的是"服务端真实接线"，客户端自己推不出来
+			"ov": _capture_overrides(a),
 		})
 	return {"bodies": bodies}
+
+
+## 服务端：把 `signal_overrides`（键 "模块uid:端口"）压成纯数据。
+static func _capture_overrides(a) -> Array:
+	var out: Array = []
+	for k in a.signal_overrides.keys():
+		var e: Dictionary = a.signal_overrides[k]
+		var src = e.get("module")
+		if not is_instance_valid(src):
+			continue
+		var parts := String(k).split(":", true, 1)
+		if parts.size() != 2:
+			continue
+		out.append({
+			"uid": int(parts[0]),
+			"src": int(src.uid),
+			"port": parts[1],
+			"sem": String(e.get("semantic", "")),
+		})
+	return out
+
+
+## 客户端：把快照里的接线覆盖写进影子体（变了才写，否则每帧都在造字典）。
+## 写进去之后，信号面板读到的就是服务端的真实接线，不是在客户端凭空猜的默认值。
+static func _sync_overrides(game, body, ovs: Array) -> void:
+	var sig := ""
+	for o in ovs:
+		sig += "%d<%d:%s/%s|" % [int(o["uid"]), int(o["src"]), String(o["port"]), String(o["sem"])]
+	if String(body.get_meta("ov_sig", "")) == sig:
+		return
+	body.set_meta("ov_sig", sig)
+	body.signal_overrides.clear()
+	for o in ovs:
+		var m = _find_module(game, body, int(o["uid"]))
+		var src = _find_module(game, body, int(o["src"]))
+		if m != null and src != null:
+			body.set_signal_override(m, StringName(String(o["port"])), src,
+				StringName(String(o["sem"])))
+
+
+static func _find_module(game, body, uid: int):
+	for m in body.modules:
+		if int(m.uid) == uid:
+			return m
+	for a in game.assemblies:
+		if is_instance_valid(a) and a != body:
+			for m in a.modules:
+				if int(m.uid) == uid:
+					return m
+	return null
 
 
 ## 客户端：把一帧快照写进本地（只读）世界。
@@ -80,6 +132,8 @@ static func apply(game, snap: Dictionary, smooth := 1.0) -> void:
 				continue
 			m.hp = float(sm["hp"])
 			m.state = int(sm["state"])
+		# 接线也同步：信号面板 / 蒙皮状态看的是服务器那棵树，不是本地默认值
+		_sync_overrides(game, body, e.get("ov", []))
 		# 客户端这些刚体不跑自己的 `_process`，没人替它们申请重绘；
 		# 不主动排队就会出现"节点在、位姿也对、画布还是空的"（影子体尤其明显）。
 		body.queue_redraw()
@@ -98,11 +152,14 @@ static func _spawn_proxy(game, e: Dictionary):
 	if game == null or game.bake == null:
 		return null
 	var specs: Array = []
+	# 服务端那套 uid 必须原样搬过来：hp/state 是按 uid 回写的，命令里的 uid 也要对得上
+	var uids: Array = []
 	for sm in e.get("modules", []):
 		var d = DefRegistry.make_or_fallback(StringName(String(sm.get("def", ""))))
 		if d == null:
 			continue
 		specs.append({"def": d, "xform": sm.get("xf", Transform2D.IDENTITY)})
+		uids.append(int(sm.get("uid", -1)))
 	if specs.is_empty():
 		return null
 	var asm = game.bake.spawn_component(specs)
@@ -110,6 +167,12 @@ static func _spawn_proxy(game, e: Dictionary):
 		return null
 	# 客户端自己烘出来的刚体不能用本地序号：它代表的是服务端那个实体
 	asm.net_id = int(e["id"])
+	# 核心 = 第一块模块（`_make_player_assembly` 也是这么定的）。
+	# 面板/信号树要靠它认"这棵树属于谁"，空着的话客户端面板永远是空的。
+	asm.controller_module = asm.modules[0]
+	for i in mini(asm.modules.size(), uids.size()):
+		if int(uids[i]) >= 0:
+			asm.modules[i].uid = int(uids[i])
 	# `spawn_component` 只建节点，不广播 assembly_spawned；客户端要自己登记，
 	# 否则下一帧还是认不出它，于是每帧都重建一遍。
 	if not game.assemblies.has(asm):
