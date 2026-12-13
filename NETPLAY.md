@@ -341,7 +341,7 @@ M6 = L7            观战 / 接管
 - **传输**：内容同步走**独立 TCP 通道**（可靠、可续传），UDP 只跑游戏流量
 - **导出**：`include_filter` 必须含 `*.json`，否则 pck 里没有内容（现在的预设是坏的）
 
-### 实施计划（按序，每步独立可验收；当前：第 3 步完成，下一步第 4 步）
+### 实施计划（按序，每步独立可验收；当前：第 4 步完成，下一步第 5 步）
 
 | # | 做什么 | 验收 |
 |---|---|---|
@@ -353,7 +353,7 @@ M6 = L7            观战 / 接管
 | 6 | **dev 工具**：外部加载新模块 → 造新车 → 新地图 → 新关卡，一条命令起服 | 专用于压 2~5 的链路 |
 
 护栏（第 4/5 步一起做）：缓存不在加载路径上；开服前同意书；`manifest.json` 保证"缓存能原样再发出去"；单文件/整包上限 + 按最近使用淘汰。
-待确认：内容同步是否允许开第二个 TCP 端口（当前按"允许"预设）。
+待确认：~~内容同步是否允许开第二个 TCP 端口~~ → **已按"允许"实现**：内容通道固定 `游戏端口 + 1`（27015 → 27016）。
 
 ### 第 2 步完成记录 · 2026-12-13
 
@@ -395,6 +395,33 @@ M6 = L7            观战 / 接管
 - 真"删一个 JSON"复验：把 `content/data/modules.json` 临时改名后跑 arena，
   输出上面那行完整链（文件数从 7 降到 5：模块表没了，材质表也跟着不再被引用），
   跑完已还原、`git status` 里该文件无改动。
+
+### 第 4 步完成记录 · 2026-12-13
+
+- 新增 [content_protocol.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/content_protocol.gd)：
+  TCP 上的长度前缀帧（`[u32 长度]["AC"][版本][类型][载荷]`）+ 五种消息
+  `WELCOME / REQUEST / CHUNK / DONE / ERROR`。坏魔数/坏版本的帧直接丢，不打断通道。
+- 新增 [content_cache.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/content_cache.gd)：
+  `user://cache/<内容指纹>/`，分块写在指定 offset，`manifest.json` 只在整份收完后才写。
+  **缓存不在加载路径上**：挂不挂、挂给谁，是会话层一句话的事。
+- 新增 [content_host.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/content_host.gd)：
+  房主侧 TCP 服务端，端口 = 游戏端口 + 1。按请求从 ContentResolver 读**本机真实那份**字节，
+  所以外部 mod 内容也照发；客户端要哪段给哪段，天然支持续传。
+  [game.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/game.gd) 只在 `HOST` 角色下挂它，跟场景生死。
+- 新增 [content_client.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/content_client.gd)：
+  收清单 → 差集 → 逐块请求 → 边收边写 → 每文件收完**当场验大小** → 写 manifest。
+  三条省钱路径：缓存已齐的文件跳过、本机有同尺寸文件直接拷、半截文件从断点接着要。
+- [lobby.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/net/lobby.gd)：客户端改成
+  **先同步再进场**（进度条 + 一句话），成功后 `ContentResolver.set_session_root(缓存目录)`
+  再 `NetSession.start_client` 进 arena；单人与做服务都会撤掉上一次的会话根。
+- 顺手删掉 `NetSession.prepare_client`（"先进场后连接"的切角色入口，已被上面的流程取代）。
+- 验收：单测 **187 条全过**（新增 19 条：协议往返 / 半帧 / 坏帧、服务端监听、
+  内容一致时网络传输 **0 字节**、缓存逐字节等于服务器、砍半后续传只补缺的一段、续传后仍逐字节一致）；
+  `arena` 240 帧、`hub_playtest` 300 帧、`lobby` 30 帧无 ERROR；
+  `arena --host` 打 `[content] 内容服务端 :27016 · 7 个文件 · 指纹 1ec991f9ffe47aa2`。
+- 已知边界：① 内容通道只跑本进程/本机验证过（127.0.0.1 真 socket），跨机没测；
+  ② 客户端 GUI 流程（lobby 按"做客户端"→ 进度条 → 进场）没做无头自动验收，要人工点一次；
+  ③ 指纹只认 size，同尺寸换内容识别不出来（第 3 步的约定，hash 留到量测后）。
 
 ## 4. 开工前需要用户拍板的
 - 目标人数与是否分屏

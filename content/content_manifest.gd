@@ -103,6 +103,15 @@ static func names(m: Dictionary) -> PackedStringArray:
 	return out
 
 
+## 内容指纹：`name:size` 逐行拼起来取 md5 前 16 位。
+## 两端按同一份清单算，得到的串相同 → 可以直接拿来当缓存目录名（第 4 步）。
+static func fingerprint(m: Dictionary) -> String:
+	var parts := PackedStringArray()
+	for e in m.get("entries", []):
+		parts.append("%s:%d" % [String(e["name"]), int(e["size"])])
+	return "\n".join(parts).md5_text().substr(0, 16)
+
+
 ## 有没有问题（缺文件 / 断引用）。联机前"内容齐不齐"看这一条。
 static func is_clean(m: Dictionary) -> bool:
 	var miss: Array = m.get("missing", [])
@@ -220,7 +229,8 @@ static func _json(ctx: Dictionary, rel: String, chain: PackedStringArray) -> Var
 	ctx.files[rel] = {
 		"name": rel,
 		"kind": String(KINDS.get(rel, "draw")),
-		"size": text.to_utf8_buffer().size(),
+		# 文件**字节数**（不是字符串长度）：两端比对指纹就靠它
+		"size": maxi(ContentResolver.size_of(rel), 0),
 	}
 	return parsed
 

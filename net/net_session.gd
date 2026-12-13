@@ -102,15 +102,8 @@ static func start_host(p := DEFAULT_PORT) -> String:
 	return ""
 
 
-## 客户端先进场、后连接：这一步只切角色，不建 socket（arena 据此冻结本地模拟）。
-static func prepare_client(p := DEFAULT_PORT) -> void:
-	stop()
-	mode = CLIENT
-	port = p
-	outbox = CommandOutbox.new()
-
-
 ## 连服务器。UDP 没有握手：这一步只是记下目的地，收没收到快照由 `connected` 反映。
+## 客户端在**进服前**就已经连好（内容同步完再进场），所以这里同时承担"切角色"。
 static func start_client(ip: String, p := DEFAULT_PORT) -> String:
 	stop()
 	port = p

@@ -11,11 +11,18 @@ extends Control
 ## 关卡内容两端读同一份 JSON，所以客户端不需要服务器发地图。
 
 const NetSession = preload("res://net/net_session.gd")
+const ContentClient = preload("res://net/content_client.gd")
+const ContentHostScript = preload("res://net/content_host.gd")
+const ContentResolver = preload("res://content/content_resolver.gd")
 const ARENA := "res://arena.tscn"
 
 var _status: Label
 var _ip: LineEdit
 var _port: LineEdit
+## 内容同步的进度条：只在"做客户端"按下之后出现，同步完就进 arena
+var _bar: ProgressBar
+var _sync = null
+var _buttons: Array = []
 
 
 func _ready() -> void:
@@ -63,21 +70,35 @@ func _ready() -> void:
 	_status.modulate = Color(1.0, 0.72, 0.5)
 	col.add_child(_status)
 
+	# 进度页：客户端按下之后先同步内容，齐了才进场（缺内容就进场只会画错）
+	_bar = ProgressBar.new()
+	_bar.min_value = 0.0
+	_bar.max_value = 1.0
+	_bar.value = 0.0
+	_bar.custom_minimum_size = Vector2(240.0, 18.0)
+	_bar.visible = false
+	col.add_child(_bar)
+
 
 func _btn(text: String, fn: Callable) -> Button:
 	var b := Button.new()
 	b.text = text
 	b.custom_minimum_size = Vector2(240.0, 36.0)
 	b.pressed.connect(fn)
+	_buttons.append(b)
 	return b
 
 
 func _on_solo() -> void:
 	NetSession.stop()
+	# 单人不用服务器那份内容：撤掉上一次联机留下的会话根，免得缓存文件继续遮住 pck
+	ContentResolver.set_session_root("")
 	get_tree().change_scene_to_file(ARENA)
 
 
 func _on_host() -> void:
+	# 做服务端就是用本机内容，同样不该带着上一局的会话根
+	ContentResolver.set_session_root("")
 	var err := NetSession.start_host(_port_value())
 	if err != "":
 		_status.text = err
@@ -86,10 +107,57 @@ func _on_host() -> void:
 
 
 func _on_client() -> void:
-	# 只切角色、不建 socket：连接按钮在进场之后按
-	NetSession.prepare_client(_port_value())
-	NetSession.server_ip = _ip.text.strip_edges()
+	# 客户端：**先同步内容，再进场**（缺内容就进场只会画错，也解释不了 def）
+	var ip := _ip.text.strip_edges()
+	if ip.is_empty():
+		_status.text = "填个服务器地址"
+		return
+	_begin_sync(ip, _port_value())
+
+
+func _begin_sync(ip: String, p: int) -> void:
+	if _sync != null:
+		_sync.queue_free()
+		_sync = null
+	_set_busy(true)
+	_bar.visible = true
+	_bar.value = 0.0
+	var cport := p + ContentHostScript.PORT_OFFSET
+	_status.text = "正在从 %s:%d 同步内容…" % [ip, cport]
+	_sync = ContentClient.new()
+	add_child(_sync)
+	_sync.progress.connect(_on_sync_progress)
+	_sync.finished.connect(_on_sync_done)
+	_sync.start(ip, cport)
+
+
+func _on_sync_progress(ratio: float, text: String) -> void:
+	_bar.value = ratio
+	_status.text = text
+
+
+func _on_sync_done(ok: bool, dir: String, message: String) -> void:
+	if not ok:
+		_status.text = "内容同步失败：%s" % message
+		_bar.visible = false
+		_set_busy(false)
+		return
+	# 这一局用服务器那份内容：只挂**本次会话**，缓存目录本身不在加载路径上
+	ContentResolver.set_session_root(dir)
+	var err := NetSession.start_client(_ip.text.strip_edges(), _port_value())
+	if err != "":
+		_status.text = err
+		_bar.visible = false
+		_set_busy(false)
+		return
+	_status.text = "内容已就绪 · 进入战场"
 	get_tree().change_scene_to_file(ARENA)
+
+
+func _set_busy(on: bool) -> void:
+	for b in _buttons:
+		if is_instance_valid(b):
+			b.disabled = on
 
 
 func _port_value() -> int:

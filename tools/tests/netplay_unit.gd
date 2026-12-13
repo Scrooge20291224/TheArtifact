@@ -47,6 +47,10 @@ const CommandOutbox = preload("res://net/command_outbox.gd")
 const CommandInbox = preload("res://net/command_inbox.gd")
 const ContentResolver = preload("res://content/content_resolver.gd")
 const ContentManifest = preload("res://content/content_manifest.gd")
+const ContentProtocol = preload("res://net/content_protocol.gd")
+const ContentCache = preload("res://net/content_cache.gd")
+const ContentHost = preload("res://net/content_host.gd")
+const ContentClient = preload("res://net/content_client.gd")
 
 
 func _ready() -> void:
@@ -91,6 +95,8 @@ func _ready() -> void:
 	await _t_override_loop()
 	await _t_content_resolver()
 	await _t_content_manifest()
+	await _t_content_protocol()
+	await _t_content_channel()
 	await _t_destroy_keeps_hub()
 
 	print("[test] 通过 %d · 失败 %d" % [_pass, _fail])
@@ -998,6 +1004,122 @@ func _t_content_manifest() -> void:
 		"未知关卡被点名（%s）" % (String(broken[0]["what"]) if broken.size() > 0 else "无"))
 	var chain: PackedStringArray = broken[0]["chain"] if broken.size() > 0 else PackedStringArray()
 	_ok(chain.has("data/level.json"), "未知关卡的链从 data/level.json 起")
+
+
+## 内容协议（NETPLAY 第 4 步）：两类契约——消息往返、半帧/坏帧的边界。
+func _t_content_protocol() -> void:
+	var fp := "0123456789abcdef"
+	var entries := [{"name": "data/a.json", "size": 123}, {"name": "data/b.json", "size": 456}]
+	var w1 := ContentProtocol.take(ContentProtocol.welcome(fp, entries))
+	var w := ContentProtocol.decode_welcome(w1["messages"][0]["body"])
+	_ok(w["ok"] and String(w["fingerprint"]) == fp and (w["entries"] as Array).size() == 2,
+		"WELCOME 往返（指纹 + 清单条数）")
+	_ok(String(w["entries"][0]["name"]) == "data/a.json" and int(w["entries"][1]["size"]) == 456,
+		"清单条目 name / size 原样带回")
+	var rr := ContentProtocol.decode_request(
+		ContentProtocol.take(ContentProtocol.request(3, 4096))["messages"][0]["body"])
+	_ok(rr["ok"] and int(rr["index"]) == 3 and int(rr["offset"]) == 4096,
+		"REQUEST 往返（index / offset）")
+	var data := PackedByteArray([1, 2, 3, 4, 5])
+	var cc := ContentProtocol.decode_chunk(
+		ContentProtocol.take(ContentProtocol.chunk(2, 100, data, true))["messages"][0]["body"])
+	_ok(int(cc["index"]) == 2 and int(cc["offset"]) == 100 and bool(cc["last"])
+		and (cc["data"] as PackedByteArray) == data, "CHUNK 往返（含 last 与数据）")
+	# 拆帧边界：半帧不许被当成一帧，补齐后才出一条消息
+	var stream := ContentProtocol.request(1, 0)
+	var cut := stream.size() - 2
+	var r1 := ContentProtocol.take(stream.slice(0, cut))
+	_ok((r1["messages"] as Array).is_empty(), "半帧留在缓冲里，不出消息")
+	var r2 := ContentProtocol.take((r1["rest"] as PackedByteArray) + stream.slice(cut))
+	_ok((r2["messages"] as Array).size() == 1, "补齐后半帧变成一条消息")
+	var bad := stream.duplicate()
+	bad[4] = 0x58
+	_ok((ContentProtocol.take(bad)["messages"] as Array).is_empty(), "坏魔数的帧被丢掉，不炸")
+
+
+## 内容通道（NETPLAY 第 4 步）：差集 + 真 TCP + 断线续传，全程本机 127.0.0.1。
+func _t_content_channel() -> void:
+	var level := &"dock_demo"
+	var m: Dictionary = ContentManifest.build(level)
+	var fp: String = ContentManifest.fingerprint(m)
+	var dir: String = ContentCache.dir_for(fp)
+	_wipe_cache(dir, m)
+	var host = ContentHost.new()
+	host.level_id = level
+	host.port = 27411
+	add_child(host)
+	await get_tree().process_frame
+	_ok(host.error == "", "内容服务端监听 :27411（%s）" % host.error)
+	if host.error != "":
+		return
+	# 阶段 A：本机内容与服务器一致 → 差集应该一个字节都不走网络
+	var c1 = ContentClient.new()
+	add_child(c1)
+	c1.start("127.0.0.1", 27411)
+	await _await_client(c1, 900)
+	_ok(c1.state == ContentClient.STATE_DONE, "第一次同步完成（%s）" % c1.error)
+	_ok(c1.bytes_rx == 0, "内容一致时差集命中：网络传输 0 字节（实收 %d）" % c1.bytes_rx)
+	_ok(ContentCache.is_complete(dir), "缓存完整（manifest.json + 每个文件大小都对）")
+	var same := true
+	for e in m["entries"]:
+		var rel0 := String(e["name"])
+		if FileAccess.get_file_as_bytes(dir.path_join(rel0)) != ContentResolver.read_bytes(rel0):
+			same = false
+	_ok(same, "缓存里的字节与服务器逐字节一致")
+	c1.queue_free()
+
+	# 阶段 B：把模块表缓存砍成 1/4，模拟"上次传到一半断线"
+	var rel := "data/modules.json"
+	var want := ContentResolver.size_of(rel)
+	var quarter := want / 4
+	var f := FileAccess.open(dir.path_join(rel), FileAccess.READ_WRITE)
+	f.resize(quarter)
+	f.close()
+	_ok(ContentCache.file_size(dir.path_join(rel)) == quarter, "准备：缓存里的模块表只剩 1/4")
+
+	# 阶段 C：新客户端开始续传，收到第一块就掐线
+	var c2 = ContentClient.new()
+	add_child(c2)
+	c2.start("127.0.0.1", 27411)
+	var guard := 0
+	while c2.bytes_rx == 0 and guard < 600:
+		await get_tree().process_frame
+		guard += 1
+	c2.stop()
+	_ok(c2.bytes_rx > 0, "掐线前已经收到一块（%d 字节）" % c2.bytes_rx)
+	var mid := ContentCache.file_size(dir.path_join(rel))
+	_ok(mid > quarter and mid < want, "断线时盘上是半截（%d / %d 字节）" % [mid, want])
+	c2.queue_free()
+
+	# 阶段 D：再连一次 → 从半截处接着要，收完逐字节一致
+	var c3 = ContentClient.new()
+	add_child(c3)
+	c3.start("127.0.0.1", 27411)
+	await _await_client(c3, 900)
+	_ok(c3.state == ContentClient.STATE_DONE, "续传完成（%s）" % c3.error)
+	_ok(c3.resumed_bytes >= quarter, "续传直接用上盘上的半截（%d 字节）" % c3.resumed_bytes)
+	_ok(c3.bytes_rx > 0 and c3.bytes_rx < want, "只补了缺的那段（%d / %d 字节）" % [c3.bytes_rx, want])
+	_ok(FileAccess.get_file_as_bytes(dir.path_join(rel)) == ContentResolver.read_bytes(rel),
+		"续传后的字节与服务器一致")
+	c3.queue_free()
+	host.queue_free()
+	_wipe_cache(dir, m)
+
+
+## 等客户端跑到"完成"或"失败"（或超时放弃，交给断言报）
+func _await_client(c, frames: int) -> void:
+	var guard := 0
+	while c.state < ContentClient.STATE_DONE and guard < frames:
+		await get_tree().process_frame
+		guard += 1
+
+
+## 清掉缓存目录里的条目文件与 manifest。目录不存在也照跑（全是容错删除）。
+func _wipe_cache(dir: String, m: Dictionary) -> void:
+	for e in m["entries"]:
+		ContentCache.discard(dir.path_join(String(e["name"])))
+	ContentCache.discard(dir.path_join(ContentCache.MANIFEST))
+
 
 ## 冻结除指定车以外的一切刚体：让物理隔离测试不被 NPC / 碎片干扰。
 func _freeze_others(keep: Array) -> void:

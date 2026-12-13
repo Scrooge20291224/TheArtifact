@@ -139,6 +139,8 @@ const NetSession = preload("res://net/net_session.gd")
 const SnapshotCodec = preload("res://net/snapshot_codec.gd")
 const PuppetWorld = preload("res://net/puppet_world.gd")
 const NetOverlayScript = preload("res://net/net_overlay.gd")
+## 内容通道（第 4 步）：服务端把这一关需要的内容发出去；跟着场景生死，不占 autoload
+const ContentHostScript = preload("res://net/content_host.gd")
 const DefRegistry = preload("res://net/def_registry.gd")
 ## 特效统一入口：服务端所有纯视觉的东西（爆炸圈 / 激光束）都从这里画与下发
 const Fx = preload("res://net/fx.gd")
@@ -2022,6 +2024,8 @@ func _ready() -> void:
 	if NetSession.mode == NetSession.HOST:
 		# 命令/输入归属：新连接到达时告诉传输层"这个人是谁"（会话层的事）。
 		NetSession.on_arrival = _net_join
+		# 内容通道：和游戏端口分开（port+1），客户端进服前来这里补内容。
+		add_child(ContentHostScript.new())
 	if NetSession.mode != NetSession.SOLO:
 		print("[net] 角色 = %s · 端口 %d" % [NetSession.mode_name(), NetSession.port])
 

@@ -78,6 +78,37 @@ static func hits() -> Dictionary:
 	return _hits.duplicate()
 
 
+## 读字节：内容同步按**原样**发文件，不经过文本转码（文本长度和文件字节数不是一回事）。
+static func read_bytes(rel: String) -> PackedByteArray:
+	_build_roots()
+	var root := _locate(rel)
+	if root.is_empty():
+		return PackedByteArray()
+	var f := FileAccess.open(root.path_join(rel), FileAccess.READ)
+	if f == null:
+		push_error("[content] 打不开 %s（根 %s，错误码 %d）"
+			% [rel, root, FileAccess.get_open_error()])
+		return PackedByteArray()
+	var bytes := f.get_buffer(f.get_length())
+	f.close()
+	_note(rel, root)
+	return bytes
+
+
+## 文件字节数（-1 = 所有根都没有）。清单指纹用它，不用字符串长度（BOM/换行会差）。
+static func size_of(rel: String) -> int:
+	_build_roots()
+	var root := _locate(rel)
+	if root.is_empty():
+		return -1
+	var f := FileAccess.open(root.path_join(rel), FileAccess.READ)
+	if f == null:
+		return -1
+	var n := f.get_length()
+	f.close()
+	return n
+
+
 ## 启动汇总：打一遍根列表与各自命中数。只打一次，重复调用无副作用。
 static func report() -> void:
 	if _reported:
