@@ -101,15 +101,17 @@ static func name_of(def) -> String:
 		return ""
 	if ModuleDefsScript.has(def.id):
 		return ModuleDefsScript.label(def.id)
-	return String(NAMES.get(def.id, String(def.id)))
+	# NAMES 是手写的"代码件显示名"表，键不带命名空间；查表时把 core: 剥掉。
+	var key := String(def.id)
+	if key.begins_with("core:"):
+		key = key.substr(5)
+	return String(NAMES.get(StringName(key), String(def.id)))
 
 const PLAYER_THRUST := 620.0
 const MINOTAUR_THRUST := 260.0
-## 玩家动力倍率（2026-12-11）：玩家要求"动力 +33%，旋转与前后一起"。
-## **只加在玩家车体上**：`tank_tread()` 同时被敌方 MBT 复用（`content/prefabs/vehicles.gd`），
-## 直接改 `PLAYER_THRUST` 会把敌人一起强化。旋转来自同一组喷口的差速，
-## 推力放大后角加速度同比放大，所以 `steer_gain` 不用动。
-const PLAYER_POWER_SCALE := 1.33
+## 玩家动力倍率（+33%）：2026-12-11 拍的手感数值，已折算进 `modules.json` 的
+## `core:demo_hull` 推力（620→824.6、反推 496→659.68）。只作用于玩家车体——
+## `tank_tread()` 同时被敌方 MBT 复用，直接改 `PLAYER_THRUST` 会把敌人一起强化。
 
 
 static func model_count() -> int:
@@ -190,7 +192,7 @@ static func _attach_mouse_aim(d: ModuleDef) -> void:
 ## 参数照抄机甲底盘的平移/转向组，只是不带 `is_core`。
 static func walker_unit() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"t009_legs"
+	d.id = &"core:t009_legs"
 	d.material = ModuleDef.MAT_MACHINE
 	d.polygon = ModuleDef.make_rect(52.0, 34.0)
 	d.mass = 2.0
@@ -220,7 +222,7 @@ static func walker_unit() -> ModuleDef:
 ## 但它仍计入质量与惯性，所以被履带蹬时会缓慢后滑（动量守恒的另一半）。
 static func deck_floor(w: float, h: float, navigable := false) -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"deck_floor"
+	d.id = &"core:deck_floor"
 	d.polygon = ModuleDef.make_rect(w, h)
 	d.mass = 2.5
 	d.hp = 600.0
@@ -277,7 +279,7 @@ static func deck_floor(w: float, h: float, navigable := false) -> ModuleDef:
 ## 甲板的围墙：正常模块，照常挡人。围三面、留一面当入口。
 static func deck_wall(w: float, h: float) -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"deck_wall"
+	d.id = &"core:deck_wall"
 	d.polygon = ModuleDef.make_rect(w, h)
 	d.mass = 0.3
 	d.hp = 800.0
@@ -293,43 +295,20 @@ static func is_walker(index: int) -> bool:
 ## 子弹：不是"弹药威力"，而是一小块硬芯 Artifact——质量极小、装甲偏高、血量极低。
 ## 它就是普通的单模块装配体，只是标记为抛射体：不吃摩擦、有寿命、低速自行解体。
 ## air = true 时生成对空弹种：除平面外参数完全一致，用来验证"同门炮只换平面"。
-static var _bullet_def: ModuleDef = null
-static var _bullet_air_def: ModuleDef = null
-static var _grenade_def: ModuleDef = null
-static var _grenade_direct_def: ModuleDef = null
+## 弹种定义住在 `content/data/modules.json`（`core:` 命名空间）。这里不再造弹。
+static func _round(id: StringName) -> ModuleDef:
+	return ModuleDefsScript.get_module(id)
 
+
+## 通用硬芯弹（core:bullet / core:bullet_air）。
 static func bullet(air := false) -> ModuleDef:
-	if air:
-		if _bullet_air_def == null:
-			_bullet_air_def = _make_bullet(&"bullet_air", true)
-		return _bullet_air_def
-	if _bullet_def != null:
-		return _bullet_def
-	_bullet_def = _make_bullet(&"bullet", false)
-	return _bullet_def
-
-
-static func _make_bullet(id: StringName, air: bool) -> ModuleDef:
-	var d := ModuleDef.new()
-	d.id = id
-	d.polygon = ModuleDef.make_rect(8.0, 8.0)
-	d.mass = 0.008
-	d.armor = 30.0
-	d.hp = 0.6
-	d.grip_scale = 0.0
-	d.ballistic = true
-	d.air_plane = air
-	d.projectile_lifetime = 1.2
-	# 阈值给高一点：蹭到就慢下来的弹没必要留着占场
-	d.min_speed = 40.0
-	d.color = Color(1.0, 0.72, 0.25) if not air else Color(0.55, 0.92, 1.0)
-	return d
+	return _round(&"bullet_air" if air else &"bullet")
 
 
 ## T-001 坦克履带：左右舷各一组主推/反推，差速转向，可原地掉头。
 static func tank_tread() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"t001_tank"
+	d.id = &"core:t001_tank"
 	d.material = ModuleDef.MAT_FRAME
 	d.polygon = ModuleDef.make_rect(52.0, 34.0)
 	d.mass = 2.0
@@ -355,7 +334,7 @@ static func tank_tread() -> ModuleDef:
 ## T-002 单推进器直飞：推力线穿过质心，能直冲，没有任何转向能力。
 static func single_thruster() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"t002_single"
+	d.id = &"core:t002_single"
 	d.polygon = ModuleDef.make_rect(52.0, 34.0)
 	d.mass = 2.0
 	d.grip = 260.0
@@ -375,7 +354,7 @@ static func single_thruster() -> ModuleDef:
 ## T-004 无抓地滑行：抓地力为 0，制动回落到本体的兜底摩擦，惯性极大。
 static func slipper() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"t004_slip"
+	d.id = &"core:t004_slip"
 	d.polygon = ModuleDef.make_rect(52.0, 34.0)
 	d.mass = 2.0
 	d.grip = 0.0
@@ -399,64 +378,18 @@ static func slipper() -> ModuleDef:
 	return d
 
 
-## 鼠标瞄准模块（信号路由用的测试件）：自身不参与物理，只提供信号口。
-## 输入 aim_point（默认 player.mouse_world），两个 steer 输出口一正一反，
-## 聚合起来就是一根完整转向轴。它只把"瞄准点与车头的夹角"换算成舵量，不碰角速度——
-## 转多快由整车物理决定。对接之后把某个输入槽改接到它上面：
-## 原来那一路按键立刻失效，改由瞄准点接管。
+## 瞄准模块（s1_aim）、雷达（r1/r2）已搬进 modules.json：形状、能力参数、信号口
+## 都是内容数据，代码这边只按 id 取。
 static func mouse_aim() -> ModuleDef:
-	var d := ModuleDef.new()
-	d.id = &"s1_aim"
-	d.polygon = ModuleDef.make_rect(44.0, 36.0)
-	d.mass = 1.0
-	d.grip = 60.0
-	d.hp = 22.0
-	d.armor = 6.0
-	d.color = Color(0.72, 0.55, 0.95)
-	var a := Abilities.MouseAim.new()
-	# 增益给紧：默认 12° 满舵在跟移动瞄准点时只会输出三四成舵，永远差几度追不上
-	a.full_deg = 5.0
-	a.deadzone_deg = 1.0
-	d.abilities.append(a)
-	d.add_input_port(&"aim", &"aim_point", &"point")
-	d.add_output_port(&"cw", &"steer", &"level")
-	d.add_output_port(&"ccw", &"steer", &"level")
-	return d
+	return _round(&"s1_aim")
 
 
-## 雷达：输入 aim_point（默认鼠标），输出 aim_point（锁定目标 / 透传瞄准点）。
-## 输出语义故意和输入同语义，这样"瞄准模块的 aim ← 雷达·aim_point"能在面板里直接接上，
-## 不需要跨语义映射器。锁定状态存在能力对象里，跟模块一起走。
 static func radar() -> ModuleDef:
-	var d := ModuleDef.new()
-	d.id = &"r1_radar"
-	d.material = ModuleDef.MAT_ELECTRIC
-	d.polygon = ModuleDef.make_rect(40.0, 34.0)
-	d.mass = 1.0
-	d.grip = 60.0
-	d.hp = 20.0
-	d.armor = 6.0
-	d.color = Color(0.35, 0.85, 0.88)
-	d.abilities.append(Abilities.Radar.new())
-	d.add_input_port(&"aim", &"aim_point", &"point")
-	# 弹速输入：默认不接（none = 读不到就是 INF，雷达回落到自己的默认值 950）
-	d.add_input_port(&"muzzle", &"muzzle_speed", &"point", &"none")
-	d.add_output_port(&"target", &"aim_point", &"point")
-	# 锁定即开火：把武器的 trigger（fire 语义）接到这个口上就是自动炮台
-	d.add_output_port(&"locked", &"fire", &"level")
-	return d
+	return _round(&"r1_radar")
 
 
-## 带火控提前量的雷达：同一个模块，只是打开了 lead。
-## 输出点变成"子弹飞到时会到哪"，横穿目标才打得中；静止目标结果不变。
 static func radar_lead() -> ModuleDef:
-	var d := radar()
-	d.id = &"r2_radar_lead"
-	d.color = Color(0.30, 0.62, 0.95)
-	for a in d.abilities:
-		if a is Abilities.Radar:
-			a.lead = true
-	return d
+	return _round(&"r2_radar_lead")
 
 
 
@@ -464,7 +397,7 @@ static func radar_lead() -> ModuleDef:
 ## 两组各自成对同开，所以两条平移轴完全解耦，但没有任何原地转向能力。
 static func rcs() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"t005_rcs"
+	d.id = &"core:t005_rcs"
 	d.polygon = ModuleDef.make_rect(52.0, 34.0)
 	d.mass = 2.0
 	d.grip = 500.0
@@ -493,7 +426,7 @@ static func rcs() -> ModuleDef:
 ## 转向靠喷口偏转 ±15°，代价是同时产生横向分力（转向必带侧滑）。
 static func tvc() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"t006_tvc"
+	d.id = &"core:t006_tvc"
 	d.polygon = ModuleDef.make_rect(52.0, 34.0)
 	d.mass = 2.0
 	d.grip = 800.0
@@ -515,7 +448,7 @@ static func tvc() -> ModuleDef:
 ## 差别只在多了漂移：速度与滑移角同时突破阈值后甩尾，摩擦与角阻尼减半。
 static func wheeled() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"t007_wheel"
+	d.id = &"core:t007_wheel"
 	d.polygon = ModuleDef.make_rect(52.0, 34.0)
 	d.mass = 2.0
 	d.grip = 700.0
@@ -550,7 +483,7 @@ static func wheeled() -> ModuleDef:
 ## 3. 抓地拉到很高，几乎没有惯性：松键后靠摩擦立刻停住，不滑行。
 static func walker() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"t008_walker"
+	d.id = &"core:t008_walker"
 	d.polygon = ModuleDef.make_rect(52.0, 34.0)
 	d.mass = 2.0
 	# 抓地是"没有惯性"的来源；代价是推力必须明显压过抓地才推得动
@@ -602,7 +535,7 @@ static func walker() -> ModuleDef:
 ## 弹种：霰弹丸。更轻更软，单颗伤害低，靠数量。
 static func shell_pellet() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"shell_pellet"
+	d.id = &"core:shell_pellet"
 	d.polygon = ModuleDef.make_rect(5.0, 5.0)
 	d.mass = 0.01
 	d.armor = 18.0
@@ -617,35 +550,15 @@ static func shell_pellet() -> ModuleDef:
 	return d
 
 
-## 弹种：重炮穿甲弹。重、硬，几乎不跳弹，单发伤害高。
+## 穿甲弹：内容表里的 core:shell_heavy。
 static func shell_heavy() -> ModuleDef:
-	var d := ModuleDef.new()
-	d.id = &"shell_heavy"
-	d.polygon = ModuleDef.make_rect(9.0, 7.0)
-	d.mass = 0.05
-	d.armor = 60.0
-	d.hp = 1.2
-	d.grip_scale = 0.0
-	d.ricochet_limit_deg = 20.0
-	d.ricochet_speed_keep = 0.95
-	d.pierce_ratio = 3.0
-	d.pierce_speed_keep = 0.99
-	d.ballistic = true
-	d.projectile_lifetime = 2.4
-	d.min_speed = 8.0
-	# 打不穿时会炸开一片伤害性 Nature：伤害不看装甲，范围伤害
-	d.explode_radius = 90.0
-	d.explode_dps = 500.0
-	d.explode_lifetime = 0.1
-	d.explode_impulse = 300.0
-	d.color = Color(1.0, 0.45, 0.2)
-	return d
+	return _round(&"shell_heavy")
 
 
 ## 弹种：跳弹弹。擦到面就能弹开，专门打墙角与狭窄空间。
 static func shell_bouncer() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"shell_bouncer"
+	d.id = &"core:shell_bouncer"
 	d.polygon = ModuleDef.make_rect(5.0, 5.0)
 	d.mass = 0.015
 	d.armor = 40.0
@@ -666,7 +579,7 @@ static func shell_bouncer() -> ModuleDef:
 ## W-1 机炮：射速快、单发低，硬芯弹走撞击规则。
 static func weapon_cannon() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"w1_cannon"
+	d.id = &"core:w1_cannon"
 	d.material = ModuleDef.MAT_WEAPON
 	d.polygon = ModuleDef.make_rect(40.0, 30.0)
 	d.mass = 1.2
@@ -689,7 +602,7 @@ static func weapon_cannon() -> ModuleDef:
 ## 弹速越接近目标的机动速度，提前量越大、越容易被对方甩开——这是物理，不是火控偏差。
 static func weapon_cannon_fast() -> ModuleDef:
 	var d := weapon_cannon()
-	d.id = &"w1a_cannon_fast"
+	d.id = &"core:w1a_cannon_fast"
 	d.color = Color(0.95, 0.86, 0.45)
 	for a in d.abilities:
 		if a is Abilities.Weapon:
@@ -701,7 +614,7 @@ static func weapon_cannon_fast() -> ModuleDef:
 ## 没有预设实体伤害（emp_bullet 质量 0.02 / 装甲 30 / 弹速 520 推出的伤害约 1.5/发，可忽略）。
 static func emp_gun() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"emp_gun"
+	d.id = &"core:emp_gun"
 	d.material = ModuleDef.MAT_WEAPON
 	d.polygon = ModuleDef.make_rect(40.0, 30.0)
 	d.mass = 1.2
@@ -723,7 +636,7 @@ static func emp_gun() -> ModuleDef:
 ## 对空是武器能力：同一套冷却、散布与弹速，只在发射瞬间换平面，不是换弹。
 static func weapon_cannon_aa() -> ModuleDef:
 	var d := weapon_cannon()
-	d.id = &"w1_cannon_aa"
+	d.id = &"core:w1_cannon_aa"
 	d.color = Color(0.45, 0.88, 0.92)
 	for a in d.abilities:
 		if a is Abilities.Weapon:
@@ -732,125 +645,24 @@ static func weapon_cannon_aa() -> ModuleDef:
 	return d
 
 
-## 弹种：CIWS 拦截弹。快（1200）、短寿命（0.8s ≈ 960px）。
-## 质量 0.012：比榴弹（0.03）/穿甲弹（0.05）轻，但已经能在撞上时把动量推回去——
-## 之前 0.004 太轻，打在 700 速度的加农炮弹上只掉血、不改轨迹，弹照样飞到脸上。
-## 装甲 40：撞上去自己不被啃掉，同时按反比分摊把更多伤害压到对方身上。
+## 弹种：CIWS 拦截弹（core:ciws_bullet / core:ciws_bullet_air）。
 static func ciws_bullet(air := false) -> ModuleDef:
-	var d := ModuleDef.new()
-	d.id = &"ciws_bullet_air" if air else &"ciws_bullet"
-	# 拦截弹的碰撞截面比看起来大：4×4 对 800–1000 px/s 的来袭弹几乎打不中，
-	# 而拦截是"以快打快"，本来就不该靠玩家手瞄。6×6 仍然比炮弹小。
-	d.polygon = ModuleDef.make_rect(6.0, 6.0)
-	d.mass = 0.012
-	# 硬芯：能钻穿榴弹壳（armor 10），但撞硬装甲照样没戏——拦截弹只对"软目标"有效
-	d.armor = 40.0
-	d.hp = 0.3
-	d.grip_scale = 0.0
-	d.ricochet_limit_deg = 10.0
-	d.pierce_ratio = 1.2
-	d.pierce_speed_keep = 0.9
-	d.ballistic = true
-	d.air_plane = air
-	d.projectile_lifetime = 0.8
-	d.min_speed = 8.0
-	d.color = Color(0.55, 0.95, 1.0) if air else Color(0.8, 1.0, 0.95)
-	return d
+	return _round(&"ciws_bullet_air" if air else &"ciws_bullet")
 
 
-## W-2 近防炮（CIWS）：22 发/秒、TTL 0.55 秒、弹重只有机炮的一半。
-## 打静止装甲基本挠不动，专职在半路把抛射榴弹打掉；带对空模式（X 切）。
+## W-2 近防炮 / 车尾近防塔：内容表里的 core:w2_ciws / core:w3_ciws_turret。
 static func weapon_ciws() -> ModuleDef:
-	var d := ModuleDef.new()
-	d.id = &"w2_ciws"
-	d.material = ModuleDef.MAT_WEAPON
-	d.polygon = ModuleDef.make_rect(34.0, 26.0)
-	d.mass = 0.5
-	d.armor = 10.0
-	d.hp = 30.0
-	d.color = Color(0.55, 0.95, 0.85)
-	var w := Abilities.Weapon.new(ciws_bullet(), 0.045, 1200.0)
-	w.spread_deg = 2.0
-	w.muzzle_offset = Vector2(22.0, 0.0)
-	w.can_aa = true
-	w.bullet_def_aa = ciws_bullet(true)
-	d.abilities.append(w)
-	d.add_input_port(&"trigger", &"fire")
-	d.add_output_port(&"muzzle", &"muzzle_speed", &"point")
-	d.add_output_port(&"damaged", &"damaged")
-	d.add_output_port(&"destroyed", &"destroyed")
-	return d
+	return _round(&"w2_ciws")
 
 
-## 自动拦截塔：近防炮 + "只认榴弹"的火控，合成一个模块。
-## 不扫雷达（不看阵营、不看视野），只抓飞行中的 grenade 弹体，转到就开火。
-## 自动连发不制造噪声——否则玩家一装上它，每次拦截都等于自己暴露位置。
 static func ciws_turret() -> ModuleDef:
-	var d := ModuleDef.new()
-	d.id = &"w3_ciws_turret"
-	d.material = ModuleDef.MAT_WEAPON
-	d.polygon = ModuleDef.make_rect(26.0, 26.0)
-	# 炮管是纯动画：模块不转、不算命中；子弹从模块中心射出。
-	d.barrel_len = 16.0
-	d.barrel_width = 5.0
-	d.mass = 0.6
-	d.armor = 10.0
-	d.hp = 28.0
-	d.color = Color(0.50, 0.90, 0.80)
-	var t := Abilities.TurretAI.new()
-	t.projectile_only = true
-	t.turret_mount = true
-	t.turret_rate_deg = 720.0
-	t.bullet_def = ciws_bullet(false)
-	t.bullet_def_air = ciws_bullet(true)
-	# 拦截弹比来袭弹更快才有拦截窗口：1500 vs 820/1000，闭合速度 2300–2500。
-	t.bullet_speed = 1500.0
-	t.bullet_faction = Types.Faction.PLAYER
-	t.makes_noise = false
-	t.fire_interval = 0.05
-	# 探测范围要大于拦截弹的射程：先看见、先转头，才有时间打。
-	# 之前 420 太短——敌人 900 外就开火，塔要等弹飞到眼前才反应，必然来不及。
-	t.scan_radius = 900.0
-	t.scan_interval = 0.05
-	t.range_max = 900.0
-	# 散布不能大：900 外 1.5° 就是 24 像素的横向误差，等于整发打空。
-	# 近防靠连发密度补命中率，不靠散布。
-	t.spread_deg = 0.5
-	t.aim_tolerance_deg = 8.0
-	# 只拦朝玩家飞来的、够快的：远离的与落地打滚的残骸一律不管。
-	t.min_target_speed = 120.0
-	t.turn_kp = 18.0
-	t.turn_kd = 4.0
-	t.max_alpha = 900.0
-	d.abilities.append(t)
-	d.add_output_port(&"damaged", &"damaged")
-	d.add_output_port(&"destroyed", &"destroyed")
-	return d
+	return _round(&"w3_ciws_turret")
 
 
-## 半自动炮：低频（0.55 秒）、弹重高、初速 1000。玩家的轴向主武器——
-## 一炮一个节奏，打的是"瞄准 + 时机"，把连发压制的活交给近防塔。
-## 弹种：半自动炮的穿甲弹。重、硬、初速 1000。
-## air 版只换平面（进 AIR 层，打空中单位），弹道参数完全一致——
-## 对空/对地是"换一个平面"，不是换一种炮，这一点必须和手持武器一致。
+## 半自动炮的弹：内容表里的 core:shell_semiauto / core:shell_semiauto_air。
+## 对空/对地只是"换一个平面"，两条的弹道参数完全一致。
 static func shell_semiauto(air := false) -> ModuleDef:
-	var b := ModuleDef.new()
-	b.id = &"shell_semiauto_air" if air else &"shell_semiauto"
-	b.polygon = ModuleDef.make_rect(10.0, 8.0)
-	b.mass = 0.03
-	b.armor = 70.0
-	b.hp = 1.6
-	b.grip_scale = 0.0
-	b.ricochet_limit_deg = 15.0
-	b.ricochet_speed_keep = 0.95
-	b.pierce_ratio = 2.5
-	b.pierce_speed_keep = 0.98
-	b.ballistic = true
-	b.air_plane = air
-	b.projectile_lifetime = 1.6
-	b.min_speed = 8.0
-	b.color = Color(0.75, 0.90, 1.00) if air else Color(1.0, 0.80, 0.40)
-	return b
+	return _round(&"shell_semiauto_air" if air else &"shell_semiauto")
 
 
 ## EMP 干扰弹：靠 `emp_charge` 加干扰条。**没有预设伤害值**——
@@ -858,7 +670,7 @@ static func shell_semiauto(air := false) -> ModuleDef:
 ## 天然就很小，不需要额外写"不打伤害"的特例。弹速压到 520 也是为了看清"贴上去"的过程。
 static func emp_bullet() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"emp_round"
+	d.id = &"core:emp_round"
 	d.polygon = ModuleDef.make_rect(8.0, 6.0)
 	d.mass = 0.02
 	d.armor = 30.0
@@ -872,29 +684,8 @@ static func emp_bullet() -> ModuleDef:
 	return d
 
 
-static func weapon_semiauto() -> ModuleDef:
-	var b := shell_semiauto(false)
-
-	var d := ModuleDef.new()
-	d.id = &"w4_semiauto"
-	d.material = ModuleDef.MAT_WEAPON
-	d.polygon = ModuleDef.make_rect(42.0, 30.0)
-	d.mass = 1.6
-	d.armor = 14.0
-	d.hp = 45.0
-	d.color = Color(0.98, 0.82, 0.35)
-	var w := Abilities.Weapon.new(b, 0.55, 1000.0)
-	w.spread_deg = 0.6
-	w.muzzle_offset = Vector2(26.0, 0.0)
-	# 主武器自己带对空档：X 只切这一门炮的弹种平面，不影响车尾近防塔
-	w.can_aa = true
-	w.bullet_def_aa = shell_semiauto(true)
-	d.abilities.append(w)
-	d.add_input_port(&"trigger", &"fire")
-	d.add_output_port(&"muzzle", &"muzzle_speed", &"point")
-	d.add_output_port(&"damaged", &"damaged")
-	d.add_output_port(&"destroyed", &"destroyed")
-	return d
+## 半自动炮（core:w4_semiauto）已在 modules.json 里登记；玩家版主炮 demo_cannon
+## 用 `base` 继承它，只换外形与炮口位置。
 
 
 ## W-10 高抛榴弹炮：只有榴弹模式，够不着自动退化为直射。
@@ -904,7 +695,7 @@ static func weapon_semiauto() -> ModuleDef:
 ## 拉到约 490 以外弹道在近墙处就不到 H_AIR，红线当场停在墙上——这才是这门炮的困境。
 static func howitzer() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"w10_howitzer"
+	d.id = &"core:w10_howitzer"
 	d.material = ModuleDef.MAT_WEAPON
 	d.polygon = ModuleDef.make_rect(48.0, 36.0)
 	# 炮本身要轻：它挂在机甲前部，太重会把整车的转向/惯量拖死（"抬不动"）
@@ -927,65 +718,19 @@ static func howitzer() -> ModuleDef:
 ## 榴弹：带连续高度的抛射体。高度不进 2D 物理，只决定切层、越墙与落地引爆。
 ## min_speed 必须是 0：高抛时水平速度可以很小，按普通弹的 40 会半路自毁。
 static func grenade() -> ModuleDef:
-	if _grenade_def != null:
-		return _grenade_def
-	var d := ModuleDef.new()
-	d.id = &"shell_grenade"
-	d.polygon = ModuleDef.make_rect(10.0, 10.0)
-	d.mass = 0.55
-	d.armor = 10.0
-	# 血少：半路被对空火力打掉就不引爆，这正是"拦截"的意义
-	d.hp = 2.0
-	d.grip_scale = 0.0
-	d.ballistic = true
-	d.grenade = true
-	d.gravity = Types.GRAVITY
-	# 兜底引信：正常落地远比它早
-	d.projectile_lifetime = 6.0
-	d.min_speed = 0.0
-	# 榴弹不跳弹、不穿透：撞到什么就在那里炸开
-	d.ricochet_limit_deg = 0.0
-	d.pierce_ratio = 0.0
-	d.explode_radius = 130.0
-	d.explode_dps = 260.0
-	d.explode_lifetime = 0.18
-	# 冲击波：榴弹是"把人和箱子从落点掀开"的武器，越贴中心掀得越狠
-	d.explode_impulse = 500.0
-	d.color = Color(1.0, 0.62, 0.22)
-	_grenade_def = d
-	return d
+	return _round(&"grenade")
 
 
 ## 退化直射用的平射弹：地面平面、没有高度，撞上任何正常墙就炸。
 ## 和榴弹分开成两个定义，因为"有没有高度"是弹种性质，不是发射瞬间的开关。
 static func grenade_direct() -> ModuleDef:
-	if _grenade_direct_def != null:
-		return _grenade_direct_def
-	var d := ModuleDef.new()
-	d.id = &"shell_grenade_flat"
-	d.polygon = ModuleDef.make_rect(8.0, 8.0)
-	d.mass = 0.18
-	d.armor = 10.0
-	d.hp = 0.8
-	d.grip_scale = 0.0
-	d.ballistic = true
-	d.projectile_lifetime = 1.6
-	d.min_speed = 40.0
-	d.ricochet_limit_deg = 0.0
-	d.pierce_ratio = 0.0
-	d.explode_radius = 110.0
-	d.explode_dps = 220.0
-	d.explode_lifetime = 0.16
-	d.explode_impulse = 360.0
-	d.color = Color(0.95, 0.78, 0.42)
-	_grenade_direct_def = d
-	return d
+	return _round(&"shell_grenade_flat")
 
 
 ## W-2 霰弹：一次 6 颗、扇形散布，近距离爆发高，远距离看脸。
 static func weapon_shotgun() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"w2_shotgun"
+	d.id = &"core:w2_shotgun"
 	d.material = ModuleDef.MAT_WEAPON
 	d.polygon = ModuleDef.make_rect(46.0, 34.0)
 	d.mass = 1.8
@@ -1003,7 +748,7 @@ static func weapon_shotgun() -> ModuleDef:
 ## W-3 重炮：慢，但一发就能把装甲不算厚的目标打穿。
 static func weapon_heavy() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"w3_heavy"
+	d.id = &"core:w3_heavy"
 	d.material = ModuleDef.MAT_WEAPON
 	d.polygon = ModuleDef.make_rect(44.0, 36.0)
 	d.mass = 2.4
@@ -1020,7 +765,7 @@ static func weapon_heavy() -> ModuleDef:
 ## W-4 跳弹枪：单发轻，靠跳弹在狭窄空间里绕角度打人。
 static func weapon_bouncer() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"w4_bouncer"
+	d.id = &"core:w4_bouncer"
 	d.material = ModuleDef.MAT_WEAPON
 	d.polygon = ModuleDef.make_rect(44.0, 32.0)
 	d.mass = 1.4
@@ -1039,7 +784,7 @@ static func weapon_bouncer() -> ModuleDef:
 ## pierce_walls = false：光束被墙截断；true：直接穿过墙，墙后照常吃伤害。
 static func weapon_laser(pierce_walls: bool = false) -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"w5_laser_pierce" if pierce_walls else &"w5_laser_block"
+	d.id = &"core:w5_laser_pierce" if pierce_walls else &"core:w5_laser_block"
 	d.material = ModuleDef.MAT_WEAPON
 	d.polygon = ModuleDef.make_rect(44.0, 32.0)
 	d.mass = 1.6
@@ -1082,7 +827,7 @@ static func _recoil_test_gun(bullet_mass: float, color: Color, id: StringName) -
 
 static func _recoil_test_bullet(bullet_mass: float) -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"bullet_recoil_test"
+	d.id = &"core:bullet_recoil_test"
 	d.polygon = ModuleDef.make_rect(8.0, 8.0)
 	d.mass = bullet_mass
 	d.armor = 30.0
@@ -1108,7 +853,7 @@ static func _recoil_test_bullet(bullet_mass: float) -> ModuleDef:
 ## 没有黑客模块 → 它的反制只有基础档，所以"你手速够快就能反过来制服它"。
 static func boarder_core() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"boarder_core"
+	d.id = &"core:boarder_core"
 	d.polygon = ModuleDef.make_rect(34.0, 34.0)
 	d.mass = 2.2
 	d.grip = 240.0
@@ -1124,7 +869,7 @@ static func boarder_core() -> ModuleDef:
 ## 装在有核装配体上 = "这台车有人会反入侵"，强夺它会被反过来压制。
 static func hack_unit() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"hack_unit"
+	d.id = &"core:hack_unit"
 	d.material = ModuleDef.MAT_ELECTRIC
 	d.polygon = ModuleDef.make_rect(30.0, 30.0)
 	d.mass = 1.0
@@ -1141,7 +886,7 @@ static func hack_unit() -> ModuleDef:
 ## 和黑客模块长得像、机制同构，但用途不同：黑客做远程入侵，捕获只能贴身硬接。
 static func capture_unit() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"capture_unit"
+	d.id = &"core:capture_unit"
 	d.material = ModuleDef.MAT_ELECTRIC
 	d.polygon = ModuleDef.make_rect(30.0, 30.0)
 	d.mass = 1.0
@@ -1159,7 +904,7 @@ static func capture_unit() -> ModuleDef:
 ## 狠焊到你车上之后它会带着整车晃；核心被制服后能力随模块一起停摆。
 static func hostile_oscillator() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"hostile_osc"
+	d.id = &"core:hostile_osc"
 	d.polygon = ModuleDef.make_rect(34.0, 34.0)
 	d.mass = 2.0
 	d.grip = 200.0
@@ -1177,7 +922,7 @@ static func hostile_oscillator() -> ModuleDef:
 
 static func spar_core() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"spar_core"
+	d.id = &"core:spar_core"
 	d.polygon = ModuleDef.make_rect(34.0, 34.0)
 	d.mass = 2.0
 	d.grip = 200.0
@@ -1191,7 +936,7 @@ static func spar_core() -> ModuleDef:
 
 static func spar_weight() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"spar_weight"
+	d.id = &"core:spar_weight"
 	d.polygon = ModuleDef.make_rect(34.0, 34.0)
 	d.mass = 2.0
 	d.grip = 200.0
@@ -1206,7 +951,7 @@ static func spar_weight() -> ModuleDef:
 ## up = true 朝上推，false 朝下推；两者方向相反才能力偶不为零。
 static func spar_jet(up: bool) -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"spar_jet_up" if up else &"spar_jet_down"
+	d.id = &"core:spar_jet_up" if up else &"core:spar_jet_down"
 	d.polygon = ModuleDef.make_rect(26.0, 26.0)
 	d.mass = 0.4
 	d.grip = 200.0
@@ -1222,7 +967,7 @@ static func spar_jet(up: bool) -> ModuleDef:
 ## hp 4 / 残骸 4：一发打空功能血量进残骸，额外伤害不下溢，所以至少两发才能打没。
 static func spar_rod() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"spar_rod"
+	d.id = &"core:spar_rod"
 	d.polygon = ModuleDef.make_rect(240.0, 14.0)
 	d.mass = 0.5
 	d.grip = 120.0
@@ -1240,7 +985,7 @@ static func spar_rod() -> ModuleDef:
 ## 解除挂载时它不会自己飞：主循环会生成一颗飞行态弹体，再把它析构掉。
 static func missile() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"m1_missile"
+	d.id = &"core:m1_missile"
 	d.polygon = ModuleDef.make_rect(40.0, 22.0)
 	d.mass = 2.4
 	d.grip = 60.0
@@ -1261,7 +1006,7 @@ static func missile() -> ModuleDef:
 ## 装甲压到 6（比目标低）是为了让它在分摊里多扛，天然做成一发一换。
 static func missile_launched() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"m1_missile_fly"
+	d.id = &"core:m1_missile_fly"
 	d.polygon = ModuleDef.make_rect(14.0, 8.0)
 	d.mass = 2.4
 	d.armor = 6.0
@@ -1285,29 +1030,13 @@ static func missile_launched() -> ModuleDef:
 
 # ---------------------------------------------------------------- 无线链路
 
-## 无线模块：**只负责建立逻辑链路（peer）**，不提供任何信号槽。
-## 链路一成立，两端就在同一棵逻辑树上，信号直接互接——面板里把某一口的来源
-## 指定成对端的输出口即可，不再需要"本端发到 tx、对端从 rx 取回"这层中转。
-## `bank_size` 保留但语义已变：>0 只表示"这是一块无线模块"（多处判据在用它），
-## 不再对应槽数；参数也留着，兼容既有调用点。
+## 无线模块：形状与能力在 modules.json（core:wl1_link），这里只保留
+## "档位/半径按调用点覆盖"的自由度。`bank_size` 语义仍是 >0 = 这是一块无线模块。
 static func wireless(bank_size: int = 1, link_range: float = 620.0) -> ModuleDef:
-	var d := ModuleDef.new()
-	d.id = &"wl1_link"
-	d.material = ModuleDef.MAT_ELECTRIC
-	d.polygon = ModuleDef.make_rect(24.0, 20.0)
-	# 质量故意做小：它是装在任意位置的小通信件，质量一大就会把宿主质心拉偏，
-	# 让宿主本来对称的推进器出现净力矩（表现为"装了无线模块之后开始自己偏航"）。
-	d.mass = 0.15
-	d.grip = 0.0
-	# 通信件本身没有接地能力：它不该给"全是零抓地模块"的悬浮件兜底摩擦
-	d.fallback_grip = 0.0
-	d.hp = 16.0
-	d.armor = 4.0
-	d.color = Color(0.55, 0.85, 0.55)
-	d.bank_size = bank_size
-	d.wireless_range = link_range
-	d.abilities.append(Abilities.Wireless.new())
-	return d
+	return ModuleDefsScript.get_module(&"wl1_link", {
+		"bank_size": bank_size,
+		"wireless_range": link_range,
+	})
 
 
 ## 僚机机身（W1 验收用）：无核、无决策，只负责"收到舵量就转"。
@@ -1315,7 +1044,7 @@ static func wireless(bank_size: int = 1, link_range: float = 620.0) -> ModuleDef
 ## 核心不在机身上，所以它必须靠一条有效无线链路才受控；链路一断就立刻失速。
 static func wingman_hull() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"wg1_hull"
+	d.id = &"core:wg1_hull"
 	d.polygon = ModuleDef.make_rect(44.0, 32.0)
 	d.mass = 1.6
 	# 抓地给高：它同时是角阻尼的来源。轻车抓地太低会变成"一碰就转不停"，
@@ -1358,7 +1087,7 @@ static func wingman_hull() -> ModuleDef:
 ## 输出语义复用 aim_point（"去哪儿"本质上就是一个点），过无线槽与 Goto 都不需要新语义。
 static func command_module() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"cmd1_command"
+	d.id = &"core:cmd1_command"
 	d.polygon = ModuleDef.make_rect(24.0, 20.0)
 	d.mass = 0.1
 	d.grip = 0.0
@@ -1376,7 +1105,7 @@ static func command_module() -> ModuleDef:
 ## 否则默认 aim_point 会回落到鼠标，僚机会莫名其妙追着玩家的光标跑。
 static func wingman_nav_hull() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"wg2_nav"
+	d.id = &"core:wg2_nav"
 	d.polygon = ModuleDef.make_rect(44.0, 32.0)
 	d.mass = 1.6
 	d.grip = 3200.0
@@ -1407,7 +1136,7 @@ static func wingman_nav_hull() -> ModuleDef:
 ## "远处那个的位姿真的过了信号，而不是读刚体引用"。
 static func pose_receiver() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"pose_rx"
+	d.id = &"core:pose_rx"
 	d.polygon = ModuleDef.make_rect(28.0, 22.0)
 	d.mass = 0.4
 	d.grip = 0.0
@@ -1428,7 +1157,7 @@ static func pose_receiver() -> ModuleDef:
 ## orbit_rate > 0 时再挂一个环绕策略，让它贴着宿主转（W5）。
 static func floater(bearing_deg := -35.0, spin_deg := 0.0, surface_offset := 14.0, orbit_rate := 0.0) -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"p1_floater"
+	d.id = &"core:p1_floater"
 	d.polygon = ModuleDef.make_rect(26.0, 20.0)
 	d.mass = 0.5
 	d.grip = 0.0
@@ -1479,7 +1208,7 @@ const SHIELD_OVERLAP := 4.0
 ## 它靠 ShieldRail 伺服挂在宿主旁边：开态护侧翼，闭态合拢成尖顶挡住正前。
 static func shield(side: float) -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"sh1_shield"
+	d.id = &"core:sh1_shield"
 	d.polygon = ModuleDef.make_rect(SHIELD_LEN, 9.0)
 	d.mass = 1.2
 	d.grip = 0.0
@@ -1507,7 +1236,7 @@ static func shield(side: float) -> ModuleDef:
 ## 装甲/血量都比主体低——它是可动部件，挨打扣的是它自己的血，不转嫁给车体。
 static func hinge_arm() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"a1_arm"
+	d.id = &"core:a1_arm"
 	d.polygon = ModuleDef.make_rect(76.0, 12.0)
 	d.mass = 0.8
 	d.grip = 0.0
@@ -1524,7 +1253,7 @@ static func hinge_arm() -> ModuleDef:
 ## 不爆炸——爆炸是范围伤害，会穿进间隙，污染"间隙未闭合主体 0 伤害"的判读。
 static func test_slug() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"test_slug"
+	d.id = &"core:test_slug"
 	d.polygon = ModuleDef.make_rect(12.0, 9.0)
 	d.mass = 0.02
 	d.armor = 40.0
@@ -1551,7 +1280,7 @@ static func test_slug() -> ModuleDef:
 ## 核心装在这里是为了"打掉它 = 整台失控"：核心和决策是同一个零件。
 static func uav_script() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"uav_script"
+	d.id = &"core:uav_script"
 	d.polygon = ModuleDef.make_rect(36.0, 30.0)
 	d.mass = 1.2
 	d.grip = 60.0
@@ -1573,7 +1302,7 @@ static func uav_script() -> ModuleDef:
 ## 两组喷口都关于前向轴对称，合力线过质心，不会自发偏航。
 static func uav_body() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"uav_body"
+	d.id = &"core:uav_body"
 	d.polygon = ModuleDef.make_rect(40.0, 32.0)
 	d.mass = 1.4
 	d.grip = 180.0
@@ -1601,7 +1330,7 @@ static func uav_body() -> ModuleDef:
 ## 撞击伤害也摊得极小，可以长时间盯着弹着点看而不会把靶打跑。
 static func uav_shuttle() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"uav_shuttle"
+	d.id = &"core:uav_shuttle"
 	d.polygon = ModuleDef.make_rect(44.0, 44.0)
 	d.mass = 4.0
 	d.armor = 4000.0
@@ -1631,7 +1360,7 @@ static func uav_shuttle() -> ModuleDef:
 ## 所以它用 TurretAI 直接发弹；子弹派系固定 HOSTILE。
 static func enemy_turret() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"enemy_turret"
+	d.id = &"core:enemy_turret"
 	d.material = ModuleDef.MAT_WEAPON
 	d.polygon = ModuleDef.make_rect(40.0, 40.0)
 	d.mass = 2.5
@@ -1653,7 +1382,7 @@ static func enemy_turret() -> ModuleDef:
 ## 看不见目标时既不会转向也不会开火，所以"绕开视线"就能过。
 static func enemy_sentry() -> ModuleDef:
 	var d := enemy_turret()
-	d.id = &"enemy_sentry"
+	d.id = &"core:enemy_sentry"
 	d.color = Color(0.95, 0.55, 0.18)
 	var ai := Abilities.TurretAI.new()
 	ai.bullet_def = bullet()
@@ -1672,7 +1401,7 @@ static func enemy_sentry() -> ModuleDef:
 ## 从背面接近不会被看见；但开一枪仍然全向暴露（枪声不看朝向）。
 static func enemy_watcher() -> ModuleDef:
 	var d := enemy_sentry()
-	d.id = &"enemy_watcher"
+	d.id = &"core:enemy_watcher"
 	d.color = Color(0.72, 0.45, 0.95)
 	var ai := Abilities.TurretAI.new()
 	ai.bullet_def = bullet()
@@ -1696,7 +1425,7 @@ static func enemy_watcher() -> ModuleDef:
 ## 只有对空模式的弹才能打到它。反过来它也不会被墙挡住（设计上明确接受的取舍）。
 static func air_drone() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"air_drone"
+	d.id = &"core:air_drone"
 	d.polygon = ModuleDef.make_rect(46.0, 34.0)
 	d.mass = 2.0
 	d.grip = 0.0
@@ -1715,7 +1444,7 @@ static func air_drone() -> ModuleDef:
 ## M-1 撞角：极高装甲，专门用来高速撞人（撞击时自己只分摊极小一份）。
 static func ram_head() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"m1_ram"
+	d.id = &"core:m1_ram"
 	d.polygon = ModuleDef.make_rect(34.0, 26.0)
 	d.mass = 2.4
 	d.armor = 100.0
@@ -1727,7 +1456,7 @@ static func ram_head() -> ModuleDef:
 ## M-2 反应装甲：装甲厚、血量高的纯配重块，拿来挡子弹。
 static func armor_plate() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"m2_plate"
+	d.id = &"core:m2_plate"
 	d.polygon = ModuleDef.make_rect(40.0, 40.0)
 	d.mass = 1.5
 	d.armor = 80.0
@@ -1745,92 +1474,27 @@ static func armor_plate() -> ModuleDef:
 ##   首上 10×26 的梯形，挂在车头 x = 39；
 ##   主炮是从车体里伸出去的炮闩 + 炮管，炮口在 x = 34。
 
-## 玩家侧的**性能随损**曲线（分阶，见 ModuleDef.perf_scale_at）。
-## 刻意做温和：半血只掉 10%，四分之一血掉 25%——被打残是"手感变沉"，不是"动不了"。
-## 敌方用的是更陡的一档（modules.json 里 hull_track/turret_base，以及 dock_demo 的炮台），
-## 所以同一场战斗里，"谁先被打残谁先废"的斜率是明显偏玩家的。
-static func player_perf_curve() -> Array:
-	return [
-		{"hp": 1.0, "scale": 1.0},
-		{"hp": 0.5, "scale": 0.9},
-		{"hp": 0.25, "scale": 0.75},
-	]
+## 玩家侧的性能随损曲线已写进 modules.json（demo_hull / demo_cannon 的
+## performance_curve）：半血只掉 10%、四分之一血掉 25%，被打残是"手感变沉"。
+## 敌方用的是更陡的一档（hull_track / turret_base），斜率明显偏玩家。
 
 
-## 给玩家自己的模块打开性能随损。敌人的同类模块走 JSON / 关卡侧，不经过这里。
-static func _player_perf(d: ModuleDef) -> ModuleDef:
-	d.performance_scaling = true
-	d.performance_curve = player_perf_curve()
-	return d
-
-
-## 概念示例关的底盘：物理参数照抄履带底盘（推力、抓地、差速转向一个不改），
-## 只把矩形换成车体多边形——车头收窄、车尾平直，一眼能分出前后。
+## 概念示例关的玩家车四件（车体 / 侧裙 / 首上 / 主炮）已全部搬进 modules.json：
+## 形状、材质、推进器、性能随损曲线、鼠标瞄准能力参数都是内容数据。
 static func demo_hull() -> ModuleDef:
-	var d := tank_tread()
-	d.id = &"demo_hull"
-	d.polygon = PackedVector2Array([
-		Vector2(-34.0, -16.0), Vector2(24.0, -16.0), Vector2(34.0, -8.0),
-		Vector2(34.0, 8.0), Vector2(24.0, 16.0), Vector2(-34.0, 16.0),
-	])
-	d.material = ModuleDef.MAT_ARMOR
-	d.color = Color(0.33, 0.52, 0.74)
-	# 鼠标瞄准能力装在核心上（与 `model_def` 同一套）。是否接管转向由**接线**决定：
-	# 信号面板里把 `turn` 的来源接成"核心自己的 steer"= 鼠标驾驶；
-	# 取消这根接线 = 回到键盘 A/D。两条同时只允许一条生效（覆盖源会整路替换，不求和）。
-	_attach_mouse_aim(d)
-	# 动力 +33%：四个喷口（主推 + 反推）一起放大，前后与差速旋转同步变强。
-	# 放在最后动手，是为了让 `tank_tread()` 保持原样——敌方 MBT 复用的是那份定义。
-	for t in d.thrusters:
-		t.max_force *= PLAYER_POWER_SCALE
-	return _player_perf(d)
+	return _round(&"demo_hull")
 
 
-## 侧裙装甲：两头收尖的长条，贴在车体两侧。
-## 用六边形而不是矩形，是为了让轮廓有前后方向的"速度感"——平头矩形看起来像砖。
 static func demo_skirt() -> ModuleDef:
-	var d := ModuleDef.new()
-	d.id = &"demo_skirt"
-	d.polygon = PackedVector2Array([
-		Vector2(-29.0, 0.0), Vector2(-24.0, -4.5), Vector2(24.0, -4.5),
-		Vector2(29.0, 0.0), Vector2(24.0, 4.5), Vector2(-24.0, 4.5),
-	])
-	d.mass = 1.0
-	d.armor = 70.0
-	d.hp = 45.0
-	d.color = Color(0.42, 0.46, 0.53)
-	return d
+	return _round(&"demo_skirt")
 
 
-## 首上装甲：斜板。前缘比后缘窄，俯视图里一眼能看出"这是正面"。
 static func demo_glacis() -> ModuleDef:
-	var d := ModuleDef.new()
-	d.id = &"demo_glacis"
-	d.polygon = PackedVector2Array([
-		Vector2(-6.0, -14.0), Vector2(4.0, -8.0), Vector2(4.0, 8.0), Vector2(-6.0, 14.0),
-	])
-	d.mass = 0.9
-	d.armor = 90.0
-	d.hp = 40.0
-	d.color = Color(0.52, 0.56, 0.62)
-	return d
+	return _round(&"demo_glacis")
 
 
-## 主炮：炮闩宽、炮管细长。
-## **多边形必须是凸的**——引擎把它直接塞进 `ConvexPolygonShape2D`，
-## 凹形状会报警告并且碰撞是错的。所以"炮管"用一段长斜面收窄，不做缺口。
-## `muzzle_offset` 必须跟着炮管尖走，否则子弹会从炮管中段蹦出来。
 static func demo_cannon() -> ModuleDef:
-	var d := weapon_semiauto()
-	d.id = &"demo_cannon"
-	d.polygon = PackedVector2Array([
-		Vector2(-20.0, -8.0), Vector2(0.0, -8.0), Vector2(30.0, -2.5),
-		Vector2(30.0, 2.5), Vector2(0.0, 8.0), Vector2(-20.0, 8.0),
-	])
-	for ab in d.abilities:
-		if ab is Abilities.Weapon:
-			ab.muzzle_offset = Vector2(40.0, 0.0)
-	return _player_perf(d)
+	return _round(&"demo_cannon")
 
 
 ## 燃料箱（DESIGN §17）：没有任何能力的结构件，唯一的职责是**存量燃料**。
@@ -1839,7 +1503,7 @@ static func demo_cannon() -> ModuleDef:
 ## 它是普通模块：有血、有甲、可被打爆——打掉油箱就是让整车断油，这是设计想要的战术目标。
 static func fuel_tank(seconds := 90.0) -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"m4_fuel"
+	d.id = &"core:m4_fuel"
 	d.material = ModuleDef.MAT_ENGINE
 	d.polygon = ModuleDef.make_rect(36.0, 30.0)
 	d.mass = 1.6
@@ -1853,7 +1517,7 @@ static func fuel_tank(seconds := 90.0) -> ModuleDef:
 ## M-3 配重：小体积大质量，用来把质心拉回推力线上。
 static func ballast() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"m3_ballast"
+	d.id = &"core:m3_ballast"
 	d.material = ModuleDef.MAT_FRAME
 	d.polygon = ModuleDef.make_rect(22.0, 22.0)
 	d.mass = 3.0
@@ -1866,7 +1530,7 @@ static func ballast() -> ModuleDef:
 ## M-4 履带垫：把整车抓地往上拉，制动和转向都更硬。
 static func grip_pad() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"m4_grip"
+	d.id = &"core:m4_grip"
 	d.material = ModuleDef.MAT_FRAME
 	d.polygon = ModuleDef.make_rect(44.0, 40.0)
 	d.mass = 0.9
@@ -1881,7 +1545,7 @@ static func grip_pad() -> ModuleDef:
 ## M-5 推进吊舱：成对同开的前进喷口，给整车加推力但不带转向。
 static func thruster_pod() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"m5_pod"
+	d.id = &"core:m5_pod"
 	d.material = ModuleDef.MAT_ENGINE
 	d.polygon = ModuleDef.make_rect(40.0, 40.0)
 	d.mass = 1.2
@@ -1897,7 +1561,7 @@ static func thruster_pod() -> ModuleDef:
 ## 带核心的可作为对接目标并独立存活；不带核心的用来验证"无核侧析构"。
 static func debris(with_core: bool) -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"debris_core" if with_core else &"debris_nocore"
+	d.id = &"core:debris_core" if with_core else &"core:debris_nocore"
 	d.polygon = ModuleDef.make_rect(40.0, 40.0)
 	d.mass = 1.0
 	d.grip = 120.0
@@ -1917,7 +1581,7 @@ static func debris(with_core: bool) -> ModuleDef:
 ## 敌人：牛头人（单模块，逃跑 AI）。
 static func minotaur() -> ModuleDef:
 	var d := ModuleDef.new()
-	d.id = &"minotaur"
+	d.id = &"core:minotaur"
 	d.material = ModuleDef.MAT_FRAME
 	d.polygon = ModuleDef.make_rect(60.0, 60.0)
 	d.mass = 1.2

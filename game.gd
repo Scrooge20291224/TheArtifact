@@ -198,6 +198,8 @@ var _hack_ai_cd := {}
 var _hijack_held_prev := false
 ## 内容层：概念示例关。用 preload 而不是 class_name（headless 不扫全局类）。
 const DockDemoScript = preload("res://levels/dock_demo.gd")
+## 载具模板表（content/data/vehicles.json）：模块 id + 相对位姿 + 出厂接线 + 视野。
+const VehiclePrefabsScript = preload("res://content/prefabs/vehicles.gd")
 ## 阶段 52 的场景声明表（玩家装什么只在那张表里写一次）
 const Stage52Data = preload("res://data/stage52.gd")
 ## 玩家身份层（NETPLAY L1）：一台车 = 可换的载具，一个人 = 常驻的 hub。
@@ -214,6 +216,9 @@ const PerceptionScript = preload("res://systems/perception.gd")
 const FogLayerScript = preload("res://ui/fog_layer.gd")
 ## 玩家视野半径（≈ 一屏对角，超出部分一律黑的）
 const VISION_RADIUS := 1500.0
+## 玩家视野半径（黑幕）：概念示例关由载具模板（`vehicles.json` 的 `player_demo.vision`）决定，
+## 其余阶段沿用默认值。放变量里是因为它现在是**内容**，不是机制。
+var _vision_radius := VISION_RADIUS
 var _perception = null
 var _fog = null
 ## 遮挡表刷新节流（秒）。墙是静态的，没必要每帧重扫场景树。
@@ -572,15 +577,15 @@ func _spawn_forced_dock_car(pos: Vector2, with_wireless := false) -> void:
 		bake.link(a, b)
 	if wl_mod != null:
 		for m in asm.modules:
-			if m.def.id == &"uav_body":
+			if m.def.id == &"core:uav_body":
 				bake.link(m, wl_mod)
 				break
 	var script_mod = null
 	var body_mod = null
 	for m in asm.modules:
-		if m.def.id == &"uav_script":
+		if m.def.id == &"core:uav_script":
 			script_mod = m
-		elif m.def.id == &"uav_body":
+		elif m.def.id == &"core:uav_body":
 			body_mod = m
 	asm.controller_module = script_mod
 	if script_mod != null and body_mod != null:
@@ -1077,7 +1082,7 @@ func _apply_test_stage() -> void:
 				# 肉眼追不上。这里把弹重 ×3.75、射速 ×3，只为看清"后坐力 → 摩擦 → 甲板"这条链路。
 				# 只改这一把枪实例的弹种：bullet() 的全局缓存不受影响，其它场景照旧。
 				var w54: Abilities.Weapon = gun54.def.abilities[0]
-				var heavy54 := DemoDefs._make_bullet(&"bullet_heavy_test", false)
+				var heavy54 := DemoDefs.bullet()
 				heavy54.mass = 0.03
 				w54.bullet_def = heavy54
 				w54.cooldown = 0.05
@@ -1103,7 +1108,7 @@ func _apply_test_stage() -> void:
 			_install_on_player(DemoDefs.command_module(), Vector2(72.0, 0.0))
 			var cmd = null
 			for m in player_assembly.modules:
-				if m.def.id == &"cmd1_command":
+				if m.def.id == &"core:cmd1_command":
 					cmd = m
 					break
 			if cmd == null:
@@ -1231,7 +1236,7 @@ func _spawn_floater(pos: Vector2, bearing_deg: float, spin_deg: float, text: Str
 	asm.global_position = pos
 	if is_instance_valid(player_assembly):
 		asm.rotation = player_assembly.rotation + deg_to_rad(spin_deg)
-	var box = _link_body_payload(asm, &"p1_floater")
+	var box = _link_body_payload(asm, &"core:p1_floater")
 	# 目标位姿直接取自玩家核心（跨刚体绑定）。无线模块只负责让链路成立，不中转信号。
 	var host_core = null
 	if is_instance_valid(player_assembly):
@@ -1273,7 +1278,7 @@ func _spawn_wingman(pos: Vector2) -> void:
 		{"def": DemoDefs.wireless(), "xform": Transform2D.IDENTITY, "faction": Types.Faction.NEUTRAL},
 	])
 	asm.global_position = pos
-	var hull = _link_body_payload(asm, &"wg1_hull")
+	var hull = _link_body_payload(asm, &"core:wg1_hull")
 	if hull != null:
 		# 僚机自己的三条线：瞄准 ← 玩家车上的雷达（跨刚体）、转向 ← 自己的瞄准、油门 ← 自己的脚本
 		if is_instance_valid(_stage_radar):
@@ -1314,7 +1319,7 @@ func _spawn_wingman_nav(pos: Vector2) -> void:
 		{"def": DemoDefs.wireless(), "xform": Transform2D.IDENTITY, "faction": Types.Faction.NEUTRAL},
 	])
 	asm.global_position = pos
-	var hull = _link_body_payload(asm, &"wg2_nav")
+	var hull = _link_body_payload(asm, &"core:wg2_nav")
 	if hull != null:
 		# 目标点来自玩家车上的指挥模块（跨刚体），不再经过无线信号槽
 		if is_instance_valid(_stage_cmd):
@@ -1348,7 +1353,7 @@ func _spawn_pose_marker(pos: Vector2) -> void:
 		{"def": DemoDefs.wireless(2), "xform": Transform2D.IDENTITY, "faction": Types.Faction.PLAYER},
 	])
 	asm.global_position = pos
-	var recv = _link_body_payload(asm, &"pose_rx")
+	var recv = _link_body_payload(asm, &"core:pose_rx")
 	# 直接读玩家核心的位姿输出（跨刚体）。无线模块只负责让这条链路成立。
 	var core = null
 	if is_instance_valid(player_assembly):
@@ -1918,9 +1923,9 @@ func _spawn_uav(pos: Vector2) -> void:
 	var script_mod = null
 	var body_mod = null
 	for m in asm.modules:
-		if m.def.id == &"uav_script":
+		if m.def.id == &"core:uav_script":
 			script_mod = m
-		elif m.def.id == &"uav_body":
+		elif m.def.id == &"core:uav_body":
 			body_mod = m
 	asm.controller_module = script_mod
 	if script_mod != null and body_mod != null:
@@ -1946,9 +1951,9 @@ func _spawn_orbit_uav(pos: Vector2) -> void:
 	var script_mod = null
 	var body_mod = null
 	for m in asm.modules:
-		if m.def.id == &"uav_script":
+		if m.def.id == &"core:uav_script":
 			script_mod = m
-		elif m.def.id == &"uav_body":
+		elif m.def.id == &"core:uav_body":
 			body_mod = m
 	asm.controller_module = script_mod
 	if script_mod != null and body_mod != null:
@@ -2565,63 +2570,64 @@ func _player_source(index: int):
 	return InputSources.HumanMech.new() if DemoDefs.is_walker(index) else InputSources.Human.new()
 
 
+## 出厂接线用**角色名**寻址（hull），不是下标——清单里增删模块时接线不用改。
+## 目前只认车体；炮塔等角色有需求再加。
+func _prefab_role_module(asm, role: String, hull_index: int):
+	if role != "hull" or hull_index < 0 or hull_index >= asm.modules.size():
+		return null
+	return asm.modules[hull_index]
+
+
 func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float, builtin_wireless := false, mouse_drive := true) -> AssemblyBody:
-	def.input_group = &"player"
-	# 玩家载具的装甲不再单独加档：材质物理模型里装甲 = 材质密度 × 系数（DESIGN §22），
-	# 车体是装甲钢，本身就是全场最硬的一档。
-	var specs := [{
-		"def": def,
-		"xform": Transform2D.IDENTITY,
-		"faction": Types.Faction.PLAYER,
-	}]
-	if builtin_wireless:
-		# 内置无线：和车体一起烘焙，不占对接端口、不挂在外侧。
-		# 位置贴着**车尾**外侧：原来放在车体正中间，和核心完全重叠，
-		# 右键/悬停永远先命中核心，等于根本点不到它。
-		# 偏移按"车体半宽 + 无线半宽"算出来，保证正好贴边——贴边才会被
-		# "构建即对接"连进逻辑树；留缝会变成一棵独立的游离树。
-		var wl_def := DemoDefs.wireless(2)
-		var half_w := 12.0
-		for q in def.polygon:
-			half_w = maxf(half_w, absf(q.x))
-		var wl_w := 8.0
-		for q in wl_def.polygon:
-			wl_w = maxf(wl_w, absf(q.x))
+	# 概念示例关的出厂清单住在 `vehicles.json`（`player_demo`）：装哪几块、焊在哪、
+	# 出厂接线、视野半径全是内容数据，引擎只负责照着摆。
+	# 其余阶段仍是"单块底盘 + 内置枪"的测试件，走下面的历史分支。
+	var prefab: Dictionary = {}
+	if TEST_STAGE == 25:
+		prefab = VehiclePrefabsScript.get_prefab(&"player_demo", Types.Faction.PLAYER)
+	var specs: Array = []
+	var wiring: Array = []
+	var hull_index := 0
+	if not prefab.is_empty():
+		specs = prefab["specs"]
+		wiring = prefab["wiring"]
+		hull_index = int(prefab["hull_index"])
+		_vision_radius = float(prefab.get("vision", VISION_RADIUS))
+		specs[hull_index]["def"].input_group = &"player"
+	else:
 		specs.append({
-			"def": wl_def,
-			"xform": Transform2D(0.0, Vector2(-(half_w + wl_w), 0.0)),
+			"def": def,
+			"xform": Transform2D.IDENTITY,
 			"faction": Types.Faction.PLAYER,
 		})
-	if TEST_STAGE == 16 or TEST_STAGE == 19 or TEST_STAGE == 21 or TEST_STAGE == 25:
-		# 屋顶内朝正前的枪：和车体一起烘焙，位姿完全可控（走对接会歪在某个端口上）。
-		# 枪口 = 模块局部 x 26，模块在整机 x 16 → 枪口在 x 42，正对前方尖顶。
-		# 阶段 19 是"对空机炮"场景，必须带枪；阶段 20 不带——
-		# 多一把自动开火的机枪会盖住榴弹炮的落点，干扰"这一炮打没打中"的判断。
-		# 阶段 21 带枪：子弹能不能穿过矮障碍，要能当场打一发看出来。
-		# 阶段 25 带对空机炮：概念示例关里有一架空中无人机，X 必须能切。
-		# 阶段 25：轴向主武器换成低频半自动炮，连发压制的活交给自动拦截塔。
-		var gun: ModuleDef = DemoDefs.demo_cannon() if TEST_STAGE == 25 else DemoDefs.weapon_cannon_aa() if TEST_STAGE == 19 else DemoDefs.weapon_cannon()
-		specs.append({
-			"def": gun,
-			"xform": Transform2D(0.0, Vector2(8.0 if TEST_STAGE == 25 else 16.0, 0.0)),
-			"faction": Types.Faction.PLAYER,
-		})
-		if TEST_STAGE == 25:
-			# 车体两侧的侧裙（贴着车体上下边缘）+ 车头的首上装甲。
-			# 贴边：车体半高 16、侧裙半高 4.5 → 中心 20.5；车头 x 34、首上覆盖 −6…4 → 中心 40。
+		if builtin_wireless:
+			# 内置无线：和车体一起烘焙，不占对接端口、不挂在外侧。
+			# 位置贴着**车尾**外侧：原来放在车体正中间，和核心完全重叠，
+			# 右键/悬停永远先命中核心，等于根本点不到它。
+			# 偏移按"车体半宽 + 无线半宽"算出来，保证正好贴边——贴边才会被
+			# "构建即对接"连进逻辑树；留缝会变成一棵独立的游离树。
+			var wl_def := DemoDefs.wireless(2)
+			var half_w := 12.0
+			for q in def.polygon:
+				half_w = maxf(half_w, absf(q.x))
+			var wl_w := 8.0
+			for q in wl_def.polygon:
+				wl_w = maxf(wl_w, absf(q.x))
 			specs.append({
-				"def": DemoDefs.demo_skirt(),
-				"xform": Transform2D(0.0, Vector2(0.0, -20.5)),
+				"def": wl_def,
+				"xform": Transform2D(0.0, Vector2(-(half_w + wl_w), 0.0)),
 				"faction": Types.Faction.PLAYER,
 			})
+		if TEST_STAGE == 16 or TEST_STAGE == 19 or TEST_STAGE == 21 or TEST_STAGE == 25:
+			# 屋顶内朝正前的枪：和车体一起烘焙，位姿完全可控（走对接会歪在某个端口上）。
+			# 枪口 = 模块局部 x 26，模块在整机 x 16 → 枪口在 x 42，正对前方尖顶。
+			# 阶段 19 是"对空机炮"场景，必须带枪；阶段 20 不带——
+			# 多一把自动开火的机枪会盖住榴弹炮的落点，干扰"这一炮打没打中"的判断。
+			# 阶段 21 带枪：子弹能不能穿过矮障碍，要能当场打一发看出来。
+			var gun: ModuleDef = DemoDefs.weapon_cannon_aa() if TEST_STAGE == 19 else DemoDefs.weapon_cannon()
 			specs.append({
-				"def": DemoDefs.demo_skirt(),
-				"xform": Transform2D(0.0, Vector2(0.0, 20.5)),
-				"faction": Types.Faction.PLAYER,
-			})
-			specs.append({
-				"def": DemoDefs.demo_glacis(),
-				"xform": Transform2D(0.0, Vector2(40.0, 0.0)),
+				"def": gun,
+				"xform": Transform2D(0.0, Vector2(16.0, 0.0)),
 				"faction": Types.Faction.PLAYER,
 			})
 	var asm := bake.spawn_component(specs)
@@ -2632,12 +2638,19 @@ func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float, builtin_wir
 	asm.position = pos
 	asm.rotation = rot
 	asm.controller_module = asm.modules[0]
-	if TEST_STAGE == 25 and mouse_drive:
-		# 概念示例关默认**鼠标驾驶**（阶段 8/9 同一套接线）：
-		# 车体 `turn` 的输入改由核心自己的 `steer` 输出供给，键盘 A/D 当帧失效；
-		# 在右下角信号面板里删掉这根接线，就换回键盘——两路同时只生效一路。
-		# 第二辆车（联机预演）不给这根接线：它要走键位，两套输入才验得出互不串味。
-		asm.set_signal_override(asm.controller_module, &"turn", asm.controller_module, &"steer")
+	# 出厂接线（内容层）：概念示例关默认**鼠标驾驶**——车体 `turn` 的输入改由
+	# 核心自己的 `steer` 输出供给，键盘 A/D 当帧失效；删掉这根接线就换回键盘。
+	# 第二辆车（联机预演）不给这根接线：它要走键位，两套输入才验得出互不串味。
+	if mouse_drive:
+		for w in wiring:
+			if not (w is Dictionary):
+				continue
+			var target = _prefab_role_module(asm, String(w.get("module", "")), hull_index)
+			var source = _prefab_role_module(asm, String(w.get("source", "")), hull_index)
+			if target == null or source == null:
+				continue
+			asm.set_signal_override(target, StringName(String(w.get("input", ""))),
+				source, StringName(String(w.get("output", ""))))
 
 	var cam := Camera2D.new()
 	cam.position_smoothing_enabled = true
@@ -4204,10 +4217,10 @@ func _update_player_vision(delta: float) -> void:
 	var turned: bool = not _fog_ready or _fog_facing.angle_to(facing) > 0.012
 	if moved or turned:
 		var t0 := Time.get_ticks_usec()
-		_fog.poly = _perception.polygon(eye, VISION_RADIUS, facing)
+		_fog.poly = _perception.polygon(eye, _vision_radius, facing)
 		_prof_poly_usec += Time.get_ticks_usec() - t0
 		_fog.eye = eye
-		_fog.radius = VISION_RADIUS
+		_fog.radius = _vision_radius
 		_fog_facing = facing
 		_fog_ready = true
 		_fog.queue_redraw()
@@ -5490,3 +5503,4 @@ func _random_safe_position() -> Vector2:
 		if ok:
 			return pos
 	return fallback
+

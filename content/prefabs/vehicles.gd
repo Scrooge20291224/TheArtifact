@@ -163,11 +163,15 @@ static func _build(e: Dictionary, faction: int) -> Dictionary:
 	ai["vision"] = float(ai.get("vision", 1300.0))
 	ai["stop"] = float(ai.get("stop", 320.0))
 	ai["brake"] = float(ai.get("brake", 160.0))
+	var wiring = e.get("wiring", [])
 	return {
 		"specs": specs,
 		"hull_index": hull_index,
 		"turret_index": turret_index,
 		"ai": ai,
+		# 玩家模板专用：视野半径（黑幕）与出厂接线。敌人模板不写这两项，取默认值。
+		"vision": float(e.get("vision", 0.0)),
+		"wiring": wiring if wiring is Array else [],
 	}
 
 

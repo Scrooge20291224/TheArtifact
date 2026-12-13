@@ -50,7 +50,7 @@ func _physics_process(delta: float) -> void:
 	_t = 0.0
 	game.combat.spawn_bullet(
 		Vector2(0.0, -200.0), Vector2.RIGHT, 400.0,
-		DemoDefs.bullet(), Types.Faction.HOSTILE, null)
+		ModuleDefs.get_module(&"bullet"), Types.Faction.HOSTILE, null)
 	# 真实弹种（JSON 内容表）也打一发：内置 def 能过不代表内容表 def 能过
 	var shell = ModuleDefs.get_module(&"shell_heavy")
 	if shell != null:

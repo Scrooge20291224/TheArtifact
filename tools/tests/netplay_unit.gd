@@ -68,6 +68,7 @@ func _ready() -> void:
 	_ensure_second_hub()
 
 	await _t_slots()
+	await _t_player_prefab()
 	await _t_bind()
 	await _t_hub_identity()
 	await _t_focus_forwarding()
@@ -588,7 +589,7 @@ func _t_snapshot() -> void:
 	var fake_id := 4242
 	PuppetWorld.apply(game, {"bodies": [{
 		"id": fake_id, "pos": Vector2(50.0, 50.0), "rot": 0.0, "vel": Vector2.ZERO,
-		"modules": [{"uid": 1, "hp": 1.0, "state": 0, "def": "bullet", "xf": Transform2D.IDENTITY}],
+		"modules": [{"uid": 1, "hp": 1.0, "state": 0, "def": "core:bullet", "xf": Transform2D.IDENTITY}],
 	}]}, 1.0)
 	var proxy = null
 	for a in game.assemblies:
@@ -650,7 +651,7 @@ func _t_bullet_proxy() -> void:
 		return
 	game.combat.spawn_bullet(
 		Vector2(0.0, 300.0), Vector2.RIGHT, 300.0,
-		DemoDefs.bullet(), Types.Faction.HOSTILE, null)
+		DefRegistry.make(&"bullet"), Types.Faction.HOSTILE, null)
 	var bullet = null
 	for a in game.assemblies:
 		if is_instance_valid(a) and a.modules.size() == 1 and bool(a.modules[0].def.ballistic):
@@ -673,7 +674,7 @@ func _t_bullet_proxy() -> void:
 			back = a
 			break
 	_ok(back != null, "客户端能按快照建出子弹（影子体）")
-	_ok(back != null and back.modules.size() == 1 and String(back.modules[0].def.id) == "bullet",
+	_ok(back != null and back.modules.size() == 1 and String(back.modules[0].def.id) == "core:bullet",
 		"影子体的模块 def 与快照一致")
 	if back != null:
 		game.assemblies.erase(back)

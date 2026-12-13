@@ -1,4 +1,4 @@
-{
+﻿{
 	"schema": 2,
 	"comment": "载具 prefab：一辆车 = 一份『模块 id + 相对位姿』清单。模块本体在 modules.json，这里只决定焊在哪、朝哪、每台车自己的涂装与炮塔参数。role 标出车体（核心）与炮塔。overrides 的键同样是模块字段名（polygon / color / barrel_len …）；ability 是特例，把一段参数写进这辆车的炮塔能力。",
 	"vehicles": [
@@ -8,7 +8,7 @@
 			"ai": {"vision": 1350, "stop": 270, "brake": 150},
 			"modules": [
 				{
-					"module": "hull_track",
+					"module": "core:hull_track",
 					"role": "hull",
 					"pos": [0, 0],
 					"overrides": {
@@ -17,23 +17,23 @@
 					}
 				},
 				{
-					"module": "skirt",
+					"module": "core:skirt",
 					"pos": [0, -18.5],
 					"overrides": {
 						"polygon": [[-26, 0], [-21, -4.5], [21, -4.5], [26, 0], [21, 4.5], [-21, 4.5]]
 					}
 				},
 				{
-					"module": "skirt",
+					"module": "core:skirt",
 					"pos": [0, 18.5],
 					"overrides": {
 						"polygon": [[-26, 0], [-21, -4.5], [21, -4.5], [26, 0], [21, 4.5], [-21, 4.5]]
 					}
 				},
-				{"module": "glacis", "pos": [31, 0]},
-				{"module": "engine_deck", "pos": [-37, 0]},
+				{"module": "core:glacis", "pos": [31, 0]},
+				{"module": "core:engine_deck", "pos": [-37, 0]},
 				{
-					"module": "turret_base",
+					"module": "core:turret_base",
 					"role": "turret",
 					"pos": [2, 0],
 					"overrides": {
@@ -41,7 +41,7 @@
 						"barrel_len": 24.0,
 						"barrel_width": 7.0,
 						"ability": {
-							"bullet": "bullet",
+							"bullet": "core:bullet",
 							"bullet_speed": 900,
 							"fire_interval": 0.4,
 							"range_max": 560,
@@ -57,7 +57,7 @@
 			"ai": {"vision": 1400, "stop": 390, "brake": 180},
 			"modules": [
 				{
-					"module": "hull_track",
+					"module": "core:hull_track",
 					"role": "hull",
 					"pos": [0, 0],
 					"overrides": {
@@ -66,23 +66,23 @@
 					}
 				},
 				{
-					"module": "skirt",
+					"module": "core:skirt",
 					"pos": [0, -23.5],
 					"overrides": {
 						"polygon": [[-34, 0], [-29, -4.5], [29, -4.5], [34, 0], [29, 4.5], [-29, 4.5]]
 					}
 				},
 				{
-					"module": "skirt",
+					"module": "core:skirt",
 					"pos": [0, 23.5],
 					"overrides": {
 						"polygon": [[-34, 0], [-29, -4.5], [29, -4.5], [34, 0], [29, 4.5], [-29, 4.5]]
 					}
 				},
-				{"module": "glacis", "pos": [39, 0]},
-				{"module": "engine_deck", "pos": [-45, 0]},
+				{"module": "core:glacis", "pos": [39, 0]},
+				{"module": "core:engine_deck", "pos": [-45, 0]},
 				{
-					"module": "turret_base",
+					"module": "core:turret_base",
 					"role": "turret",
 					"pos": [2, 0],
 					"overrides": {
@@ -90,7 +90,7 @@
 						"barrel_len": 34.0,
 						"barrel_width": 9.0,
 						"ability": {
-							"bullet": "shell_heavy",
+							"bullet": "core:shell_heavy",
 							"bullet_speed": 820,
 							"fire_interval": 2.0,
 							"range_max": 760,
@@ -106,7 +106,7 @@
 			"ai": {"vision": 1380, "stop": 340, "brake": 160},
 			"modules": [
 				{
-					"module": "hull_track",
+					"module": "core:hull_track",
 					"role": "hull",
 					"pos": [0, 0],
 					"overrides": {
@@ -115,23 +115,23 @@
 					}
 				},
 				{
-					"module": "skirt",
+					"module": "core:skirt",
 					"pos": [0, -20.5],
 					"overrides": {
 						"polygon": [[-31, 0], [-26, -4.5], [26, -4.5], [31, 0], [26, 4.5], [-26, 4.5]]
 					}
 				},
 				{
-					"module": "skirt",
+					"module": "core:skirt",
 					"pos": [0, 20.5],
 					"overrides": {
 						"polygon": [[-31, 0], [-26, -4.5], [26, -4.5], [31, 0], [26, 4.5], [-26, 4.5]]
 					}
 				},
-				{"module": "glacis", "pos": [33, 0]},
-				{"module": "engine_deck", "pos": [-39, 0]},
+				{"module": "core:glacis", "pos": [33, 0]},
+				{"module": "core:engine_deck", "pos": [-39, 0]},
 				{
-					"module": "turret_base",
+					"module": "core:turret_base",
 					"role": "turret",
 					"pos": [2, 0],
 					"overrides": {
@@ -139,7 +139,7 @@
 						"barrel_len": 28.0,
 						"barrel_width": 7.0,
 						"ability": {
-							"bullet": "bullet",
+							"bullet": "core:bullet",
 							"bullet_speed": 1000,
 							"fire_interval": 0.42,
 							"range_max": 620,
@@ -155,7 +155,7 @@
 			"ai": {"vision": 1500, "stop": 540, "brake": 200},
 			"modules": [
 				{
-					"module": "hull_track",
+					"module": "core:hull_track",
 					"role": "hull",
 					"pos": [0, 0],
 					"overrides": {
@@ -164,23 +164,23 @@
 					}
 				},
 				{
-					"module": "skirt",
+					"module": "core:skirt",
 					"pos": [0, -20.5],
 					"overrides": {
 						"polygon": [[-33, 0], [-28, -4.5], [28, -4.5], [33, 0], [28, 4.5], [-28, 4.5]]
 					}
 				},
 				{
-					"module": "skirt",
+					"module": "core:skirt",
 					"pos": [0, 20.5],
 					"overrides": {
 						"polygon": [[-33, 0], [-28, -4.5], [28, -4.5], [33, 0], [28, 4.5], [-28, 4.5]]
 					}
 				},
-				{"module": "glacis", "pos": [42, 0]},
-				{"module": "engine_deck", "pos": [-48, 0]},
+				{"module": "core:glacis", "pos": [42, 0]},
+				{"module": "core:engine_deck", "pos": [-48, 0]},
 				{
-					"module": "turret_base",
+					"module": "core:turret_base",
 					"role": "turret",
 					"pos": [2, 0],
 					"overrides": {
@@ -188,7 +188,7 @@
 						"barrel_len": 16.0,
 						"barrel_width": 12.0,
 						"ability": {
-							"bullet": "grenade",
+							"bullet": "core:grenade",
 							"bullet_speed": 650,
 							"fire_interval": 3.5,
 							"range_max": 900,
@@ -205,7 +205,7 @@
 			"ai": {"vision": 1360, "stop": 320, "brake": 170},
 			"modules": [
 				{
-					"module": "hull_track",
+					"module": "core:hull_track",
 					"role": "hull",
 					"pos": [0, 0],
 					"overrides": {
@@ -214,23 +214,23 @@
 					}
 				},
 				{
-					"module": "skirt",
+					"module": "core:skirt",
 					"pos": [0, -21.5],
 					"overrides": {
 						"polygon": [[-30, 0], [-25, -4.5], [25, -4.5], [30, 0], [25, 4.5], [-25, 4.5]]
 					}
 				},
 				{
-					"module": "skirt",
+					"module": "core:skirt",
 					"pos": [0, 21.5],
 					"overrides": {
 						"polygon": [[-30, 0], [-25, -4.5], [25, -4.5], [30, 0], [25, 4.5], [-25, 4.5]]
 					}
 				},
-				{"module": "glacis", "pos": [33, 0]},
-				{"module": "engine_deck", "pos": [-39, 0]},
+				{"module": "core:glacis", "pos": [33, 0]},
+				{"module": "core:engine_deck", "pos": [-39, 0]},
 				{
-					"module": "turret_base",
+					"module": "core:turret_base",
 					"role": "turret",
 					"pos": [2, 0],
 					"overrides": {
@@ -238,7 +238,7 @@
 						"barrel_len": 26.0,
 						"barrel_width": 8.0,
 						"ability": {
-							"bullet": "bullet",
+							"bullet": "core:bullet",
 							"bullet_speed": 1100,
 							"fire_interval": 0.16,
 							"range_max": 640,
@@ -254,7 +254,7 @@
 			"ai": {"vision": 1260, "stop": 230, "brake": 140},
 			"modules": [
 				{
-					"module": "hull_track",
+					"module": "core:hull_track",
 					"role": "hull",
 					"pos": [0, 0],
 					"overrides": {
@@ -263,23 +263,23 @@
 					}
 				},
 				{
-					"module": "skirt",
+					"module": "core:skirt",
 					"pos": [0, -24.5],
 					"overrides": {
 						"polygon": [[-36, 0], [-31, -4.5], [31, -4.5], [36, 0], [31, 4.5], [-31, 4.5]]
 					}
 				},
 				{
-					"module": "skirt",
+					"module": "core:skirt",
 					"pos": [0, 24.5],
 					"overrides": {
 						"polygon": [[-36, 0], [-31, -4.5], [31, -4.5], [36, 0], [31, 4.5], [-31, 4.5]]
 					}
 				},
-				{"module": "glacis", "pos": [37, 0]},
-				{"module": "engine_deck", "pos": [-43, 0]},
+				{"module": "core:glacis", "pos": [37, 0]},
+				{"module": "core:engine_deck", "pos": [-43, 0]},
 				{
-					"module": "turret_base",
+					"module": "core:turret_base",
 					"role": "turret",
 					"pos": [2, 0],
 					"overrides": {
@@ -287,7 +287,7 @@
 						"barrel_len": 18.0,
 						"barrel_width": 11.0,
 						"ability": {
-							"bullet": "bullet",
+							"bullet": "core:bullet",
 							"bullet_speed": 780,
 							"fire_interval": 1.2,
 							"range_max": 430,
@@ -297,6 +297,23 @@
 					}
 				}
 			]
+		},
+		{
+			"id": "player_demo",
+			"label": "玩家车（第七码头）",
+			"comment": "概念示例关的玩家车出厂清单。顺序即烘焙顺序：第一块是车体（核心），控制器挂它；相邻块之间建链式物理边。vision = 玩家视野半径（黑幕）。wiring = 出厂接线：车体 turn 的输入改由自己的 steer 输出供给（鼠标驾驶），删掉这条就回到键盘 A/D。wiring 用角色名寻址（hull），不写下标，清单增删模块时不用改接线。",
+			"vision": 1500,
+			"modules": [
+				{"module": "core:demo_hull", "role": "hull", "pos": [0, 0]},
+				{"module": "core:demo_cannon", "pos": [8, 0]},
+				{"module": "core:demo_skirt", "pos": [0, -20.5]},
+				{"module": "core:demo_skirt", "pos": [0, 20.5]},
+				{"module": "core:demo_glacis", "pos": [40, 0]}
+			],
+			"wiring": [
+				{"module": "hull", "input": "turn", "source": "hull", "output": "steer"}
+			]
 		}
 	]
 }
+

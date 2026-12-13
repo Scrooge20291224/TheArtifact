@@ -8,17 +8,26 @@ extends RefCounted
 ##   引擎拿字符串去模块里找字段，**有就写进去，没有就什么也不做**。
 ##   所以这里没有字段白名单——ModuleDef 加一个字段，JSON 立刻能写，不用回来登记。
 ##
+## 字段按用途分三段写（`draw` / `sim` / `wiring`），加载时合并成同一份扁平表：
+##   draw   → 形状、涂装、炮管长度（客户端只要这一段就能画）
+##   sim    → 质量/抓地/底盘/推进器/能力（只有跑逻辑的一端需要）
+##   wiring → inputs / outputs 信号口
+## `id` / `label` / `material` / `base` 留在顶层：material 同时决定"多沉"和"基色"。
+##
+## `base` 是"以另一条模块为底，本条目只写差异"（同一条可以套多层）。
+##
 ## 只有四类键必须特判，因为它们要造对象或调方法，不是"往字段里塞值"：
 ##   thrusters      → 逐条造 ThrusterSpec（每条同样按字段名填）
 ##   abilities      → 按 type 选出能力类，其余键按能力字段名填
 ##   inputs/outputs → add_input_port / add_output_port
-##   ability        → 载具覆盖专用：把这段参数写进已有的炮塔能力（改这一份，不新增）
+##   ability        → 只改已有能力的一段参数（可选 type 选改哪一种，默认炮塔）
 ##
 ## 三件容易混的事，也在这里划清楚：
 ##   1. `material` 只写 id，质量/装甲/血量由材质密度推（artifact_materials.gd）；
-##   2. 弹药引用的是**模块 id**（`"bullet": "shell_heavy"`），不是内置枚举——
+##   2. 弹药引用的是**模块 id**（`"bullet": "core:shell_heavy"`），不是内置枚举——
 ##      mod 在 modules.json 里登记一个新弹种，炮塔就能直接引用；
-##   3. `id` / `label` 是身份与显示名，不是字段。
+##   3. `id` / `label` 是身份与显示名，不是字段。内置内容一律带 `core:` 前缀，
+##      mod 内容用 `<mod_id>:<name>`，命名空间不同就不会撞 id。
 ##
 ## 单条不合法只跳过那一条并报错，不牵连整份文件。
 
@@ -36,14 +45,24 @@ static func ids() -> Array:
 	return _db.keys()
 
 
+## 命名空间：内置内容一律 `core:` 前缀，mod 用 `<mod_id>:`。
+## 已经带命名空间的 id 原样返回——所以调用点写不写前缀都能查到同一条，
+## 只有跨端传的 id（快照 def id）一定带前缀。
+static func qualify(id: StringName) -> StringName:
+	var s := String(id)
+	if s.is_empty() or s.contains(":"):
+		return id
+	return StringName("core:" + s)
+
+
 static func has(id: StringName) -> bool:
 	_ensure()
-	return _db.has(String(id))
+	return _db.has(String(qualify(id)))
 
 
 static func label(id: StringName) -> String:
 	_ensure()
-	var e: Dictionary = _db.get(String(id), {})
+	var e: Dictionary = _db.get(String(qualify(id)), {})
 	return String(e.get("label", String(id)))
 
 
@@ -51,7 +70,7 @@ static func label(id: StringName) -> String:
 ## 登记的模块只有真正写了 `ballistic` 的才能被当弹药用。
 static func is_ballistic(id: StringName) -> bool:
 	_ensure()
-	var e: Dictionary = _db.get(String(id), {})
+	var e: Dictionary = _db.get(String(qualify(id)), {})
 	return bool(e.get("ballistic", false))
 
 
@@ -61,11 +80,13 @@ static func is_ballistic(id: StringName) -> bool:
 ## faction ≥ 0 时把所有炮塔的开火归属改成它（子弹不能打自己人）。
 static func get_module(id: StringName, overrides: Dictionary = {}, faction: int = -1) -> ModuleDef:
 	_ensure()
-	var key := String(id)
+	var key := String(qualify(id))
 	if not _db.has(key):
 		push_error("[module] 没有登记模块 id=%s（%s）" % [key, DATA_PATH])
 		return null
-	var d := _build(_db[key])
+	var d := _build(_db[key], key)
+	if d == null:
+		return null
 	for k in overrides:
 		_apply_field(d, String(k), overrides[k])
 	if faction >= 0:
@@ -83,12 +104,20 @@ static func _apply_faction(d: ModuleDef, faction: int) -> void:
 
 # ---------------------------------------------------------------- 构建
 
-static func _build(e: Dictionary) -> ModuleDef:
-	var d := ModuleDef.new()
-	d.id = StringName(String(e.get("id", "")))
+static func _build(e: Dictionary, id: String) -> ModuleDef:
+	var d: ModuleDef
+	if e.has("base"):
+		# 继承：先造出底座那一条，再把本条目写的差异盖上去。
+		d = get_module(StringName(String(e["base"])))
+		if d == null:
+			push_error("[module] %s 的 base=%s 造不出来（已跳过）" % [id, String(e["base"])])
+			return null
+	else:
+		d = ModuleDef.new()
+	d.id = StringName(id)
 	for k in e:
 		var key := String(k)
-		if key == "id":
+		if key == "id" or key == "base":
 			continue
 		_apply_field(d, key, e[k])
 	return d
@@ -106,7 +135,7 @@ static func _apply_field(d: ModuleDef, key: String, v) -> void:
 		"outputs":
 			_add_ports(d, v, false)
 		"ability":
-			_patch_turret(d, v)
+			_patch_ability(d, v)
 		_:
 			if key in d:
 				d.set(key, _coerce(d.get(key), v))
@@ -152,7 +181,8 @@ static func _add_abilities(d: ModuleDef, v) -> void:
 		d.abilities.append(ab)
 
 
-## 信号口：id / semantic / shape 三个键是口自己的构造参数，不是模块字段。
+## 信号口：id / semantic / shape / default 四个键是口自己的构造参数，不是模块字段。
+## default 是"没接线时的默认来源"，空 = 按语义推导成 player.<semantic>。
 static func _add_ports(d: ModuleDef, v, is_input: bool) -> void:
 	if not (v is Array):
 		return
@@ -163,19 +193,49 @@ static func _add_ports(d: ModuleDef, v, is_input: bool) -> void:
 		var sem := StringName(String(raw.get("semantic", "")))
 		var shape := StringName(String(raw.get("shape", "level" if is_input else "pulse")))
 		if is_input:
-			d.add_input_port(pid, sem, shape)
+			d.add_input_port(pid, sem, shape, StringName(String(raw.get("default", ""))))
 		else:
 			d.add_output_port(pid, sem, shape)
 
 
-## 载具覆盖用：把这段参数写进这台车自己的炮塔能力（TurretAI）。
-## 只是"改这一份"，不新增能力——同一个炮塔底座可以按车配不同弹种、射速、射程。
-static func _patch_turret(d: ModuleDef, v) -> void:
+## 覆盖已有能力的一段参数（改这一份，不新增）。
+## `type` 可选：给了就只改这一类能力（weapon / radar / turret_ai …），
+## 不给就按老约定只改炮塔——载具模板都是这么写的。
+static func _patch_ability(d: ModuleDef, v) -> void:
 	if not (v is Dictionary):
 		return
+	var want := StringName(String(v.get("type", "")))
 	for ab in d.abilities:
-		if ab is Abilities.TurretAI:
+		if want.is_empty():
+			if ab is Abilities.TurretAI:
+				_apply_ability_params(ab, v)
+			continue
+		if String(_ability_type(ab)) == String(want):
 			_apply_ability_params(ab, v)
+
+
+## 能力实例 → 类型名。只在 `ability` 覆盖时用（按 type 选目标），
+## 与 `_new_ability` 那张表是一对：那边"名字 → 类"，这边"类 → 名字"。
+static func _ability_type(ab) -> StringName:
+	if ab is Abilities.TurretAI:
+		return &"turret_ai"
+	if ab is Abilities.Weapon:
+		return &"weapon"
+	if ab is Abilities.Howitzer:
+		return &"howitzer"
+	if ab is Abilities.Laser:
+		return &"laser"
+	if ab is Abilities.Radar:
+		return &"radar"
+	if ab is Abilities.MouseAim:
+		return &"mouse_aim"
+	if ab is Abilities.Wireless:
+		return &"wireless"
+	if ab is Abilities.Crush:
+		return &"crush"
+	if ab is Abilities.Gait:
+		return &"gait"
+	return &"?"
 
 
 # ---------------------------------------------------------------- 能力
@@ -241,7 +301,9 @@ static func _new_ability(t: StringName):
 
 
 ## 能力参数：键名即能力字段名，有就写、没有就跳过。
-## 只有两个键要翻译：`bullet`（模块 id → 弹种定义）、`faction`（字符串 → 阵营）。
+## 只有几个键要翻译：`bullet`（模块 id → 弹种定义）、`bullet_aa` / `bullet_air`
+## （对空弹种，分别写进武器的 bullet_def_aa / 炮塔的 bullet_def_air）、
+## `faction`（字符串 → 阵营）。
 static func _apply_ability_params(a, p: Dictionary) -> void:
 	for k in p:
 		var key := String(k)
@@ -255,11 +317,25 @@ static func _apply_ability_params(a, p: Dictionary) -> void:
 				continue
 			a.set("bullet_def", get_module(mid))
 			continue
+		if key == "bullet_aa":
+			a.set("bullet_def_aa", _bullet_ref(v))
+			continue
+		if key == "bullet_air":
+			a.set("bullet_def_air", _bullet_ref(v))
+			continue
 		if key == "faction":
 			a.set("bullet_faction", _faction(v))
 			continue
 		if key in a:
 			a.set(key, _coerce(a.get(key), v))
+
+
+static func _bullet_ref(v) -> ModuleDef:
+	var mid := StringName(String(v))
+	if not is_ballistic(mid):
+		push_error("[module] 对空弹药 %s 没登记或不是抛射体（已忽略）" % String(mid))
+		return null
+	return get_module(mid)
 
 
 # ---------------------------------------------------------------- 取值
@@ -324,6 +400,22 @@ static func _coerce(current, v):
 
 # ---------------------------------------------------------------- 加载与校验
 
+## 把 `draw` / `sim` / `wiring` 三段摊平成一层：加载与校验都只认扁平表，
+## 于是"分段只是写法"，运行期没有两套读取路径。
+static func _flatten(e: Dictionary) -> Dictionary:
+	var out := {}
+	for k in e:
+		var key := String(k)
+		if key == "draw" or key == "sim" or key == "wiring":
+			var sub = e[k]
+			if sub is Dictionary:
+				for sk in sub:
+					out[sk] = sub[sk]
+			continue
+		out[key] = e[k]
+	return out
+
+
 static func _ensure() -> void:
 	if _loaded:
 		return
@@ -342,17 +434,19 @@ static func _ensure() -> void:
 		push_error("[module] %s 缺 modules 数组" % DATA_PATH)
 		return
 	for i in arr.size():
-		var e = arr[i]
-		if not (e is Dictionary):
+		var raw = arr[i]
+		if not (raw is Dictionary):
 			push_error("[module] 第 %d 条不是对象，跳过" % i)
 			continue
-		var id := String(e.get("id", ""))
+		var e := _flatten(raw)
+		var id := String(qualify(StringName(String(e.get("id", "")))))
 		if id.is_empty():
 			push_error("[module] 第 %d 条缺 id，跳过" % i)
 			continue
 		if _db.has(id):
 			push_error("[module] id=%s 重复，跳过后一条" % id)
 			continue
+		e["id"] = id
 		var err := _validate(e)
 		if not err.is_empty():
 			push_error("[module] %s 不合法：%s（已跳过）" % [id, err])
@@ -365,7 +459,8 @@ static func _ensure() -> void:
 ## 只校验"字段化填不出来"的必要结构：形状、材质、底盘、能力类型、性能曲线。
 ## 其余字段要么由通用写入兜住，要么写错了也只是没人读——不在这里拦。
 static func _validate(e: Dictionary) -> String:
-	if _poly(e.get("polygon", [])).size() < 3:
+	# base 继承的条目本身可以只写差异（比如只换颜色），形状由底座提供。
+	if not e.has("base") and _poly(e.get("polygon", [])).size() < 3:
 		return "polygon 少于 3 点"
 	if e.has("material") and not ArtifactMaterialsScript.has(StringName(String(e["material"]))):
 		return "material=%s 没在 artifact_materials.json 里登记" % String(e["material"])

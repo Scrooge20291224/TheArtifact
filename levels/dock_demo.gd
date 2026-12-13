@@ -1,4 +1,4 @@
-extends Node2D
+﻿extends Node2D
 
 ## 「第七码头」概念示例关：一关三区，兼做教学局。
 ## 这里只做"内容装配 + 流程判定"：所有物体都由 DemoDefs 的现有预设拼出来，
@@ -1036,7 +1036,7 @@ func _spawn_enemies() -> void:
 	# A：过带之后才会进射程的弱炮。血 12 甲 8，一炮点掉——
 	# "压载带上被打"是最糟糕的组合：又慢又要打，所以它 240 的射程刚好够不到带尾。
 	var dud_def := DemoDefs.enemy_turret()
-	dud_def.id = &"enemy_dud"
+	dud_def.id = &"core:enemy_dud"
 	dud_def.color = Color(0.78, 0.46, 0.30)
 	_bulk(dud_def, 1.5)
 	for ab in dud_def.abilities:
@@ -1094,7 +1094,7 @@ func _tune(asm, radius: float, scan_interval: float, fire_interval: float, bulle
 ## 血 70 / 甲 35：轻甲车正面也打得动，不至于逼玩家只能走一条路。
 func _spawn_heavy(pos: Vector2, rot: float):
 	var d := DemoDefs.enemy_turret()
-	d.id = &"enemy_heavy"
+	d.id = &"core:enemy_heavy"
 	d.color = Color(0.66, 0.34, 0.72)
 	_bulk(d, 1.75)
 	for ab in d.abilities:
