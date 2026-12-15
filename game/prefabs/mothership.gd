@@ -180,13 +180,44 @@ static func build_specs(lay: Dictionary) -> Array:
 
 ## 按蓝图建一艘船并返回那个刚体。不给 `lay` 就用第一张蓝图。
 ## **落点由调用方摆**：关卡文件里的 `hulls` 条目负责 pos / rot（`LevelLoader`）。
-static func spawn(bake, lay: Dictionary = {}) -> AssemblyBody:
+static func spawn(bake, lay: Dictionary = {}, skip := []) -> AssemblyBody:
 	var data: Dictionary = lay if not lay.is_empty() else blueprint()
 	if data.is_empty():
 		return null
-	var body: AssemblyBody = bake.spawn_component(build_specs(data))
+	var specs: Array = build_specs(data)
+	var total := specs.size()
+	var remap := {}
+	if skip is Array and not skip.is_empty():
+		var drop := {}
+		for v in skip:
+			drop[int(v)] = true
+		var kept: Array = []
+		for i in specs.size():
+			if drop.has(i):
+				continue
+			remap[i] = kept.size()
+			kept.append(specs[i])
+		specs = kept
+	var body: AssemblyBody = bake.spawn_component(specs)
 	if body == null:
 		return null
+	# 每块模块记"原始出生规格下标"：持久化算 missing / damage 必须用它，
+	# 模块被彻底打没后会被从 modules 里摘掉，当前下标会前移。
+	var inv: Array = []
+	for k in remap.keys():
+		var v := int(remap[k])
+		while inv.size() <= v:
+			inv.append(-1)
+		inv[v] = int(k)
+	for i in inv.size():
+		if int(inv[i]) < 0:
+			inv[i] = i
+	body.set_meta(&"level_spec_count", total)
+	for j in body.modules.size():
+		var orig: int = j
+		if j < inv.size():
+			orig = int(inv[j])
+		body.modules[j].set_meta(&"spec_index", orig)
 	# 船壳是"地板"，必须画在开上来的载具**下面**，否则整块甲板会把车盖掉。
 	# 但不能用负 z：地面是宿主节点自己在 `_draw()` 里画的，负 z 的子节点
 	# 会被画到地面底下——船会整个看不见，只剩碰撞体（"撞到一堵看不见的墙"）。

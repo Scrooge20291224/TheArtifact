@@ -17,6 +17,8 @@ var dps := 0.0
 var impulse := 0.0
 ## 已经吃过冲击波的目标：同一次爆炸只推一次，避免按结算间隔反复推
 var _pushed := {}
+## 已经吃过爆炸伤害的墙：同一次爆炸只结算一次（否则 0.1s 一跳会把墙啃穿）
+var _wall_hit := {}
 ## 寿命（秒），0 表示不限；激光用 0，靠来源模块的存活状态维持
 var lifetime := 0.0
 ## 结算间隔：按固定步长扣血，避免每帧调用生命周期的开销
@@ -106,9 +108,13 @@ static func beam(parent: Node, p_dps: float, size: Vector2, p_lifecycle) -> Dama
 
 func _ready() -> void:
 	monitoring = true
-	# 伤害区自己不参与任何碰撞解算，只负责"谁在我里面"
+	# 伤害区自己不参与任何碰撞解算，只负责"谁在我里面"。
+	# 爆炸额外叠一层 NATURE：墙体不是装配体，得靠重叠体列表才找得到可破坏墙。
+	var mask: int = Types.LAYER_AIR if air_plane else Types.LAYER_ARTIFACT
+	if _radius > 0.0:
+		mask |= Types.LAYER_NATURE
 	collision_layer = 0
-	collision_mask = Types.LAYER_AIR if air_plane else Types.LAYER_ARTIFACT
+	collision_mask = mask
 	queue_redraw()
 
 
@@ -162,6 +168,12 @@ func _physics_tick(delta: float) -> void:
 			queue_free()
 			return
 	_tick += delta
+	# 墙按"这一发爆炸的总剂量"一次结算，不跟着 interval 走：
+	# 爆炸寿命常常只有 0.1~0.2s，按间隔结算可能一次都轮不到。
+	if _radius > 0.0 and impulse > 0.0:
+		for bb in get_overlapping_bodies():
+			if bb is NatureBlocker:
+				_damage_wall(bb)
 	if _tick < interval:
 		return
 	var dt := _tick
@@ -330,6 +342,22 @@ func _module_radius(m) -> float:
 	for v in m.def.polygon:
 		r = maxf(r, v.length())
 	return r * 0.5
+
+
+## 爆炸对可破坏墙的伤害：按"这一发爆炸的总剂量"（dps × 寿命）× 距离衰减算一次。
+## 只有真爆炸（有冲量）才炸墙：持续伤害区（核辐射）冲量为 0，不慢慢啃墙。
+func _damage_wall(w) -> void:
+	if _radius <= 0.0 or impulse <= 0.0:
+		return
+	var id: int = w.get_instance_id()
+	if _wall_hit.has(id):
+		return
+	_wall_hit[id] = true
+	var dist: float = w.global_position.distance_to(global_position)
+	var frac: float = clampf(1.0 - dist / maxf(_radius, 0.001), 0.0, 1.0)
+	if frac <= 0.0:
+		return
+	w.take_damage(dps * maxf(lifetime, 0.08) * frac)
 
 
 ## 冲击波：从爆炸中心指向目标的一条推力，越近推得越狠。

@@ -220,6 +220,7 @@ const ContentResolver = preload("res://game/framework/content_resolver.gd")
 ## 战略打击计划（DESIGN §25.14）：由战略地图跨场景带进来；普通开局这里是空的。
 const StrikePlanScript = preload("res://engine/strategy/strike_plan.gd")
 const StrikeMissionScript = preload("res://game/prefabs/strike_mission.gd")
+const LevelStateScript = preload("res://engine/strategy/level_state.gd")
 ## 观瞄模式只摆地形与 NPC，不经过内容脚本，直接调加载器。
 const LevelLoaderScript = preload("res://game/prefabs/level_loader.gd")
 ## 内容层的引擎能力开关（DESIGN §18.6）：屏蔽对某几类引擎功能的入口，
@@ -2133,9 +2134,10 @@ func _spawn_nature() -> void:
 
 ## 加一道墙：静态碰撞体 + Nature 阻挡层。阻挡靠碰撞体，效果靠层描述。
 ## 加一堵墙。`armor` 决定子弹能不能打穿：默认 20，给场地边界传一个大值就是"无敌墙"。
-func _add_wall(center: Vector2, size: Vector2, armor := 20.0) -> void:
+## `hp` > 0 = 可破坏墙（爆炸能炸塌）；默认 0，脚本摆的墙保持不可破坏。
+func _add_wall(center: Vector2, size: Vector2, armor := 20.0, hp := 0.0) -> NatureBlocker:
 	var blocker := NatureBlocker.new()
-	blocker.setup(Rect2(center - size * 0.5, size), armor)
+	blocker.setup(Rect2(center - size * 0.5, size), armor, hp)
 	add_child(blocker)
 	_wall_centers.append(center)
 
@@ -2148,6 +2150,20 @@ func _add_wall(center: Vector2, size: Vector2, armor := 20.0) -> void:
 		poly.append(p + center)
 	wall_layer.area = poly
 	nature.add_layer(wall_layer)
+	blocker.set_meta(&"nature_layer", wall_layer)
+	blocker.set_meta(&"wall_center", center)
+	blocker.destroyed.connect(_on_wall_destroyed)
+	return blocker
+
+
+## 墙被炸塌：把它的阻挡层从 NatureStack 里摘掉，视线/子弹/寻路立刻恢复通行。
+## 碰撞体由自己 `queue_free`，这里只负责"别留一层看不见的墙"。
+func _on_wall_destroyed(blocker) -> void:
+	var layer = blocker.get_meta(&"nature_layer", null)
+	if layer != null:
+		nature.remove_layer(layer)
+	_wall_centers.erase(blocker.get_meta(&"wall_center", blocker.position))
+	print("[nature] 可破坏墙被炸塌：%s" % str(blocker.get_meta(&"wall_center", blocker.position)))
 
 
 ## 测试用：出生点下方放一个鼠标瞄准模块。按 F 接上之后，在右下角面板里点
@@ -5617,3 +5633,19 @@ func _random_safe_position() -> Vector2:
 		if ok:
 			return pos
 	return fallback
+
+
+## 离开战术图（撤离 / 回主菜单 / 观瞄取消 / 打击观测结束 / 退出游戏）时，
+## 把这一格"现在长什么样"写回**战役副本**（DESIGN §25.15）：
+## 死掉的敌人、炸塌的墙、打残的母舰、触发过的事件，下次进来都按这一份。
+## 非战役关卡（--level 指到别处、普通单人开局）在这里什么都不做。
+## 联机观看端不写：它看到的是服务器快照，本地文件不该被它改。
+func _exit_tree() -> void:
+	if _net_watch or NetSession.mode == NetSession.CLIENT:
+		return
+	var rec: Dictionary = LevelStateScript.dump(self)
+	if bool(rec.get("ok", false)):
+		var c: Dictionary = rec.get("counts", {})
+		print("[level] 关卡状态写回副本 %s（敌人 %d · 舰船 %d · 塌墙 %d）" % [
+			String(rec.get("path", "")), int(c.get("npcs", 0)), int(c.get("hulls", 0)),
+			int(c.get("walls_fallen", 0))])

@@ -58,6 +58,12 @@ static func armor(id: StringName) -> float:
 	return float((_db.get(id, {}) as Dictionary).get("armor", 0.0))
 
 
+## 墙体耐久：>0 才是可破坏墙（爆炸能炸塌），0 = 不可破坏（默认，场地边界/脚本墙）。
+static func hp(id: StringName) -> float:
+	_ensure()
+	return float((_db.get(id, {}) as Dictionary).get("hp", 0.0))
+
+
 ## 出生点标记的类型（"player"/"npc"/…）。空字符串 = 这块材质不是出生点。
 static func spawn_tag(id: StringName) -> String:
 	_ensure()
@@ -147,6 +153,7 @@ static func _ensure() -> void:
 			"label": String(e.get("label", String(id))),
 			"kind": k,
 			"armor": float(e.get("armor", 0.0)),
+			"hp": float(e.get("hp", 0.0)),
 			"spawn": String(e.get("spawn", "")),
 			"consume": e.get("consume", {}),
 			"event": StringName(String(e.get("event", ""))),

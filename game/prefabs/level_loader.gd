@@ -125,6 +125,7 @@ static func load_level(host, level_id: StringName, mode := "") -> Dictionary:
 		"level": key, "mode": mode, "spawn": null, "spawn_consumed": false, "spawns": {},
 		"walls": 0, "low_obstacles": 0, "markers": 0, "events": 0,
 		"npcs": [], "hunters": [], "hunter_asms": [], "hulls": [],
+		"wall_bodies": {}, "regions": [], "events_by_index": {},
 		"manifest": manifest,
 	}
 	var lv: Dictionary = level_def(level_id)
@@ -134,14 +135,24 @@ static func load_level(host, level_id: StringName, mode := "") -> Dictionary:
 	if mode.is_empty():
 		mode = String(lv.get("mode", "story"))
 	out["mode"] = mode
-	var map_res := _build_map(host, String(lv.get("map", "")))
+	# 这一关是从哪个文件读出来的：离开战术图时按它回写副本（撤离点会先清掉"当前关卡"，
+	# 所以不能到那时再去问 ContentResolver 要路径）。
+	out["source_path"] = ContentResolver.level_file()
+	# 关卡文件里带 `regions` 时**以它为准**：那是这一格被持久化过的地形快照
+	# （炸塌的墙已经不在里面了），只有还没落过快照的关卡才回退去读 `maps.json`。
+	var map_res := _build_map(host, String(lv.get("map", "")), lv.get("regions", null))
 	out["walls"] = map_res["walls"]
 	out["low_obstacles"] = map_res["low_obstacles"]
 	out["markers"] = map_res["markers"]
 	out["events"] = map_res["events"]
 	out["spawns"] = map_res["spawns"]
+	out["wall_bodies"] = map_res["wall_bodies"]
+	out["regions"] = map_res["regions"]
+	out["events_by_index"] = map_res["events_by_index"]
 	if int(out["events"]) > 0:
 		print("[level] 事件区 %d 块（不影响物理）" % int(out["events"]))
+	_restore_event_states(out, lv)
+	_restore_wall_hp(out, lv)
 
 	# 大型载具（母舰）：关卡只说"哪一型蓝图、摆哪儿"，几何全在母舰蓝图表里。
 	# 放在 NPC 之后、玩家出生之前：船先就位，玩家落点才有东西可看。
@@ -164,6 +175,9 @@ static func load_level(host, level_id: StringName, mode := "") -> Dictionary:
 			out["hunter_asms"].append(rec["asm"])
 
 	_respawn_player(host, lv, map_res["spawns"], mode, out)
+	# 把这次加载的现场记录挂在 host 上：离开战术图时持久化要按它回写副本
+	# （哪面墙对应哪条区域、哪些事件已经触发过、哪些装配体是谁生的）。
+	host.set_meta(&"level_load", out)
 	return out
 
 
@@ -178,15 +192,113 @@ static func _spawn_hull(host, placement: Dictionary) -> Dictionary:
 	if host == null or not ("bake" in host) or host.bake == null:
 		push_error("[level] 没有 bake，船体 %s 没生成" % String(id))
 		return {}
-	var body = MothershipScript.spawn(host.bake, lay)
+	var body = MothershipScript.spawn(host.bake, lay, placement.get("missing", []))
 	if body == null:
 		return {}
 	body.global_position = _vec2(placement.get("pos"), Vector2.ZERO)
 	body.rotation = deg_to_rad(float(placement.get("rot", 0.0)))
+	_apply_module_damage(body, placement)
 	print("[level] 船体 %s 就位：%d 块模块 · 质量 %.1f · 位置 %s" % [
 		String(lay.get("id", String(id))), body.modules.size(), body.mass,
 		str(body.global_position)])
-	return {"blueprint": String(lay.get("id", String(id))), "asm": body}
+	return {"blueprint": String(lay.get("id", String(id))), "asm": body, "placement": placement}
+
+
+## 按持久化的损伤记录恢复模块（`damage`：只含不再完好的模块）。
+##
+## 为什么不能只存 `hp`：功能血归零的模块会进 `WRECK`（残骸）——机制全关、画成灰色，
+## 只把 hp 存回来而不存状态，下次进关它就是个"1 点血的正常模块"，看上去等于修好了。
+## 记录里同时带 `d`（模块 id）：万一装配体被炸裂后模块下标变了，还能按 id 回退匹配。
+static func _apply_module_damage(asm, placement: Dictionary, idx_map := {}) -> void:
+	if asm == null:
+		return
+	var dmg = placement.get("damage", null)
+	if dmg is Array:
+		for e in dmg:
+			if not (e is Dictionary):
+				continue
+			var i := int(e.get("i", -1))
+			if not idx_map.is_empty():
+				i = int(idx_map.get(i, -1))
+				if i < 0:
+					continue  # 这块已经析构，这次没装
+			var m = _match_module(asm, i, String(e.get("d", "")))
+			if m == null:
+				continue
+			m.hp = clampf(float(e.get("hp", m.hp)), 0.0, m.hp_max)
+			m.wreck_hp = maxf(float(e.get("wk", m.wreck_hp)), 0.0)
+			m.state = int(e.get("st", int(m.state)))
+		asm.refresh_after_damage()
+		return
+	# 旧格式（只有 hp 数组）：第一次落地时写出的副本可能还有这个字段
+	var raw = placement.get("hp", [])
+	if not (raw is Array):
+		return
+	for i in mini(raw.size(), asm.modules.size()):
+		var m = asm.modules[i]
+		m.hp = clampf(float(raw[i]), 0.0, m.hp_max)
+	asm.refresh_after_damage()
+
+
+## 按 `missing`（已析构模块的原始下标）过滤出生规格。
+## 返回 `{specs: 过滤后的规格, map: 原始下标 → 新下标}`；没剔除时 map 为空。
+static func _filter_missing(specs: Array, missing) -> Dictionary:
+	if not (missing is Array) or missing.is_empty():
+		return {"specs": specs, "map": {}}
+	# JSON 读回来是浮点（2.0），`Array.has(2)` 不认——先归一成 int 再比。
+	var drop := {}
+	for v in missing:
+		drop[int(v)] = true
+	var kept: Array = []
+	var remap := {}
+	for i in specs.size():
+		if drop.has(i):
+			continue
+		remap[i] = kept.size()
+		kept.append(specs[i])
+	return {"specs": kept, "map": remap}
+
+
+## 原始下标 → 新下标 反过来：新下标 → 原始下标（数组）。
+static func _invert_map(remap: Dictionary) -> Array:
+	var out: Array = []
+	if remap.is_empty():
+		return out
+	for k in remap.keys():
+		var v := int(remap[k])
+		while out.size() <= v:
+			out.append(-1)
+		out[v] = int(k)
+	for i in out.size():
+		if int(out[i]) < 0:
+			out[i] = i
+	return out
+
+
+## 给装配体的每块模块记下"原始出生规格下标"和总块数。
+static func _tag_specs(asm, total: int, inv: Array) -> void:
+	if asm == null:
+		return
+	asm.set_meta(&"level_spec_count", total)
+	for j in asm.modules.size():
+		var orig: int = j
+		if j < inv.size():
+			orig = int(inv[j])
+		asm.modules[j].set_meta(&"spec_index", orig)
+
+
+## 按"下标 + 模块 id"找模块：下标对得上且 id 一致就用它，否则按 id 顺序找第一块。
+static func _match_module(asm, idx: int, did: String):
+	if idx >= 0 and idx < asm.modules.size():
+		var m = asm.modules[idx]
+		if did.is_empty() or String(m.def.id) == did:
+			return m
+	if did.is_empty():
+		return null
+	for m in asm.modules:
+		if String(m.def.id) == did:
+			return m
+	return null
 
 
 ## 玩家出生：地图上有 player 出生点就站到正中。
@@ -212,32 +324,46 @@ static func _respawn_player(host, lv: Dictionary, spawns: Dictionary, mode: Stri
 
 # ---------------------------------------------------------------- 地图
 
-static func _build_map(host, map_id: String) -> Dictionary:
-	var out := {"walls": 0, "low_obstacles": 0, "markers": 0, "events": 0, "spawns": {}}
-	if not _maps.has(map_id):
-		push_error("[level] 没有登记地图 id=%s（%s）" % [map_id, MAP_PATH])
-		return out
-	var regions = _maps[map_id].get("regions", [])
+## 摆地形。`inline_regions` 非空时用它（关卡文件里的持久化快照），否则按 `map` 去查地图表。
+static func _build_map(host, map_id: String, inline_regions = null) -> Dictionary:
+	var out := {
+		"walls": 0, "low_obstacles": 0, "markers": 0, "events": 0, "spawns": {},
+		"wall_bodies": {}, "regions": [], "events_by_index": {},
+	}
+	var regions = null
+	var label := map_id
+	if inline_regions is Array:
+		regions = inline_regions
+		label = "关卡快照"
+	elif _maps.has(map_id):
+		regions = _maps[map_id].get("regions", [])
 	if not (regions is Array):
-		push_error("[level] 地图 %s 的 regions 不是数组" % map_id)
+		push_error("[level] 没有地形：地图 id=%s 未登记，关卡也没有 regions 快照（%s）" % [map_id, MAP_PATH])
 		return out
+	# 记下这次实际用的地形清单：持久化时按它回写（含被炸塌的墙要从里面删掉）。
+	out["regions"] = regions.duplicate(true)
 	for i in regions.size():
 		var r = regions[i]
 		if not (r is Dictionary):
-			push_error("[level] %s 第 %d 块区域不是对象，跳过" % [map_id, i])
+			push_error("[level] %s 第 %d 块区域不是对象，跳过" % [label, i])
 			continue
 		var mat := StringName(String(r.get("material", "")))
 		if not NatureMaterialsScript.has(mat):
 			push_error("[level] %s 第 %d 块区域用了未登记的材质 %s（跳过）"
-				% [map_id, i, String(mat)])
+				% [label, i, String(mat)])
 			continue
 		var rect := _rect(r.get("rect", []))
 		if rect.size.x <= 0.0 or rect.size.y <= 0.0:
-			push_error("[level] %s 第 %d 块区域的 rect 必须给正尺寸（跳过）" % [map_id, i])
+			push_error("[level] %s 第 %d 块区域的 rect 必须给正尺寸（跳过）" % [label, i])
 			continue
 		match NatureMaterialsScript.kind(mat):
 			&"wall":
-				host._add_wall(rect.get_center(), rect.size, NatureMaterialsScript.armor(mat))
+				var blocker = host._add_wall(rect.get_center(), rect.size,
+					NatureMaterialsScript.armor(mat), NatureMaterialsScript.hp(mat))
+				# 区域索引：持久化时靠它判断"这面墙还在不在"（塌了就从副本里删掉这条区域）
+				if blocker != null:
+					blocker.set_meta(&"region", i)
+					out["wall_bodies"][i] = blocker
 				out["walls"] = int(out["walls"]) + 1
 			&"low_obstacle":
 				host._add_low_obstacle(rect.get_center(), rect.size)
@@ -261,19 +387,50 @@ static func _build_map(host, map_id: String) -> Dictionary:
 				var ev_script = EVENT_KINDS.get(ev_id, null)
 				if ev_script == null:
 					push_error("[level] %s 第 %d 块区域的事件 %s 没有登记（跳过）"
-						% [map_id, i, String(ev_id)])
+						% [label, i, String(ev_id)])
 					continue
 				var ev = ev_script.new()
 				ev.setup(host, rect, NatureMaterialsScript.visual(mat), ev_id,
 					NatureMaterialsScript.label(mat),
 					NatureMaterialsScript.event_target(mat),
 					NatureMaterialsScript.event_repeatable(mat))
+				ev.set_meta(&"region", i)
 				host.add_child(ev)
 				out["events"] = int(out["events"]) + 1
+				out["events_by_index"][i] = ev
 			_:
 				# ground：场地地面由引擎统一铺贴图，这里只登记区域，不建任何东西。
 				pass
 	return out
+
+
+## 恢复还活着的可破坏墙的剩余耐久（`wall_hp`：区域索引 → 血量）。
+static func _restore_wall_hp(out: Dictionary, lv: Dictionary) -> void:
+	var raw = lv.get("wall_hp", {})
+	if not (raw is Dictionary):
+		return
+	for key in raw.keys():
+		var body = out["wall_bodies"].get(int(key), null)
+		if not is_instance_valid(body) or not body.destructible():
+			continue
+		body.hp = clampf(float(raw[key]), 1.0, body.max_hp)
+		body.queue_redraw()
+
+
+## 恢复"已经触发过"的事件。撤离点**不算**：它是离场出口，
+## 每次进来都得能用，否则玩家会被关在这一格里。
+static func _restore_event_states(out: Dictionary, lv: Dictionary) -> void:
+	var fired = lv.get("event_fired", [])
+	if not (fired is Array):
+		return
+	for raw in fired:
+		var i := int(raw)
+		var ev = out["events_by_index"].get(i, null)
+		if ev == null or not is_instance_valid(ev):
+			continue
+		if String(ev.get("event_id")) == "evac":
+			continue
+		ev.set("_fired", true)
 
 
 # ---------------------------------------------------------------- NPC
@@ -296,6 +453,8 @@ static func _spawn_npc(host, placement: Dictionary) -> Dictionary:
 
 	var asm = null
 	var prefab_ai := {}
+	## 原始模块下标 → 实际装上的下标（被打成"已析构"的模块会被剔除）
+	var idx_map := {}
 	var vehicle_id := String(a.get("vehicle", ""))
 	if vehicle_id.is_empty():
 		# 没有载具：单模块 NPC（炮台/摆件）。模块 id 直接写在 NPC 表里。
@@ -312,10 +471,26 @@ static func _spawn_npc(host, placement: Dictionary) -> Dictionary:
 		if prefab.is_empty():
 			push_error("[npc] %s 的载具 %s 造不出来（跳过）" % [npc_id, vehicle_id])
 			return {}
-		asm = host.bake.spawn_component(prefab["specs"])
+		# 上一局被打成"已析构"的模块，这次**直接不装**（不是装上去再标成 DESTROYED）。
+		var filtered: Dictionary = _filter_missing(prefab["specs"], placement.get("missing", []))
+		if not (placement.get("missing", []) as Array).is_empty():
+			print("[level] %s 跳过已析构模块 %s：%d → %d 块" % [npc_id,
+				str(placement.get("missing", [])), (prefab["specs"] as Array).size(),
+				(filtered["specs"] as Array).size()])
+		asm = host.bake.spawn_component(filtered["specs"])
 		prefab_ai = prefab["ai"]
+		idx_map = filtered["map"]
 		if asm != null:
-			asm.controller_module = asm.modules[int(prefab["hull_index"])]
+			# 给每块模块挂"原始规格下标"。持久化算 missing / damage 都按它，
+			# 不能用当前下标：模块一旦被打成 DESTROYED，`handle_module_destroyed`
+			# 会把它从 `modules` 里摘掉，后面的下标全部前移，一存就错位。
+			_tag_specs(asm, (prefab["specs"] as Array).size(), _invert_map(idx_map))
+			var hi := int(prefab["hull_index"])
+			if not idx_map.is_empty():
+				hi = int(idx_map.get(hi, -1))
+			if hi < 0 or hi >= asm.modules.size():
+				hi = 0
+			asm.controller_module = asm.modules[hi]
 	if asm == null:
 		push_error("[npc] %s 烘焙失败（跳过）" % npc_id)
 		return {}
@@ -327,7 +502,9 @@ static func _spawn_npc(host, placement: Dictionary) -> Dictionary:
 	if asm.controller_module == null:
 		asm.controller_module = asm.modules[0]
 
-	var rec := {"npc": npc_id, "asm": asm, "ai": null, "controller": null, "faction": faction}
+	var rec := {"npc": npc_id, "asm": asm, "ai": null, "controller": null, "faction": faction,
+		"placement": placement}
+	_apply_module_damage(asm, placement, idx_map)
 	if ai_kind == &"hunter":
 		var ai = VisionAIScript.new()
 		ai.setup(asm, host.player_assembly, host.nature_rects())

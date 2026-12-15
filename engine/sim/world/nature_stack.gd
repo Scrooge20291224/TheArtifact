@@ -30,6 +30,11 @@ func add_layer(layer: Layer) -> void:
 	_layers.sort_custom(func(a, b): return a.priority > b.priority)
 
 
+## 摘掉一层（可破坏墙塌了：它的阻挡层必须一起消失，否则会留下一堵看不见的墙）。
+func remove_layer(layer: Layer) -> void:
+	_layers.erase(layer)
+
+
 ## 该点最上层的"有这一属性的层"；返回 null 表示没有任何层表达它。
 func _top_layer_with(p: Vector2, prop: String) -> Layer:
 	for layer in _layers:

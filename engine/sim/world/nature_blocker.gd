@@ -10,14 +10,22 @@ const WALL_TEX := preload("res://assets/tex/wall.png")
 const WALL_TILE := 140.0
 
 var rect := Rect2()
-## 装甲：决定子弹能不能打穿。墙有不代表会被摧毁（Nature 目前不可破坏），
-## 只是"装甲够高的弹穿不过去，会被挡下来"。以后出可破坏 Nature 时，这个值同时当它的硬度。
+## 装甲：决定子弹能不能打穿（穿甲够的弹直接穿过去，而不是啃墙）。
 var armor := 20.0
+## 耐久：>0 才是**可破坏墙**，爆炸能把它炸塌；0（默认）= 不可破坏（场地边界、脚本墙）。
+## 单位与模块血量同一套：一次爆炸对墙的伤害 = dps × 寿命 × 距离衰减。
+var max_hp := 0.0
+var hp := 0.0
+
+## 墙被炸塌时发一次（持久化靠"这面墙还在不在"判断，信号只给需要即时反馈的地方）。
+signal destroyed(blocker)
 
 
-func setup(p_rect: Rect2, p_armor := 20.0) -> void:
+func setup(p_rect: Rect2, p_armor := 20.0, p_hp := 0.0) -> void:
 	rect = p_rect
 	armor = p_armor
+	max_hp = maxf(p_hp, 0.0)
+	hp = max_hp
 	position = p_rect.get_center()
 	collision_layer = Types.LAYER_NATURE
 	collision_mask = 0
@@ -27,6 +35,21 @@ func setup(p_rect: Rect2, p_armor := 20.0) -> void:
 	cs.shape = shape
 	add_child(cs)
 	queue_redraw()
+
+
+func destructible() -> bool:
+	return max_hp > 0.0
+
+
+## 吃一次爆炸伤害。不可破坏的墙直接忽略。
+func take_damage(amount: float) -> void:
+	if max_hp <= 0.0 or amount <= 0.0 or hp <= 0.0:
+		return
+	hp = maxf(hp - amount, 0.0)
+	queue_redraw()
+	if hp <= 0.0:
+		destroyed.emit(self)
+		queue_free()
 
 
 func polygon() -> PackedVector2Array:
@@ -62,3 +85,7 @@ func _draw() -> void:
 	draw_rect(r, Color(0, 0, 0, 0.85), false, 3.0)
 	draw_rect(Rect2(r.position + Vector2(3.0, 3.0), r.size - Vector2(6.0, 6.0)),
 		Color(1.0, 1.0, 1.0, 0.07), false, 1.5)
+	# 可破坏墙受损后整体压暗：不用裂纹贴图也能一眼看出"这面墙快塌了"
+	if max_hp > 0.0 and hp < max_hp:
+		var hurt := 1.0 - hp / max_hp
+		draw_rect(r, Color(0.06, 0.03, 0.02, 0.55 * hurt), true)
