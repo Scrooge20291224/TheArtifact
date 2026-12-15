@@ -73,6 +73,22 @@
 				"texture": "",
 				"tile": 0.0
 			}
+		},
+		{
+			"id": "evac_point",
+			"label": "撤离点",
+			"kind": "event",
+			"armor": 0.0,
+			"event": "evac",
+			"target": "player",
+			"comment": "事件型 Nature（DESIGN §25.13）：没有碰撞、不挡视线、不挡子弹，只判定『谁进了这块区域』。到达即离开战术关、回到战略地图（EvacPoint）。它不参与物理，所以放在地面/甲板上都不影响任何东西。",
+			"visual": {
+				"fill": [0.20, 0.90, 0.45, 0.14],
+				"border": [0.30, 1.0, 0.55, 0.90],
+				"highlight": [0.60, 1.0, 0.78, 0.16],
+				"texture": "",
+				"tile": 0.0
+			}
 		}
 	]
 }

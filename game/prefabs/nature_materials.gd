@@ -8,6 +8,10 @@ extends RefCounted
 ##               wall        实体墙（静态碰撞 + Nature 阻挡层）
 ##               low_obstacle矮障碍（只挡爬不上去的底盘，不挡视线、不挡子弹）
 ##               marker      纯标记（没有碰撞，用来标出生点这类"位置"）
+##               event       事件区（没有碰撞、不影响物理，只判定"谁进来了"，见 §25.13）
+##   event   → 事件类型（kind=event 时用）："evac" …；LevelLoader 按它选 EventNature 子类
+##   target  → 事件判定谁："player"（默认）/ "any"
+##   repeatable → 事件可重复触发（默认一次）
 ##   armor   → 子弹打不打得穿（墙的硬度，将来可破坏 Nature 也读它）
 ##   spawn   → 出生点类型（"player" …），空字符串 = 不是出生点
 ##   consume → 哪种模式下生成完就把这块标记析构掉
@@ -20,7 +24,7 @@ extends RefCounted
 const DATA_PATH := "data/world/nature_materials.json"
 
 ## 合法 kind：决定建场路径，不在表内的条目直接判为非法。
-const KINDS := [&"ground", &"wall", &"low_obstacle", &"marker"]
+const KINDS := [&"ground", &"wall", &"low_obstacle", &"marker", &"event"]
 
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 
@@ -69,6 +73,24 @@ static func consumes_spawn(id: StringName, mode: String) -> bool:
 	if not (raw is Dictionary):
 		return false
 	return bool((raw as Dictionary).get(mode, false))
+
+
+## 事件类型（kind=event 时用）："evac" / "capture" / …；空 = 不是事件区。
+static func event_id(id: StringName) -> StringName:
+	_ensure()
+	return (_db.get(id, {}) as Dictionary).get("event", &"")
+
+
+## 事件判定谁："player"（默认）/ "any"。
+static func event_target(id: StringName) -> String:
+	_ensure()
+	return String((_db.get(id, {}) as Dictionary).get("target", "player"))
+
+
+## 事件可重复触发（默认一次）。
+static func event_repeatable(id: StringName) -> bool:
+	_ensure()
+	return bool((_db.get(id, {}) as Dictionary).get("repeatable", false))
 
 
 ## 视觉参数：fill / border / highlight 已转成 Color，缺项为全透明。
@@ -127,6 +149,9 @@ static func _ensure() -> void:
 			"armor": float(e.get("armor", 0.0)),
 			"spawn": String(e.get("spawn", "")),
 			"consume": e.get("consume", {}),
+			"event": StringName(String(e.get("event", ""))),
+			"target": String(e.get("target", "player")),
+			"repeatable": bool(e.get("repeatable", false)),
 			"visual": e.get("visual", {}),
 		}
 

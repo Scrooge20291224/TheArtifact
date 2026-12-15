@@ -23,13 +23,14 @@
 
 				{"material": "wall", "rect": [910, -210, 240, 40]},
 
-				{"material": "player_spawn", "rect": [-1300, -120, 240, 240]}
+				{"material": "player_spawn", "rect": [-1300, -120, 240, 240]},
+				{"material": "evac_point", "rect": [1180, 380, 240, 240]}
 			]
 		},
 		{
 			"id": "shipyard",
 			"label": "船坞 · 试船场",
-			"comment": "空箱庭外壳 + 一个玩家出生点，专门给「摆一艘大船自己开着试」用：没有杂墙，1800² 的母舰正好居中。",
+			"comment": "空箱庭外壳 + 一个玩家出生点 + 一个撤离点，专门给「摆一艘大船自己开着试」用：没有杂墙，1800² 的母舰正好居中，撤离点在母舰右侧的空地上。",
 			"regions": [
 				{"material": "ground", "rect": [-1560, -1560, 3120, 3120]},
 
@@ -38,7 +39,8 @@
 				{"material": "wall_boundary", "rect": [-1560, -1560, 60, 3120]},
 				{"material": "wall_boundary", "rect": [1500, -1560, 60, 3120]},
 
-				{"material": "player_spawn", "rect": [-1300, -120, 240, 240]}
+				{"material": "player_spawn", "rect": [-1300, -120, 240, 240]},
+				{"material": "evac_point", "rect": [1180, -120, 240, 240]}
 			]
 		}
 	]

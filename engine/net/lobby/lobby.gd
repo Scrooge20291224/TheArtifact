@@ -52,6 +52,7 @@ func _ready() -> void:
 	col.add_child(_btn("做客户端（观看）", _on_client))
 	col.add_child(_btn("装配台（试验）", _on_garage))
 	col.add_child(_btn("锻造间（试验）", _on_forge))
+	col.add_child(_btn("战略地图（试验）", _on_strategy))
 
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
@@ -280,6 +281,15 @@ func _on_forge() -> void:
 	NetSession.stop()
 	ContentResolver.set_session_root("")
 	get_tree().change_scene_to_file("res://game/scenes/forge.tscn")
+
+
+## 战略地图（DESIGN §25.12 · 实验版）：独立的局外层，不是关卡；
+## 从它按 Enter 进战术关时才会 `set_level_file`，所以这里先把上一局留下的关卡文件撤掉。
+func _on_strategy() -> void:
+	NetSession.stop()
+	ContentResolver.set_session_root("")
+	ContentResolver.set_level_file("")
+	get_tree().change_scene_to_file("res://game/scenes/strategy_map.tscn")
 
 
 func _on_client() -> void:

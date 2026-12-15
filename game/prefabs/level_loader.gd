@@ -30,6 +30,14 @@ const VehiclePrefabsScript = preload("res://game/prefabs/vehicles.gd")
 const MothershipScript = preload("res://game/prefabs/mothership.gd")
 const VisionAIScript = preload("res://game/ai/vision_ai.gd")
 const NatureMarkerScript = preload("res://engine/sim/world/nature_marker.gd")
+## 玩家出生点标记：**只有位置**。生不生成玩家、生成后拆不拆，是引擎的事。
+const PlayerSpawnNatureScript = preload("res://game/prefabs/player_spawn_nature.gd")
+## 事件区的注册表（DESIGN §25.13）：数据里写 `kind=event, event=<id>`，这里决定建哪个子类。
+## 加新事件（占领 / 补给 / 伏击）= 写一个 `EventNature` 子类 + 这里加一行，加载器不用改。
+const EvacPointScript = preload("res://game/prefabs/evac_point.gd")
+const EVENT_KINDS := {
+	&"evac": EvacPointScript,
+}
 
 ## 可用的 AI 行为（预制枚举）。`hunter` = 看见玩家才追、车头开车、炮塔独立打；
 ## `static` = 不挂控制器，只有炮塔自己转（哨戒/炮台）；`idle` = 什么都不做（摆件/友军）。
@@ -115,7 +123,7 @@ static func load_level(host, level_id: StringName, mode := "") -> Dictionary:
 	var key := String(level_id)
 	var out := {
 		"level": key, "mode": mode, "spawn": null, "spawn_consumed": false, "spawns": {},
-		"walls": 0, "low_obstacles": 0, "markers": 0,
+		"walls": 0, "low_obstacles": 0, "markers": 0, "events": 0,
 		"npcs": [], "hunters": [], "hunter_asms": [], "hulls": [],
 		"manifest": manifest,
 	}
@@ -130,7 +138,10 @@ static func load_level(host, level_id: StringName, mode := "") -> Dictionary:
 	out["walls"] = map_res["walls"]
 	out["low_obstacles"] = map_res["low_obstacles"]
 	out["markers"] = map_res["markers"]
+	out["events"] = map_res["events"]
 	out["spawns"] = map_res["spawns"]
+	if int(out["events"]) > 0:
+		print("[level] 事件区 %d 块（不影响物理）" % int(out["events"]))
 
 	# 大型载具（母舰）：关卡只说"哪一型蓝图、摆哪儿"，几何全在母舰蓝图表里。
 	# 放在 NPC 之后、玩家出生之前：船先就位，玩家落点才有东西可看。
@@ -178,17 +189,22 @@ static func _spawn_hull(host, placement: Dictionary) -> Dictionary:
 	return {"blueprint": String(lay.get("id", String(id))), "asm": body}
 
 
-## 玩家出生：地图上有 player 出生点就站到正中，并对"该模式要拆"的出生点做析构。
-## 没有出生点标记时玩家留在原位（引擎已经把他生成在世界原点）。
+## 玩家出生：地图上有 player 出生点就站到正中。
+## **标记只给位置**：生不生成玩家由引擎决定（战略打击视角压根不生成），
+## 只有"确实在这里生成了"之后，引擎才按模式决定要不要把标记拆掉。
+## 没有出生点时玩家留在原位（引擎已经把他生成在世界原点）。
 static func _respawn_player(host, lv: Dictionary, spawns: Dictionary, mode: String, out: Dictionary) -> void:
 	var marker = spawns.get("player", null)
 	if marker == null or not is_instance_valid(marker):
 		return
-	var sp: Vector2 = marker.position
-	out["spawn"] = sp
-	if is_instance_valid(host.player_assembly):
-		host.player_assembly.global_position = sp
-		host.player_assembly.rotation = deg_to_rad(float(lv.get("player_rot", 0.0)))
+	out["spawn"] = marker.position
+	# 这一局不需要玩家（观瞄 / 观测打击）：引擎什么都不做，标记原样留着。
+	# 标记不参与这个判断，也不会自己析构。
+	if not is_instance_valid(host.player_assembly):
+		return
+	host.player_assembly.global_position = marker.position
+	host.player_assembly.rotation = deg_to_rad(float(lv.get("player_rot", 0.0)))
+	# 真的在标记处生成了，引擎再按模式决定拆不拆这块标记。
 	if NatureMaterialsScript.consumes_spawn(marker.material_id, mode):
 		marker.queue_free()
 		out["spawn_consumed"] = true
@@ -197,7 +213,7 @@ static func _respawn_player(host, lv: Dictionary, spawns: Dictionary, mode: Stri
 # ---------------------------------------------------------------- 地图
 
 static func _build_map(host, map_id: String) -> Dictionary:
-	var out := {"walls": 0, "low_obstacles": 0, "markers": 0, "spawns": {}}
+	var out := {"walls": 0, "low_obstacles": 0, "markers": 0, "events": 0, "spawns": {}}
 	if not _maps.has(map_id):
 		push_error("[level] 没有登记地图 id=%s（%s）" % [map_id, MAP_PATH])
 		return out
@@ -228,12 +244,32 @@ static func _build_map(host, map_id: String) -> Dictionary:
 				out["low_obstacles"] = int(out["low_obstacles"]) + 1
 			&"marker":
 				var tag := NatureMaterialsScript.spawn_tag(mat)
-				var m = NatureMarkerScript.new()
+				var m = null
+				if tag == "player":
+					# 玩家出生点是**专用标记**：只管位置，不生成玩家，也不会自己析构。
+					m = PlayerSpawnNatureScript.new()
+				else:
+					m = NatureMarkerScript.new()
 				m.setup(rect, NatureMaterialsScript.visual(mat), tag, mat)
 				host.add_child(m)
 				out["markers"] = int(out["markers"]) + 1
 				if not tag.is_empty():
 					out["spawns"][tag] = m
+			&"event":
+				# 事件区：只判定"谁进来了"，没有碰撞、不进 NatureStack、不挡视线与子弹。
+				var ev_id := NatureMaterialsScript.event_id(mat)
+				var ev_script = EVENT_KINDS.get(ev_id, null)
+				if ev_script == null:
+					push_error("[level] %s 第 %d 块区域的事件 %s 没有登记（跳过）"
+						% [map_id, i, String(ev_id)])
+					continue
+				var ev = ev_script.new()
+				ev.setup(host, rect, NatureMaterialsScript.visual(mat), ev_id,
+					NatureMaterialsScript.label(mat),
+					NatureMaterialsScript.event_target(mat),
+					NatureMaterialsScript.event_repeatable(mat))
+				host.add_child(ev)
+				out["events"] = int(out["events"]) + 1
 			_:
 				# ground：场地地面由引擎统一铺贴图，这里只登记区域，不建任何东西。
 				pass

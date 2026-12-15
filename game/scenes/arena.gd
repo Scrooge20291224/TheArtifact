@@ -217,6 +217,11 @@ const StageRegistryScript = preload("res://tools/testbench/registry.gd")
 const ContentAPIScript = preload("res://game/framework/api.gd")
 ## 内容解析器：所有内容 JSON 的唯一读取入口（外部同名优先，pck 兜底）。
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
+## 战略打击计划（DESIGN §25.14）：由战略地图跨场景带进来；普通开局这里是空的。
+const StrikePlanScript = preload("res://engine/strategy/strike_plan.gd")
+const StrikeMissionScript = preload("res://game/prefabs/strike_mission.gd")
+## 观瞄模式只摆地形与 NPC，不经过内容脚本，直接调加载器。
+const LevelLoaderScript = preload("res://game/prefabs/level_loader.gd")
 ## 内容层的引擎能力开关（DESIGN §18.6）：屏蔽对某几类引擎功能的入口，
 ## 引擎实现一律保留。默认由内容层给（当前 demo 关掉电子战与对接）。
 const ContentCapsScript = preload("res://game/framework/capabilities.gd")
@@ -251,6 +256,8 @@ var caps = null
 var _content_level = null
 var _content_api = null
 var _demo = null
+## 战略巡航导弹打击导演（null = 这一局不是从战略地图打过来的）
+var _strike = null
 
 ## 测试阶段：按 TESTPLAN.md 逐条推进，改这个常量就是切换场景配置。
 ## 1 对接资格 · 2 打断后捡零件 · 3 UAV 会动 · 4 打掉核心后可捡 · 5 雷达自动瞄准
@@ -1996,6 +2003,29 @@ func _spawn_armed_pair(pos: Vector2) -> void:
 	assemblies.append(asm)
 
 
+## 战略打击的两个视角（观瞄 / 观测打击）都**不生成玩家载具**：
+## 前者是"看地形点目标"，后者是"看导弹飞进来炸"——都不是玩家下车打架。
+## 普通开局永远是 false。
+func _strike_spectate() -> bool:
+	var m: String = StrikePlanScript.mode
+	return m == StrikePlanScript.MODE_TARGETING or m == StrikePlanScript.MODE_STRIKE
+
+
+## 打击视角的进场：**不生成玩家载具**，但关卡里的敌人照常摆——这一发就是来炸它们的。
+## 为什么不走 `_spawn_demo_level()`：概念示例关的 setup 会往玩家车上装近防塔、开引导层、
+## 判胜负，全都假定玩家存在（`_install_on_player` 直接读 player_assembly）。
+## 观瞄 / 观测只需要"地形 + 场上单位"，玩家本人不在那儿。
+func _spawn_strike_view() -> void:
+	var res: Dictionary = LevelLoaderScript.load_level(self, &"scout")
+	var npcs: Array = res.get("npcs", [])
+	print("[strike] 打击视角（%s）：不生成玩家载具 · 墙 %d · 矮障碍 %d · 事件 %d · 敌军 %d" % [
+		StrikePlanScript.mode, int(res.get("walls", 0)), int(res.get("low_obstacles", 0)),
+		int(res.get("events", 0)), npcs.size()])
+	_strike = StrikeMissionScript.new()
+	add_child(_strike)
+	_strike.setup(self)
+
+
 func _ready() -> void:
 	# 命令行联机开关最先读：它决定这一局是单人 / 服务端 / 客户端，
 	# 后面的摆场与 HUD（联机状态条）都要看这个角色。
@@ -2010,6 +2040,12 @@ func _ready() -> void:
 	_perception = PerceptionScript.new(get_world_2d().direct_space_state)
 	_fog = FogLayerScript.new()
 	add_child(_fog)
+	# 战略打击视角（DESIGN §25.14）：观瞄格子的地形、或观测导弹打进来。
+	# 两者都**不生成玩家载具**（判据见 `_strike_spectate`）：地形/敌人照常按模板加载，
+	# 但玩家、控制器、HUD、黑幕都不建；相机由打击导演自己管。
+	if _strike_spectate():
+		_spawn_strike_view()
+		return
 	_spawn_player()
 	# 火控测试要完全无遮挡的场地：网格保留（纯视觉），标柱与参照墙都不放。
 	# 概念示例关自己布场，参照标柱会挡在堆场里，也一并跳过。
@@ -2020,6 +2056,13 @@ func _ready() -> void:
 	# 摆场会触发内容加载（关卡/载具/模块/材质），这里汇总一次"内容从哪儿来的"：
 	# 外部同名文件优先，看这几行就知道这一局用的是外置内容还是 pck 内置。
 	ContentResolver.report()
+	# 战略打击（DESIGN §25.14）：只有从战略地图带着计划进来才存在。
+	# 关卡已经摆好（墙/出生点/敌人都在），导弹才有东西可撞、目标点才有意义。
+	# 联机观看端不跑：它只是服务器快照的投影，本地没有真实弹体可言。
+	if StrikePlanScript.is_active() and NetSession.mode != NetSession.CLIENT:
+		_strike = StrikeMissionScript.new()
+		add_child(_strike)
+		_strike.setup(self)
 	# 联机客户端：摆场全部完成之后、建 HUD 之前冻结本地模拟 + 交出"我的车"。
 	# 顺序有讲究：HUD 第一帧就该是空的（客户端不拥有载具），不能先闪一下房主的读数。
 	if NetSession.mode == NetSession.CLIENT:
@@ -2685,6 +2728,12 @@ func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float, builtin_wir
 
 ## 测试场只保留一个载具：型号由 _current_model 固定，不再提供换型号按键。
 func _unhandled_input(event: InputEvent) -> void:
+	# 观瞄模式（DESIGN §25.14）：打击导演先拿输入——左键定打击点、Esc 取消、Enter 不许重开。
+	# 必须先标记已处理再回调：回调里可能切场景，切完 `get_viewport()` 就是 null。
+	if _strike != null and _strike.wants_input(event):
+		get_viewport().set_input_as_handled()
+		_strike.handle_input(event)
+		return
 	# 右键给雷达当"选目标"：点中敌人锁定、点空白解锁。
 	# 不能放在左键上——左键是开火，一开枪就会点到自己锁定的目标，顺手把自己解锁了。
 	# 面板（Control）会先吃掉点到它上面的点击，所以这里只会收到战场上的点击。
@@ -4752,6 +4801,9 @@ func _physics_process(delta: float) -> void:
 	# 概念示例关：关卡自己推进暴露/增援/胜负，并在自绘层画撤离圈与目标标记
 	if _demo != null:
 		_demo.tick(delta)
+	# 战略打击导演：跟踪巡航导弹、收尾两个范围伤害与目标标记
+	if _strike != null:
+		_strike.tick(delta)
 
 	if is_instance_valid(player_assembly):
 		# 视图模型每帧重读一次，面板/读数都从它拿数据（不再各自摸刚体）。

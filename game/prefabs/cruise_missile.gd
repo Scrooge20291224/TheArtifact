@@ -1,0 +1,126 @@
+extends RefCounted
+
+## 巡航导弹弹体（DESIGN §25.14）：**一次性攻击画面**，不是模块化兵器。
+##
+## 它借用引擎已有的"榴弹高度"这一套跑完整条链路，不新增物理：
+##   * `grenade=true, gravity=0` → 弹体带连续 `altitude`，每帧由 `_tick_altitude` 推进；
+##   * 高度 ≥ `Types.H_AIR` 时整块切到 `LAYER_AIR`（只有对空弹能拦），
+##     降到阈值以下自动回地面层（mask = 自然层 | 装备层）——**撞墙就在那里炸**；
+##   * 高度归零 = `_detonate()`，走现成的 `DamageNature.explosion`。
+##
+## 进场高度与水平速度在这里写死，以后要按射程/导弹性能调，只需要改这两个常量。
+## 下降速率不是常数：按"进场高度 / 抵达目标所需时间"算，保证落点就在目标上。
+
+const StrikePlan = preload("res://engine/strategy/strike_plan.gd")
+
+## 进场高度（px，必须 > Types.H_AIR，否则一进图就在地面层被边界墙挡住）
+const ENTRY_ALT := 600.0
+## 水平巡航速度（px/s）
+const SPEED := 520.0
+## 弹体寿命（秒）：只是兜底引信，正常 4~6 秒就打到了
+const LIFETIME := 30.0
+
+## 常规战斗部：巡航导弹自带的那一下（大范围、一次性）
+const HE_BLAST := {
+	"radius": 260.0, "dps": 900.0, "lifetime": 0.12, "impulse": 620.0,
+}
+## 核战斗部：**两个范围伤害**。第一个是普通爆炸，只比常规**稍大一点**
+## （装甲遮挡照常生效），第二个是下面那片辐射。
+const NUKE_BLAST := {
+	"radius": 340.0, "dps": 1400.0, "lifetime": 0.14, "impulse": 900.0,
+}
+## 核辐射：低 DoT、持续久、半径最大。
+## `block_scale` 拉到极大 → `_block_amount` 恒为 0：**不做遮挡减伤**，只要在圈里就掉血。
+const NUKE_RADIATION := {
+	"radius": 1000.0, "dps": 55.0, "lifetime": 12.0, "impulse": 0.0,
+}
+const NO_COVER := 1.0e9
+const RADIATION_COLOR := Color(0.55, 0.95, 0.45, 0.14)
+
+
+static func blast_spec(warhead: String) -> Dictionary:
+	return NUKE_BLAST if warhead == StrikePlan.WARHEAD_NUKE else HE_BLAST
+
+
+static func radiation_spec() -> Dictionary:
+	return NUKE_RADIATION
+
+
+## 弹体定义。爆炸数值就是上面那张表——引擎的 `_detonate` / 撞击回调直接读它。
+static func def_for(warhead: String) -> ModuleDef:
+	var spec := blast_spec(warhead)
+	var nuke := warhead == StrikePlan.WARHEAD_NUKE
+	var d := ModuleDef.new()
+	d.id = &"core:cruise_missile_nuke" if nuke else &"core:cruise_missile"
+	d.polygon = ModuleDef.make_rect(44.0, 14.0)
+	d.mass = 12.0
+	d.hp = 14.0
+	d.armor = 4.0
+	d.color = Color(1.0, 0.78, 0.24) if nuke else Color(1.0, 0.55, 0.20)
+	d.ballistic = true
+	d.min_speed = 0.0
+	d.projectile_lifetime = LIFETIME
+	# 不跳弹、不穿墙：撞上什么就在哪里炸
+	d.ricochet_limit_deg = 0.0
+	d.pierce_ratio = 0.0
+	d.explode_radius = float(spec["radius"])
+	d.explode_dps = float(spec["dps"])
+	d.explode_lifetime = float(spec["lifetime"])
+	d.explode_impulse = float(spec["impulse"])
+	# 高度通道：走榴弹那一套积分器，但不受重力（下降由 v_altitude 一次性给定）
+	d.grenade = true
+	d.gravity = 0.0
+	return d
+
+
+## 生成并摆好一枚巡航导弹：从对应边界进场、直线飞向目标、边飞边降。
+## 返回弹体（已加入 host.assemblies，由调用方负责追踪它什么时候消失）。
+static func launch(bake, host, target: Vector2, dir: Vector2, warhead: String):
+	if bake == null or host == null:
+		return null
+	var body = bake.spawn_component([{
+		"def": def_for(warhead),
+		"xform": Transform2D.IDENTITY,
+		"faction": Types.Faction.NEUTRAL,
+	}])
+	if body == null:
+		return null
+	var from := StrikePlan.entry_point(target, dir)
+	var travel := target - from
+	var dist := travel.length()
+	var flight := maxf(dist / SPEED, 0.25)
+	body.global_position = from
+	body.rotation = travel.angle() if dist > 0.001 else 0.0
+	body.linear_velocity = travel.normalized() * SPEED if dist > 0.001 else Vector2.ZERO
+	body.angular_velocity = 0.0
+	# 高度：进场给满，按"到目标正好降到 0"反推下降速率
+	body.altitude = ENTRY_ALT
+	body.v_altitude = -ENTRY_ALT / flight
+	# 出生就在空中层：不等第一帧 _tick_altitude，避免和边界墙先蹭一下
+	body.collision_layer = Types.LAYER_AIR
+	body.collision_mask = Types.LAYER_AIR
+	host.assemblies.append(body)
+	print("[strike] 巡航导弹进场：%s → 目标 %s · 高度 %.0f · 速度 %.0f · 预计 %.1fs · 弹头 %s" % [
+		str(from), str(target), ENTRY_ALT, SPEED, flight, StrikePlan.warhead_label(warhead)])
+	return body
+
+
+## 核辐射区：普通爆炸之外的第二段伤害，**不做遮挡减伤**。
+static func spawn_radiation(parent: Node, at: Vector2, lifecycle) -> DamageNature:
+	if parent == null or not is_instance_valid(parent):
+		return null
+	var spec := radiation_spec()
+	var d := DamageNature.make_explosion(
+		at,
+		float(spec["radius"]),
+		float(spec["dps"]),
+		float(spec["lifetime"]),
+		lifecycle,
+		false,
+		float(spec["impulse"]))
+	d.block_scale = NO_COVER
+	d.color = RADIATION_COLOR
+	parent.add_child(d)
+	print("[strike] 核辐射区：半径 %.0f · %.0f/s · 持续 %.0fs · 不判遮挡" % [
+		float(spec["radius"]), float(spec["dps"]), float(spec["lifetime"])])
+	return d

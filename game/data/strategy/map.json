@@ -1,0 +1,25 @@
+{
+	"schema": 1,
+	"comment": "战略地图（DESIGN §25.12）：横纵网格，**坐标单位 = 格**。玩家位置是连续小数坐标（不是格指针），格只做判定：当前格 = floor(位置)，战略武器射程按坐标直线算、命中看落点所在格。zones 的 rect 用格坐标 [x, y, 宽, 高]，**后写的盖住前面的**（默认地形靠 default_tag，不写默认区）。templates 按格子标签选关卡模板，产物落在 user://strategy/levels/<x>_<y>.json，同格不重写。",
+	"cols": 10,
+	"rows": 8,
+	"cell_px": 56,
+	"player_start": [0.5, 4.5],
+	"move_speed": 2.6,
+	"weapon_range": 5.0,
+	"default_tag": "open",
+	"tag_labels": {
+		"open": "开阔地",
+		"dock": "码头",
+		"yard": "船坞"
+	},
+	"zones": [
+		{"tag": "dock", "rect": [3, 2, 2, 2]},
+		{"tag": "yard", "rect": [7, 5, 1, 1]}
+	],
+	"templates": {
+		"open": "data/strategy/templates/open.json",
+		"dock": "data/strategy/templates/dock.json",
+		"yard": "data/strategy/templates/yard.json"
+	}
+}
