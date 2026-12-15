@@ -123,7 +123,7 @@ M6 = L7            观战 / 接管
 - 引擎只新增会话级口子：`hubs` / `_open_hub()` / `_focus_hub()`，**不含任何测试分支**
 
 验收工具（与引擎隔离，正式场景 `arena.tscn` 不受影响）：
-- [hub_playtest.tscn](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/tools/hub_playtest.tscn)：instance `arena.tscn` + 挂一个工装节点，
+- [hub_playtest.tscn](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/tools/playtest/hub_playtest.tscn)：instance `arena.tscn` + 挂一个工装节点，
   **只有从这个场景启动才会出现第二个人**；删掉 `tools/` 里的两个文件，引擎行为一字不差
 - 工装自己维护：第二个 hub 的出生、第二套键位（IJKL / UO / `.` / `,`）、P 键交人、
   鼠标驾驶接线随焦点搬 —— 这些**都不在 `game.gd` 里**
@@ -359,7 +359,7 @@ M6 = L7            观战 / 接管
 ### 第 2 步完成记录 · 2026-12-13
 
 - 新增 [content_resolver.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/content/content_resolver.gd)：
-  内容 JSON 的**唯一**读取入口。根优先级 `--content-root → 会话缓存 → <exe>/content → user://content → res://content`，
+  内容 JSON 的**唯一**读取入口。根优先级 `--content-root → 会话缓存 → <exe>/content → user://content → res://game`，
   **同名外部优先**，外部没有才回落到 pck；`read_text / exists / source_of / roots / hits / report`。
   每个文件来自哪个根只打印一行，`report()` 启动汇总一次（根列表 + 各自命中数），不刷屏。
 - 5 个 loader 全部改走它（[module_defs.gd](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/content/prefabs/module_defs.gd)、
@@ -372,7 +372,7 @@ M6 = L7            观战 / 接管
   写在 `--` 之前引擎会当成未知参数直接退出，轮不到我们的代码。
 - [export_presets.cfg](file:///c:/Users/Scrooge/Documents/GitHub/TheArtifact/export_presets.cfg) `include_filter` 补 `*.json`。
 - 验收：单测 **155 条全过**（新增 7 条：根顺序 / 会话根同名优先 / 回落 pck / 空串交给 loader 报错 / 撤根复原）；
-  `arena.tscn` 240 帧、`hub_playtest.tscn` 300 帧无 ERROR，启动各打一行 `[content] 根 = … → res://content(7)`。
+  `arena.tscn` 240 帧、`hub_playtest.tscn` 300 帧无 ERROR，启动各打一行 `[content] 根 = … → res://game(7)`。
   外置验证两次：`--content-root` 与 `user://content` 各放一份改过 id 的 `modules.json`，
   都命中外部那份并让 loader 当场报"引用了未登记的模块"——即**改外部同名文件立即生效**。
 - 未验证：本机没装导出模板，`打包 exe 能读到内容` 这条留到有模板的机器上跑一次。
@@ -393,7 +393,7 @@ M6 = L7            观战 / 接管
 - 验收：单测 **168 条全过**（新增 13 条：7 个文件都在清单里、全 draw、size > 0、内容干净、
   未知关卡被点名且链从 `data/levels.json` 起）；`arena` 240 帧、`hub_playtest` 300 帧无 ERROR，
   启动各打一行 `[manifest] 关卡 dock_demo · 7 个文件 · 31.8 KB`。
-- 真"删一个 JSON"复验：把 `content/data/modules.json` 临时改名后跑 arena，
+- 真"删一个 JSON"复验：把 `game/data/modules.json` 临时改名后跑 arena，
   输出上面那行完整链（文件数从 7 降到 5：模块表没了，材质表也跟着不再被引用），
   跑完已还原、`git status` 里该文件无改动。
 
@@ -466,7 +466,7 @@ M6 = L7            观战 / 接管
     跑法：`godot --path . res://game/scenes/arena.tscn --host -- --level mods/dock_siege.json`。
   - 实测：A `[manifest] 关卡 dock_siege · 8 个文件`、内容服务端指纹 `3e70647a9d9d033a`；
     B 收 639 字节（就是那个关卡文件）+ 本机已有 32602 字节，B 的 arena 同样是
-    `关卡 dock_siege · 8 个文件`，落盘 `…/content/data/levels/dock_siege.json`（639 字节）。
+    `关卡 dock_siege · 8 个文件`，落盘 `…/game/data/levels/dock_siege.json`（639 字节）。
 
 验收：
 
@@ -499,7 +499,7 @@ godot --headless --path . res://game/scenes/arena.tscn --host -- --content-root 
 godot --headless --path . res://engine/net/lobby/lobby.tscn -- --connect 127.0.0.1
 ```
 
-B 打完同步后，那份 json 会出现在 B 的内容目录里（`<exe>/content/data/levels/dock_demo.json`；
+B 打完同步后，那份 json 会出现在 B 的内容目录里（`<exe>/game/data/levels/dock_demo.json`；
 源码运行时是 `user://content/...`）。
 
 ## 4. 开工前需要用户拍板的

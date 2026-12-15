@@ -3414,7 +3414,7 @@ EMP 断链、控制树归属。
 
 ### 23.5 配置器 MVP（garage 场景）
 
-托盘列模块 → 拖到车上 → 吸附落位 → 存成 `content/data/builds/<id>.json`（与 `vehicles.json`
+托盘列模块 → 拖到车上 → 吸附落位 → 存成 `game/data/builds/<id>.json`（与 `vehicles.json`
 同格式）→ 进场用 `spawn_component` 生成。纯 2D `Control` 画多边形，不进物理世界；
 不做重叠红警、不做撤销栈。产出的文件是"内容文件"，天然走内容通道同步给客户端（服务端跑逻辑、
 客户端只画这条规则不变）。
@@ -3688,7 +3688,7 @@ arena 240 / hub_playtest 300 / lobby 30 帧无 ERROR（内容 7 个文件 32.6 K
   自交形状挡住闭合 → 锻造 → 文件落盘 → `ModuleDefs` 认得 → 造出 `ModuleDef`（4 边形、
   `chassis=track`、有炮塔能力）→ 删文件后托盘里也没有了。
 
-冒烟：`forge` 120 / `garage` 120 / `net/lobby` 30 / `arena` 240 / `tools/hub_playtest` 300 帧，全 0 ERROR。
+冒烟：`forge` 120 / `garage` 120 / `net/lobby` 30 / `arena` 240 / `tools/playtest/hub_playtest` 300 帧，全 0 ERROR。
 
 
 
@@ -3857,7 +3857,7 @@ arena 240 / hub_playtest 300 / lobby 30 帧无 ERROR（内容 7 个文件 32.6 K
 
 **① 尺寸与形态**
 - **只有一层**（参考魔毯那张甲板），不做多层。
-- 占地约 **1/3 个「第七码头」箱庭**。第七码头是 3120×3120（`content/data/maps.json`），
+- 占地约 **1/3 个「第七码头」箱庭**。第七码头是 3120×3120（`game/data/maps.json`），
   按**面积**三分之一取 ≈ **1800×1800** 世界单位。
 - 母舰本体**不参与动力学**：它不是一辆"开得动的车"，是静止阵地；被打只有极轻微的位移表现。
 
@@ -3901,7 +3901,7 @@ arena 240 / hub_playtest 300 / lobby 30 帧无 ERROR（内容 7 个文件 32.6 K
   登记进 `asm.abilities`（能力求值时拿到的就是它自己，血量/冷却留在它身上）。
   墙破成地板后 `proxy_abilities()` 返回空 → **能力随形态一起消失**，不需要注销逻辑。
   外形由 `display_proxy()` 交给 `_draw`，按宿主位姿画。
-- **内容**：船体是 `content/data/hulls.json` 的 **hulls 蓝图表**（1800×1800 单层 = 外壳 46 段 + 甲板 3×3）；
+- **内容**：船体是 `game/data/hulls.json` 的 **hulls 蓝图表**（1800×1800 单层 = 外壳 46 段 + 甲板 3×3）；
   装配走 `content/prefabs/mothership.gd` → `BakeService.spawn_component`。
   现役参数：外壳 150×80 / 材质 armor / `grip` 24000（= 母舰的摩擦权威，按"几乎不动"标定）；
   甲板 546×546 / `no_collision` / `hp` 260 / `surface_grip` 900。
@@ -3911,8 +3911,8 @@ arena 240 / hub_playtest 300 / lobby 30 帧无 ERROR（内容 7 个文件 32.6 K
   母舰反过来：外壳给了 `grip 24000`、甲板只提供 `surface_grip 900`，
   所以车在甲板上蹬地也推不动它（实测 300 帧 + 满载行驶后位移 **0.003 px**），
   这是 W0 冒烟的回归项——有人把船体改成悬浮口径，这条会立刻红。
-- **怎么摆、怎么试（数据驱动，不走工装）**：船体本身是蓝图（`content/data/hulls.json` 的 `hulls`），
-  **位置是关卡数据**（`content/data/levels/mothership.json` 的 `hulls: [{blueprint, pos, rot}]`），
+- **怎么摆、怎么试（数据驱动，不走工装）**：船体本身是蓝图（`game/data/hulls.json` 的 `hulls`），
+  **位置是关卡数据**（`game/data/levels/mothership.json` 的 `hulls: [{blueprint, pos, rot}]`），
   由 `LevelLoader` 在摆场时调 `Mothership.spawn` 生成；关卡文件里写哪一型、摆哪儿，代码一行不用改。
   试船：`godot --path . res://game/scenes/arena.tscn -- --level res://game/data/levels/mothership.json`
   （或在 lobby 的"关卡文件"里填这个路径）。地图 `shipyard` 是空船坞，玩家出生在船左外侧、
