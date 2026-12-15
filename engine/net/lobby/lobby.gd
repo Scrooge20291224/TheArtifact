@@ -19,8 +19,12 @@ const ContentResolver = preload("res://game/framework/content_resolver.gd")
 ## 装配台产物（`data/builds/<名字>.json`）：进场景前在这里过一道校验（DESIGN §23.9）
 const BuildFile = preload("res://game/prefabs/build_file.gd")
 const ARENA := "res://game/scenes/arena.tscn"
+## 只为了调它的 static `reset_campaign()`（重置战役进度）
+const StrategyMapScript = preload("res://game/scenes/strategy_map.gd")
 
 var _status: Label
+## 重置战役进度的确认框（第一次点重置时建）
+var _reset_dialog: ConfirmationDialog
 var _ip: LineEdit
 var _port: LineEdit
 ## 内容同步的进度条：只在"做客户端"按下之后出现，同步完就进 arena
@@ -53,6 +57,7 @@ func _ready() -> void:
 	col.add_child(_btn("装配台（试验）", _on_garage))
 	col.add_child(_btn("锻造间（试验）", _on_forge))
 	col.add_child(_btn("战略地图（试验）", _on_strategy))
+	col.add_child(_btn("重置战役进度", _on_reset_campaign))
 
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
@@ -290,6 +295,28 @@ func _on_strategy() -> void:
 	ContentResolver.set_session_root("")
 	ContentResolver.set_level_file("")
 	get_tree().change_scene_to_file("res://game/scenes/strategy_map.tscn")
+
+
+## 重置战役进度：删光所有已生成的战略格副本（战役存档 = 会变化的那个地图），
+## 模板不动。走一次确认框——这是不可逆操作，误点一下就把整局战役打回起点。
+func _on_reset_campaign() -> void:
+	if _reset_dialog == null:
+		_reset_dialog = ConfirmationDialog.new()
+		_reset_dialog.title = "重置战役进度"
+		_reset_dialog.dialog_text = "删除所有已生成的战略格（敌人死活、墙体破坏、关卡进度）。\n关卡模板不受影响，下次访问会重新生成。\n\n确定重置？"
+		_reset_dialog.ok_button_text = "重置"
+		_reset_dialog.cancel_button_text = "取消"
+		_reset_dialog.confirmed.connect(_do_reset_campaign)
+		add_child(_reset_dialog)
+	_reset_dialog.popup_centered(Vector2i(460, 200))
+
+
+func _do_reset_campaign() -> void:
+	ContentResolver.set_level_file("")
+	var n := StrategyMapScript.reset_campaign()
+	if _status != null:
+		_status.text = "已重置战役进度：删除 %d 个关卡副本" % n
+	print("[lobby] 重置战役进度：删除 %d 个副本" % n)
 
 
 func _on_client() -> void:

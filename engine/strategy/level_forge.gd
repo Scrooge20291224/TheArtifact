@@ -59,6 +59,27 @@ static func existing_cells() -> Dictionary:
 	return out
 
 
+## 重置战役进度：删掉**所有已生成的格**（副本文件）。
+## 模板在 `game/data/strategy/templates/` 里，不在这个目录，永远不会被动到。
+## 目录本身保留（下次访问还要往里写）。返回删掉的文件数。
+static func clear_all() -> int:
+	var d := DirAccess.open(OUT_DIR)
+	if d == null:
+		return 0
+	var n := 0
+	d.list_dir_begin()
+	var name := d.get_next()
+	while not name.is_empty():
+		if not d.current_is_dir() and name.ends_with(".json"):
+			if d.remove(name) == OK:
+				n += 1
+			else:
+				push_warning("[strategy] 删不掉 %s" % OUT_DIR.path_join(name))
+		name = d.get_next()
+	d.list_dir_end()
+	return n
+
+
 ## 确保这一格有关卡文件。
 ## 返回 `{ok, path, created, tag, template, error}`：
 ##   `created=true`  = 本次新生成（首次访问）；

@@ -76,6 +76,14 @@ var _hint: Label
 var _back: Button
 
 
+## 重置战役进度（主菜单的"重置"键）：删光所有已生成的格，并把
+## "回到战略图时站在哪"也清掉——否则重置后打开地图还会站在老位置。
+## 模板不动。返回删掉的格文件数（给菜单显示）。
+static func reset_campaign() -> int:
+	_saved_pos = Vector2.INF
+	return StrategyLevelForge.clear_all()
+
+
 func _ready() -> void:
 	var text := ContentResolver.read_text(MAP_PATH)
 	var parsed = JSON.parse_string(text) if not text.is_empty() else null

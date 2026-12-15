@@ -4257,6 +4257,14 @@ arena 240 / hub_playtest 300 / lobby 30 帧无 ERROR（内容 7 个文件 32.6 K
 - 联机观看端（`_net_watch` / `NetSession.CLIENT`）不写：它看到的是服务器快照，本地文件不该被它改；
 - 玩家自身的状态（血量/装备）不在这一层，仍是"局内"的，不进副本。
 
+**⑤-b 重置战役进度（主菜单）**
+- 主菜单多一个「重置战役进度」键：确认框 → `StrategyLevelForge.clear_all()` 删光副本
+  （只删 `*.json`，目录保留），同时把 `strategy_map` 的出生位置静态变量清回 `INF`
+  （否则重置后打开地图还站在老位置）、撤掉 `ContentResolver.level_file`。
+- **模板不受影响**：它们在 `game/data/strategy/templates/`，不在副本目录里。
+- 冒烟 `tools/smoke/campaign_reset.tscn` 会先备份用户现有副本、测完原样写回，
+  验证"副本全删 / 非 json 不误删 / 模板还在 / 出生位置被重置"。
+
 **⑥ 验证**
 - `tools/smoke/level_persist.tscn`：码头格 3 台敌人 → 打掉 1 台 + 一次真实爆炸炸塌 1 面墙 →
   释放场景（= 离开战术图）→ 副本变成 2 台敌人、区域 14 → 13、`wall_hp` 5 面；
