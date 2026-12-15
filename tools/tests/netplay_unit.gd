@@ -31,32 +31,32 @@ var game = null
 var _pass := 0
 var _fail := 0
 
-const ViewBuilder = preload("res://view/view_builder.gd")
-const SignalPanelScript = preload("res://ui/signal_panel.gd")
-const PowerConsoleScript = preload("res://ui/power_console.gd")
-const InputCodec = preload("res://net/input_codec.gd")
-const InputInbox = preload("res://net/input_inbox.gd")
-const SnapshotCodec = preload("res://net/snapshot_codec.gd")
-const SnapshotBuffer = preload("res://net/snapshot_buffer.gd")
-const PuppetWorld = preload("res://net/puppet_world.gd")
-const Fx = preload("res://net/fx.gd")
-const CommandScript = preload("res://net/command.gd")
-const NetSession = preload("res://net/net_session.gd")
-const DefRegistry = preload("res://net/def_registry.gd")
-const CommandOutbox = preload("res://net/command_outbox.gd")
-const CommandInbox = preload("res://net/command_inbox.gd")
-const ContentResolver = preload("res://content/content_resolver.gd")
-const ContentManifest = preload("res://content/content_manifest.gd")
-const ContentProtocol = preload("res://net/content_protocol.gd")
-const ContentCache = preload("res://net/content_cache.gd")
-const ContentHost = preload("res://net/content_host.gd")
-const ContentClient = preload("res://net/content_client.gd")
-const LevelLoader = preload("res://content/prefabs/level_loader.gd")
-const Mothership = preload("res://content/prefabs/mothership.gd")
-const ModuleDefs = preload("res://content/prefabs/module_defs.gd")
-const BuildFile = preload("res://content/prefabs/build_file.gd")
-const ForgeRules = preload("res://content/prefabs/forge_rules.gd")
-const ForgeFile = preload("res://content/prefabs/forge_file.gd")
+const ViewBuilder = preload("res://engine/view/model/view_builder.gd")
+const SignalPanelScript = preload("res://engine/view/hud/signal_panel.gd")
+const PowerConsoleScript = preload("res://engine/view/hud/power_console.gd")
+const InputCodec = preload("res://engine/net/session/input_codec.gd")
+const InputInbox = preload("res://engine/net/session/input_inbox.gd")
+const SnapshotCodec = preload("res://engine/net/session/snapshot_codec.gd")
+const SnapshotBuffer = preload("res://engine/net/session/snapshot_buffer.gd")
+const PuppetWorld = preload("res://engine/net/view/puppet_world.gd")
+const Fx = preload("res://engine/net/view/fx.gd")
+const CommandScript = preload("res://engine/net/session/command.gd")
+const NetSession = preload("res://engine/net/session/net_session.gd")
+const DefRegistry = preload("res://engine/net/content/def_registry.gd")
+const CommandOutbox = preload("res://engine/net/session/command_outbox.gd")
+const CommandInbox = preload("res://engine/net/session/command_inbox.gd")
+const ContentResolver = preload("res://game/framework/content_resolver.gd")
+const ContentManifest = preload("res://game/framework/content_manifest.gd")
+const ContentProtocol = preload("res://engine/net/content/content_protocol.gd")
+const ContentCache = preload("res://engine/net/content/content_cache.gd")
+const ContentHost = preload("res://engine/net/content/content_host.gd")
+const ContentClient = preload("res://engine/net/content/content_client.gd")
+const LevelLoader = preload("res://game/prefabs/level_loader.gd")
+const Mothership = preload("res://game/prefabs/mothership.gd")
+const ModuleDefs = preload("res://game/prefabs/module_defs.gd")
+const BuildFile = preload("res://game/prefabs/build_file.gd")
+const ForgeRules = preload("res://game/prefabs/forge_rules.gd")
+const ForgeFile = preload("res://game/prefabs/forge_file.gd")
 
 
 func _ready() -> void:
@@ -389,7 +389,7 @@ func _t_destroy_keeps_hub() -> void:
 ## 装配台是纯 Control 的配置界面（没有物理），所以可以在无头里直接驱动它的输入函数：
 ## 拖近空闲端口必须自动吸附；落位后两端端口都占用（1:1）；再抓起那块必须把端口释放。
 func _t_garage_snap() -> void:
-	var g = load("res://garage.tscn").instantiate()
+	var g = load("res://game/scenes/garage.tscn").instantiate()
 	add_child(g)
 	await get_tree().process_frame
 	_ok(g._placed.size() == 1, "装配台只有一块基准车体（%d）" % g._placed.size())
@@ -1247,30 +1247,30 @@ func _t_join() -> void:
 ## 内容解析器（NETPLAY 第 2 步）：外部同名优先、缺文件回落 pck。
 ## 只测解析顺序本身；"loader 真的走它"由启动日志里的 `[content] ... ← 根` 验收。
 func _t_content_resolver() -> void:
-	var pck := "res://content"
+	var pck := "res://game"
 	var roots: PackedStringArray = ContentResolver.roots()
 	_ok(roots.size() >= 3 and roots[roots.size() - 1] == pck, "pck 永远是最后一个根（兜底）")
 	_ok(roots.has("user://content"), "user://content 在根列表里")
 	# 造一份"外置模块表"：内容只要能被原样读回，就说明解析顺序生效了
 	var dir := "user://test_content"
-	DirAccess.make_dir_recursive_absolute(dir.path_join("data"))
-	var f := FileAccess.open(dir.path_join("data/modules.json"), FileAccess.WRITE)
+	DirAccess.make_dir_recursive_absolute(dir.path_join("data/units"))
+	var f := FileAccess.open(dir.path_join("data/units/modules.json"), FileAccess.WRITE)
 	if f == null:
 		_ok(false, "写得进临时内容目录（%s）" % dir)
 		return
 	f.store_string("{\"modules\": [], \"marker\": \"session-wins\"}")
 	f.close()
 	ContentResolver.set_session_root(dir)
-	_ok(ContentResolver.source_of("data/modules.json") == dir, "会话缓存的同名文件优先于 pck")
-	_ok(ContentResolver.read_text("data/modules.json").contains("session-wins"),
+	_ok(ContentResolver.source_of("data/units/modules.json") == dir, "会话缓存的同名文件优先于 pck")
+	_ok(ContentResolver.read_text("data/units/modules.json").contains("session-wins"),
 		"读到的确实是外部那一份")
-	_ok(ContentResolver.source_of("data/vehicles.json") != dir,
+	_ok(ContentResolver.source_of("data/units/vehicles.json") != dir,
 		"会话根里没有的文件回落到更低优先级的根（不一定是 pck：本机内容目录也会命中）")
 	_ok(ContentResolver.read_text("data/no_such_file.json").is_empty(),
 		"哪儿都没有的文件读成空串（交给 loader 报错）")
 	ContentResolver.set_session_root("")
-	_ok(ContentResolver.source_of("data/modules.json") != dir, "撤掉会话缓存后不再从会话根读")
-	DirAccess.remove_absolute(dir.path_join("data/modules.json"))
+	_ok(ContentResolver.source_of("data/units/modules.json") != dir, "撤掉会话缓存后不再从会话根读")
+	DirAccess.remove_absolute(dir.path_join("data/units/modules.json"))
 	DirAccess.remove_absolute(dir.path_join("data"))
 	DirAccess.remove_absolute(dir)
 
@@ -1281,8 +1281,8 @@ func _t_content_manifest() -> void:
 	var m: Dictionary = ContentManifest.build(&"dock_demo")
 	var names: PackedStringArray = ContentManifest.names(m)
 	_ok(names.size() == 7, "清单覆盖 7 个内容文件（当前 %d）" % names.size())
-	for want in ["data/level.json", "data/map.json", "data/npcs.json", "data/vehicles.json",
-			"data/modules.json", "data/artifact_materials.json", "data/nature_materials.json"]:
+	for want in ["data/levels.json", "data/world/maps.json", "data/units/npcs.json", "data/units/vehicles.json",
+			"data/units/modules.json", "data/units/artifact_materials.json", "data/world/nature_materials.json"]:
 		_ok(names.has(want), "清单含 %s" % want)
 	var all_draw := true
 	var size_ok := true
@@ -1300,7 +1300,7 @@ func _t_content_manifest() -> void:
 	_ok(broken.size() == 1 and String(broken[0]["what"]).contains("no_such_level"),
 		"未知关卡被点名（%s）" % (String(broken[0]["what"]) if broken.size() > 0 else "无"))
 	var chain: PackedStringArray = broken[0]["chain"] if broken.size() > 0 else PackedStringArray()
-	_ok(chain.has("data/level.json"), "未知关卡的链从 data/level.json 起")
+	_ok(chain.has("data/levels.json"), "未知关卡的链从 data/levels.json 起")
 
 
 ## 单关文件（第 5 步的验收缺口）：一关可以只存在于 `data/levels/<id>.json`，
@@ -1350,13 +1350,13 @@ func _t_level_file() -> void:
 		_rm_tree(src)
 		return
 	# 同一目录里放一份"改过的" NPC 表：这一关必须用它，而不是 pck 那份
-	_write_text(src.path_join("data/npcs.json"), ContentResolver.read_text("data/npcs.json") + "\n")
+	_write_text(src.path_join("data/units/npcs.json"), ContentResolver.read_text("data/units/npcs.json") + "\n")
 	ContentResolver.set_level_file(path)
 	_ok(ContentResolver.level_file() == path, "关卡文件记住的是挑中的那个路径")
 	var d: Dictionary = LevelLoader.level_def(&"dock_demo")
 	_ok(String(d.get("id", "")) == "alt_level" and String(d.get("_marker", "")) == "file",
 		"关卡定义来自选中的文件（id=%s）" % String(d.get("id", "")))
-	_ok(ContentResolver.source_of("data/npcs.json") == src, "子 json 先找关卡所在目录")
+	_ok(ContentResolver.source_of("data/units/npcs.json") == src, "子 json 先找关卡所在目录")
 	_ok(ContentResolver.level_name() == "data/levels/alt_level.json",
 		"对外保留原名（%s）" % ContentResolver.level_name())
 	_ok(ContentResolver.size_of(ContentResolver.level_name()) == ContentCache.file_size(path),
@@ -1374,7 +1374,7 @@ func _t_level_file() -> void:
 	_ok(ContentManifest.is_clean(m), "关卡文件的引用完整（地图 / NPC / 载具都在）")
 	ContentResolver.set_level_file("")
 	_ok(String(LevelLoader.level_def(&"dock_demo").get("_marker", "")) == "", "撤掉关卡文件后回内置关卡")
-	_ok(ContentResolver.source_of("data/npcs.json") != src, "关卡目录也一起撤了")
+	_ok(ContentResolver.source_of("data/units/npcs.json") != src, "关卡目录也一起撤了")
 	_rm_tree(src)
 
 
@@ -1391,7 +1391,7 @@ func _t_hull_blueprint() -> void:
 		and String(hs[0].get("blueprint", "")) == "core:mothership_corvette",
 		"关卡用 blueprint + pos 摆船，不写死几何")
 	var m: Dictionary = ContentManifest.build(&"mothership")
-	_ok(ContentManifest.names(m).has("data/mothership.json"), "清单把船体蓝图算进依赖")
+	_ok(ContentManifest.names(m).has("data/units/hulls.json"), "清单把船体蓝图算进依赖")
 	_ok(ContentManifest.is_clean(m), "母舰关的引用完整（地图 / 蓝图 / 炮件都在）")
 
 
@@ -1459,7 +1459,7 @@ func _t_content_channel() -> void:
 	c1.queue_free()
 
 	# 阶段 B：模拟"上次传到一半断线"——盘上只有一个半截 `.part`
-	var rel := "data/modules.json"
+	var rel := "data/units/modules.json"
 	var want := ContentResolver.size_of(rel)
 	var quarter := want / 4
 	var path := dir.path_join(rel)
@@ -1694,7 +1694,7 @@ func _t_module_catalog() -> void:
 ## 装配台产物：导出 → 回读 → 进场用的形状；坏配置必须在 `check()` 就挡住。
 ## 这条链路是"配置台"与"战场"之间唯一的缝，缝漏了就是"玩家配的车进游戏变成别的车"。
 func _t_build_file() -> void:
-	var g = load("res://garage.tscn").instantiate()
+	var g = load("res://game/scenes/garage.tscn").instantiate()
 	add_child(g)
 	await get_tree().process_frame
 	var hull: Dictionary = g._placed[0]
@@ -1883,7 +1883,7 @@ func _t_forge_rules() -> void:
 ## 锻造间那条真链路：画 → 闭合 → 放功能 → 加端口 → 锻造 → 回读 → 装配间能拿到。
 ## 这条缝一漏，玩家就是"以为自己造好了，托盘里却没有"。
 func _t_forge_file() -> void:
-	var g = load("res://forge.tscn").instantiate()
+	var g = load("res://game/scenes/forge.tscn").instantiate()
 	add_child(g)
 	await get_tree().process_frame
 

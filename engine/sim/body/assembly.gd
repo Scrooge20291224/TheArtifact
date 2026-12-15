@@ -1,0 +1,2895 @@
+class_name AssemblyBody
+extends RigidBody2D
+
+## 一个连通分量的烘焙产物：单个 RigidBody2D + N 个模块形状。
+## 不做多边形并集，同一刚体的多个形状之间不互相碰撞。
+## 节点被复用：重烘焙只换形状与质量参数，不新建节点。
+
+const MASS_EPS := 0.0001
+## 材质表（基色 / 贴图）在 `content/data/artifact_materials.json`。
+## 用 preload 而不是 class_name：headless 跑起来时新文件还不在全局类缓存里。
+const ArtifactMaterialsScript = preload("res://game/prefabs/artifact_materials.gd")
+## 手感旋钮：整机质量缩放。模块定义的 mass 是"标称值"，烘焙时统一乘这个系数。
+## 抛射体（子弹、炮弹）不缩放——弹道、后坐、伤害都按它们自己的质量标定过。
+const MASS_SCALE := 0.6
+## 抛射体离原点超过这个距离直接回收（场地半边长约 820）
+const CULL_RADIUS := 3000.0
+## 调试开关：关掉碰撞伤害（碰撞本身仍然生效，只是不结算伤害）。
+## 由 game.gd 的 DEBUG_MODE 在 _ready 里设置；测试期间保护无线模块这类易碎件。
+static var collision_damage_enabled := true
+const LINEAR_DRAG_K := 0.7
+const ANGULAR_GRIP_K := 0.1
+const TORQUE_DEADZONE_RATIO := 0.12
+const STEER_INPUT_EPS := 0.05
+const LOW_SPEED_DEADZONE := 1.5
+const LOW_SPIN_DEADZONE := 0.02
+## 漂移时线性摩擦与角阻尼同时减半：车会滑出去，且转向更松、更容易甩尾
+const DRIFT_FRICTION_SCALE := 0.5
+
+var modules: Array = []
+## 联机实体 id：按**创建顺序**发放。两端读同一份关卡、同样的摆场顺序，
+## 于是"同一个 id 指同一台车"，快照里只传 id 不用传整棵树。
+## 引擎逻辑一律不读它——物理/战斗永远按对象本身走，这个号只在 net/ 下用。
+var net_id := 0
+static var _net_seq := 0
+## 整块染色：多模块装配体统一一个颜色，单模块保留各自的模块配色。
+## 目的是一眼看出"贴着的东西到底是一块还是两块"——颜色相同就是同一刚体。
+var tint := Color.WHITE
+static var _tint_seq := 0
+## 控制权：分量内有活跃核心才受控。失控的分量仍然存在（残骸/散件），
+## 只是不响应输入、不能主动对接，AI 也不把它当威胁。
+var controlled := true
+var controller_module = null
+## 外部控制源（无线连接）：由无线模块的 peer 派生，不单独存一份状态。
+## 它不改变拓扑——不合并、不共享刚体，只把"控制权"从核心换成一条无线链路，
+## 所以无核浮动件也能被驱动；链路一断就自然失速飘走。
+var remote_host = null
+## 支撑：我踩在谁身上（null = 世界）。与 dock / remote_control 并列的第三种关系：
+## 不合并刚体、不转移控制权，只继承运动参考系——摩擦按相对速度算（而不是相对世界），
+## 于是 Platforms 拖着车跑时车不会"被世界刹停"。
+## 由 `_refresh_support` 每帧重算：某个模块的质心落在别人某块可通行模块的多边形内，就算踩上。
+var support = null
+## 支撑参考点（世界坐标）：**本车质心在甲板上的投影**，不是"某一块模块的质心"。
+## 甲板自转时不同位置的甲板速度差是 ω×r，取哪块模块当参考全看遍历顺序，
+## 参考点会随车挪动而跳变；用质心（全车唯一、与顺序无关的点）才稳定。
+## 平台在这个点的速度含 ω×r，是摩擦参考系与动量反作用的共同着力点。
+var _support_point := Vector2.ZERO
+## 本刚体哪些模块正踩在支撑上（模块 → true）。蹬地反作用按模块判：
+## 只有真踩住的那几个模块才给甲板反作用力，悬空的车尾不会凭空蹬地。
+var _on_support := {}
+## 当前踩中的支撑面能提供的摩擦下限（`ModuleDef.surface_grip` 的最大值，没踩=0）。
+## 摩擦是"接触双方"的属性：只用车自己的抓地，甲板表面就没有任何话语权。
+var _support_grip := 0.0
+## 场上所有装配体。支撑判定必须问"还有谁"，否则遍历场景树会更贵且不稳定。
+static var _all_bodies: Array = []
+## 入侵链路：攻方装配体（由攻方的无线模块对上本体的无线模块建立）。
+## 它**不转移控制权**，只给"强夺/入侵读条"提供物理依据——有链路才推得动进度，
+## 链路一断（超距 / 任一无线模块被打瘫 / 本体核心没了）就当帧断开。
+## 与 peer 的区别：peer 传的是控制量，入侵链路传的是"我要把你的核心弄停"。
+##
+## 阶段 41：**可以同时有多条**——敌方每个黑客单位各盯本体的一块模块，互不相干。
+## 每条 = {by 攻方装配体, target 被指定的模块（空 = 核心）, share 该攻方摊给这条的份额}。
+## 份额是"一台车同时打几块"的摊薄系数：不摊的话多开一路等于凭空多一份算力。
+## 拔河是"一次有方向的夺取"：攻方在夺 `target`（空 = 核心），守方是它所属的那一组。
+## 对攻方来说是进攻、对守方来说就是防守，同一场两种视角。
+## 进度不存这里：读条是攻方的事（`game.duels`），本体只负责"链路还成不成立"。
+var intrusions: Array = []
+var input_frame = null
+## 本帧原始帧（控制器给的，未经输入槽解析）。能力读输入一律走 `module_axes`，
+## 按模块自己的写入者取默认值——不能直接读 `input_frame`，那是"整块刚体一个帧"的旧口径。
+var _raw_frame: InputFrame = null
+## 玩家 hub 的鼠标世界坐标（point 信号的默认来源 player.mouse_world）。
+## INF = 没注入，实际取 get_global_mouse_position()；探针/无鼠标环境靠它注入。
+var mouse_world := Vector2.INF
+var friction_authority := 0.0
+var angular_authority := 0.0
+## 底盘类型：多模块时取**最差**的一档（轮式 0 最差）——过不去的短板由整车承担。
+## 由 bake 时汇总模块定义得到，运行时只读。
+var chassis: StringName = ModuleDef.CHASSIS_NONE
+## 矮障碍通行系数：1 = 平地上（不受影响），0.35 / 0.6 = 正压在矮障碍上。
+## 只有"能过"的底盘会小于 1；轮式为 0，它在掩码层就被挡住，永远进不到软减速里。
+var low_obstacle_scale := 1.0
+## 矮障碍重叠查询用的临时形状（复用，避免每帧 new）。
+var _low_query_shape: ConvexPolygonShape2D = null
+var nature = null
+var lifecycle = null
+var bus = null
+## 玩家槽位表：默认输入源要沿逻辑树找根核心，再取它绑定的槽位帧。
+var players = null
+
+var _baked_nodes: Array = []
+var _shape_to_module := {}
+var _thrusters: Array = []
+var _torque_capacity := 0.0
+var _thrusting := false
+
+## 出力控制台（DESIGN §17）：总控与分模块限幅都只是**乘在推力上的系数**，
+## 不参与输入解析——所以转向、差速、步态脉冲的形状全部保持原样，
+## 玩家拧滑条得到的是"同样的动作，出力小一点"，而不是另一套手感。
+## 总控上限。当前 **不开放超载**：滑条只做 0–100% 的限幅，
+## "更有力"这条走推进器的**额定推力**（ModuleDef.thrusters[].max_force），
+## 不靠乘数把同一台引擎吹到额定之上——额定值才是可校验、可对比的那个数。
+const MAX_OUTPUT_SCALE := 1.0
+var output_scale := 1.0
+## 分模块限幅：key = 模块 uid，value = 0..1。没有登记的模块按 1.0。
+var module_output := {}
+## 本帧的实际出力比例（0..1）：Σ(amount×max_force) / Σ(max_force)，只统计本帧出力的推进器。
+## 满油门前进 = 1.0；只打转向 = 转向喷口的实际比例。油耗按它算。
+var _output_fraction := 0.0
+## 本帧是否因为油箱见底而整台禁止出力（每帧重算，不落盘）。
+var _fuel_starved := false
+## 上一帧的出力比例，供控制台/ HUD 读，不受本帧重算顺序影响。
+var output_fraction_shown := 0.0
+
+## 漂移状态：双重阈值 + 各自迟滞。
+## 进入：速度 > trigger 且 滑移角 > angle_trigger
+## 退出：速度 < restable 且 滑移角 < angle_restable
+## 只看速度会让"直线高速"也误判成漂移；加上滑移角后，只有真正甩出去才进。
+var drifting := false
+var drift_trigger := 0.0
+var drift_restable := 0.0
+var drift_angle_trigger := 0.0
+var drift_angle_restable := 0.0
+var max_reverse_speed := 0.0
+var _net_thrust_dir := Vector2.ZERO
+var _reversing := false
+
+## 对接后的短时速度护栏（帧数）。合并会瞬间改写碰撞形状与质心，
+## 解算器偶尔会把"新形状与场景的重叠"当成穿透，给整车一个巨大的分离速度。
+## 护栏只在合并后的 20 帧内生效，把速度钳回合并前的量级，避免"对接被甩飞并解体"。
+var dock_guard_frames := 0
+var dock_guard_speed := 0.0
+var dock_guard_spin := 0.0
+
+
+func _ready() -> void:
+	gravity_scale = 0.0
+	can_sleep = false
+	# 联机实体 id：在 ready 里发号（此时场上的创建顺序已经定下来）
+	_net_seq += 1
+	net_id = _net_seq
+	# 材质 UV 会跨过 0 与 1，必须允许平铺，否则模块边缘会拉出一条被钳住的色带。
+	texture_repeat = CanvasItem.TEXTURE_REPEAT_ENABLED
+	collision_layer = Types.LAYER_ARTIFACT
+	collision_mask = Types.LAYER_NATURE | Types.LAYER_ARTIFACT
+	var mat := PhysicsMaterial.new()
+	mat.friction = 0.2
+	physics_material_override = mat
+	# 撞击伤害需要知道"谁撞了谁、撞在哪个形状上"
+	contact_monitor = true
+	max_contacts_reported = 8
+	body_shape_entered.connect(_on_body_shape_entered)
+	body_shape_exited.connect(_on_body_shape_exited)
+	if not _all_bodies.has(self):
+		_all_bodies.append(self)
+
+
+func _exit_tree() -> void:
+	_all_bodies.erase(self)
+
+
+## 物理不变量（在 `_integrate_forces` 里执行，那是物理步内唯一能合法写位姿的地方）：
+## 任何刚体都不许飞出场地、也不许出现天文数字的速度/角速度。
+## 实测：激烈交战时偶尔会有一帧把某台车的 **位置** 直接写到 1e6~1e9 量级，
+## 而同一帧速度只有 0.04 px/s——也就是说它不是被冲量推的，是解算/状态同步里的一次异常写入。
+## 结果就是玩家"突然飞到角落"、敌人"突然消失"。这里在物理步内把它按上一帧位姿拉回来，
+## 位置和速度一起复位，比事后从 `_physics_process` 抢着改 transform 可靠得多。
+const PHYS_BOUND := 6000.0
+const PHYS_MAX_V := 3000.0
+const PHYS_MAX_W := 30.0
+var _good_xf := Transform2D.IDENTITY
+var _good_valid := false
+
+
+## 对接护栏：合并后的若干帧把速度/角速度钳在合并前的量级。
+## 只在解算器给出异常冲量时起作用，正常驾驶碰不到上限。
+func _integrate_forces(state: PhysicsDirectBodyState2D) -> void:
+	var xf: Transform2D = state.transform
+	var pos: Vector2 = xf.origin
+	var bad: bool = not (pos.is_finite() and is_finite(xf.get_rotation()))
+	if not bad and pos.length() > PHYS_BOUND:
+		bad = true
+	if bad:
+		print("[phys] 位姿异常已回退：%s 模块=%d pos=%s → %s v=%s" % [
+			(String(modules[0].def.id) if not modules.is_empty() else "?"),
+			modules.size(), str(pos),
+			str(_good_xf.origin if _good_valid else Vector2.ZERO),
+			str(state.linear_velocity)])
+		state.transform = _good_xf if _good_valid else Transform2D(0.0, Vector2.ZERO)
+		state.linear_velocity = Vector2.ZERO
+		state.angular_velocity = 0.0
+		return
+	_good_xf = xf
+	_good_valid = true
+	# 速度上限：解算器偶尔会给出远超物理可能的数字，超了先压住，别让它变成位移
+	var v: Vector2 = state.linear_velocity
+	if v.length() > PHYS_MAX_V:
+		state.linear_velocity = v.normalized() * PHYS_MAX_V
+	if absf(state.angular_velocity) > PHYS_MAX_W:
+		state.angular_velocity = signf(state.angular_velocity) * PHYS_MAX_W
+	if dock_guard_frames <= 0:
+		return
+	dock_guard_frames -= 1
+	var dv := state.linear_velocity
+	if dock_guard_speed > 0.0 and dv.length() > dock_guard_speed:
+		state.linear_velocity = dv.normalized() * dock_guard_speed
+	var w := state.angular_velocity
+	if dock_guard_spin > 0.0 and absf(w) > dock_guard_spin:
+		state.angular_velocity = signf(w) * dock_guard_spin
+
+
+## 烘焙用的质量：统一缩放，抛射体除外（见 MASS_SCALE）。
+func _bake_mass(m) -> float:
+	return m.def.mass * (1.0 if m.def.ballistic else MASS_SCALE)
+
+
+# ---------------------------------------------------------------- 烘焙
+
+func bake(p_modules: Array) -> void:
+	var v := linear_velocity
+	var w := angular_velocity
+
+	modules = p_modules.duplicate()
+	modules.sort_custom(func(a, b): return a.uid < b.uid)
+	_clear_baked_nodes()
+	# 形状被重建，旧的接触登记（形状索引）全部作废；仍在接触的会重新触发 entered
+	_crush_contacts.clear()
+
+	var total_mass := 0.0
+	var com := Vector2.ZERO
+	var inertia_sum := 0.0
+	for m in modules:
+		total_mass += _bake_mass(m)
+		com += m.centroid_local() * _bake_mass(m)
+	total_mass = maxf(total_mass, MASS_EPS)
+	com /= total_mass
+	for m in modules:
+		var m_mass := _bake_mass(m)
+		inertia_sum += polygon_inertia(m_mass, m.def.polygon)
+		var d: float = (m.centroid_local() - com).length()
+		inertia_sum += m_mass * d * d
+
+	# 多模块 = 一个颜色（每次烘焙换一种，合并后能立刻看出"已经变成一块了"）；
+	# 单模块保留模块自己的配色，和"已绑定"的整块区分开。
+	if modules.size() > 1:
+		_tint_seq += 1
+		tint = Color.from_hsv(fmod(float(_tint_seq) * 0.137, 1.0), 0.5, 0.92)
+	else:
+		tint = Color.WHITE
+
+	# 形状先建，再写自定义质量属性，否则引擎会按形状重算覆盖。
+	for m in modules:
+		m.assembly = self
+		# 可通行模块：不建形状。它仍然计入质量与惯性、仍然画出来、仍在逻辑树里，
+		# 只是物理上没有这一块——车和子弹都能穿过去。
+		# 碰撞层是刚体级的，做不到"同一刚体里有的形状挡、有的不挡"，
+		# 所以"通行"只能靠"有没有形状"来落。
+		# 问**实例**而不是定义：船体墙被打穿后会就地变成地板（§25.11 ③）。
+		if not m.is_passable():
+			var cs := CollisionShape2D.new()
+			var shape := ConvexPolygonShape2D.new()
+			# 显式拷贝：形状点必须是模块局部坐标，且不能与 ModuleDef 共用同一份数据
+			shape.points = m.def.polygon.duplicate()
+			cs.shape = shape
+			cs.transform = m.local_xform
+			add_child(cs)
+			_baked_nodes.append(cs)
+			_shape_to_module[cs] = m
+		_add_visual(m)
+
+	mass = total_mass
+	# 形状总数：退出接触的回调可能落在下一次烘焙之后，用它挡住越界索引
+	_shape_count = 0
+	for _oid in get_shape_owners():
+		_shape_count += shape_owner_get_shape_count(_oid)
+	center_of_mass_mode = RigidBody2D.CENTER_OF_MASS_MODE_CUSTOM
+	center_of_mass = com
+	inertia = maxf(inertia_sum, 0.001)
+
+	# 逻辑树（connected_by）必须赶在 _rebuild_abilities 之前重建：
+	# 能力登记会问 owns_module / signal_source，它们沿 connected_by 上溯。
+	_rebuild_connected_by()
+	_rebuild_abilities(com)
+	# 链路两端都在本刚体上（外部控制器被并进本刚体）时自动失效：
+	# 控制源永远派生自"另一块刚体上的某个模块"，同体不算。
+	_refresh_control()
+	_rebuild_friction()
+	_rebuild_drift()
+	_rebuild_projectile()
+	_prune_overrides()
+	_rebuild_chassis()
+	_apply_plane()
+
+	# 例外：烘焙/分裂继承动量。形状变了但运动状态不该变。
+	linear_velocity = v
+	angular_velocity = w
+	queue_redraw()
+	if bus != null:
+		bus.assembly_baked.emit(self)
+
+
+## 接入顺序栈（后进先出）。解除对接必须用它，不能用 uid：
+## uid 是模块的创建顺序，与"什么时候接上来的"无关。
+## 例如场景里最后生成的散件 uid 最大，但它可能最先被接上，
+## 按 uid 挑就会先拆掉最早接入的那块。
+var dock_order: Array = []
+## 合并历史：每次合并记录"当时并进来的那整组模块"。
+## 单模块装配体就是长度为 1 的组，所以解除对接只有一种实现——整组拆出去。
+var dock_groups: Array = []
+## 每次合并的**发起方**（按了对接键的那台装配体），与 `dock_groups` 一一对应。
+## 对接是一份契约：只有发起方能主动解除，被并进来的一方解不开；
+## 发起方的核心一旦被 disable，这份契约就锁死了（拆不开，也接不上新的）。
+var dock_by: Array = []
+## 强制对接 / 捕获的「可夺取候选集合」（scope / frontier）：
+## - 强制对接：初始 = [被贴住的那块敌方模块]（D2 起手点不许跳）；
+## - EMP 断链：游离树已归我，初始 = 游离树的物理邻接中尚未夺取的节点；
+## - 每次夺下一块后，把它物理邻接里仍属敌方的节点补进集合（frontier 推进）。
+## 夺取只能从这些候选里选；不在集合里的模块不可选。
+var capture_scope: Array = []
+## 强制对接 / 捕获的「攻方锚点」：贴住敌方的那块**捕获模块**（seam 的 host_module）。
+## §16 D4 夺取胜利时，被夺模块的 connected_by 要挂到这个锚点（不是核心）——
+## 这样打爆捕获模块，被夺模块就失锚，按 A4 自愈就近重挂、抢回原主。
+var capture_anchor = null
+## 载具级能力登记表：[{ability, module}]。推进器、被动、主动技能全部走这一条通道，
+## 每次烘焙时按当前活跃模块重建，所以模块解除或打瘫后能力自动失效。
+var abilities: Array = []
+## 模块固有属性汇总出的基准抓地，能力乘数在此基础上叠加
+var _base_friction := 0.0
+## 手刹强制漂移标志，由 Handbrake 能力每帧写入
+var force_drift := false
+## 撞击式：相对速度低于这个值算"蹭"，只让物理弹开。真正的公式在 ImpactRules。
+const IMPACT_COOLDOWN_MS := 200
+## 撞击时用于取"碰撞前速度"，物理引擎解算完速度就变了
+var _prev_velocity := Vector2.ZERO
+## 开火噪声：最近一次开火的时间戳（秒，单调时钟）。
+## 哨戒雷达在噪声窗口内不需要视线也能发现——"开一枪就暴露"由这一条派生，
+## 不是给某把枪写特例：任何 Weapon 开火都会打上这个时间戳。
+var last_noise_time := -1000.0
+
+
+## 开火/撞击发声。窗口长度由探测方决定，这里只记"什么时候响过"。
+func mark_noise() -> void:
+	last_noise_time = float(Time.get_ticks_msec()) / 1000.0
+
+
+func is_loud(window: float = 2.0) -> bool:
+	return float(Time.get_ticks_msec()) / 1000.0 - last_noise_time < window
+## 同一对刚体的撞击冷却，防止弹开再撞被连续结算
+var _impact_cooldown := {}
+## 待施加的外部冲量（后坐力等），本帧末尾统一 flush
+var _pending_impulses: Array = []
+## 待结算的撞击。接触回调在物理步内触发，此时不能改拓扑/重烘焙，
+## 所以只登记，等下一帧 step_physics 开头统一结算。
+var _pending_impacts: Array = []
+## 碾压接触：{key: {other, other_module, module}}，由形状接触的进/出回调维护。
+## 只登记"本模块边缘压住外部 Artifact"的那些，用于 Crush 能力持续结算。
+var _crush_contacts := {}
+## 碾压结算冷却，按 (对方, 本模块) 计时：退出重入不会立刻再吃一次
+var crush_cooldown := {}
+
+## 抛射体：整块由"靠初速飞行的模块"构成（子弹、炮弹）。
+## 它同样是 Artifact，只是不吃抓地摩擦，并多了跳弹/穿透/寿命这些飞行规则。
+var is_ballistic := false
+## 抛射体的"己方"判据：这一发子弹不伤**写入者是 ignore_core** 的模块。
+## 不豁免整块刚体——强制对接后敌我同体，整块豁免会让焊上来的东西变成无敌。
+var ignore_core = null
+var projectile_lifetime := 0.0
+var min_speed := 0.0
+var ricochet_limit_deg := 0.0
+var ricochet_speed_keep := 0.98
+var ricochet_damage_scale := 0.5
+var pierce_ratio := 0.0
+## EMP：命中时给被打的模块累加这么多干扰条，**不结算实体伤害**。
+## 与穿透/跳弹互不干扰——干扰看的是"打没打到"，不是"打进去多深"。
+var emp_charge := 0.0
+var pierce_speed_keep := 0.97
+var _age := 0.0
+
+## 榴弹的连续高度（像素）。不参与 2D 刚体物理，只决定三件事：
+## 进不进 AIR 层、能不能飞越正常墙、什么时候落地引爆。
+## has_altitude 为假时整段高度逻辑跳过（普通子弹只有平面，没有高度）。
+var has_altitude := false
+var altitude := 0.0
+var v_altitude := 0.0
+var gravity := 0.0
+
+
+## 接入一个新模块并整体重烘。动量守恒由调用方（BakeService.dock）先算好写回速度。
+func add_module(m, local_xform: Transform2D) -> void:
+	m.local_xform = local_xform
+	modules.append(m)
+	m.assembly = self
+	dock_order.append(m)
+	bake(modules)
+
+
+## 拆出一个模块并整体重烘。模块对象本身不析构，只解除归属。
+func remove_module(m) -> void:
+	if not modules.has(m):
+		return
+	modules.erase(m)
+	dock_order.erase(m)
+	m.assembly = null
+	if not modules.is_empty():
+		bake(modules)
+
+
+func _clear_baked_nodes() -> void:
+	for n in _baked_nodes:
+		if is_instance_valid(n):
+			remove_child(n)
+			n.free()
+	_baked_nodes.clear()
+	_shape_to_module.clear()
+
+
+## 模块贴图开关（2026-12-10 关掉）。
+## 现阶段所有 artifact 一律用**多边形本体**表现：外形就是你堆出来的那块模块，
+## 不再用整机贴图遮住拼接关系。地面 / 墙体这类 Nature 仍然保留贴图。
+## 想恢复：改 true 并给模块填 `sprite_path`。
+const USE_MODULE_SPRITES := false
+
+
+func _add_visual(m) -> void:
+	if not USE_MODULE_SPRITES:
+		return
+	if m.def.sprite_path == "":
+		return
+	var tex := load(m.def.sprite_path)
+	if tex == null:
+		return
+	var s := Sprite2D.new()
+	s.texture = tex
+	s.modulate = tint
+	var rot := deg_to_rad(m.def.visual_rotation_deg)
+	var tex_size := Vector2(float(tex.get_width()), float(tex.get_height()))
+	# 贴图旋转后占据的横向宽度不是原宽：90° 旋转时等于原高。
+	# 不做这一步换算，贴图会按错误的基准缩放，明显偏大或偏小。
+	var eff_w := absf(tex_size.x * cos(rot)) + absf(tex_size.y * sin(rot))
+	if eff_w > 0.0:
+		s.scale = Vector2.ONE * (_poly_width(m.def.polygon) / eff_w)
+	s.position = m.local_xform.origin
+	s.rotation = m.local_xform.get_rotation() + rot
+	add_child(s)
+	_baked_nodes.append(s)
+
+
+func _rebuild_friction() -> void:
+	var auth := 0.0
+	var fallback := 0.0
+	for m in modules:
+		if m.is_active():
+			# 有抓地模块时取最大抓地；一个都没有时用模块声明的兜底摩擦。
+			# 悬浮件把兜底写成 0 → 摩擦权威为 0 → 物理层整段跳过摩擦与低速死区。
+			auth = maxf(auth, m.def.grip)
+			fallback = maxf(fallback, m.def.fallback_grip)
+	# 模块固有属性先汇总成基准值
+	_base_friction = auth if auth > 0.0 else fallback
+	for m in modules:
+		if m.is_active():
+			_base_friction *= m.def.grip_scale
+	_apply_ability_friction()
+
+
+## 能力对抓地的乘数每帧刷新：悬浮这类"按一下就变"的能力切换后要立刻生效。
+func _apply_ability_friction() -> void:
+	var scale := 1.0
+	for e in abilities:
+		# 干扰中的模块不该再贡献抓地乘数（悬浮被打瘫就该掉回地面）
+		if not e["module"].is_active():
+			continue
+		scale *= e["ability"].grip_multiplier(self, e["module"])
+	friction_authority = _base_friction * scale
+	# 角摩擦同样由摩擦权威提供：转矩 = 力 × 回转半径
+	var gyration := sqrt(maxf(inertia, 0.001) / maxf(mass, MASS_EPS))
+	# 自转阻尼另走一路：悬浮的平移摩擦为 0，但仍需要一点自转阻尼，
+	# 否则转向喷口只能开环控制，永远在瞄准点两边震荡。
+	var spin_auth := 0.0
+	for m in modules:
+		if m.is_active():
+			spin_auth = maxf(spin_auth, m.def.spin_grip)
+	angular_authority = (friction_authority + spin_auth * scale) * gyration * ANGULAR_GRIP_K
+
+
+## 统一收集能力：推进器规格也作为一种能力登记，和被动/主动技能走同一条通道。
+##
+## **测试专用**：`TEST_FAKE_CONTROLLER` 允许无核刚体把第一块模块当成控制核心。
+## 正式规则是"没有核 = 没有控制源"，绝不能自动指认——否则"打断连接后失控"会变成
+## "看模块数组顺序"。测试场里真需要控制核心的件，请显式写 `asm.controller_module = ...`。
+const TEST_FAKE_CONTROLLER := false
+
+func _rebuild_abilities(com: Vector2) -> void:
+	abilities.clear()
+	_thrusters.clear()
+	_torque_capacity = 0.0
+	if TEST_FAKE_CONTROLLER and controller_module == null and modules.size() > 0:
+		controller_module = modules[0]
+	for m in modules:
+		if not m.is_active():
+			continue
+		# 归属别人的模块（强制焊上来的敌方件）不吃本车输入：
+		# 推进器与武器、被动一律不登记。放行的只有"自带动力源"的能力——
+		# 它还在按自己核心的意志挣扎，这正是"没被制服"和"已制服"的区别。
+		var mine: bool = owns_module(m)
+		# 推进器：模块带 specs 就登记一个 Thruster 能力（缓存在 def 上，避免每次重烘新建）
+		# **按写入者登记**，不按"本刚体自己的核心"：被夺到别人树上的模块照样出力，
+		# 力加在它所在的刚体上（物理），驱动量取写入者那一侧的帧（逻辑）。
+		# 没有写入者的游离件仍然不登记——没有主人就没有油门。
+		if not m.def.thrusters.is_empty() and (mine or signal_source(m) != null):
+			if m.def._thruster_ability == null:
+				var ta := Abilities.Thruster.new()
+				ta.specs = m.def.thrusters
+				m.def._thruster_ability = ta
+			abilities.append({"ability": m.def._thruster_ability, "module": m})
+		for a in m.def.abilities:
+			if not mine and not a.self_driven:
+				continue
+			abilities.append({"ability": a, "module": m})
+		# 船体墙的 Contain 代理（§25.11 ④）：登记的是**被装那件自己的能力**，
+		# 能力求值时拿到它自己（位姿已同步到宿主）。被装件不进 modules，
+		# 所以这里不登记它就等于"槽位装了炮却不响"。
+		if mine:
+			for e in m.proxy_abilities():
+				abilities.append(e)
+
+	for e in abilities:
+		for spec in e["ability"].collect_thrusters(self, e["module"]):
+			var m = e["module"]
+			var point: Vector2 = m.local_xform * spec.offset
+			# 全局作用域：受力点整体挪到装配体质心，与模块挂在哪儿无关。
+			# 这样整机配重变化（比如车头接了把重枪）不会让平移变成甩尾。
+			if spec.scope == Types.Scope.ASSEMBLY:
+				point = com
+			var dir: Vector2 = m.local_xform.basis_xform(spec.direction).normalized()
+			_thrusters.append({"module": m, "spec": spec, "point": point, "dir": dir})
+			_torque_capacity += absf((point - com).cross(dir * spec.max_force))
+	_torque_capacity *= 0.5
+
+
+## 触发所有能力中监听该按键的那些，返回生效数量。
+func try_abilities(key: int) -> int:
+	var n := 0
+	for e in abilities:
+		if not e["module"].is_active():
+			continue
+		if e["ability"].trigger(self, e["module"], key):
+			n += 1
+	return n
+
+
+## 世界点击派发给会选目标的能力（雷达）。hit 是点中的模块，点空白为 null。
+## 返回 true 表示这次点击被消费（雷达的锁定状态可能变了，也可能本来就是这状态）。
+func handle_click(hit) -> bool:
+	var used := false
+	for e in abilities:
+		if not e["module"].is_active():
+			continue
+		if e["ability"].on_click(self, e["module"], hit):
+			used = true
+	return used
+
+
+## 世界点击派发给会接收指挥命令的能力（指挥点）。坐标是世界系，不做隐式转换。
+func handle_command_click(world_point: Vector2) -> bool:
+	var used := false
+	for e in abilities:
+		if e["ability"].on_command_click(self, e["module"], world_point):
+			used = true
+	return used
+
+
+func refresh_after_damage() -> void:
+	bake(modules)
+
+
+## 出生宽限：与某个刚体的碰撞例外，直到本弹体飞出该刚体的轮廓才解除。
+## 用在"炮口埋在自家车体里"的弹体上——见 CombatService.spawn_bullet()。
+## 语义上这条政策是：**武器有意不瞄准自己的模块，那就连碰撞也不发生**；
+## 飞出车体之后立刻恢复普通碰撞与伤害规则。
+var _birth_exceptions: Array = []
+
+
+func release_exception_when_clear(b) -> void:
+	if b == null or not is_instance_valid(b):
+		return
+	add_collision_exception_with(b)
+	_birth_exceptions.append(b)
+
+
+## 本刚体轮廓的最大半径（到质心/原点最远的顶点），用于判断"弹体是否已经飞出去"。
+func clearance_radius() -> float:
+	var r := 0.0
+	for m in modules:
+		var d: float = m.local_xform.origin.length()
+		var pr := 0.0
+		for p in m.def.polygon:
+			pr = maxf(pr, p.length())
+		r = maxf(r, d + pr)
+	return r
+
+
+func _tick_birth_exceptions() -> void:
+	if _birth_exceptions.is_empty():
+		return
+	var keep: Array = []
+	for b in _birth_exceptions:
+		if not is_instance_valid(b):
+			continue
+		# 留一点余量，避免在轮廓边缘反复进出
+		if global_position.distance_to(b.global_position) > b.clearance_radius() + 8.0:
+			remove_collision_exception_with(b)
+		else:
+			keep.append(b)
+	_birth_exceptions = keep
+
+
+## 分量内是否还有活跃核心（控制权的判据）。
+func has_active_core() -> bool:
+	for m in modules:
+		if m.has_active_core():
+			return true
+	return false
+
+
+## 本分量的控制核心：优先登记的 controller（控制器绑定的那一颗），
+## 否则退到第一颗活核心。核心是拓扑的一部分——只要它活着，"同一连通分量的模块由它写"
+## 就成立，不要求它被登记成 controller（战场上很多 AI 车只摆了核心、没接玩家输入）。
+func control_core():
+	if is_instance_valid(controller_module) and controller_module.def.is_core and controller_module.is_live():
+		return controller_module
+	for m in modules:
+		if m.def.is_core and m.is_live():
+			return m
+	return null
+
+
+## 归属权（= "这块模块的信号能由谁写"）：**由拓扑推导，不是存储字段**。
+## 唯一判据是 `owner_root`：沿 `connected_by` 上溯、逐边校验导电（§16 F4）。
+## 核心模块自己是信号源；普通模块上溯到活核心就是它的写入者；
+## 无父 / 断链（EMP 打满 = 不导电 = 断）返回 null → 游离件可自由对接。
+func signal_source(m):
+	if not is_instance_valid(m) or not modules.has(m):
+		return null
+	if m.def.is_core:
+		return m
+	return owner_root(m)
+
+
+## 开火豁免包：`{body, core}`，己方 = **这门武器自己的写入者**，不是整块刚体的控制核心。
+## 夺过来的炮挂在玩家的逻辑树上、物理上却仍与敌车同体；若按刚体核心豁免，
+## 原车那些"不归我"的模块会被当成己方而完全免疫（现象是"夺了炮却打不动原车"）。
+func fire_ignore(m) -> Dictionary:
+	var c = signal_source(m)
+	if c == null:
+		c = control_core()
+	return {"body": self, "core": c}
+
+
+## 沿 connected_by 上溯，找到这块模块的根核心（主人）。导电边才会被穿过：
+## 走到活核心返回它；走到无父 / 断链返回 null（无写入者）。
+func owner_root(m):
+	if m == null or not is_instance_valid(m):
+		return null
+	var cur = m
+	var guard := 0
+	while guard < 256:
+		guard += 1
+		if cur.def.is_core and cur.is_live():
+			return cur
+		var p = cur.connected_by
+		if p == null or not is_instance_valid(p):
+			return null
+		if not conducts(cur, p):
+			return null
+		cur = p
+	return null
+
+
+## 逻辑边 u → p 是否导电（§16.2）：两端都没被 EMP 打满，且物理上还连通。
+## 同刚体 = 同一物理分量（一块 RigidBody2D 就是一个分量）直接导通；
+## 跨刚体 = 活着的无线配对（双向 peer 互指、在半径内）。
+func conducts(u, p) -> bool:
+	if u == null or p == null or not is_instance_valid(u) or not is_instance_valid(p):
+		return false
+	if not u.is_active() or not p.is_active():
+		return false
+	if u.assembly == p.assembly:
+		return true
+	if _wireless_edge_live(u, p):
+		return true
+	# 跨刚体入侵边（远程夺取 / 入侵链路）：双方装配体之间存在活入侵关系即导电。
+	if is_instance_valid(u.assembly) and is_instance_valid(p.assembly):
+		return u.assembly.has_intrusion_from(p.assembly) or p.assembly.has_intrusion_from(u.assembly)
+	return false
+
+
+## 跨刚体的无线边：两端都是无线模块、双向 peer 互指、且在半径内。
+func _wireless_edge_live(a, b) -> bool:
+	if a.def.bank_size <= 0 or b.def.bank_size <= 0:
+		return false
+	if a.get_state(&"peer", null) != b:
+		return false
+	if b.get_state(&"peer", null) != a:
+		return false
+	return wireless_in_range(a, b)
+
+
+## 物理连接图（links）变了之后，只重建逻辑树（connected_by），不重烘焙形状/质量。
+## 场景装配专用：`spawn_component` 先 bake（此刻 links 还是空的），调用方再手动 `link` 边；
+## 不补这一次重建，非核心模块的 connected_by 就停在 null → owner_root 上溯不到核心，
+## 悬停标签误报「无写入者」。
+func refresh_links() -> void:
+	_rebuild_connected_by()
+
+
+## 重烘焙时重建本刚体内部的逻辑树（connected_by）。
+## 显式逻辑边（跨刚体无线边 B3 / 跨树夺取边 D4）是"事件写入"的事实，重建时保留；
+## 只有"物理邻接推导的默认边"（含失效让位 D9）才重算。
+## 树按物理邻接（links）做**多源 BFS**（链式，非星形）：每颗活核心是各自那棵树的根，
+## 每块模块被离它最近的核心划走（Voronoi），强制对接的 seam 边自然在领地中间切断（B2）。
+func _rebuild_connected_by() -> void:
+	# 物理根：活跃核心们；无核时无线模块（否则首块活模块）为游离根。
+	var roots: Array = []
+	for m in modules:
+		if m.def.is_core and m.is_live():
+			roots.append(m)
+	var free_root = null
+	if roots.is_empty():
+		free_root = wireless_module()
+		if free_root == null:
+			for m in modules:
+				if m.is_live():
+					free_root = m
+					break
+		if free_root != null:
+			roots = [free_root]
+
+	# 物理根 map：每个模块沿 links 能到达的最近根（多源 BFS 领地划分）。
+	var phys_root := {}
+	if not roots.is_empty():
+		var q: Array = []
+		for r in roots:
+			phys_root[r] = r
+			q.append(r)
+		while not q.is_empty():
+			var cur = q.pop_front()
+			for wr in cur.links:
+				var n = wr.get_ref()
+				if n == null or phys_root.has(n):
+					continue
+				if n.def.is_core:
+					continue
+				phys_root[n] = phys_root[cur]
+				q.append(n)
+
+	# 保留显式边（跨刚体 / 跨物理根），清掉物理默认边。
+	for m in modules:
+		var p = m.connected_by
+		if p == null or not is_instance_valid(p):
+			continue
+		# 显式边只认两种「跨刚体活边」：无线配对（B3）与入侵（D4 无线夺取）。
+		# 同刚体则认「跨物理根」（强制对接 seam / 夺取）。
+		# undock 残留的夺取边（父在另一刚体，但既非无线也非入侵）必须失效，
+		# 交给 _span_chain 就近重挂（D8/A4 自愈）。
+		var explicit := false
+		if p.assembly != null and p.assembly != self:
+			explicit = _wireless_edge_live(m, p)
+			if not explicit and is_instance_valid(p.assembly):
+				# 夺取边看**关系还在不在**（结构），不看它还 live 不 live：
+				# 被攻方核心被打掉（D6 攻根）时已经夺下的模块必须继续挂在攻方模块下，
+				# 否则攻根会顺手把之前夺到的两颗也一起吐回去。
+				explicit = intrusion_from(p.assembly) != null or p.assembly.intrusion_from(self) != null
+		elif phys_root.has(p) and phys_root.has(m) and phys_root[p] != phys_root[m]:
+			explicit = true
+		if not explicit:
+			m.connected_by = null
+
+	_span_chain(roots)
+
+
+## 多源 BFS：所有根同时逐层扩展，给每块模块建链式 connected_by。
+## 已有显式边（跨树夺取 / 跨刚体无线）的模块不覆盖其 connected_by，只继续向下扩展。
+## D9 失效让位：WRECK/DISABLED 模块退出逻辑树（parent = null），children 改挂 grandparent。
+## EMP（offline）不写 null——connected_by 照旧，导电性由 conducts() 现算（jam 满 → 断）。
+func _span_chain(roots: Array) -> void:
+	var assigned := {}
+	var q: Array = []
+	for root in roots:
+		assigned[root] = true
+		q.append({"m": root, "parent": null})
+	while not q.is_empty():
+		var e = q.pop_front()
+		var cur = e["m"]
+		var parent = e["parent"]
+		var keep: bool = cur.connected_by != null  # 显式边已保留，不覆盖
+		if not keep:
+			var failed: bool = not cur.is_live()
+			# 根（parent == null）与失效模块退出逻辑树；其余挂父节点。
+			cur.connected_by = null if (parent == null or failed) else parent
+		for wr in cur.links:
+			var n = wr.get_ref()
+			if n == null or assigned.has(n):
+				continue
+			if n.def.is_core:
+				continue  # 别的核心：不跨，它是自己领地的根
+			assigned[n] = true
+			var next_parent: Variant = cur
+			if not keep and not cur.is_live() and parent != null:
+				next_parent = parent  # 失效让位：children 挂 grandparent
+			q.append({"m": n, "parent": next_parent})
+
+
+## 这块模块在本刚体里听不听本车的控制核心。直接问 `signal_source`：
+## 默认（没有写入者）听；写入者是本车核心听；
+## 本车没有核心（链路驱动的浮动件 / 无线僚机）时，写入者来自链路对端，也算本侧。
+func owns_module(m) -> bool:
+	var src = signal_source(m)
+	if src == null:
+		return true
+	return src == controller_module or controller_module == null
+
+
+## 是否有任何控制源：内部分量里的活跃核心，或者一条仍然有效的无线链路。
+## 执行端只认这一条——"油门从哪来"与"有没有人开"是同一件事。
+## 链路是派生的：peer 写在模块上，每帧现算有效性，不存"已连接"这种状态。
+func has_control_source() -> bool:
+	if has_active_core():
+		remote_host = null
+		return true
+	remote_host = _link_host()
+	return remote_host != null
+
+
+## 一条有效链路的宿主：对端模块所在装配体，且那一端必须还有活跃核心。
+## 没有核心的一端不可能是根，所以这里只朝"有核的那一端"看。
+func _link_host():
+	for m in modules:
+		if not m.is_active() or m.def.bank_size <= 0:
+			continue
+		var peer = m.get_state(&"peer", null)
+		if not is_instance_valid(peer) or peer.state != Types.State.ACTIVE:
+			continue
+		var other = peer.assembly
+		if other == null or other == self:
+			continue
+		if not other.has_active_core():
+			continue
+		if not wireless_in_range(m, peer):
+			continue
+		return other
+	return null
+
+
+## 每帧按"控制源是否还在"刷新 controlled：链路超距/端点失效都不需要额外事件，
+## 下一帧自动失速，不依赖谁记得来关。
+func _refresh_control() -> void:
+	controlled = has_control_source()
+	# 本车的控制核心死了就不受控：焊在车上的敌方核心还活着，不代表**你**有控制源。
+	# 这正是网络对抗输掉的后果——车还在，但你已经开不动它了。
+	# 注意判的是"有核且死了"，不是"没有核"：没有核的件由链路驱动（伺服浮动件、
+	# 无线僚机）本来就该受控，此前靠"拿第一块模块冒充核心"才跑起来，那是测试遗留。
+	if controller_module != null and not controller_module.is_live():
+		controlled = false
+
+
+## 入侵链路的成立条件（每帧现算，和 peer 一样不存"已连上"这种布尔量）：
+## 两端都得有活跃核心（攻方自己是根，本体是目标）、两端无线模块都活着且空闲、
+## 且仍在链路半径内。任一条件掉了就当帧断开。
+func intrusion_live(attacker) -> bool:
+	if not is_instance_valid(attacker) or attacker == self:
+		return false
+	# 攻方必须有核心（入侵发起根）；被攻方只要有控制源（核心，或一条正常配对遥控）。
+	# 无核但被遥控（正常配对）的装配体同样能成为强制入侵目标（D11 跳板）。
+	if not attacker.has_active_core():
+		return false
+	if not has_control_source():
+		return false
+	var mine = wireless_module()
+	var theirs = attacker.wireless_module()
+	if mine == null or theirs == null:
+		return false
+	if not mine.is_active() or not theirs.is_active():
+		return false
+	# 发起方自己的无线模块不能已经拿去遥控别人（toPeer 独占）；
+	# 被攻方可以同时拥有一条正常配对——fromPeerNormal 与 fromPeerForced 互不挤占（B3）。
+	if theirs.get_state(&"peer", null) != null:
+		return false
+	# D12 攻方失效：攻方黑客/捕获模块被 EMP 打满或 disabled → 链路当场死。
+	if not _hacker_active(attacker):
+		return false
+	return wireless_in_range(mine, theirs)
+
+
+## 攻方是否还有电子战发起能力：装了黑客模块就要求它 is_active（没装则不适用，退回 true）。
+func _hacker_active(a) -> bool:
+	for e in a.abilities:
+		if e["ability"] is Abilities.Hacker:
+			return e["module"].is_active() and a.owns_module(e["module"])
+	return true
+
+
+## 某台车对本体的入侵关系（没有就 null）。同一台车可能挂了多条（各盯一块）。
+func intrusion_from(attacker):
+	for e in intrusions:
+		if e["by"] == attacker:
+			return e
+	return null
+
+
+## 某台车是不是正在（链路仍然成立地）入侵本体。
+func has_intrusion_from(attacker) -> bool:
+	return intrusion_from(attacker) != null and intrusion_live(attacker)
+
+
+## 登记一条入侵关系。`target` 是对方要夺走的本体模块，空 = 核心。
+## `share` 由攻方分配：一台车同时打几块时，每条分到的份额加起来不超过 1。
+func add_intrusion(by, target = null, share := 1.0) -> void:
+	intrusions.append({"by": by, "target": target, "share": share})
+
+
+## 入侵关系的**结构**是否还成立：只问两块无线模块还在不在、还在不在链路半径内。
+## 与 `intrusion_live` 的区别：这里**不问**被攻方是否还有控制源。
+## 已夺取的模块靠这条关系维系跨刚体的父边，被攻方核心被打掉（D6 攻根）
+## 不该让已经归攻方的模块跟着掉线——它们本来就是靠无线配对挂过去的。
+func intrusion_link_alive(attacker) -> bool:
+	if not is_instance_valid(attacker) or attacker == self:
+		return false
+	var mine = wireless_module()
+	var theirs = attacker.wireless_module()
+	if mine == null or theirs == null:
+		return false
+	return wireless_in_range(mine, theirs)
+
+
+## 链路失效就当帧断开关系。进度本身不在这里：它是攻方推的，回落也归攻方
+## （`game._advance_duel` 在没有推手时按速率清），本体只负责"这条关系还成不成立"。
+## 注意用**结构**判定：被攻方核心没了不等于这条线断了（见 `intrusion_link_alive`）。
+func _tick_intrusion(_delta: float) -> void:
+	if intrusions.is_empty():
+		return
+	var keep: Array = []
+	for e in intrusions:
+		if intrusion_link_alive(e["by"]):
+			keep.append(e)
+	intrusions = keep
+
+
+## 断开一条无线配对（D9′ 第 1 条）：清双向 peer；被配对一方自己的 parent 变 null。
+## children 不动（还挂它，沿它失根）。children 的清 null 是 D9′ 第 3 条
+## （被配对无线模块 disabled 时的让位特例），由 `_span_chain` 处理。
+func _break_wireless(m, peer) -> void:
+	var other_body = null
+	if is_instance_valid(peer):
+		other_body = peer.assembly
+	if is_instance_valid(peer) and peer.get_state(&"peer", null) == m:
+		peer.set_state(&"peer", null)
+		peer.set_state(&"peer_initiator", false)
+	if m.connected_by == peer:
+		m.connected_by = null
+	elif is_instance_valid(peer) and peer.connected_by == m:
+		peer.connected_by = null
+	m.set_state(&"peer", null)
+	m.set_state(&"peer_initiator", false)
+	# 对端刚体也要重新铺一次：它的子树原本挂在这块无线下面，
+	# 而这次的断链是**我**发起方之一判定出来的，对端自己的 `_prune_dead_peers`
+	# 看到 peer 已被清空就不会再处理，不在这里补一次就永远留在旧父指针上。
+	if is_instance_valid(other_body) and other_body != self:
+		other_body._rebuild_connected_by()
+
+
+## 配对自动解除：链路成立的判据是"**只有一端有活跃核心**"（见 `_prune_dead_peers`）。
+## 两端核状态一旦相同——根死了（两端都没核），或两端都有核（被并体、长出第二个根）——
+## 这条链路就永远不可能再成立。D9′ 超距 / 一端 disabled 同样解除配对（不搞临时失效）。
+## 断开走 D9′ 第 1 条：被配对一方自己的 parent 变 null（children 不动，沿它失根）。
+func _prune_dead_peers() -> void:
+	var mine := has_active_core()
+	var broke := false
+	for m in modules:
+		# 只看结构性存活：被打干扰的无线模块不该触发"配对解除"
+		if not m.is_live() or m.def.bank_size <= 0:
+			continue
+		var peer = m.get_state(&"peer", null)
+		if peer == null:
+			continue
+		var gone: bool = not is_instance_valid(peer) or peer.assembly == null or peer.assembly == self
+		if not gone and not peer.is_live():
+			gone = true
+		if not gone and mine == peer.assembly.has_active_core():
+			gone = true
+		if not gone and not wireless_in_range(m, peer):
+			gone = true
+		if gone:
+			_break_wireless(m, peer)
+			broke = true
+	# 断链后必须重铺一次逻辑树（D9′ 第 2/3 条）：
+	# `_break_wireless` 只清被配对方自己的 parent，它的 children 仍挂在那个已经断掉的
+	# 节点下面，箭头会留在画面上；残骸退出逻辑树、children 重新认父都要靠这次重建。
+	if broke:
+		_rebuild_connected_by()
+
+
+## 模块在世界里的位置（用质心，不用刚体原点）。
+## 必须用**模块自己所属装配体**的变换：跨体查询（链路距离）时，
+## 拿本刚体的变换去乘对端模块的局部点算出来的不是世界坐标，距离会永远偏小。
+func module_world_position(m) -> Vector2:
+	var asm = m.assembly
+	if asm != null and is_instance_valid(asm):
+		return asm.global_transform * m.centroid_local()
+	return global_transform * m.centroid_local()
+
+
+## 两端距离是否还在链路半径内。0 表示该端不限距，两端都限距时取较小值。
+func wireless_in_range(a, b) -> bool:
+	var ra: float = a.def.wireless_range
+	var rb: float = b.def.wireless_range
+	var limit := 0.0
+	if ra > 0.0 and rb > 0.0:
+		limit = minf(ra, rb)
+	elif ra > 0.0:
+		limit = ra
+	elif rb > 0.0:
+		limit = rb
+	if limit <= 0.0:
+		return true
+	return module_world_position(a).distance_to(module_world_position(b)) <= limit
+
+
+## 本装配体上第一块无线模块（没有返回 null）。
+func wireless_module():
+	for m in modules:
+		if m.is_active() and m.def.bank_size > 0:
+			return m
+	return null
+
+
+## 逻辑树范围：本刚体 + 沿活着的无线配对可达的其他刚体。
+## 这是 §16 的 connected_by 森林落地前的临时等价物——只给信号面板/调试这类
+## “看范围”的读取用，不参与控制判定（控制仍由 controlled / 核心派生）。
+## 不缓存：配对随时可能断，按需现算。
+func linked_bodies(acc: Array = []) -> Array:
+	if acc.has(self):
+		return acc
+	acc.append(self)
+	for m in modules:
+		if not m.is_active():
+			continue
+		var peer = m.get_state(&"peer", null)
+		if not is_instance_valid(peer) or not peer.is_active():
+			continue
+		var other = peer.assembly
+		if other == null or other == self:
+			continue
+		if not wireless_in_range(m, peer):
+			continue
+		other.linked_bodies(acc)
+	return acc
+
+
+## 两块模块之间有没有直接物理接缝（links 是双向登记的，查一端即可）。
+func _physically_linked(a, b) -> bool:
+	for wr in a.links:
+		if wr.get_ref() == b:
+			return true
+	return false
+
+
+## 把这颗无线模块顶成整块的**逻辑根**（配对时用，显式旋转，不依赖 bake 的隐式选根）。
+## 做法：
+##   ① 它原来的子节点全部跳过它，改挂到它原来的父节点上；
+##   ② 原来的根反过来挂到它下面。
+## 例：甲(根)→B→C→W→D  ⟹  W→甲→B→C→D（C 的子从 W 换成 D，W 的子变成甲）。
+## 返回 true = 真的旋转了；false = 它本来就是根（或参数非法），无需处理。
+## 边界：
+##   - 它本来就是根 → 直接返回 false，调用方接着写 `connected_by` 即可；
+##   - 它有多个子节点 → 全部改挂到它的父，不会漏；
+##   - 它的父是 null（既不是根又不合法）→ 视为非法，不旋转，交给后续重建兜底。
+func reroot_at(w) -> bool:
+	if not is_instance_valid(w) or not modules.has(w):
+		return false
+	var p = w.connected_by
+	if p == null or not is_instance_valid(p):
+		return false
+	# 沿父指针找旧根（防环：上限保护）。
+	var old_root = w
+	var guard := 0
+	while is_instance_valid(old_root.connected_by) and guard < 256:
+		old_root = old_root.connected_by
+		guard += 1
+	if old_root == w or not modules.has(old_root):
+		return false
+	# 硬约束（DESIGN §16 推论：每条逻辑边两端必须**直接存在物理边**）：
+	# 只有"无线和旧根直接相邻"时才能让旧根挂到它下面。
+	# 中间隔着一串的时候，互换会造出一条物理上不存在的逻辑边（旧根和无线并不相邻），
+	# 那种情况交给物理邻接 BFS —— 结果是 无线 → 物理邻居 → … → 旧根，方向同样翻转，
+	# 但每一步都踩在真实接缝上。
+	if not _physically_linked(w, old_root):
+		return false
+	# ① 子节点跳过它
+	for m in modules:
+		if m != w and m.connected_by == w:
+			m.connected_by = p
+	# ② 旧根挂到它下面
+	w.connected_by = null
+	old_root.connected_by = w
+	return true
+
+
+## 配对：双向写 peer。只写运行时状态，不改拓扑。
+## 同时记**方向**（`peer_initiator`）：这套配对是谁先伸手的。
+## 配对是一份单向契约——只有发起方能主动断开；被发起方想解，只能夺下对方的无线模块。
+func pair_wireless(other_module) -> bool:
+	var mine = wireless_module()
+	if mine == null or not is_instance_valid(other_module):
+		return false
+	if other_module.def.bank_size <= 0:
+		return false
+	mine.set_state(&"peer", other_module)
+	other_module.set_state(&"peer", mine)
+	mine.set_state(&"peer_initiator", true)
+	other_module.set_state(&"peer_initiator", false)
+	# B3 / D11.0：只有"正常配对"（目标是无主游离体）才写父指针——把对方根（它的无线模块）
+	# 挂到己方无线模块下；己方无线模块若还没有父，挂到己方核心（保证上溯能到根核心）。
+	var other_body = other_module.assembly
+	if other_body != null and not other_body.has_active_core():
+		# 无主游离体：先把它「旋转」成以无线为根，再把这块无线挂到我这边的无线模块下。
+		# 旋转是**显式的拓扑动作**，不靠 bake 的隐式选根：
+		# 无线它原来的子节点跳过它、改挂到它的父节点上；原来的根挂到它下面。
+		# 结果是一条干净链：我的无线 → 对方的无线 → 旧根 → …（原方向整条翻转，正是"我通过它遥控整块"）。
+		other_body.reroot_at(other_module)
+		other_module.connected_by = mine
+		# 收尾重算一次，保证不变量（单根 / D9 失效让位 / 多子节点不漏）。
+		other_body.refresh_links()
+	if mine.connected_by == null and not mine.def.is_core:
+		var my_core = control_core()
+		if my_core != null:
+			mine.connected_by = my_core
+	return true
+
+
+## 断开本装配体的全部无线配对（对称清除，不留单边悬挂）。
+## D9′ 第 1 条：被配对一方自己的 parent 变 null；children 不动（还挂它，沿它失根）。
+func unpair_wireless() -> void:
+	for m in modules:
+		var peer = m.get_state(&"peer", null)
+		if peer != null:
+			_break_wireless(m, peer)
+
+
+## 信号接口清单（P1 只读，不做任何执行）。
+## 输入口带"当前解析到哪个来源"：本阶段还没有绑定表，所以只有两种结果——
+## 默认来源（player.<semantic>），或者"未接入"（模块没接输入组 / 分量失控 / 模块已成残骸）。
+## 输出口只列口本身，不记录它连给了谁：输出是扇出的，去向只是后台日志，不是机制。
+## `subset` 传了模块清单就只列这些模块：面板列的是**逻辑树上的模块**，
+## 而被夺取的模块可能嵌在别人的刚体里，不能把同刚体的其他模块一起列出来。
+func signal_report(subset = null) -> Dictionary:
+	var inputs: Array = []
+	var outputs: Array = []
+	var list: Array = modules if subset == null else subset
+	for m in list:
+		if m.state == Types.State.DESTROYED:
+			continue
+		for p in m.def.input_ports:
+			var r: Dictionary = resolve_source(m, p)
+			inputs.append({
+				"module": m,
+				"port": p.id,
+				"pdef": p,
+				"semantic": port_semantic(m, p),
+				"shape": port_shape(m, p),
+				"source": r["label"],
+				"state": r["state"],
+				"default_label": _default_label(m, p),
+			})
+		for p in m.def.output_ports:
+			outputs.append({
+				"module": m,
+				"port": p.id,
+				"semantic": port_semantic(m, p),
+				"shape": port_shape(m, p),
+			})
+	return {"inputs": inputs, "outputs": outputs}
+
+
+# ---------------------------------------------------------------- 信号路由
+
+## 端口的当前语义/形态：generic 口绑定源之后由模块的运行时状态给出，
+## 平时就回落到定义里的值。核心只按"这个口现在是什么"分派，不按模块类型分派。
+func port_semantic(m, p) -> StringName:
+	return m.live_semantic(p.id, p.semantic)
+
+
+func port_shape(m, p) -> StringName:
+	return m.live_shape(p.id, p.shape)
+
+
+## 输入槽的显式覆盖：键 "<模块uid>:<端口id>"，值 {module, semantic}。
+## 覆盖是**接管**不是叠加：一旦有覆盖，该槽的默认来源整条不再读取。
+## 删除覆盖即回落到默认，不需要"恢复默认"这种额外动作。
+var signal_overrides := {}
+
+
+func _override_key(m, port_id: StringName) -> String:
+	return "%d:%s" % [m.uid, String(port_id)]
+
+
+## 把一个输入槽改接到某模块的同语义词输出组；src_module 传 null 即取消覆盖。
+func set_signal_override(m, port_id: StringName, src_module, semantic: StringName) -> void:
+	var key := _override_key(m, port_id)
+	if src_module == null:
+		signal_overrides.erase(key)
+	else:
+		signal_overrides[key] = {"module": src_module, "semantic": semantic}
+
+
+func get_signal_override(m, port_id: StringName):
+	return signal_overrides.get(_override_key(m, port_id))
+
+
+func _default_label(_m, p) -> String:
+	if p.default_source == &"none":
+		return "未接入"
+	if p.default_source != &"":
+		return String(p.default_source)
+	return "player.%s" % String(p.semantic)
+
+
+## 某个输入槽当前解析到哪个来源。返回 {state, label, module, semantic}。
+## state：override（被接管）/ broken（接管的源失效，已回落）/ default / off（未接入）。
+func resolve_source(m, p) -> Dictionary:
+	var ov = signal_overrides.get(_override_key(m, p.id))
+	if ov != null:
+		var src = ov["module"]
+		# 跨刚体源额外要求**同一棵逻辑树**（无线配对把两棵树接成一棵）：
+		# 链路一断就显示"源失效→默认"，与实际求值口径保持一致。
+		if is_instance_valid(src) and src.is_active() and (modules.has(src) or (controlled and _same_tree(m, src))):
+			return {
+				"state": &"override",
+				"label": "%s·%s" % [_short_id(src), String(ov["semantic"])],
+				"module": src,
+				"semantic": ov["semantic"],
+			}
+		return {
+			"state": &"broken",
+			"label": "%s（源失效→默认）" % _default_label(m, p),
+			"module": null,
+			"semantic": p.semantic,
+		}
+	# 只看控制权与模块状态：UAV 没有输入组，它的输入全部来自零件信号，照样要解析
+	if not (controlled and m.is_active()):
+		return {"state": &"off", "label": "（未接入）", "module": null, "semantic": p.semantic}
+	return {
+		"state": &"default",
+		"label": _default_label(m, p),
+		"module": null,
+		"semantic": p.semantic,
+	}
+
+
+## 可选的接管来源：本装配体里**其他**模块上、语义相同的输出组。
+## 语义相同才允许直连，不做隐式转换——跨语义要显式映射器（未实现）。
+## 排除自身：把自己的输出接回自己的输入是死循环，对任何形态都没有意义。
+func signal_source_options(m_self, p) -> Array:
+	var out: Array = []
+	# generic 槽是"未定型"：可以接任何叶子形态的输出，接上之后继承源的语义与形态。
+	# 叶子输入口仍只接受同语义、同形态的输出，不做隐式转换。
+	var generic: bool = p.shape == &"generic"
+	for m in modules:
+		if not m.is_active():
+			continue
+		# 点信号与 generic 槽不能自接：点信号自接会自激，槽自接是死循环。
+		# level 可以自接——核心把自己算出来的 steer 接回自己的 turn，正是鼠标瞄准的标准接法。
+		if m == m_self and (generic or p.shape == &"point"):
+			continue
+		# 禁止跨链转发：无线模块的 rx 不能再当别人的槽源，否则一条链路能接力。
+		if generic and m.def.bank_size > 0:
+			continue
+		for q in m.def.output_ports:
+			var qsem := port_semantic(m, q)
+			var qshape := port_shape(m, q)
+			if qsem == &"generic" or qshape == &"generic":
+				continue
+			if not generic:
+				if qsem != p.semantic:
+					continue
+				if qshape != p.shape:
+					continue
+			var dup := false
+			for e in out:
+				if e["module"] == m and e["semantic"] == qsem and e["shape"] == qshape:
+					dup = true
+					break
+			if dup:
+				continue
+			out.append({
+				"label": "%s·%s" % [_short_id(m), String(qsem)],
+				"module": m,
+				"semantic": qsem,
+				"shape": qshape,
+			})
+	return out
+
+
+func _short_id(m) -> String:
+	return String(m.def.id).substr(0, 12)
+
+
+## 两个模块是否在**同一棵逻辑树**上。可以跨刚体：无线配对会把两棵树接成一棵，
+## parent（connected_by）指针越过刚体边界，所以这里只看 parent 链，不看 assembly。
+## 跨刚体的信号接管必须先过这一关——否则"链路断了信号还在流"，
+## 拆开/断开的件等于白拆（游离态应当什么也收不到）。
+func _same_tree(a, b) -> bool:
+	if not is_instance_valid(a) or not is_instance_valid(b):
+		return false
+	return _tree_root(a) == _tree_root(b)
+
+
+func _tree_root(m):
+	var cur = m
+	var guard := 0
+	while guard < 256:
+		guard += 1
+		var up = cur.connected_by
+		if up == null or not is_instance_valid(up):
+			break
+		cur = up
+	return cur
+
+
+## 按输入槽重算这一帧真正生效的控制量。
+## 没有任何端口声明该语义时直接透传原始输入，所以 AI 载具不受影响。
+func _resolve_input(raw: InputFrame) -> InputFrame:
+	var acc := {}
+	var seen := {}
+	for m in modules:
+		if not m.is_active():
+			continue
+		for p in m.def.input_ports:
+			# 点形态与 generic 槽不参与"这一帧的油门/转向"解析：
+			# 点信号由 point_value() 按需查询；generic 槽只负责把值送过链路。
+			if p.shape == &"point" or p.shape == &"generic":
+				continue
+			seen[port_semantic(m, p)] = true
+			acc[port_semantic(m, p)] = float(acc.get(port_semantic(m, p), 0.0)) + _port_value(m, p, raw)
+	var out := InputFrame.new()
+	out.handbrake = raw.handbrake
+	out.throttle = _pick(acc, seen, &"throttle", raw.throttle)
+	out.steer = _pick(acc, seen, &"steer", raw.steer)
+	out.strafe = _pick(acc, seen, &"strafe", raw.strafe)
+	out.fire = _pick(acc, seen, &"fire", 1.0 if raw.fire else 0.0) > 0.5
+	return out
+
+
+func _pick(acc: Dictionary, seen: Dictionary, semantic: StringName, fallback: float) -> float:
+	if not seen.has(semantic):
+		return fallback
+	return clampf(float(acc.get(semantic, 0.0)), -1.0, 1.0)
+
+
+func _port_value(m, p, raw: InputFrame) -> float:
+	var ov = signal_overrides.get(_override_key(m, p.id))
+	if ov != null:
+		var src = ov["module"]
+		if is_instance_valid(src) and src.is_active():
+			# 跨刚体：输出的"求值主体"必须是源所在的刚体（Goto 之类会读体自身的位姿）。
+			if modules.has(src):
+				return _module_output(src, ov["semantic"])
+			var sasm = src.assembly
+			# 跨刚体还要求**同一棵逻辑树 + 本件受控**：链路一断就当帧失效，
+			# 不再继续吃对端的信号。
+			if controlled and _same_tree(m, src) and sasm != null and is_instance_valid(sasm):
+				return sasm._module_output(src, ov["semantic"])
+		# 源失效 → 回落到默认，而不是把这一路掐死
+	if not controlled:
+		return 0.0
+	return _raw_channel(_default_frame(m, raw), p.semantic)
+
+
+## 共享的全零帧：写入者没有绑定槽位（无人兵器、敌方核心）时，默认输入就是零。
+## 每帧每模块都 new 一个 InputFrame 纯属浪费，这里复用一个常量帧。
+static var _ZERO_FRAME: InputFrame = null
+func _zero_frame() -> InputFrame:
+	if _ZERO_FRAME == null:
+		_ZERO_FRAME = InputFrame.new()
+	return _ZERO_FRAME
+
+
+## 默认源的输入帧：沿逻辑树找到写这块模块的**根核心**，取它绑定的玩家槽位帧。
+## 这就是"夺取之后被夺模块的默认输入听我的"那条链：模块 → 写入者核心 → 该核心的槽位。
+## 没有绑定（无人兵器 / 敌方核心）就是**零帧**，绝不回落到本刚体的帧——
+## 强制对接时同一刚体上挂着两套输入，回落等于把敌人的模块接到我的油门上。
+func _default_frame(m, raw: InputFrame) -> InputFrame:
+	if players == null:
+		return raw
+	var src = signal_source(m)
+	var f = players.frame_of_core(src) if is_instance_valid(src) else null
+	return f if f != null else _zero_frame()
+
+
+## 对外：一块模块这一帧的三个轴 + 扳机。能力（推进 / 武器 / 激光）**只能**从这里读输入，
+## 读 `body.input_frame` 等于把整块刚体的输入混成一锅——强制对接时就会串到别人的油门上。
+func module_axes(m) -> Dictionary:
+	return _module_axes(m, _raw_frame if _raw_frame != null else InputFrame.new())
+
+
+## 一块模块自己这一帧的三个轴：**只解析它自己的输入口**。
+## 没有任何口声明某一路时，用它的写入者核心绑定的槽位帧（不是本刚体的帧）。
+func _module_axes(m, raw: InputFrame) -> Dictionary:
+	var acc := {}
+	var seen := {}
+	for p in m.def.input_ports:
+		if p.shape == &"point" or p.shape == &"generic":
+			continue
+		var sem := port_semantic(m, p)
+		seen[sem] = true
+		acc[sem] = float(acc.get(sem, 0.0)) + _port_value(m, p, raw)
+	var base := _default_frame(m, raw)
+	return {
+		"throttle": _pick(acc, seen, &"throttle", base.throttle),
+		"steer": _pick(acc, seen, &"steer", base.steer),
+		"strafe": _pick(acc, seen, &"strafe", base.strafe),
+		"fire": _pick(acc, seen, &"fire", 1.0 if base.fire else 0.0) > 0.5,
+	}
+
+
+## 某模块在指定语义上的输出总和。同语义的多个口按求和聚合，
+## 所以"一正一反两个口"合起来就是一根完整的轴。
+func _module_output(src, semantic: StringName) -> float:
+	var sum := 0.0
+	for q in src.def.output_ports:
+		if port_semantic(src, q) != semantic:
+			continue
+		for a in src.def.abilities:
+			sum += a.output_value(self, src, q.id)
+	return sum
+
+
+## 供能力内部使用：按语义读某模块的输出（无线槽取源值时走这里）。
+func output_value_of(src, semantic: StringName) -> float:
+	return _module_output(src, semantic)
+
+
+func output_point_of(asker, src, semantic: StringName) -> Vector2:
+	return _module_point_output(asker, src, semantic)
+
+
+# ---------------------------------------------------------------- 点信号（point）
+
+## 点形态的输入槽：不走 InputFrame，单独按帧查询。
+## 与 level 的区别是**单源、不求和**——两个源各给一个坐标，加起来没有任何意义。
+func point_value(m, port_id: StringName) -> Vector2:
+	for p in m.def.input_ports:
+		if p.id == port_id:
+			return _port_point(m, p)
+	return Vector2.INF
+
+
+func _port_point(m, p) -> Vector2:
+	var ov = signal_overrides.get(_override_key(m, p.id))
+	if ov != null:
+		var src = ov["module"]
+		if is_instance_valid(src) and src.is_active():
+			# 同一刚体直接求值；跨刚体（无线配对 / 夺取边建立的逻辑链路）也一样能求，
+			# 只是求值主体要换成源所在的刚体——否则能力里的 global_transform 会用错。
+			if modules.has(src):
+				return _module_point_output(m, src, ov["semantic"])
+			var sasm = src.assembly
+			# 跨刚体要求"仍在同一条链路里"：**同树 + 受控**。
+			# 链路一断，本件既不 controlled、上溯也够不到同一个根，这一路当场失效。
+			if controlled and _same_tree(m, src) and sasm != null and is_instance_valid(sasm):
+				return sasm._module_point_output(m, src, ov["semantic"])
+		# 源失效 → 回落到默认，和 level 一样，不把这一路掐死
+	if not controlled:
+		return Vector2.INF
+	return _default_point(m, p)
+
+
+## 某个输入口现在的默认点。目前只有一种来源：玩家 hub 的鼠标世界坐标。
+## default_source 为 none 的口没有默认值——不接线就什么都收不到（导弹锁定口）。
+## **鼠标只属于玩家自己那棵树**：必须沿逻辑树找到一块绑定到玩家槽位的核心，
+## 否则游离件/敌方件会凭端口语义白拿玩家的鼠标（断开链路后它就该什么都收不到）。
+func _default_point(m, p) -> Vector2:
+	if p.default_source == &"none":
+		return Vector2.INF
+	if p.default_source == &"player.mouse_world" or p.semantic == &"aim_point":
+		if players != null:
+			var owner_core = signal_source(m)
+			if not is_instance_valid(owner_core) or players.frame_of_core(owner_core) == null:
+				return Vector2.INF
+		return mouse_world if mouse_world.is_finite() else get_global_mouse_position()
+	return Vector2.INF
+
+
+## 某模块在指定语义上的点输出。单源：取第一个有效值返回。
+## 跳过 asker 自己，否则"雷达的 aim 接到自己的 target"会当场自激。
+func _module_point_output(asker, src, semantic: StringName) -> Vector2:
+	if src == asker:
+		return Vector2.INF
+	for q in src.def.output_ports:
+		if port_semantic(src, q) != semantic:
+			continue
+		for a in src.def.abilities:
+			var v: Vector2 = a.output_point(self, src, q.id)
+			if v.is_finite():
+				return v
+	return Vector2.INF
+
+
+## 某个输入槽上"锁定的是哪个模块"。点坐标说不出身份，导弹要追的是一个会动的实体，
+## 所以最终目标取自源能力自己持有的 locked_module（雷达的锁）。
+## 没接线、源失效、或源现在没锁 → null，调用方据此拒绝发射。
+func lock_target(m, port_id: StringName) -> Variant:
+	var ov = signal_overrides.get(_override_key(m, port_id))
+	if ov == null:
+		return null
+	var src = ov["module"]
+	# 跨刚体源（无线配对 / 夺取边）同样可以锁：锁在源能力自己身上，与刚体归属无关。
+	# 但必须是同一棵逻辑树——断开之后不该还能锁着别人的目标。
+	if not is_instance_valid(src) or not src.is_active():
+		return null
+	if not modules.has(src) and not _same_tree(m, src):
+		return null
+	for a in src.def.abilities:
+		var lm = a.get("locked_module")
+		if lm != null and is_instance_valid(lm) and lm.state != Types.State.DESTROYED:
+			return lm
+	return null
+
+
+func _raw_channel(raw: InputFrame, semantic: StringName) -> float:
+	match semantic:
+		&"throttle":
+			return raw.throttle
+		&"steer":
+			return raw.steer
+		&"strafe":
+			return raw.strafe
+		&"fire":
+			return 1.0 if raw.fire else 0.0
+	return 0.0
+
+
+## 最近一次烘焙时有几路输入因为源不在本装配体而被迫回落到默认。
+## 解除对接时接在它上面的输入槽会因此恢复默认，这个数字给界面提示用。
+var last_released := 0
+
+
+## 覆盖只在两端都还活着时才有效；分裂/解除对接后自动丢弃跨分量的绑定。
+## **跨刚体合法**：无线配对 / 夺取边建立的逻辑链路天然跨刚体，
+## 只要源模块还在（is_instance_valid + 活跃），绑定就保留。
+func _prune_overrides() -> void:
+	var dropped := 0
+	for k in signal_overrides.keys():
+		var e = signal_overrides[k]
+		var src = e["module"]
+		# 源允许在别的刚体（逻辑链路跨刚体），只要它还活着；目标端必须仍在本体。
+		var keep: bool = is_instance_valid(src) and src.is_active()
+		if keep:
+			var uid := int(String(k).split(":")[0])
+			keep = false
+			for m in modules:
+				if m.uid == uid:
+					keep = true
+					break
+		if not keep:
+			signal_overrides.erase(k)
+			dropped += 1
+	last_released = dropped
+
+
+# ---------------------------------------------------------------- 撞击伤害
+
+## 烘焙提交的形状总数。退出接触的回调可能比烘焙晚一步到达（形状刚被删掉），
+## 那时物理层给的索引已经越界，`shape_find_owner` 会直接报错刷屏。
+## 用它做一次边界检查，越界就当"这块模块已经不在了"。
+var _shape_count := 0
+
+
+## 形状索引 → 模块。物理回调只给索引，不能直接给节点，
+## 所以走 shape owner 拿到对应的 CollisionShape2D，再查烘焙账本。
+func module_for_shape(shape_index: int):
+	if shape_index < 0 or shape_index >= _shape_count:
+		return null
+	var owner_id := shape_find_owner(shape_index)
+	if owner_id < 0:
+		return null
+	return find_module_by_shape_node(shape_owner_get_owner(owner_id))
+
+
+## 接触回调：只记录，不结算。这里的相对速度取的是"碰撞前"的上一帧末速度，
+## 等物理解算完两个刚体已经被弹开了，读当前速度会明显偏小。
+func _on_body_shape_entered(_rid: RID, other: Node, other_shape: int, local_shape: int) -> void:
+	if not (other is AssemblyBody):
+		# 撞墙：普通 Artifact 不结算伤害；抛射体要判跳弹/穿透/撞碎
+		if not (other is CollisionObject2D):
+			return
+		var wall := other as CollisionObject2D
+		if is_ballistic:
+			_register_wall_hit(wall, other_shape)
+			return
+		# 非弹道体撞墙只判"极限受力"：墙按无限质量算，Δv 就是法向速度本身
+		_register_wall_break(wall, other_shape, local_shape)
+		return
+	var o := other as AssemblyBody
+	if o == self:
+		return
+	_register_crush(o, other_shape, local_shape)
+	_record_impact(o, other_shape, local_shape)
+
+
+## 出生即同步"上一帧速度"。子弹可能在**生成当帧**就撞上东西——
+## 例如夺下来的炮转回原车方向，炮口埋在对方的轮廓里，第一帧就接触。
+## 那时 `_prev_velocity` 还是零，撞击动能会按 0 相对速度算，伤害恒为 0
+## （现象：子弹停在对方模块边界上，血条一动不动）。
+func prime_motion() -> void:
+	_prev_velocity = linear_velocity
+
+
+## 非弹道体撞墙：只判极限受力。墙按无限质量算，一次撞击的 Δv 就是法向速度，
+## 所以"失控高速撞墙"会把撞上去的那块模块当场撞碎。判定在接触回调，执行在帧首。
+func _register_wall_break(wall: CollisionObject2D, wall_shape: int, local_shape: int) -> void:
+	var module = module_for_shape(local_shape)
+	if module == null:
+		return
+	var normal := _face_normal_at(wall, wall_shape, global_position)
+	if normal == Vector2.ZERO:
+		return
+	var v_n: float = absf(_prev_velocity.dot(normal))
+	if v_n > ImpactRules.BREAK_DV:
+		_pending_impacts.append({"kind": "break_wall", "other": wall, "module": module})
+
+
+## 抛射体撞静态体：墙不会受伤，只决定子弹的结局。
+func _register_wall_hit(wall: CollisionObject2D, wall_shape: int) -> void:
+	var normal := _face_normal_at(wall, wall_shape, global_position)
+	if normal == Vector2.ZERO:
+		return
+	var v_pre := _prev_velocity
+	var kind := "destroy"
+	if ricochet_limit_deg > 0.0 and _grazing_angle(v_pre, normal) <= ricochet_limit_deg:
+		kind = "ricochet"
+	elif pierce_ratio > 0.0:
+		var wall_armor := 20.0
+		if wall is NatureBlocker:
+			wall_armor = (wall as NatureBlocker).armor
+		var module = modules[0] if not modules.is_empty() else null
+		if module != null and module.def.armor >= wall_armor * pierce_ratio:
+			kind = "pierce"
+	_pending_impacts.append({
+		"kind": kind + "_wall",
+		"other": wall,
+		"normal": normal,
+	})
+
+
+func _on_body_shape_exited(_rid: RID, other: Node, _other_shape: int, local_shape: int) -> void:
+	if not (other is AssemblyBody):
+		return
+	var module = module_for_shape(local_shape)
+	if module == null:
+		return
+	_crush_contacts.erase(crush_key(other, module))
+
+
+## 进入接触时判断"这条边能不能碾"：只有本模块带 Crush 能力才登记。
+## 方向和速度留到结算时再判，因为这里拿不到稳定的接触法线。
+func _register_crush(other: AssemblyBody, other_shape: int, local_shape: int) -> void:
+	var module = module_for_shape(local_shape)
+	if module == null or crush_ability(module) == null:
+		return
+	_crush_contacts[crush_key(other, module)] = {
+		"other": other,
+		"other_module": other.module_for_shape(other_shape),
+		"module": module,
+	}
+
+
+## 某个模块当前压住的目标（供 Crush 能力每帧结算）
+func crush_targets(module) -> Array:
+	var out: Array = []
+	for k in _crush_contacts:
+		var c = _crush_contacts[k]
+		if c["module"] == module:
+			out.append(c)
+	return out
+
+
+## 这个模块上有没有碾压能力（没有就完全不必登记接触）
+func crush_ability(module):
+	for e in abilities:
+		if e["module"] == module and e["ability"] is Abilities.Crush:
+			return e["ability"]
+	return null
+
+
+## 碾压冷却的键：同一块带碾压的模块对同一个目标共用一条计时
+func crush_key(other, module) -> String:
+	return "%d:%d" % [other.get_instance_id(), module.uid]
+
+
+## 是否满足"正在碾"：速度够快，且速度方向指向被压住的那个物体。
+## 侧蹭、被顶住、原地转向都不算，不然停着贴上去也能白嫖伤害。
+func is_crushing(other, module, min_speed: float, aim_dot: float) -> bool:
+	var v := linear_velocity
+	if v.length() < min_speed:
+		return false
+	var my_pos: Vector2 = global_transform * module.local_xform.origin
+	var to_other: Vector2 = other.global_position - my_pos
+	if to_other.length_squared() < 1.0:
+		return false
+	return v.normalized().dot(to_other.normalized()) > aim_dot
+
+
+## 撞击伤害的登记部分。一次接触两侧都会收到回调。
+## 弹道体必须自己记账（它要拿命中的面判跳弹/穿透），其余按 instance_id 小的一方记账，
+## 避免同一碰撞被结算两次。
+func _record_impact(o: AssemblyBody, other_shape: int, local_shape: int) -> void:
+	if modules.is_empty() or o.modules.is_empty():
+		return
+	# 弹道体自己记账（它要拿命中的面判跳弹/穿透）；
+	# 两个弹道体相撞只让 id 小的记；其余按 id 小的一方记，保证一次碰撞只结算一次。
+	if o.is_ballistic:
+		if not is_ballistic or get_instance_id() > o.get_instance_id():
+			return
+	elif not is_ballistic and get_instance_id() > o.get_instance_id():
+		return
+	var now := Time.get_ticks_msec()
+	var key := o.get_instance_id()
+	if now - int(_impact_cooldown.get(key, -1000000)) < IMPACT_COOLDOWN_MS:
+		return
+	var my_module = module_for_shape(local_shape)
+	var other_module = o.module_for_shape(other_shape)
+	if my_module == null or other_module == null:
+		return
+	var v_rel := (_prev_velocity - o._prev_velocity).length()
+	if v_rel < ImpactRules.MIN_SPEED:
+		return
+	_impact_cooldown[key] = now
+
+	var kind := "impact"
+	var normal := Vector2.ZERO
+	var use_speed := v_rel
+	if is_ballistic:
+		normal = _face_normal_at(o, other_shape, global_position)
+		if normal != Vector2.ZERO:
+			# 掠射：全反射，只把法向分量换出去
+			if ricochet_limit_deg > 0.0 and _grazing_angle(_prev_velocity, normal) <= ricochet_limit_deg:
+				kind = "ricochet"
+				use_speed = absf(_prev_velocity.dot(normal))
+			# 正面且装甲优势足够大：贯穿，子弹自己不吃这一份
+			elif pierce_ratio > 0.0 and my_module.def.armor >= other_module.def.armor * pierce_ratio:
+				kind = "pierce"
+
+	var r := ImpactRules.split(mass, my_module.def.armor, o.mass, other_module.def.armor, use_speed)
+	var my_damage: float = r["a"]
+	var other_damage: float = r["b"]
+	if kind == "pierce":
+		my_damage = 0.0
+	elif kind == "ricochet":
+		my_damage *= ricochet_damage_scale
+		other_damage *= ricochet_damage_scale
+	# 干扰弹的物理伤害不特殊处理：它质量与装甲都很低，`ImpactRules.split` 自然给出很小的数。
+	# 系统里没有"预设伤害值"，所以也不该为干扰弹写一条"伤害清零"的特例。
+	# 极限受力：同一份冲量给两侧各自造成的 Δv，超过极限的那一侧当场析构。
+	# 判定在这里、执行在 `_resolve_impacts`——物理回调里不能改拓扑。
+	# 穿透时子弹自身不吃这一份（与伤害的豁免同源），否则所有穿甲弹都会自碎。
+	var j: float = ImpactRules.impulse(mass, o.mass, use_speed)
+	var break_my = my_module if j / maxf(mass, 0.0001) > ImpactRules.BREAK_DV else null
+	var break_other = other_module if j / maxf(o.mass, 0.0001) > ImpactRules.BREAK_DV else null
+	if kind == "pierce":
+		break_my = null
+	_pending_impacts.append({
+		"kind": kind,
+		"other": o,
+		"my_module": my_module,
+		"other_module": other_module,
+		"normal": normal,
+		"my_damage": my_damage,
+		"other_damage": other_damage,
+		"emp": emp_charge,
+		"ignore_core": ignore_core if is_ballistic else null,
+		"break_my": break_my,
+		"break_other": break_other,
+	})
+	# 爆炸：弹头正面命中时炸开一片寿命极短的伤害性 Nature
+	# （跳弹与穿透不炸，只有真正"打在东西上"才炸）
+	if collision_damage_enabled and kind == "impact" and _explodes():
+		# 平面按引爆瞬间的实际高度：榴弹在地面高度炸开就只伤地面目标
+		_spawn_explosion(my_module.def, altitude >= Types.H_AIR)
+
+
+## 在当前位置生成一片爆炸伤害区。它只表达 damage 属性，不改通行与摩擦。
+## 接触回调发生在物理查询刷洗中，这时直接建 Area2D 会被引擎拒绝
+## （"Can't change this state while flushing queries"），所以必须延后一帧再建。
+func _spawn_explosion(def: ModuleDef, air: bool) -> void:
+	var parent := get_parent()
+	if parent == null:
+		return
+	# 延后调用必须挂在父节点上，不能挂在弹体自己身上：
+	# 弹体可能在同一次接触里就被打没，挂在它身上的延后调用会静默丢失爆炸。
+	var e := DamageNature.make_explosion(
+		global_position,
+		def.explode_radius,
+		def.explode_dps,
+		def.explode_lifetime,
+		lifecycle,
+		air,
+		def.explode_impulse
+	)
+	e.owner_assembly = self
+	parent.call_deferred("add_child", e)
+
+
+## 帧首结算撞击：伤害可能把模块打成 disabled 并触发重烘焙，
+## 必须在物理步之外做，不能在接触回调里做。
+func _resolve_impacts() -> void:
+	if _pending_impacts.is_empty():
+		return
+	var pending := _pending_impacts
+	_pending_impacts = []
+	for e in pending:
+		if e["kind"] == "break_wall":
+			if collision_damage_enabled and lifecycle != null:
+				lifecycle.break_module(self, e["module"])
+			continue
+		if e["kind"] == "ricochet_wall":
+			_ricochet_off(e["normal"])
+			continue
+		if e["kind"] == "pierce_wall":
+			add_collision_exception_with(e["other"])
+			linear_velocity = _prev_velocity * pierce_speed_keep
+			continue
+		if e["kind"] == "destroy_wall":
+			# 调试模式只屏蔽伤害：整块析构也属于碰撞后果，一并跳过
+			if collision_damage_enabled:
+				# 带战斗部的弹撞墙不是"消失"，是撞在墙上炸开——贴墙开炮的惩罚就从这里来。
+				# 判据是"有没有爆炸半径"，不是"有没有高度"：退化直射的平射弹也应该炸。
+				if _explodes():
+					_detonate()
+				else:
+					_destroy_self()
+			continue
+
+		var o = e["other"]
+		if not is_instance_valid(o):
+			continue
+		# 己方模块不吃这一发的伤害：判据是"谁写得动这块"，不是"在不在同一个刚体"。
+		# 强制对接后敌我同体，按刚体整块豁免会把焊上来的敌件变成无敌。
+		var ig = e.get("ignore_core")
+		if ig != null and e["other_module"] != null and o.signal_source(e["other_module"]) == ig:
+			continue
+		# 极限受力：一击的 Δv 超过极限的那一侧直接析构。先析构再结算伤害——
+		# 析构后模块 state 已是 DESTROYED，`lifecycle.damage` 会自己跳过，不会二次扣血。
+		if collision_damage_enabled and lifecycle != null and e.get("break_my") != null:
+			lifecycle.break_module(self, e["break_my"])
+		if collision_damage_enabled and is_instance_valid(o) and o.lifecycle != null \
+				and e.get("break_other") != null:
+			o.lifecycle.break_module(o, e["break_other"])
+		if collision_damage_enabled and e["my_damage"] > 0.0 and lifecycle != null:
+			lifecycle.damage(self, e["my_module"], e["my_damage"])
+		# 上面可能已经把本体重烘焙（甚至析构），对方仍要独立结算
+		if collision_damage_enabled and is_instance_valid(o) and e["other_damage"] > 0.0 and o.lifecycle != null:
+			o.lifecycle.damage(o, e["other_module"], e["other_damage"])
+		if collision_damage_enabled and e["emp"] > 0.0 and is_instance_valid(o) and o.lifecycle != null:
+			o.lifecycle.jam(o, e["other_module"], e["emp"])
+		if is_queued_for_deletion() or not is_instance_valid(o):
+			continue
+		if e["kind"] == "ricochet":
+			_ricochet_off(e["normal"])
+		elif e["kind"] == "pierce":
+			# 穿透：加碰撞例外，否则引擎会一直把子弹挡在目标内部
+			add_collision_exception_with(o)
+			linear_velocity = _prev_velocity * pierce_speed_keep
+		elif e["kind"] == "impact":
+			# 对方被打没了（整块析构）就不再阻挡：恢复入射速度继续飞。
+			# 只是模块被打瘫的话，死重仍在，物理上照样挡着，不恢复。
+			if not is_instance_valid(o) or o.is_queued_for_deletion():
+				linear_velocity = _prev_velocity
+
+
+## 全反射：法向分量翻向、切向不变，乘保留比。
+func _ricochet_off(normal: Vector2) -> void:
+	var reflected := (_prev_velocity - 2.0 * _prev_velocity.dot(normal) * normal) * ricochet_speed_keep
+	if reflected.length() < min_speed:
+		_destroy_self()
+		return
+	linear_velocity = reflected
+
+
+func _destroy_self() -> void:
+	if lifecycle != null:
+		lifecycle.destroy(self)
+	else:
+		queue_free()
+
+
+func _rebuild_drift() -> void:
+	drift_trigger = 0.0
+	drift_restable = 0.0
+	drift_angle_trigger = 0.0
+	drift_angle_restable = 0.0
+	max_reverse_speed = 0.0
+	drifting = false
+	for m in modules:
+		if not m.is_active():
+			continue
+		max_reverse_speed = maxf(max_reverse_speed, m.def.max_reverse_speed)
+		if m.def.drift_trigger > drift_trigger:
+			drift_trigger = m.def.drift_trigger
+			drift_restable = m.def.drift_restable
+			drift_angle_trigger = m.def.drift_angle_trigger
+			drift_angle_restable = m.def.drift_angle_restable
+
+
+## 抛射体参数汇总：只要分量里有"靠初速飞行"的模块，整块就按弹道体处理。
+## 弹道体只跳过摩擦，碰撞、伤害、生命周期仍然完全走 Artifact 那一套。
+func _rebuild_projectile() -> void:
+	is_ballistic = false
+	projectile_lifetime = 0.0
+	min_speed = 0.0
+	ricochet_limit_deg = 0.0
+	ricochet_speed_keep = 0.98
+	ricochet_damage_scale = 0.5
+	pierce_ratio = 0.0
+	pierce_speed_keep = 0.97
+	emp_charge = 0.0
+	has_altitude = false
+	gravity = 0.0
+	for m in modules:
+		# 弹道属性是"这块碎片的物理性质"，跟它还能不能用无关：
+		# 功能血量打空（WRECK）之后它仍是一块会飞的碎片，寿命与低速自毁必须继续生效，
+		# 否则残骸会永远留在场上——这正是"打中后停住的子弹堆成一片"的成因。
+		if m.state == Types.State.DESTROYED:
+			continue
+		var d = m.def
+		if d.ballistic:
+			is_ballistic = true
+		# 榴弹：高度只属于弹体，不进 2D 物理。重力按弹种取，武器不参与积分。
+		if d.grenade:
+			has_altitude = true
+			gravity = d.gravity
+		projectile_lifetime = maxf(projectile_lifetime, d.projectile_lifetime)
+		min_speed = maxf(min_speed, d.min_speed)
+		if d.ricochet_limit_deg > ricochet_limit_deg:
+			ricochet_limit_deg = d.ricochet_limit_deg
+			ricochet_speed_keep = d.ricochet_speed_keep
+			ricochet_damage_scale = d.ricochet_damage_scale
+		if d.pierce_ratio > pierce_ratio:
+			pierce_ratio = d.pierce_ratio
+			pierce_speed_keep = d.pierce_speed_keep
+		emp_charge = maxf(emp_charge, d.emp_charge)
+	# 抛射体不吃引擎的全局线性阻尼：它的减速只应该来自碰撞
+	if is_ballistic:
+		linear_damp_mode = RigidBody2D.DAMP_MODE_REPLACE
+		linear_damp = 0.0
+		# 连续碰撞：拦截弹 1500 对炮弹 820，闭合速度 2300 px/s；
+		# 60Hz 物理帧走 38px，比两个形状半径之和还大，不开 CCD 会互相穿过去。
+		continuous_cd = RigidBody2D.CCD_MODE_CAST_SHAPE
+	else:
+		continuous_cd = RigidBody2D.CCD_MODE_DISABLED
+
+
+## 射击平面：整块只要有一块模块声明在空中，整块就在 AIR 层。
+## 层与掩码是同一件事的两面——空中层的掩码只含 AIR，于是与地形、地面单位、
+## 地面弹体全部互不结算（引擎的层判定天然双向隔离），不需要在碰撞回调里写分支。
+## 注意这也意味着"空中单位不吃墙"：这是设计上明确接受的取舍。
+func _apply_plane() -> void:
+	var air := false
+	for m in modules:
+		if m.def.air_plane:
+			air = true
+			break
+	if air:
+		collision_layer = Types.LAYER_AIR
+		collision_mask = Types.LAYER_AIR
+	else:
+		collision_layer = Types.LAYER_ARTIFACT
+		collision_mask = Types.LAYER_NATURE | Types.LAYER_ARTIFACT
+		# 矮障碍只挡"爬不上去"的底盘。四档里只有轮式的系数是 0，
+		# 所以只有它把矮障碍层放进掩码——其余三档物理上直接穿过，改走软减速。
+		if ModuleDef.chassis_scale(chassis) <= 0.0:
+			collision_mask |= Types.LAYER_LOW_OBSTACLE
+
+
+## 汇总底盘类型：取所有活跃模块里**最差**的一档。
+## 为什么取最差：矮障碍挡的是"整车能不能爬上去"，履带车头接了块轮式底盘不会变强。
+func _rebuild_chassis() -> void:
+	chassis = ModuleDef.CHASSIS_NONE
+	var worst := -1.0
+	for m in modules:
+		if not m.is_active() or m.def.chassis == ModuleDef.CHASSIS_NONE:
+			continue
+		var s: float = ModuleDef.chassis_scale(m.def.chassis)
+		if worst < 0.0 or s < worst:
+			worst = s
+			chassis = m.def.chassis
+
+
+## 每帧刷新支撑关系。判定用**模块级**而不是整车级：
+## 车头悬空时，车尾的腿不该凭空蹬地，也不该吃到甲板的摩擦。
+## 命中规则很简单——某个模块的世界质心落在别人某块"可通行模块"的多边形内。
+## 不做射线、不做接触回调：可通行模块根本没有碰撞形状，物理层看不见它。
+## 简化：同时压在两块甲板上时只认最后命中的那个；现在的关卡不会重叠。
+func _refresh_support() -> void:
+	_on_support.clear()
+	support = null
+	# 支撑面自身能提供的摩擦下限：踩中多个面时取最涩的那个，没踩任何面时为 0。
+	var grip_floor := 0.0
+	for other in _all_bodies:
+		if other == self or not is_instance_valid(other):
+			continue
+		for om in other.modules:
+			# 同样问实例：船体墙被打穿后变地板，才应该成为可踩的支撑面。
+			if not om.is_passable() or not om.is_active():
+				continue
+			var inv: Transform2D = (other.global_transform * om.local_xform).affine_inverse()
+			var poly: PackedVector2Array = om.def.polygon
+			var hit := false
+			for m in modules:
+				if _on_support.has(m) or not m.is_active():
+					continue
+				var world_pt: Vector2 = global_transform * m.centroid_local()
+				if Geometry2D.is_point_in_polygon(inv * world_pt, poly):
+					support = other
+					_on_support[m] = true
+					hit = true
+			if hit:
+				grip_floor = maxf(grip_floor, om.def.surface_grip)
+	# 参考点用**整车质心**的世界投影，不是"最后命中的那块模块的质心"。
+	# 甲板在自转时，不同位置上的甲板速度差别是 ω×r；取哪一块当参考全看遍历顺序，
+	# 车一挪动参考点就跳一下，摩擦会把整车往"那一块的甲板速度"上拽——
+	# 表现就是被魔毯甩下去。质心是全车唯一、与遍历顺序无关的点。
+	if support != null:
+		_support_point = global_transform * center_of_mass
+	_support_grip = grip_floor
+
+
+## 世界点在"我的"运动参考系里的速度（含 ω×r）。
+## 摩擦参考系与动量反作用都读这一个函数，保证"平台平移"和"平台旋转"用同一套公式。
+func velocity_at_world(p: Vector2) -> Vector2:
+	var r := p - global_position
+	return linear_velocity + r.orthogonal() * angular_velocity
+
+
+## 本刚体有几块模块正踩在支撑上（HUD 与探针用）。
+func support_count() -> int:
+	return _on_support.size()
+
+
+## 每帧刷新"当前压在矮障碍上"的系数。
+## 系数为 0 的底盘（轮式）不进这条：它被掩码挡住，压根不会有重叠。
+## 重叠用形状查询逐模块判定，而不是让矮障碍和车产生物理接触——
+## 能过的底盘本来就不该被它挡住，"重叠"在这里只是减速判定。
+func _refresh_low_obstacle() -> void:
+	var s: float = ModuleDef.chassis_scale(chassis)
+	low_obstacle_scale = s if (s > 0.0 and s < 1.0 and _touching_low_obstacle()) else 1.0
+
+
+func _touching_low_obstacle() -> bool:
+	var space := get_world_2d().direct_space_state
+	if space == null:
+		return false
+	if _low_query_shape == null:
+		_low_query_shape = ConvexPolygonShape2D.new()
+	var q := PhysicsShapeQueryParameters2D.new()
+	q.shape = _low_query_shape
+	q.collision_mask = Types.LAYER_LOW_OBSTACLE
+	q.collide_with_areas = false
+	var xf := global_transform
+	for m in modules:
+		if not m.is_active():
+			continue
+		_low_query_shape.points = m.def.polygon
+		q.transform = xf * m.local_xform
+		if not space.intersect_shape(q, 1).is_empty():
+			return true
+	return false
+
+
+## 榴弹的高度推进。返回 true 表示本帧已经引爆、调用方必须停止处理。
+## 高度每一帧都在变，层也跟着变：≥ H_AIR 进 AIR（与空中单位/对空弹结算），
+## 低于阈值回地面层（与地形/地面单位结算）。拦截不要求高度相等，只要求同层。
+func _tick_altitude(delta: float) -> bool:
+	v_altitude -= gravity * delta
+	altitude += v_altitude * delta
+	var airborne := altitude >= Types.H_AIR
+	if airborne and collision_layer != Types.LAYER_AIR:
+		collision_layer = Types.LAYER_AIR
+		collision_mask = Types.LAYER_AIR
+	elif not airborne and collision_layer == Types.LAYER_AIR:
+		_enter_ground_layer()
+	if altitude <= 0.0 and v_altitude < 0.0:
+		_detonate()
+		return true
+	return false
+
+
+## 从空中层降回地面层。跨阈值那一刻可能正好和正常墙重叠：
+## 给当帧重叠的墙加碰撞例外，否则会被卡在墙里反复弹开。
+func _enter_ground_layer() -> void:
+	collision_layer = Types.LAYER_ARTIFACT
+	collision_mask = Types.LAYER_NATURE | Types.LAYER_ARTIFACT
+	var space := get_world_2d().direct_space_state
+	if space == null:
+		return
+	var q := PhysicsPointQueryParameters2D.new()
+	q.position = global_position
+	q.collision_mask = Types.LAYER_NATURE
+	q.collide_with_areas = false
+	for h in space.intersect_point(q, 4):
+		var body = h.get("collider")
+		if body is CollisionObject2D:
+			add_collision_exception_with(body)
+
+
+## 这枚弹有没有战斗部：判据是"定义的爆炸半径 > 0"，不是"有没有高度"。
+## 退化直射的平射弹没有高度，但同样是会炸的炮弹。
+## 战斗部还在不在：模块被打成残骸（WRECK）之后就不该再炸。
+## 否则近防塔把它打没血了，它照样落地开花——"拦下来了"和"没拦住"看起来完全一样，
+## 近防塔就白装了。已经炸开的伤害区不受影响（那是独立的 Nature）。
+func _explodes() -> bool:
+	if modules.is_empty():
+		return false
+	var m = modules[0]
+	return m.def.explode_radius > 0.0 and m.state == Types.State.ACTIVE
+
+
+## 落地/撞墙/引信到点的统一引爆：爆炸平面取引爆瞬间的实际高度，不取弹种常量。
+## 只排除弹体自身，所以发射者在爆炸范围内照样吃伤害——贴墙开炮自炸是合法结果。
+## 这里必须**同步**建伤害区：引爆后弹体立刻析构，如果像接触回调那样延后一帧，
+## 延后调用的接收者（弹体自己）已经被释放，爆炸会静默丢失。
+func _detonate() -> void:
+	if _explodes():
+		var parent := get_parent()
+		if parent != null and is_instance_valid(parent):
+			var def: ModuleDef = modules[0].def
+			DamageNature.explosion(
+				parent,
+				global_position,
+				def.explode_radius,
+				def.explode_dps,
+				def.explode_lifetime,
+				lifecycle,
+				altitude >= Types.H_AIR,
+				def.explode_impulse
+			)
+	_destroy_self()
+
+
+## 推力方向与速度方向的夹角（滑移角）。没有推力时用控制器前向代替。
+func _slip_angle() -> float:
+	var v := linear_velocity
+	if v.length() < 1.0:
+		return 0.0
+	var dir_world: Vector2
+	if _net_thrust_dir.length_squared() > 1e-6:
+		dir_world = global_transform.basis_xform(_net_thrust_dir).normalized()
+	else:
+		dir_world = get_control_forward()
+	return acos(clampf(dir_world.dot(v.normalized()), -1.0, 1.0))
+
+
+## 是否已经满足"恢复稳定"的两个条件（速度够低且滑移角够小）。
+## 手刹用它来判定"现在按空格还有没有意义"。
+func drift_can_recover() -> bool:
+	if drift_trigger <= 0.0:
+		return true
+	return linear_velocity.length() < drift_restable \
+		and _slip_angle() < deg_to_rad(drift_angle_restable)
+
+
+func _update_drift() -> void:
+	if drift_trigger <= 0.0:
+		drifting = false
+		return
+	# 倒车不漂移：倒车是低速精确机动，不该甩尾
+	if _reversing:
+		drifting = false
+		return
+	var speed := linear_velocity.length()
+	var angle := _slip_angle()
+	var enter_angle := deg_to_rad(drift_angle_trigger)
+	var exit_angle := deg_to_rad(drift_angle_restable)
+	# 手刹：只要还没进入"可恢复"状态，按住就强制漂移，不看进入阈值。
+	# 已经满足恢复条件时按手刹无效，否则就变成"原地无限甩尾"了。
+	if force_drift and not (speed < drift_restable and angle < exit_angle):
+		drifting = true
+		return
+	if drifting:
+		if speed < drift_restable and angle < exit_angle:
+			drifting = false
+	elif speed > drift_trigger and angle > enter_angle:
+		drifting = true
+
+
+# ---------------------------------------------------------------- 每帧驱动
+
+func step_physics(delta: float) -> void:
+	if modules.is_empty():
+		return
+	_tick_birth_exceptions()
+	# 干扰条回落：只有真被打过的模块才走这段，正常模块零开销
+	for m in modules:
+		m.tick_jam(delta)
+	# 配对自动解除：根一死链路就永远不可能再成立，先把 peer 清掉再算控制源
+	_prune_dead_peers()
+	# 入侵链路同一套哲学：条件不成立就当场断开，进度按速率回落
+	_tick_intrusion(delta)
+	# 链路超距/端点失效要当帧就生效：失控立刻停出力，不等谁发事件
+	_refresh_control()
+	_resolve_impacts()
+	# 抛射体的消亡条件：寿命到期，或速度掉到阈值以下（停下来的弹没有意义）
+	if is_ballistic:
+		_age += delta
+		if projectile_lifetime > 0.0 and _age >= projectile_lifetime:
+			# 榴弹的寿命只是兜底引信：到点仍然是"炸开"，而不是凭空消失
+			if has_altitude:
+				_detonate()
+			else:
+				_destroy_self()
+			return
+		if min_speed > 0.0 and linear_velocity.length() < min_speed:
+			_destroy_self()
+			return
+		# 兜底：飞出场地的弹一律回收。参数写错（寿命为 0）也不至于永久留场
+		if global_position.length_squared() > CULL_RADIUS * CULL_RADIUS:
+			_destroy_self()
+			return
+		# 高度推进必须在撞击结算之后：本帧的引爆与切层都以最新高度为准
+		if has_altitude and _tick_altitude(delta):
+			return
+	_prev_velocity = linear_velocity
+	# 先按输入槽解析这一帧的实际控制量，再推进能力：
+	# 武器/激光读的是 body.input_frame，必须在它们 tick 之前就换成解析后的结果。
+	# 没有操作者的装配体（UAV、自动炮台）也要按全零帧解析一遍：
+	# 它们的动作全部来自零件信号，不能因为没人开车就整条信号链不跑。
+	# 原始帧留一份：每个模块的默认源要按**自己的写入者**去查，
+	# 不能共用"本刚体一个帧"——强制对接的车里同时挂着两套输入。
+	var raw: InputFrame = input_frame if input_frame != null else InputFrame.new()
+	_raw_frame = raw
+	if controlled:
+		input_frame = _resolve_input(raw)
+	else:
+		# 失控时输入归零：不能留下上一帧的油门/舵量被外部读到（断链当场"没信号"）。
+		input_frame = InputFrame.new()
+	# 能力按帧推进（冷却等），并刷新能力带来的抓地乘数。
+	# 干扰条打满的模块整条能力链停摆——不需要给每种能力单独写"被打瘫"的特例，
+	# 因为能力唯一的入口就是这里（外加推力/触发/点击三个派发口）。
+	for e in abilities:
+		if not e["module"].is_active():
+			continue
+		e["ability"].tick(self, e["module"], delta)
+	_apply_ability_friction()
+	_refresh_low_obstacle()
+	# 支撑关系必须在推力与摩擦之前刷新：这一帧的蹬地反作用和摩擦参考系都读它
+	_refresh_support()
+	var throttle := 0.0
+	var steer := 0.0
+	var strafe := 0.0
+	# 失控分量不读输入：核心被打瘫/打没之后，剩下的散件只能被推、不能自己动。
+	if controlled and input_frame != null:
+		throttle = input_frame.throttle
+		steer = input_frame.steer
+		strafe = input_frame.strafe
+	# 平移是两路独立输入，直接叠加会让斜向比直线快 √2 倍。
+	# 按输入向量的模归一：斜向时每路各退到 1/√2，合力大小与单路相同。
+	# 只削超过 1 的部分，摇杆类推一半的输入保持原样。
+	var mag := sqrt(throttle * throttle + strafe * strafe)
+	if mag > 1.0:
+		throttle /= mag
+		strafe /= mag
+	_reversing = throttle < -0.01
+	_thrusting = false
+	_apply_thrust(raw)
+	# 油耗按**这一帧实际出了多少力**扣（见 `_burn_fuel`）。放在施力之后：
+	# 本帧的力已经按上一帧"还有没有油"放行，扣完见底的下一帧才真正停。
+	_burn_fuel(delta)
+	output_fraction_shown = _output_fraction
+	var terrain := 1.0
+	if nature != null:
+		terrain = nature.friction_multiplier_at(global_position)
+	_apply_friction(delta, terrain, steer)
+	_limit_reverse_speed(delta)
+	_flush_impulses(delta)
+
+
+## 本帧收到的最大一记冲量的来源标记与它带来的 Δv（J/m），只用于排查"突然被甩飞"。
+## 冲量走的通道多（爆炸、后坐力、拦截弹后坐力），不出事时这些字段没人读。
+var impulse_tag := ""
+var impulse_dv := 0.0
+
+
+## 外部冲量（后坐力、爆炸冲击波）必须先缓冲、在本帧末尾再施加。
+## 摩擦的低速死区会把速度直接写零，若冲量在同一帧更早施加，会被这一次写零吞掉。
+## `tag` 只是记账用的来源名，便于出问题时定位是谁推的。
+func add_impulse(impulse: Vector2, point: Vector2, tag := "") -> void:
+	_pending_impulses.append({"impulse": impulse, "point": point})
+	var dv: float = impulse.length() / maxf(mass, MASS_EPS)
+	if dv > impulse_dv:
+		impulse_dv = dv
+		impulse_tag = tag
+
+
+## 冲量按"一帧的力"结算：J = F·dt → F = J / dt。
+## 不能直接用 apply_impulse：在本机 Godot 版本上，物理步之外调用它不生效
+## （apply_central_impulse / apply_impulse 都不会改变速度，只有 apply_force 会进积分）。
+## 力在 _physics_process 里加、本帧物理步就积分，语义与一次冲量等价，
+## 而且偏心施力照样产生力矩（爆炸把车掀翻的那一点惯性保留）。
+func _flush_impulses(delta: float) -> void:
+	if _pending_impulses.is_empty() or delta <= 0.0:
+		return
+	for e in _pending_impulses:
+		apply_force(e["impulse"] / delta, e["point"] - global_position)
+	_pending_impulses.clear()
+
+
+## 倒车限速：倒车推力比前进大，但不允许倒出更高速度。
+## 只施加与速度反向的力，不直接写速度。
+func _limit_reverse_speed(delta: float) -> void:
+	if max_reverse_speed <= 0.0 or mass < MASS_EPS:
+		return
+	var fwd := get_control_forward()
+	var rev := -linear_velocity.dot(fwd)
+	if rev <= max_reverse_speed:
+		return
+	var accel := minf((rev - max_reverse_speed) / delta, 5000.0)
+	apply_central_force(fwd * mass * accel)
+
+
+## 能力对该推进器的推力乘数（步态的锯齿脉冲走这里，默认恒为 1）。
+func _thrust_scale(spec: ModuleDef.ThrusterSpec) -> float:
+	var s := 1.0
+	for e in abilities:
+		s *= e["ability"].thrust_multiplier(self, e["module"], spec)
+	return maxf(s, 0.0)
+
+
+# ---------------------------------------------------------------- 燃料（DESIGN §17）
+
+## 活着的油箱。油箱被打爆 → 这块模块不再算，油量跟着消失（不是掉在地上）。
+func fuel_tanks() -> Array:
+	var out: Array = []
+	for m in modules:
+		if m.def.fuel_seconds > 0.0 and m.is_active():
+			out.append(m)
+	return out
+
+
+## **所有**油箱（含被打爆的）。判"这台车是不是吃燃料规则"与"额定容量"用这一份：
+## 打掉唯一的油箱必须变成"断油"，而不是"没有油箱 → 不限燃料"——
+## 后者会让"打油箱"变成给对手加油，规则直接反向。
+func all_fuel_tanks() -> Array:
+	var out: Array = []
+	for m in modules:
+		if m.def.fuel_seconds > 0.0:
+			out.append(m)
+	return out
+
+
+func has_fuel_tank() -> bool:
+	for m in modules:
+		if m.def.fuel_seconds > 0.0:
+			return true
+	return false
+
+
+## 额定总容量（秒，满推口径）。被打爆的油箱仍计入分母，
+## 所以 HUD 的百分比会跟着掉——玩家能直接看到"我少了一个油箱"。
+func fuel_capacity() -> float:
+	var s := 0.0
+	for m in all_fuel_tanks():
+		s += m.def.fuel_seconds
+	return s
+
+
+## 剩余（秒）
+func fuel_left() -> float:
+	var s := 0.0
+	for m in fuel_tanks():
+		s += maxf(m.fuel, 0.0)
+	return s
+
+
+func fuel_ratio() -> float:
+	var cap := fuel_capacity()
+	if cap <= 0.0:
+		return 1.0
+	return clampf(fuel_left() / cap, 0.0, 1.0)
+
+
+## 加满（补给点 / 测试用）。只补活着的油箱。
+func refuel() -> void:
+	for m in fuel_tanks():
+		m.fuel = m.def.fuel_seconds
+
+
+## 出力许可。**没有油箱 = 不启用燃料限制**：老场景与所有没装油箱的载具照旧，
+## 只有主动装了油箱的车才吃这套规则。有油箱但见底 = 0，整台禁止出力。
+func _fuel_gate() -> float:
+	if not has_fuel_tank():
+		return 1.0
+	return 1.0 if fuel_left() > 0.0 else 0.0
+
+
+## 油耗：按**实际出力比例**扣，且超线性（0.25x + 0.45x²）。
+## 满推 1 秒烧 0.7 秒油；两成出力只烧 0.068 秒/秒，续航约 10 倍。
+## 多油箱按各自余量等比例抽：不按容量摊，否则空箱先被抽干、满箱一直满着，
+## 总量看着正常，各箱状态其实早就分离了。
+func _burn_fuel(delta: float) -> void:
+	var tanks := fuel_tanks()
+	if tanks.is_empty():
+		return
+	var out := maxf(_output_fraction, 0.0)
+	if out <= 0.0:
+		return
+	var burn := (0.25 * out + 0.45 * out * out) * delta
+	var total := 0.0
+	for m in tanks:
+		total += maxf(m.fuel, 0.0)
+	if total <= 0.0:
+		return
+	for m in tanks:
+		m.fuel = maxf(0.0, m.fuel - burn * (maxf(m.fuel, 0.0) / total))
+
+
+func _apply_thrust(raw: InputFrame) -> void:
+	var applied: Array = []
+	var net_torque := 0.0
+	var steer_active := false
+	_net_thrust_dir = Vector2.ZERO
+	# 油箱见底：整台禁止出力。放在最前面，连转向喷口一起停——
+	# 没有能量就没有姿态控制，这是 §17 的定稿，不给"还能转"的例外。
+	var gate := _fuel_gate()
+	_fuel_starved = gate <= 0.0
+	_output_fraction = 0.0
+	if _fuel_starved:
+		return
+	var force_sum := 0.0
+	var force_cap := 0.0
+	for t in _thrusters:
+		# 干扰条打满的推进器不出力：EMP 打瘫一台引擎，车就会偏着走
+		if not t["module"].is_active():
+			continue
+		var spec: ModuleDef.ThrusterSpec = t.spec
+		# **每个模块自己的轴**：同一刚体上可能同时挂着两棵树的模块，
+		# 敌人焊上来的发动机按它自己核心的输出出力，和我的力顶着干。
+		var ax := _module_axes(t["module"], raw)
+		var mthr: float = ax["throttle"]
+		var msteer: float = ax["steer"]
+		var mstrafe: float = ax["strafe"]
+		if absf(msteer) >= STEER_INPUT_EPS:
+			steer_active = true
+		# 只看控制权：失控的装配体整块不响应输入，受控的照样解析（UAV 没有输入组也能跑）
+		var dir: Vector2 = t.dir
+		var demand := 0.0
+		match spec.channel:
+			ModuleDef.CH_TVC:
+				# 前进矢量：正油门给推力，转向轴给偏转
+				demand = maxf(mthr, 0.0)
+				dir = dir.rotated(-msteer * deg_to_rad(spec.gimbal_deg))
+			ModuleDef.CH_TVC_REV:
+				# 倒车矢量：负油门给推力。偏转取正号，因为推力本身朝车尾，
+				# 反号后正好得到与前进相反的阿克曼转向（按 D 车头左转）。
+				demand = maxf(-mthr, 0.0)
+				dir = dir.rotated(msteer * deg_to_rad(spec.gimbal_deg))
+			ModuleDef.CH_FORWARD:
+				# 线性推进组：成对同开，不参与左右舷差速
+				demand = mthr
+			ModuleDef.CH_STRAFE:
+				demand = mstrafe
+			ModuleDef.CH_TURN:
+				# 纯转向：左舷吃转向轴、右舷吃反号，油门完全不参与。
+				# 这样"脉冲前进"和"平滑转向"用的是两组独立喷口，互不污染。
+				# 转向轴同样按模块增益缩放，重甲/高抓地载具可以单独调沉。
+				var sg: float = t.module.def.steer_gain
+				demand = (msteer if spec.side == Types.Side.LEFT else -msteer) * sg
+			_:
+				# 差速：左右舷 = 油门 ± 转向轴 × 模块增益，再钳位。
+				# 增益按模块取，重车可以把转向调沉而不牺牲直线推力。
+				var b: float = msteer * t.module.def.steer_gain
+				if spec.side == Types.Side.LEFT:
+					demand = clampf(mthr + b, -1.0, 1.0)
+				else:
+					demand = clampf(mthr - b, -1.0, 1.0)
+		var amount := 0.0
+		if spec.reverse:
+			if demand < 0.0:
+				amount = -demand
+		elif demand > 0.0:
+			amount = demand
+		amount *= _thrust_scale(spec)
+		# 矮障碍：驱动与库仑抓地同乘这一系数，稳态速度因此严格按系数缩放
+		# （只削推力的话，库仑摩擦那一段不跟着降，履带会直接停在碎石堆上）
+		amount *= low_obstacle_scale
+		# 出力控制台：总控 × 这一路的分模块限幅。乘在最后一步，
+		# 所以通道形状（步态脉冲、差速、舵量）全部保持原样。
+		# 上限放到 MAX_OUTPUT_SCALE：>1 就是超载档，推力可以超出额定值。
+		var lim: float = output_scale * float(module_output.get(t["module"].uid, 1.0))
+		amount *= clampf(lim, 0.0, MAX_OUTPUT_SCALE)
+		# 性能随损：开了 performance_scaling 的模块按**自己**的血量比例掉额定出力。
+		# 乘在 demand 之后，所以残血时的满油门就是"75% 的力"，输入波形完全不变。
+		amount *= t["module"].output_scale()
+		if amount <= 0.0:
+			continue
+		var f_local: Vector2 = dir * (amount * spec.max_force)
+		force_sum += amount * spec.max_force
+		force_cap += spec.max_force
+		_net_thrust_dir += f_local
+		net_torque += (t.point - center_of_mass).cross(f_local)
+		applied.append({"f": f_local, "p": t.point, "m": t["module"]})
+	if force_cap > 0.0:
+		# 不封顶：超载档的出力比例会 > 1，油耗按平方项继续涨（见 `_burn_fuel`）。
+		_output_fraction = maxf(force_sum / force_cap, 0.0)
+	if applied.is_empty():
+		return
+	_thrusting = true
+
+	# 力矩死区：只在无转向输入、且净力矩小于"最大可用转向力矩 × 比例"时掐断
+	var cancel := 0.0
+	if not steer_active and _torque_capacity > 0.0:
+		if absf(net_torque) < _torque_capacity * TORQUE_DEADZONE_RATIO:
+			cancel = net_torque
+
+	for e in applied:
+		var world_f: Vector2 = global_transform.basis_xform(e.f)
+		apply_force(world_f, global_transform.basis_xform(e.p))
+		# 蹬地反作用：只有"靠摩擦力做功"的底盘才蹬（轮式 / 履带 / 步行）。
+		# 悬浮不接触地面；纯推进模块的反作用由上面的摩擦耦合自然带走，
+		# 这里不再施力，否则同一股力会被算两遍。
+		# 判定按**模块**：车尾还悬在甲板外时，它的推力不该凭空蹬在甲板上。
+		if support != null and is_instance_valid(support) and _on_support.has(e.m):
+			var ch: StringName = e.m.def.chassis
+			if ch == ModuleDef.CHASSIS_WHEEL or ch == ModuleDef.CHASSIS_TRACK or ch == ModuleDef.CHASSIS_WALKER:
+				var pt: Vector2 = global_transform * e.p
+				support.apply_force(-world_f, pt - support.global_position)
+	if absf(cancel) > 0.0:
+		apply_torque(-cancel)
+
+
+func _apply_friction(delta: float, terrain: float, steer: float) -> void:
+	# 抛射体不吃抓地摩擦：它靠初速飞，减速只来自碰撞与寿命
+	if is_ballistic:
+		return
+	# 摩擦权威为 0（悬浮件）：不施加摩擦与反作用。
+	# 但「不按就停」这条仍要生效——否则低速归零整段被跳过，
+	# 任何微小残余速度都抹不掉，车会一直自己往前漂。
+	if friction_authority <= 0.0:
+		var b2: Vector2 = support.velocity_at_world(_support_point) if (support != null and is_instance_valid(support)) else Vector2.ZERO
+		var bw2: float = support.angular_velocity if (support != null and is_instance_valid(support)) else 0.0
+		# 没有平移摩擦，但自转阻尼照常生效：悬浮前进仍是滑行，刹车/转向后自转会衰减。
+		# 不施加任何反作用给支撑面——悬浮不接触地面，力不该传下去。
+		var w2 := angular_velocity - bw2
+		if angular_authority > 0.0 and absf(w2) > 0.0001:
+			var mag_a2: float = angular_authority * (1.0 + 0.6 * absf(w2))
+			mag_a2 = minf(mag_a2, inertia * absf(w2) / delta)
+			apply_torque(-signf(w2) * mag_a2)
+		if not _thrusting:
+			if linear_velocity.distance_to(b2) < LOW_SPEED_DEADZONE:
+				linear_velocity = b2
+			if absf(angular_velocity - bw2) < LOW_SPIN_DEADZONE:
+				angular_velocity = bw2
+		return
+	_update_drift()
+	var scale := (DRIFT_FRICTION_SCALE if drifting else 1.0) * low_obstacle_scale
+	# 支撑参考系：踩在甲板上时，"安静"指的是**相对甲板**不动，而不是相对世界。
+	# 不改这一条，甲板拖着车跑时摩擦会把车按世界坐标刹停——车会从甲板上往后溜。
+	var on_deck: bool = support != null and is_instance_valid(support)
+	# 表面下限：甲板表面很涩，抓地差的车（轮式 260）踩上去也不容易被甩出去。
+	# 用"下限"而不是"乘数"：乘数会把高抓地的车一起放大，履带/机甲反而推不动自己。
+	var surf := 1.0
+	if _support_grip > 0.0 and friction_authority > 0.0:
+		surf = maxf(1.0, _support_grip / friction_authority)
+	var mu := friction_authority * terrain * scale * surf
+	# 甲板受到的切向力 = -(车受到的切向合力)：蹬地给 -F，摩擦反作用给 -f_car。
+	# 稳态时两者相加归零（车匀速、整体无净外力，甲板不该继续加速），
+	# 加速段与"被外力推动"的情况下不为零，甲板就跟着走。
+	var recoil: bool = on_deck
+	var base: Vector2 = support.velocity_at_world(_support_point) if on_deck else Vector2.ZERO
+	var v := linear_velocity - base
+	var speed := v.length()
+	if speed > 0.0001:
+		# 库仑型恒定阻力 + 少量粘性；钳到"本帧最多把速度刹到 0"，不允许反向。
+		var mag := mu + mass * LINEAR_DRAG_K * speed
+		mag = minf(mag, mass * speed / delta)
+		var f := -v / speed * mag
+		apply_central_force(f)
+		# 摩擦反作用只在"车相对甲板真的在滑"时施加。
+		# 不滑动（静摩擦）时不能算：否则匀速段/顶墙段的蹬地力会被等大反向的摩擦反作用抵消，
+		# 平台永远收不到净力——表现就是"只被推一下就停，不会持续被蹬着走"。
+		if recoil and speed > LOW_SPEED_DEADZONE:
+			support.apply_force(-f, _support_point - support.global_position)
+	# 例外：低速死区归零。库仑摩擦只会无限逼近 0，不写速度就永远停不下来。
+	# 写回的是**相对速度为零**——也就是跟着甲板走，而不是世界静止。
+	if not _thrusting and speed < LOW_SPEED_DEADZONE:
+		linear_velocity = base
+
+	var base_w: float = support.angular_velocity if on_deck else 0.0
+	var w := angular_velocity - base_w
+	if absf(w) > 0.0001:
+		var mag_a := (angular_authority * terrain + angular_authority * 0.6 * absf(w)) * scale * surf
+		mag_a = minf(mag_a, inertia * absf(w) / delta)
+		apply_torque(-signf(w) * mag_a)
+		# 角冲量的反作用同理：只有真在相对打滑时才传。
+		if recoil and absf(w) > LOW_SPIN_DEADZONE:
+			support.apply_torque(signf(w) * mag_a)
+	if absf(steer) < STEER_INPUT_EPS and absf(w) < LOW_SPIN_DEADZONE:
+		angular_velocity = base_w
+
+
+# ---------------------------------------------------------------- 查询
+
+func get_reference_module():
+	if controller_module != null and controller_module.state == Types.State.ACTIVE:
+		return controller_module
+	for m in modules:
+		if m.is_active():
+			return m
+	return null
+
+
+func get_control_forward() -> Vector2:
+	var m = get_reference_module()
+	if m == null:
+		return Vector2.RIGHT
+	var xf: Transform2D = global_transform * m.local_xform
+	return xf.basis_xform(Vector2.RIGHT).normalized()
+
+
+func get_muzzle_position() -> Vector2:
+	var m = get_reference_module()
+	if m == null:
+		return global_position
+	var xf: Transform2D = global_transform * m.local_xform
+	return xf.origin + get_control_forward() * (_poly_width(m.def.polygon) * 0.5 + 8.0)
+
+
+func find_module_by_shape_node(node: Node):
+	return _shape_to_module.get(node)
+
+
+## 取某个碰撞体的第 index 个形状节点（用于求命中面的法线）
+func _shape_node_of(body: CollisionObject2D, shape_index: int) -> CollisionShape2D:
+	var owner_id := body.shape_find_owner(shape_index)
+	if owner_id < 0:
+		return null
+	return body.shape_owner_get_owner(owner_id) as CollisionShape2D
+
+
+## 目标形状上"离给定世界点最近的一条边"的外法线。
+## 取"多边形中心 → 边中点"，不能取"中心 → 最近点"：
+## 最近点落在端点附近时会被拉成斜向，掠射角判定就全错了。
+func _face_normal_at(body: CollisionObject2D, shape_index: int, world_point: Vector2) -> Vector2:
+	var node := _shape_node_of(body, shape_index)
+	if node == null:
+		return Vector2.ZERO
+	var shape := node.shape
+	if shape is CircleShape2D:
+		var n := world_point - node.global_position
+		return n.normalized() if n.length_squared() > 0.0001 else Vector2.ZERO
+	var pts := PackedVector2Array()
+	if shape is ConvexPolygonShape2D:
+		pts = (shape as ConvexPolygonShape2D).points
+	elif shape is RectangleShape2D:
+		var h: Vector2 = (shape as RectangleShape2D).size * 0.5
+		pts = PackedVector2Array([
+			Vector2(-h.x, -h.y), Vector2(h.x, -h.y),
+			Vector2(h.x, h.y), Vector2(-h.x, h.y),
+		])
+	else:
+		return Vector2.ZERO
+	if pts.size() < 3:
+		return Vector2.ZERO
+	var center_local := Vector2.ZERO
+	for p in pts:
+		center_local += p
+	center_local /= float(pts.size())
+	var xf := node.global_transform
+	var center_world: Vector2 = xf * center_local
+	var best := INF
+	var best_normal := Vector2.ZERO
+	for i in pts.size():
+		var a: Vector2 = xf * pts[i]
+		var b: Vector2 = xf * pts[(i + 1) % pts.size()]
+		var seg := b - a
+		var t := clampf((world_point - a).dot(seg) / maxf(seg.length_squared(), 0.0001), 0.0, 1.0)
+		var d := world_point.distance_squared_to(a + seg * t)
+		if d < best:
+			best = d
+			var outward := (a + b) * 0.5 - center_world
+			if outward.length_squared() > 0.0001:
+				best_normal = outward.normalized()
+	return best_normal
+
+
+## 掠射角：速度与碰撞边的夹角。|v̂·n| = sin(掠射角)，0° 贴边滑、90° 正面撞。
+func _grazing_angle(v: Vector2, normal: Vector2) -> float:
+	if v.length_squared() < 0.0001:
+		return 90.0
+	return rad_to_deg(asin(clampf(absf(v.normalized().dot(normal)), 0.0, 1.0)))
+
+
+func active_core_count() -> int:
+	var n := 0
+	for m in modules:
+		if m.has_active_core():
+			n += 1
+	return n
+
+
+# ---------------------------------------------------------------- 绘制
+
+## 模块用**多边形 + 材质纹理**绘制（DESIGN §21.2）：
+## 外形仍然完全由 `ModuleDef.polygon` 决定，纹理只贴在多边形内部，不改变形状。
+## 六类材质各一张可平铺灰度图，最终颜色 = 模块配色 lerp 材质基色，
+## 所以"武器 / 装甲 / 骨架 / 机械 / 电路 / 发动机"能一眼分开，同时又保留阵营色。
+## 倒角：在轮廓内侧描一圈 1px 亮线，让每块模块有厚度，不改变形状与判定。
+const MODULE_EDGE_LIGHT := Color(1.0, 1.0, 1.0, 0.12)
+
+## UV 密度：局部坐标每 64px 走完一张纹理。数值越小纹理越细。
+const MAT_UV_TILE := 64.0
+## 材质基色住在 `artifact_materials.json`，这里只管"基色怎么用"。
+## 模块配色对材质的让步比例：0.65 时材质主导演色，原 color 只提供倾向。
+const MAT_COLOR_BLEND := 0.65
+
+static var _mat_tex_cache := {}
+
+
+## 材质贴图：路径由材质表给（默认 `assets/tex/mat_<material>.png`）。
+## 加载失败返回 null，退回纯色块。
+static func material_texture(mat: StringName) -> Texture2D:
+	if _mat_tex_cache.has(mat):
+		return _mat_tex_cache[mat]
+	var path := ArtifactMaterialsScript.texture_path(mat)
+	if path.is_empty():
+		path = "res://assets/tex/mat_%s.png" % String(mat)
+	var tex: Texture2D = load(path) if ResourceLoader.exists(path) else null
+	_mat_tex_cache[mat] = tex
+	return tex
+
+
+## 一块模块的最终颜色：模块配色 → 材质基色 → 多模块再轻微并入整机 tint。
+func _module_draw_color(m, multi: bool) -> Color:
+	var col: Color = m.def.color
+	var mat: Color = ArtifactMaterialsScript.color(m.def.material)
+	col = col.lerp(mat, MAT_COLOR_BLEND)
+	if multi:
+		col = col.lerp(tint, 0.15)
+	if not m.is_active():
+		col = Color(0.30, 0.30, 0.33)
+	return col
+
+
+## 本帧全部装配体的绘制耗时（微秒）。由 game.gd 的性能探针读走并清零。
+## 装配体是每帧重绘的（`_draw` 走 draw_* 逐块重建画布命令），弹丸一多就是成百上千次，
+## 这块开销发生在 `_physics_process` 之外，不走这个计数器就看不见。
+static var frame_draw_us := 0
+
+
+func _draw() -> void:
+	var _t := Time.get_ticks_usec()
+	_draw_body()
+	frame_draw_us += Time.get_ticks_usec() - _t
+
+
+func _draw_body() -> void:
+	var multi := modules.size() > 1
+	for m in modules:
+		var poly := PackedVector2Array()
+		for p in m.def.polygon:
+			poly.append(m.local_xform * p)
+		var col := _module_draw_color(m, multi)
+		var tex := material_texture(m.def.material)
+		if tex != null and m.is_active():
+			var cols := PackedColorArray()
+			var uvs := PackedVector2Array()
+			for p in poly:
+				cols.append(col)
+				uvs.append(p / MAT_UV_TILE)
+			draw_polygon(poly, cols, uvs, tex)
+		else:
+			draw_colored_polygon(poly, col)
+		var outline := poly.duplicate()
+		outline.append(poly[0])
+		draw_polyline(outline, Color(0, 0, 0, 0.65), 2.0)
+		# 内侧亮线：把多边形朝质心收 1px 再描一遍，做出"上表面 + 侧壁"的廉价体积感
+		var c := Vector2.ZERO
+		for p in poly:
+			c += p
+		c /= float(poly.size())
+		var inner := PackedVector2Array()
+		for p in poly:
+			var d: Vector2 = p - c
+			inner.append(p - d.normalized() * 1.0)
+		inner.append(inner[0])
+		draw_polyline(inner, MODULE_EDGE_LIGHT, 1.0)
+		if m.def.is_core:
+			draw_circle(m.local_xform * Vector2.ZERO, 3.0, Color(1.0, 0.85, 0.2))
+		# Contain 的外形（§25.11 ④）：被装件不进 modules，所以它不会被上面那段画到。
+		# 用**它自己的 local_xform**（不是宿主的）：炮基座会给它一份"基座正向"的朝向，
+		# 画出来必须和它实际开火/瞄准的方向一致（§25.11 ⑦）。
+		var proxy = m.display_proxy()
+		if proxy != null and proxy.def.polygon.size() >= 3:
+			var prox_poly := PackedVector2Array()
+			for p in proxy.def.polygon:
+				prox_poly.append(proxy.local_xform * p)
+			draw_colored_polygon(prox_poly, _module_draw_color(proxy, multi))
+			var prox_line := prox_poly.duplicate()
+			prox_line.append(prox_poly[0])
+			draw_polyline(prox_line, Color(0, 0, 0, 0.5), 1.5)
+			# 炮管也是"外形"的一部分：被装件不在 modules 里，上面那段炮管逻辑碰不到它。
+			_draw_barrel(proxy.local_xform, proxy)
+		# 炮管：纯动画。模块本身不转，只有这条画的矩形跟着 `turret_vis` 转，
+		# 受击判定始终是上面那块底座多边形。
+		_draw_barrel(m.local_xform, m)
+
+
+## 画一根炮管（装配体局部坐标）。`xf` 是这根炮管所属件（模块或它的 Contain 件）的位姿，
+## 零位就是那块件的 **+X**：普通炮塔是底座朝向，炮基座里的炮是**基座正向**（§25.11 ⑦）。
+func _draw_barrel(xf: Transform2D, m) -> void:
+	if m.def.barrel_len <= 0.0:
+		return
+	var ang: float = xf.get_rotation() + m.turret_vis
+	var dirv := Vector2.RIGHT.rotated(ang)
+	var perp := dirv.orthogonal()
+	var base: Vector2 = xf.origin
+	var hl: float = m.def.barrel_len
+	var hw: float = m.def.barrel_width * 0.5
+	var bp := PackedVector2Array([
+		base + perp * hw,
+		base + dirv * hl + perp * hw,
+		base + dirv * hl - perp * hw,
+		base - perp * hw,
+	])
+	draw_colored_polygon(bp, Color(0.34, 0.35, 0.38))
+	bp.append(bp[0])
+	draw_polyline(bp, Color(0, 0, 0, 0.65), 1.5)
+
+
+# ---------------------------------------------------------------- 几何工具
+
+static func polygon_centroid(poly: PackedVector2Array) -> Vector2:
+	if poly.size() < 3:
+		return Vector2.ZERO
+	var area2 := 0.0
+	var acc := Vector2.ZERO
+	var n := poly.size()
+	for i in n:
+		var a := poly[i]
+		var b := poly[(i + 1) % n]
+		var cr := a.cross(b)
+		area2 += cr
+		acc += (a + b) * cr
+	if absf(area2) < 1e-9:
+		return Vector2.ZERO
+	return acc / (3.0 * area2)
+
+
+## 均匀密度多边形绕自身质心的转动惯量（标量，二维）。
+static func polygon_inertia(m: float, poly: PackedVector2Array) -> float:
+	if poly.size() < 3:
+		return 0.0
+	var area2 := 0.0
+	var j_origin := 0.0
+	var n := poly.size()
+	for i in n:
+		var a := poly[i]
+		var b := poly[(i + 1) % n]
+		var cr := a.cross(b)
+		area2 += cr
+		j_origin += cr * (a.dot(a) + a.dot(b) + b.dot(b))
+	var area := absf(area2) * 0.5
+	if area < 1e-9:
+		return 0.0
+	j_origin /= 12.0
+	var rho := m / area
+	var i_origin := rho * j_origin
+	var centroid := polygon_centroid(poly)
+	return maxf(i_origin - m * centroid.length_squared(), 0.0)
+
+
+static func _poly_width(poly: PackedVector2Array) -> float:
+	var min_x := INF
+	var max_x := -INF
+	for p in poly:
+		min_x = minf(min_x, p.x)
+		max_x = maxf(max_x, p.x)
+	return max_x - min_x

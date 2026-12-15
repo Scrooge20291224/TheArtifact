@@ -79,7 +79,7 @@ python metaso_tool.py query --topic 2109958204902342656 --question "母舰 W0 �
 - 空场 300 帧位移 0.000 px；小车开 1294 px 后停在外壳内缘 x=794.3，支撑关系成立；
 - 55 块模块（46 墙 + 9 甲板）、总质量 558.4、1800×1800 单层、无核心无推进器；
 - 外壳 150×80 / armor、甲板 546×546；
-- 关键文件四项（`artifact/hull_artifact.gd`、`content/data/mothership.json`、`content/prefabs/mothership.gd`、`systems/cost_model.gd`）全部被召回。
+- 关键文件四项（`artifact/hull_artifact.gd`、`content/data/hulls.json`、`content/prefabs/mothership.gd`、`systems/cost_model.gd`）全部被召回。
 
 → **新文档 3 页全部被索引且可召回**，验收通过。
 

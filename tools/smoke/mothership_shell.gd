@@ -13,11 +13,11 @@ extends Node2D
 ## 本场景**不加载 arena / game.gd**：母舰与车都是这里自己焊的，
 ## 所以它测的是船壳本身，不是某一关的摆场。
 
-const Mothership = preload("res://content/prefabs/mothership.gd")
-const BakeServiceScript = preload("res://artifact/bake_service.gd")
-const LifecycleScript = preload("res://systems/lifecycle_service.gd")
-const EventBusScript = preload("res://core/event_bus.gd")
-const DemoDefs = preload("res://data/demo_defs.gd")
+const Mothership = preload("res://game/prefabs/mothership.gd")
+const BakeServiceScript = preload("res://engine/sim/body/bake_service.gd")
+const LifecycleScript = preload("res://engine/sim/rules/lifecycle_service.gd")
+const EventBusScript = preload("res://engine/core/event_bus.gd")
+const DemoDefs = preload("res://game/prefabs/demo_defs.gd")
 
 ## 静止验收：帧数与允许位移（像素）
 const STATIC_FRAMES := 300
@@ -49,7 +49,7 @@ func _ready() -> void:
 
 	_mother = Mothership.spawn(_bake)
 	if _mother == null:
-		push_error("[smoke] 母舰没能焊出来，检查 content/data/mothership.json")
+		push_error("[smoke] 母舰没能焊出来，检查 content/data/hulls.json")
 		await get_tree().process_frame
 		get_tree().quit(99)
 		return

@@ -1,0 +1,612 @@
+extends RefCounted
+
+## 模块定义表（数据层）：`res://game/data/modules.json`。
+##
+## 一条模块 = 一块 Artifact 的完整静态描述（形状 / 材料 / 底盘 / 推进器 / 能力）。
+##
+## **JSON 的键就是 ModuleDef 的字段名**，这是本文件唯一的约定：
+##   引擎拿字符串去模块里找字段，**有就写进去，没有就什么也不做**。
+##   所以这里没有字段白名单——ModuleDef 加一个字段，JSON 立刻能写，不用回来登记。
+##
+## 字段按用途分三段写（`draw` / `sim` / `wiring`），加载时合并成同一份扁平表：
+##   draw   → 形状、涂装、炮管长度（客户端只要这一段就能画）
+##   sim    → 质量/抓地/底盘/推进器/能力（只有跑逻辑的一端需要）
+##   wiring → inputs / outputs 信号口
+## `id` / `label` / `material` / `base` 留在顶层：material 同时决定"多沉"和"基色"。
+##
+## `base` 是"以另一条模块为底，本条目只写差异"（同一条可以套多层）。
+##
+## 只有四类键必须特判，因为它们要造对象或调方法，不是"往字段里塞值"：
+##   thrusters      → 逐条造 ThrusterSpec（每条同样按字段名填）
+##   abilities      → 按 type 选出能力类，其余键按能力字段名填
+##   inputs/outputs → add_input_port / add_output_port
+##   ability        → 只改已有能力的一段参数（可选 type 选改哪一种，默认炮塔）
+##
+## 三件容易混的事，也在这里划清楚：
+##   1. `material` 只写 id，质量/装甲/血量由材质密度推（artifact_materials.gd）；
+##   2. 弹药引用的是**模块 id**（`"bullet": "core:shell_heavy"`），不是内置枚举——
+##      mod 在 modules.json 里登记一个新弹种，炮塔就能直接引用；
+##   3. `id` / `label` 是身份与显示名，不是字段。内置内容一律带 `core:` 前缀，
+##      mod 内容用 `<mod_id>:<name>`，命名空间不同就不会撞 id。
+##
+## 单条不合法只跳过那一条并报错，不牵连整份文件。
+
+## 相对内容根（`content/`）的路径：外部同名文件优先，由 ContentResolver 决定从哪读。
+const DATA_PATH := "data/units/modules.json"
+## 玩家锻造出来的零件（DESIGN §24.4）：**一个文件一条模块**，id 一律 `forged:<文件名>`。
+## 与 `data/modules.json` 的条目同 schema，所以装配/进场那些下游代码一行不改。
+const FORGED_DIR := "data/forged"
+## 锻造件的命名空间前缀（内置件是 `core:`）
+const FORGED_PREFIX := "forged:"
+
+## 材质表只用来校验 material id；共用同一份预加载，避免两处各读一遍文件。
+const ArtifactMaterialsScript = preload("res://game/prefabs/artifact_materials.gd")
+const ContentResolver = preload("res://game/framework/content_resolver.gd")
+
+static var _db: Dictionary = {}
+static var _loaded := false
+
+
+static func ids() -> Array:
+	_ensure()
+	return _db.keys()
+
+
+## 命名空间：内置内容一律 `core:` 前缀，mod 用 `<mod_id>:`。
+## 已经带命名空间的 id 原样返回——所以调用点写不写前缀都能查到同一条，
+## 只有跨端传的 id（快照 def id）一定带前缀。
+static func qualify(id: StringName) -> StringName:
+	var s := String(id)
+	if s.is_empty() or s.contains(":"):
+		return id
+	return StringName("core:" + s)
+
+
+static func has(id: StringName) -> bool:
+	_ensure()
+	return _db.has(String(qualify(id)))
+
+
+static func label(id: StringName) -> String:
+	_ensure()
+	var e: Dictionary = _db.get(String(qualify(id)), {})
+	return String(e.get("label", String(id)))
+
+
+## 这个模块是不是抛射体（弹种）。炮塔的弹药白名单按这条判定：
+## 登记的模块只有真正写了 `ballistic` 的才能被当弹药用。
+static func is_ballistic(id: StringName) -> bool:
+	_ensure()
+	var e: Dictionary = _db.get(String(qualify(id)), {})
+	return bool(e.get("ballistic", false))
+
+
+## 造一个模块实例。**每次调用都新建**：载具/炮塔的覆盖参数只作用在这一份上，
+## 不会污染表里的原始数据（这也让"同一底盘、不同涂装"可以共存）。
+## overrides 的键和 JSON 一样是字段名，规则也一样：有就写，没有就跳过。
+## faction ≥ 0 时把所有炮塔的开火归属改成它（子弹不能打自己人）。
+## mirror 返回**镜像派生件**：就地翻面，不落盘、不登记、不进内容清单（DESIGN §23.8）。
+## 两侧各自从同一份 JSON 派生，结果必然一致。三种写法都收：
+##   false / ""  = 不翻；true / "y" = 左右翻；"x" = 上下翻（挂到车底用这个）。
+static func get_module(id: StringName, overrides: Dictionary = {}, faction: int = -1,
+		mirror: Variant = false) -> ModuleDef:
+	_ensure()
+	var key := String(qualify(id))
+	if not _db.has(key):
+		push_error("[module] 没有登记模块 id=%s（%s）" % [key, DATA_PATH])
+		return null
+	var d := _build(_db[key], key)
+	if d == null:
+		return null
+	for k in overrides:
+		_apply_field(d, String(k), overrides[k])
+	if faction >= 0:
+		_apply_faction(d, faction)
+	# 端口位置依赖**最终**多边形（overrides 可能换壳），所以放在最后解；
+	# 镜像则必须在解之后，因为它自己会改多边形与端口角度。
+	var perr := d.solve_ports()
+	if not perr.is_empty():
+		push_error("[module] %s" % perr)
+	var axis := mirror_axis_of(mirror)
+	if not String(axis).is_empty():
+		d.mirror_in_place(axis)
+	return d
+
+
+## 镜像件吸附时该翻哪个轴（§23.8）：两个轴里选"贴上去之后自身旋转最小"的那个，
+## 也就是让模块的 +X 尽量与车体前进方向一致——**炮管朝后就是这里选错了轴**。
+##
+## 为什么不给玩家两个键让他自己记：正确答案由**插座法线 + 自身端口角度**共同决定，
+## 同一个件挂车顶和挂车底答案正好相反。让人记这个等于让人记住旋转矩阵。
+## "" = 这个 id 或端口不存在（调用方原样不动）。
+static func upright_axis(id: StringName, port_id: StringName, socket_normal: Vector2) -> StringName:
+	var best := &""
+	var best_deg := INF
+	for axis in [&"y", &"x"]:
+		var d := get_module(id, {}, -1, axis)
+		var p = d.port(port_id) if d != null else null
+		if p == null:
+			continue
+		# 与 `ModuleDef.mated_xform` 同一个公式：端口法线转到与插座法线相反所需的角
+		var deg := absf(wrapf(rad_to_deg((-socket_normal).angle() - p.normal.angle()), -180.0, 180.0))
+		if deg < best_deg:
+			best_deg = deg
+			best = axis
+	return best
+
+
+## 镜像参数的三种写法 → 轴。`true` 沿用老语义 = 左右翻（`"y"`），老数据不用改。
+static func mirror_axis_of(v) -> StringName:
+	if v is bool:
+		return &"y" if v else &""
+	if v is String or v is StringName:
+		var s := String(v).strip_edges()
+		if s == "x" or s == "X" or s == "上下":
+			return &"x"
+		if s == "y" or s == "Y" or s == "true" or s == "左右":
+			return &"y"
+	return &""
+
+
+## 把炮弹的开火归属改成 faction。TurretAI 默认 HOSTILE，玩家侧的炮塔必须显式改，
+## 否则会在自己车上开火。
+static func _apply_faction(d: ModuleDef, faction: int) -> void:
+	for ab in d.abilities:
+		if ab is Abilities.TurretAI:
+			ab.bullet_faction = faction
+
+
+# ---------------------------------------------------------------- 构建
+
+static func _build(e: Dictionary, id: String) -> ModuleDef:
+	var d: ModuleDef
+	if e.has("base"):
+		# 继承：先造出底座那一条，再把本条目写的差异盖上去。
+		d = get_module(StringName(String(e["base"])))
+		if d == null:
+			push_error("[module] %s 的 base=%s 造不出来（已跳过）" % [id, String(e["base"])])
+			return null
+	else:
+		d = ModuleDef.new()
+	d.id = StringName(id)
+	for k in e:
+		var key := String(k)
+		if key == "id" or key == "base":
+			continue
+		_apply_field(d, key, e[k])
+	return d
+
+
+## 一个 JSON 键 → 一个字段。不认识的键什么都不做（字段化：键名即字段名）。
+static func _apply_field(d: ModuleDef, key: String, v) -> void:
+	match key:
+		"thrusters":
+			_add_thrusters(d, v)
+		"abilities":
+			_add_abilities(d, v)
+		"inputs":
+			_add_ports(d, v, true)
+		"outputs":
+			_add_ports(d, v, false)
+		"ability":
+			_patch_ability(d, v)
+		"mount":
+			_add_mount(d, v)
+		_:
+			if key in d:
+				d.set(key, _coerce(d.get(key), v))
+
+
+## 推进器：每条都是「ThrusterSpec 的字段名 → 值」，不另设 at/dir/force 这类缩写。
+## 两个字符串枚举仍然要翻译：side（left/right）、scope（local/assembly）。
+static func _add_thrusters(d: ModuleDef, v) -> void:
+	if not (v is Array):
+		return
+	for raw in v:
+		if not (raw is Dictionary):
+			continue
+		var t := ModuleDef.ThrusterSpec.new()
+		for k in raw:
+			var key := String(k)
+			match key:
+				"side":
+					t.side = Types.Side.RIGHT if String(raw[k]) == "right" else Types.Side.LEFT
+				"scope":
+					t.scope = Types.Scope.ASSEMBLY if String(raw[k]) == "assembly" else Types.Scope.LOCAL
+				_:
+					if key in t:
+						t.set(key, _coerce(t.get(key), raw[k]))
+		# 方向在构造时被归一化，走 set 就绕过了那一步，这里补回来。
+		t.direction = t.direction.normalized()
+		if t.max_force <= 0.0:
+			push_error("[module] %s 的推进器 max_force 必须大于 0（已跳过）" % String(d.id))
+			continue
+		d.thrusters.append(t)
+
+
+static func _add_abilities(d: ModuleDef, v) -> void:
+	if not (v is Array):
+		return
+	for raw in v:
+		if not (raw is Dictionary):
+			continue
+		var ab = _new_ability(StringName(String(raw.get("type", ""))))
+		if ab == null:
+			continue
+		_apply_ability_params(ab, raw)
+		d.abilities.append(ab)
+
+
+## 信号口：id / semantic / shape / default 四个键是口自己的构造参数，不是模块字段。
+## default 是"没接线时的默认来源"，空 = 按语义推导成 player.<semantic>。
+static func _add_ports(d: ModuleDef, v, is_input: bool) -> void:
+	if not (v is Array):
+		return
+	for raw in v:
+		if not (raw is Dictionary):
+			continue
+		var pid := StringName(String(raw.get("id", "")))
+		var sem := StringName(String(raw.get("semantic", "")))
+		var shape := StringName(String(raw.get("shape", "level" if is_input else "pulse")))
+		if is_input:
+			d.add_input_port(pid, sem, shape, StringName(String(raw.get("default", ""))))
+		else:
+			d.add_output_port(pid, sem, shape)
+
+
+## 结构对接端口（DESIGN §23）：`{"ports": [{"id": "front", "angle": 0}, …], "origin": [x, y]}`。
+## 只认两个键：端口自己的 id / angle，和可选的射线原点覆盖。位置与法线不写——
+## 那是从多边形现算的，写死会在 `overrides.polygon` 换壳后飘到车体外。
+static func _add_mount(d: ModuleDef, v) -> void:
+	if not (v is Dictionary):
+		return
+	var o = v.get("origin", null)
+	if o is Array and o.size() >= 2:
+		d.mount_origin = Vector2(float(o[0]), float(o[1]))
+		d.has_mount_origin = true
+	var arr = v.get("ports", [])
+	if not (arr is Array):
+		return
+	for raw in arr:
+		if not (raw is Dictionary):
+			continue
+		var pid := StringName(String(raw.get("id", "")))
+		if pid.is_empty():
+			push_error("[module] %s 的 mount.ports 有一条缺 id（已跳过）" % String(d.id))
+			continue
+		if d.port(pid) != null:
+			push_error("[module] %s 的端口 id=%s 重复（已跳过）" % [String(d.id), String(pid)])
+			continue
+		d.add_mount_port(pid, float(raw.get("angle", 0.0)))
+
+
+## 覆盖已有能力的一段参数（改这一份，不新增）。
+## `type` 可选：给了就只改这一类能力（weapon / radar / turret_ai …），
+## 不给就按老约定只改炮塔——载具模板都是这么写的。
+static func _patch_ability(d: ModuleDef, v) -> void:
+	if not (v is Dictionary):
+		return
+	var want := StringName(String(v.get("type", "")))
+	for ab in d.abilities:
+		if want.is_empty():
+			if ab is Abilities.TurretAI:
+				_apply_ability_params(ab, v)
+			continue
+		if String(_ability_type(ab)) == String(want):
+			_apply_ability_params(ab, v)
+
+
+## 能力实例 → 类型名。只在 `ability` 覆盖时用（按 type 选目标），
+## 与 `_new_ability` 那张表是一对：那边"名字 → 类"，这边"类 → 名字"。
+static func _ability_type(ab) -> StringName:
+	if ab is Abilities.TurretAI:
+		return &"turret_ai"
+	if ab is Abilities.Weapon:
+		return &"weapon"
+	if ab is Abilities.Howitzer:
+		return &"howitzer"
+	if ab is Abilities.Laser:
+		return &"laser"
+	if ab is Abilities.Radar:
+		return &"radar"
+	if ab is Abilities.MouseAim:
+		return &"mouse_aim"
+	if ab is Abilities.Wireless:
+		return &"wireless"
+	if ab is Abilities.Crush:
+		return &"crush"
+	if ab is Abilities.Gait:
+		return &"gait"
+	return &"?"
+
+
+# ---------------------------------------------------------------- 能力
+
+## 能力类型注册表：JSON 的 `type` 在这里落到具体的 ModuleAbility 子类。
+## 加一种新能力 = 这里多一行；能力的字段不用登记，直接写 JSON 就会 set 进去。
+static func _new_ability(t: StringName):
+	match t:
+		&"turret_ai":
+			return Abilities.TurretAI.new()
+		&"weapon":
+			return Abilities.Weapon.new()
+		&"howitzer":
+			return Abilities.Howitzer.new()
+		&"laser":
+			return Abilities.Laser.new()
+		&"crush":
+			return Abilities.Crush.new()
+		&"hacker":
+			return Abilities.Hacker.new()
+		&"capture":
+			return Abilities.Capture.new()
+		&"boarding_ai":
+			return Abilities.BoardingAI.new()
+		&"gait":
+			return Abilities.Gait.new()
+		&"boost":
+			return Abilities.Boost.new()
+		&"hover":
+			return Abilities.Hover.new()
+		&"handbrake":
+			return Abilities.Handbrake.new()
+		&"mouse_aim":
+			return Abilities.MouseAim.new()
+		&"radar":
+			return Abilities.Radar.new()
+		&"missile":
+			return Abilities.Missile.new()
+		&"homing":
+			return Abilities.Homing.new()
+		&"wireless":
+			return Abilities.Wireless.new()
+		&"pose_report":
+			return Abilities.PoseReport.new()
+		&"pose_servo":
+			return Abilities.PoseServo.new()
+		&"orbit":
+			return Abilities.Orbit.new()
+		&"shield_rail":
+			return Abilities.ShieldRail.new()
+		&"hinge_arm":
+			return Abilities.HingeArm.new()
+		&"uav_drive":
+			return Abilities.UavDrive.new()
+		&"command_point":
+			return Abilities.CommandPoint.new()
+		&"goto":
+			return Abilities.Goto.new()
+		&"oscillate":
+			return Abilities.Oscillate.new()
+	push_error("[module] 未知能力类型 type=%s（已跳过）" % String(t))
+	return null
+
+
+## 能力参数：键名即能力字段名，有就写、没有就跳过。
+## 只有几个键要翻译：`bullet`（模块 id → 弹种定义）、`bullet_aa` / `bullet_air`
+## （对空弹种，分别写进武器的 bullet_def_aa / 炮塔的 bullet_def_air）、
+## `faction`（字符串 → 阵营）。
+static func _apply_ability_params(a, p: Dictionary) -> void:
+	for k in p:
+		var key := String(k)
+		if key == "type":
+			continue
+		var v = p[k]
+		if key == "bullet" or key == "bullet_def" or key == "payload":
+			var mid := StringName(String(v))
+			if not is_ballistic(mid):
+				push_error("[module] 弹药 %s 没登记或不是抛射体（已忽略）" % String(mid))
+				continue
+			a.set("bullet_def", get_module(mid))
+			continue
+		if key == "bullet_aa":
+			a.set("bullet_def_aa", _bullet_ref(v))
+			continue
+		if key == "bullet_air":
+			a.set("bullet_def_air", _bullet_ref(v))
+			continue
+		if key == "faction":
+			a.set("bullet_faction", _faction(v))
+			continue
+		if key in a:
+			a.set(key, _coerce(a.get(key), v))
+
+
+static func _bullet_ref(v) -> ModuleDef:
+	var mid := StringName(String(v))
+	if not is_ballistic(mid):
+		push_error("[module] 对空弹药 %s 没登记或不是抛射体（已忽略）" % String(mid))
+		return null
+	return get_module(mid)
+
+
+# ---------------------------------------------------------------- 取值
+
+static func _poly(raw) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	if not (raw is Array):
+		return out
+	for p in raw:
+		if p is Array and p.size() >= 2:
+			out.append(Vector2(float(p[0]), float(p[1])))
+	return out
+
+
+static func _vec2(raw, fallback: Vector2) -> Vector2:
+	if raw is Array and raw.size() >= 2:
+		return Vector2(float(raw[0]), float(raw[1]))
+	return fallback
+
+
+static func _color(raw) -> Color:
+	if raw is Array and raw.size() >= 3:
+		var a := 1.0
+		if raw.size() >= 4:
+			a = float(raw[3])
+		return Color(float(raw[0]), float(raw[1]), float(raw[2]), a)
+	return Color(0.62, 0.62, 0.68)
+
+
+static func _faction(v) -> int:
+	if v is String:
+		match String(v):
+			"player":
+				return Types.Faction.PLAYER
+			"hostile", "enemy":
+				return Types.Faction.HOSTILE
+			"neutral":
+				return Types.Faction.NEUTRAL
+		return Types.Faction.HOSTILE
+	return int(v)
+
+
+## 按"目标字段现在的类型"把 JSON 值转过去。JSON 只有 float/bool/array/string，
+## 直接 set 会类型不匹配（Vector2 / Color / StringName / int 字段都会报错）。
+static func _coerce(current, v):
+	if current is Vector2:
+		return _vec2(v, current)
+	if current is Color:
+		return _color(v)
+	if current is PackedVector2Array:
+		return _poly(v)
+	if current is StringName:
+		return StringName(String(v))
+	if current is bool:
+		return bool(v)
+	if current is int:
+		return int(v)
+	if current is float:
+		return float(v)
+	return v
+
+
+# ---------------------------------------------------------------- 加载与校验
+
+## 把 `draw` / `sim` / `wiring` 三段摊平成一层：加载与校验都只认扁平表，
+## 于是"分段只是写法"，运行期没有两套读取路径。
+static func _flatten(e: Dictionary) -> Dictionary:
+	var out := {}
+	for k in e:
+		var key := String(k)
+		if key == "draw" or key == "sim" or key == "wiring":
+			var sub = e[k]
+			if sub is Dictionary:
+				for sk in sub:
+					out[sk] = sub[sk]
+			continue
+		out[key] = e[k]
+	return out
+
+
+static func _ensure() -> void:
+	if _loaded:
+		return
+	_loaded = true
+	var text := ContentResolver.read_text(DATA_PATH)
+	if text.is_empty():
+		push_error("[module] 所有内容根里都没有 %s" % DATA_PATH)
+		return
+	var parsed = JSON.parse_string(text)
+	if not (parsed is Dictionary):
+		push_error("[module] %s 不是合法 JSON 对象" % DATA_PATH)
+		return
+	var arr = parsed.get("modules", [])
+	if not (arr is Array):
+		push_error("[module] %s 缺 modules 数组" % DATA_PATH)
+		return
+	for i in arr.size():
+		var raw = arr[i]
+		if not (raw is Dictionary):
+			push_error("[module] 第 %d 条不是对象，跳过" % i)
+			continue
+		var e := _flatten(raw)
+		var id := String(qualify(StringName(String(e.get("id", "")))))
+		if id.is_empty():
+			push_error("[module] 第 %d 条缺 id，跳过" % i)
+			continue
+		if _db.has(id):
+			push_error("[module] id=%s 重复，跳过后一条" % id)
+			continue
+		e["id"] = id
+		var err := _validate(e)
+		if not err.is_empty():
+			push_error("[module] %s 不合法：%s（已跳过）" % [id, err])
+			continue
+		_db[id] = e
+	if _db.is_empty():
+		push_error("[module] %s 里一条合法模块都没有" % DATA_PATH)
+	_load_forged()
+
+
+## 扫 `data/forged/*.json`：**一个文件一条模块**，id 用文件名（`forged:<名字>`），
+## 文件里的 `id` 一律被覆盖——玩家改文件名就等于改 id，两个 id 同源没必要各写一份。
+## 单条坏只跳过那一条（与 modules.json 同一套容错）。
+static func _load_forged() -> void:
+	for rel in ContentResolver.list_files(FORGED_DIR):
+		if not rel.ends_with(".json"):
+			continue
+		var text := ContentResolver.read_text(rel)
+		if text.strip_edges().is_empty():
+			push_error("[module] %s 读不出来或内容为空（跳过）" % rel)
+			continue
+		var parsed = JSON.parse_string(text)
+		if not (parsed is Dictionary):
+			push_error("[module] %s 不是合法 JSON 对象（跳过）" % rel)
+			continue
+		# 允许两种写法：整条就是一个条目，或者包一层 `{"modules": [ … ]}`（取第一条）
+		var raw = parsed
+		if parsed.has("modules") and parsed["modules"] is Array and not (parsed["modules"] as Array).is_empty():
+			raw = (parsed["modules"] as Array)[0]
+		if not (raw is Dictionary):
+			push_error("[module] %s 里没有模块条目（跳过）" % rel)
+			continue
+		var name := rel.get_file().get_basename()
+		var id := FORGED_PREFIX + name
+		if _db.has(id):
+			push_error("[module] id=%s 重复，跳过后一条（%s）" % [id, rel])
+			continue
+		var e := _flatten(raw)
+		e["id"] = id
+		# 没写 label 就用文件名：玩家在托盘里看到的是自己起的名字，不是一串 id
+		if String(e.get("label", "")).is_empty():
+			e["label"] = name
+		var err := _validate(e)
+		if not err.is_empty():
+			push_error("[module] %s 不合法：%s（已跳过）" % [id, err])
+			continue
+		_db[id] = e
+
+
+## 扔掉缓存重新读一遍。锻造间写完盘之后调它，新件当场出现在装配间托盘里
+## （静态缓存跨场景保留，不重读就要重启才看得见）。
+static func reload() -> void:
+	_db = {}
+	_loaded = false
+	_ensure()
+
+
+## 只校验"字段化填不出来"的必要结构：形状、材质、底盘、能力类型、性能曲线。
+## 其余字段要么由通用写入兜住，要么写错了也只是没人读——不在这里拦。
+static func _validate(e: Dictionary) -> String:
+	# base 继承的条目本身可以只写差异（比如只换颜色），形状由底座提供。
+	if not e.has("base") and _poly(e.get("polygon", [])).size() < 3:
+		return "polygon 少于 3 点"
+	if e.has("material") and not ArtifactMaterialsScript.has(StringName(String(e["material"]))):
+		return "material=%s 没在 artifact_materials.json 里登记" % String(e["material"])
+	if e.has("chassis"):
+		var c := StringName(String(e["chassis"]))
+		if not [ModuleDef.CHASSIS_NONE, ModuleDef.CHASSIS_WHEEL, ModuleDef.CHASSIS_TRACK,
+				ModuleDef.CHASSIS_WALKER, ModuleDef.CHASSIS_HOVER].has(c):
+			return "chassis=%s 不是合法底盘" % String(c)
+	if bool(e.get("performance_scaling", false)):
+		var curve = e.get("performance_curve", [])
+		if not (curve is Array) or curve.is_empty():
+			return "performance_scaling 开着却没有 performance_curve"
+	var abil = e.get("abilities", [])
+	if abil is Array:
+		for a in abil:
+			if not (a is Dictionary):
+				return "abilities 里有不是对象的条目"
+			if String(a.get("type", "")).is_empty():
+				return "abilities 里有条目缺 type"
+	return ""

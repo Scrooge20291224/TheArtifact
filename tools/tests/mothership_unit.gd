@@ -13,9 +13,9 @@ extends Node2D
 ## 用法：godot --headless --path . res://tools/tests/mothership_unit.tscn
 ## 退出码 = 失败条数（0 = 全过）。
 
-const BakeServiceScript = preload("res://artifact/bake_service.gd")
-const LifecycleScript = preload("res://systems/lifecycle_service.gd")
-const EventBusScript = preload("res://core/event_bus.gd")
+const BakeServiceScript = preload("res://engine/sim/body/bake_service.gd")
+const LifecycleScript = preload("res://engine/sim/rules/lifecycle_service.gd")
+const EventBusScript = preload("res://engine/core/event_bus.gd")
 
 const STEP := 1.0 / 60.0
 
