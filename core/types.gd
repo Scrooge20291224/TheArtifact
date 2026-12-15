@@ -55,3 +55,8 @@ const LAYER_LOW_OBSTACLE := 16
 const H_AIR := 100.0
 ## 抛射重力（px/s²）。只参与榴弹的高度积分，不进 2D 刚体物理。
 const GRAVITY := 800.0
+
+## 伤害来源类别（DESIGN §25.11 ③）：**只用于"结构件对不同来源的豁免"**，
+## 不参与任何伤害数值。船体地板不吃动能、只吃范围伤害，靠的就是这一个标签。
+const DMG_KINETIC := &"kinetic"
+const DMG_AREA := &"area"

@@ -76,6 +76,12 @@ var chassis: StringName = CHASSIS_NONE
 ## 注意：Godot 的 layer 是刚体级的，做不到"同一刚体里有的形状挡、有的不挡"，
 ## 所以"通行"只能靠"有没有形状"来落——这是唯一的实现路径，不是省事。
 var no_collision := false
+## 船体件（DESIGN §25.11）：为真时运行时生成 `HullArtifact` 而不是 `ArtifactModule`。
+## 墙 / 地板仍由 `no_collision` 区分——**一个类、一个 flag**，不派生两个空壳类。
+var hull := false
+## 炮基座（外装甲）：为真时运行时生成 `HullGunMount`，它带**自己的正向**，
+## 装进去的武器件按基座正向求值（§25.11 ⑦）。必须同时 `hull = true`。
+var gun_mount := false
 ## 转向输入增益：缩放 `tank` 差速与 `turn` 纯转向通道的转向轴，不动油门。
 ## 重型/高抓地载具可以 <1，做出"加速快、转向沉"的手感，不必用质量同时兼顾两件事。
 var steer_gain := 1.0

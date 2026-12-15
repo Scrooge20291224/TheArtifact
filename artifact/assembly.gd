@@ -264,7 +264,8 @@ func bake(p_modules: Array) -> void:
 		# 只是物理上没有这一块——车和子弹都能穿过去。
 		# 碰撞层是刚体级的，做不到"同一刚体里有的形状挡、有的不挡"，
 		# 所以"通行"只能靠"有没有形状"来落。
-		if not m.def.no_collision:
+		# 问**实例**而不是定义：船体墙被打穿后会就地变成地板（§25.11 ③）。
+		if not m.is_passable():
 			var cs := CollisionShape2D.new()
 			var shape := ConvexPolygonShape2D.new()
 			# 显式拷贝：形状点必须是模块局部坐标，且不能与 ModuleDef 共用同一份数据
@@ -524,6 +525,12 @@ func _rebuild_abilities(com: Vector2) -> void:
 			if not mine and not a.self_driven:
 				continue
 			abilities.append({"ability": a, "module": m})
+		# 船体墙的 Contain 代理（§25.11 ④）：登记的是**被装那件自己的能力**，
+		# 能力求值时拿到它自己（位姿已同步到宿主）。被装件不进 modules，
+		# 所以这里不登记它就等于"槽位装了炮却不响"。
+		if mine:
+			for e in m.proxy_abilities():
+				abilities.append(e)
 
 	for e in abilities:
 		for spec in e["ability"].collect_thrusters(self, e["module"]):
@@ -2011,7 +2018,8 @@ func _refresh_support() -> void:
 		if other == self or not is_instance_valid(other):
 			continue
 		for om in other.modules:
-			if not om.def.no_collision or not om.is_active():
+			# 同样问实例：船体墙被打穿后变地板，才应该成为可踩的支撑面。
+			if not om.is_passable() or not om.is_active():
 				continue
 			var inv: Transform2D = (other.global_transform * om.local_xform).affine_inverse()
 			var poly: PackedVector2Array = om.def.polygon
@@ -2795,24 +2803,45 @@ func _draw_body() -> void:
 		draw_polyline(inner, MODULE_EDGE_LIGHT, 1.0)
 		if m.def.is_core:
 			draw_circle(m.local_xform * Vector2.ZERO, 3.0, Color(1.0, 0.85, 0.2))
+		# Contain 的外形（§25.11 ④）：被装件不进 modules，所以它不会被上面那段画到。
+		# 用**它自己的 local_xform**（不是宿主的）：炮基座会给它一份"基座正向"的朝向，
+		# 画出来必须和它实际开火/瞄准的方向一致（§25.11 ⑦）。
+		var proxy = m.display_proxy()
+		if proxy != null and proxy.def.polygon.size() >= 3:
+			var prox_poly := PackedVector2Array()
+			for p in proxy.def.polygon:
+				prox_poly.append(proxy.local_xform * p)
+			draw_colored_polygon(prox_poly, _module_draw_color(proxy, multi))
+			var prox_line := prox_poly.duplicate()
+			prox_line.append(prox_poly[0])
+			draw_polyline(prox_line, Color(0, 0, 0, 0.5), 1.5)
+			# 炮管也是"外形"的一部分：被装件不在 modules 里，上面那段炮管逻辑碰不到它。
+			_draw_barrel(proxy.local_xform, proxy)
 		# 炮管：纯动画。模块本身不转，只有这条画的矩形跟着 `turret_vis` 转，
 		# 受击判定始终是上面那块底座多边形。
-		if m.def.barrel_len > 0.0:
-			var ang: float = m.local_xform.get_rotation() + m.turret_vis
-			var dirv := Vector2.RIGHT.rotated(ang)
-			var perp := dirv.orthogonal()
-			var base: Vector2 = m.local_xform.origin
-			var hl: float = m.def.barrel_len
-			var hw: float = m.def.barrel_width * 0.5
-			var bp := PackedVector2Array([
-				base + perp * hw,
-				base + dirv * hl + perp * hw,
-				base + dirv * hl - perp * hw,
-				base - perp * hw,
-			])
-			draw_colored_polygon(bp, Color(0.34, 0.35, 0.38))
-			bp.append(bp[0])
-			draw_polyline(bp, Color(0, 0, 0, 0.65), 1.5)
+		_draw_barrel(m.local_xform, m)
+
+
+## 画一根炮管（装配体局部坐标）。`xf` 是这根炮管所属件（模块或它的 Contain 件）的位姿，
+## 零位就是那块件的 **+X**：普通炮塔是底座朝向，炮基座里的炮是**基座正向**（§25.11 ⑦）。
+func _draw_barrel(xf: Transform2D, m) -> void:
+	if m.def.barrel_len <= 0.0:
+		return
+	var ang: float = xf.get_rotation() + m.turret_vis
+	var dirv := Vector2.RIGHT.rotated(ang)
+	var perp := dirv.orthogonal()
+	var base: Vector2 = xf.origin
+	var hl: float = m.def.barrel_len
+	var hw: float = m.def.barrel_width * 0.5
+	var bp := PackedVector2Array([
+		base + perp * hw,
+		base + dirv * hl + perp * hw,
+		base + dirv * hl - perp * hw,
+		base - perp * hw,
+	])
+	draw_colored_polygon(bp, Color(0.34, 0.35, 0.38))
+	bp.append(bp[0])
+	draw_polyline(bp, Color(0, 0, 0, 0.65), 1.5)
 
 
 # ---------------------------------------------------------------- 几何工具

@@ -25,6 +25,21 @@
 
 				{"material": "player_spawn", "rect": [-1300, -120, 240, 240]}
 			]
+		},
+		{
+			"id": "shipyard",
+			"label": "船坞 · 试船场",
+			"comment": "空箱庭外壳 + 一个玩家出生点，专门给「摆一艘大船自己开着试」用：没有杂墙，1800² 的母舰正好居中。",
+			"regions": [
+				{"material": "ground", "rect": [-1560, -1560, 3120, 3120]},
+
+				{"material": "wall_boundary", "rect": [-1560, -1560, 3120, 60]},
+				{"material": "wall_boundary", "rect": [-1560, 1500, 3120, 60]},
+				{"material": "wall_boundary", "rect": [-1560, -1560, 60, 3120]},
+				{"material": "wall_boundary", "rect": [1500, -1560, 60, 3120]},
+
+				{"material": "player_spawn", "rect": [-1300, -120, 240, 240]}
+			]
 		}
 	]
 }

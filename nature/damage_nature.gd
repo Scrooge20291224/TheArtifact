@@ -194,7 +194,8 @@ func _physics_tick(delta: float) -> void:
 			if frac > 0.0:
 				plan.append([b, m, dps * dt * frac])
 	for e in plan:
-		lifecycle.damage(e[0], e[1], e[2])
+		# 范围伤害：地板/船体对它的豁免与动能不同（§25.11 ③），所以要带类别。
+		lifecycle.damage(e[0], e[1], e[2], Types.DMG_AREA)
 
 
 ## 某块模块这一跳能吃到的剂量份额（0..1）。

@@ -18,10 +18,14 @@ func _bake():
 	return bake_ref.get_ref() if bake_ref != null else null
 
 
-func damage(assembly, module, amount: float) -> void:
+func damage(assembly, module, amount: float, kind: StringName = Types.DMG_KINETIC) -> void:
 	if not is_instance_valid(assembly) or module == null:
 		return
 	if module.state == Types.State.DESTROYED or amount <= 0.0:
+		return
+	# 船体件自己结算结构伤害（墙变地板 / 地板怕炸不怕撞，§25.11 ③）。
+	# 返回 true = 已经处理完，不再走通用的两段血量。
+	if module.absorb_structural_damage(assembly, amount, kind):
 		return
 	if module.state == Types.State.WRECK or module.state == Types.State.DISABLED:
 		# 第二段血量：残骸/被禁用的核心被打到耐久归零才真正消失

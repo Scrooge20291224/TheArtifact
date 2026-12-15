@@ -52,6 +52,7 @@ const ContentCache = preload("res://net/content_cache.gd")
 const ContentHost = preload("res://net/content_host.gd")
 const ContentClient = preload("res://net/content_client.gd")
 const LevelLoader = preload("res://content/prefabs/level_loader.gd")
+const Mothership = preload("res://content/prefabs/mothership.gd")
 const ModuleDefs = preload("res://content/prefabs/module_defs.gd")
 const BuildFile = preload("res://content/prefabs/build_file.gd")
 const ForgeRules = preload("res://content/prefabs/forge_rules.gd")
@@ -102,6 +103,7 @@ func _ready() -> void:
 	await _t_content_manifest()
 	await _t_external_level()
 	await _t_level_file()
+	await _t_hull_blueprint()
 	await _t_content_protocol()
 	await _t_content_channel()
 	await _t_content_landing()
@@ -1374,6 +1376,23 @@ func _t_level_file() -> void:
 	_ok(String(LevelLoader.level_def(&"dock_demo").get("_marker", "")) == "", "撤掉关卡文件后回内置关卡")
 	_ok(ContentResolver.source_of("data/npcs.json") != src, "关卡目录也一起撤了")
 	_rm_tree(src)
+
+
+## 船体蓝图 + 关卡摆放（DESIGN §25.11）：大船是数据，关卡只说"哪一型、摆哪儿"。
+func _t_hull_blueprint() -> void:
+	var bp: Dictionary = Mothership.blueprint(&"core:mothership_corvette")
+	_ok(not bp.is_empty() and Mothership.size_of(bp) == Vector2(1800.0, 1800.0),
+		"蓝图表里查得到母舰（占地 %.0f²）" % Mothership.size_of(bp).x)
+	_ok(Mothership.blueprint(&"core:no_such_hull").is_empty(), "查不到的蓝图返回空，不瞎猜")
+	var lv: Dictionary = LevelLoader.level_def(&"mothership")
+	_ok(String(lv.get("map", "")) == "shipyard", "母舰关放在空船坞地图上")
+	var hs = lv.get("hulls", [])
+	_ok(hs is Array and hs.size() == 1
+		and String(hs[0].get("blueprint", "")) == "core:mothership_corvette",
+		"关卡用 blueprint + pos 摆船，不写死几何")
+	var m: Dictionary = ContentManifest.build(&"mothership")
+	_ok(ContentManifest.names(m).has("data/mothership.json"), "清单把船体蓝图算进依赖")
+	_ok(ContentManifest.is_clean(m), "母舰关的引用完整（地图 / 蓝图 / 炮件都在）")
 
 
 ## 内容协议（NETPLAY 第 4 步）：两类契约——消息往返、半帧/坏帧的边界。

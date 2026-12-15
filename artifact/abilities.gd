@@ -1599,7 +1599,13 @@ class TurretAI extends ModuleAbility:
 		if turret_mount:
 			# 炮塔模块**不动**：模块没有本体变换，也没有会转的碰撞形状。
 			# 这里只推进"画出来的炮管"朝向，命中判定永远落在底座多边形上。
-			var raw_want := angle_difference(body.global_rotation, to_aim.angle())
+			#
+			# 零位取**炮座自己的世界旋转**，不是整车旋转（DESIGN §25.11 ⑦）：
+			# 外装甲（炮基座）可以斜着贴，它的正向不是车头方向。用整车旋转当零位，
+			# 画出来的炮管会和实际出膛方向差一个基座角——看着"打偏了"，其实只是渲染错。
+			# 普通炮塔的局部旋转是 0，所以这一条对它们完全等价。
+			var mount_xf: Transform2D = body.global_transform * module.local_xform
+			var raw_want := angle_difference(mount_xf.get_rotation(), to_aim.angle())
 			var cur: float = module.turret_vis
 			var step: float = deg_to_rad(turret_rate_deg) * delta
 			var err_m := angle_difference(cur, raw_want)

@@ -98,9 +98,10 @@ func control(asm, source):
 ## 对某台装配体的某块模块造成伤害。**必须走这条**：和子弹/碾压同一套结算，
 ## 状态机（活跃 → 残骸 → 消失）才会跟着更新；直接改 `module.hp` 会绕过它。
 ## 关卡的自检/脚本化伤害用它，不用自己算装甲或碰撞。
-func damage(asm, module, amount: float) -> void:
+## `kind` 取 `Types.DMG_KINETIC` / `Types.DMG_AREA`：船体地板只吃后者（§25.11 ③）。
+func damage(asm, module, amount: float, kind: StringName = Types.DMG_KINETIC) -> void:
 	if game == null or asm == null or module == null:
 		return
 	if asm.lifecycle == null:
 		return
-	asm.lifecycle.damage(asm, module, amount)
+	asm.lifecycle.damage(asm, module, amount, kind)

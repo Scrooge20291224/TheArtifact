@@ -27,6 +27,7 @@ const ContentManifestScript = preload("res://content/content_manifest.gd")
 const NatureMaterialsScript = preload("res://content/prefabs/nature_materials.gd")
 const ModuleDefsScript = preload("res://content/prefabs/module_defs.gd")
 const VehiclePrefabsScript = preload("res://content/prefabs/vehicles.gd")
+const MothershipScript = preload("res://content/prefabs/mothership.gd")
 const VisionAIScript = preload("res://content/ai/vision_ai.gd")
 const NatureMarkerScript = preload("res://nature/nature_marker.gd")
 
@@ -115,7 +116,8 @@ static func load_level(host, level_id: StringName, mode := "") -> Dictionary:
 	var out := {
 		"level": key, "mode": mode, "spawn": null, "spawn_consumed": false, "spawns": {},
 		"walls": 0, "low_obstacles": 0, "markers": 0,
-		"npcs": [], "hunters": [], "hunter_asms": [], "manifest": manifest,
+		"npcs": [], "hunters": [], "hunter_asms": [], "hulls": [],
+		"manifest": manifest,
 	}
 	var lv: Dictionary = level_def(level_id)
 	if lv.is_empty():
@@ -130,6 +132,15 @@ static func load_level(host, level_id: StringName, mode := "") -> Dictionary:
 	out["markers"] = map_res["markers"]
 	out["spawns"] = map_res["spawns"]
 
+	# 大型载具（母舰）：关卡只说"哪一型蓝图、摆哪儿"，几何全在母舰蓝图表里。
+	# 放在 NPC 之后、玩家出生之前：船先就位，玩家落点才有东西可看。
+	for p in lv.get("hulls", []):
+		if not (p is Dictionary):
+			continue
+		var hull_rec := _spawn_hull(host, p)
+		if not hull_rec.is_empty():
+			out["hulls"].append(hull_rec)
+
 	for p in lv.get("npcs", []):
 		if not (p is Dictionary):
 			continue
@@ -143,6 +154,28 @@ static func load_level(host, level_id: StringName, mode := "") -> Dictionary:
 
 	_respawn_player(host, lv, map_res["spawns"], mode, out)
 	return out
+
+
+## 摆一艘大型载具。`{blueprint, pos, rot, faction}`：
+## `blueprint` 是 `data/mothership.json` 的 hulls id，几何与炮位全在蓝图里；
+## 关卡只决定**位置与朝向**——同一型船可以在不同关卡摆出好几艘。
+static func _spawn_hull(host, placement: Dictionary) -> Dictionary:
+	var id := StringName(String(placement.get("blueprint", "")))
+	var lay: Dictionary = MothershipScript.blueprint(id)
+	if lay.is_empty():
+		return {}
+	if host == null or not ("bake" in host) or host.bake == null:
+		push_error("[level] 没有 bake，船体 %s 没生成" % String(id))
+		return {}
+	var body = MothershipScript.spawn(host.bake, lay)
+	if body == null:
+		return {}
+	body.global_position = _vec2(placement.get("pos"), Vector2.ZERO)
+	body.rotation = deg_to_rad(float(placement.get("rot", 0.0)))
+	print("[level] 船体 %s 就位：%d 块模块 · 质量 %.1f · 位置 %s" % [
+		String(lay.get("id", String(id))), body.modules.size(), body.mass,
+		str(body.global_position)])
+	return {"blueprint": String(lay.get("id", String(id))), "asm": body}
 
 
 ## 玩家出生：地图上有 player 出生点就站到正中，并对"该模式要拆"的出生点做析构。
@@ -409,4 +442,12 @@ static func _validate_level(e: Dictionary) -> String:
 		var npc_id := String(p.get("npc", ""))
 		if not _npcs.has(npc_id):
 			return "引用了未登记的 NPC %s" % npc_id
+	var hulls = e.get("hulls", [])
+	if not (hulls is Array):
+		return "hulls 必须是数组"
+	for p in hulls:
+		if not (p is Dictionary):
+			return "hulls 里有不是对象的条目"
+		if String(p.get("blueprint", "")).is_empty():
+			return "hulls 里的条目缺 blueprint"
 	return ""

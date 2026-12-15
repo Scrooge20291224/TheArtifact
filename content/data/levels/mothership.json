@@ -1,0 +1,13 @@
+{
+	"schema": 1,
+	"comment": "母舰试船关（DESIGN §25.10 W0 / §25.11）。空船坞 + 一艘母舰：关卡只说'哪一型蓝图、摆在哪儿'，船体几何全在 content/data/mothership.json 的 hulls 里。加载方式：lobby 里填这个文件的路径，或启动参数 -- --level res://content/data/levels/mothership.json。",
+	"id": "mothership",
+	"label": "母舰 · 船坞试船",
+	"map": "shipyard",
+	"mode": "story",
+	"player_rot": 0,
+	"hulls": [
+		{"blueprint": "core:mothership_corvette", "pos": [0, 0], "rot": 0}
+	],
+	"npcs": []
+}

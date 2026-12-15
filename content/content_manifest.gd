@@ -29,6 +29,8 @@ const F_MAP := "data/map.json"
 const F_NPCS := "data/npcs.json"
 const F_VEHICLES := "data/vehicles.json"
 const F_MODULES := "data/modules.json"
+## 船体蓝图表（母舰/大型载具）：关卡里的 `hulls` 引它（§25.11）。
+const F_MOTHERSHIP := "data/mothership.json"
 const F_ARTIFACT_MAT := "data/artifact_materials.json"
 const F_NATURE_MAT := "data/nature_materials.json"
 
@@ -122,6 +124,7 @@ static func build(level_id: StringName) -> Dictionary:
 			else:
 				_walk_map(ctx, m, _child(root, F_MAP))
 		_walk_npcs(ctx, e.get("npcs", []), root)
+		_walk_hulls(ctx, e.get("hulls", []), root)
 		_walk_vehicle(ctx, PLAYER_VEHICLE, root)
 	return _result(ctx, StringName(lid))
 
@@ -192,6 +195,26 @@ static func _walk_npcs(ctx: Dictionary, refs, chain: PackedStringArray) -> void:
 			_broken(ctx, "NPC %s" % nid, _child(chain, F_NPCS))
 			continue
 		_walk_vehicle(ctx, String(n.get("vehicle", "")), _child(chain, F_NPCS))
+
+
+## 关卡里的船（`hulls`）：确认蓝图登记过，并把蓝图里的炮件拉进模块依赖。
+static func _walk_hulls(ctx: Dictionary, refs, chain: PackedStringArray) -> void:
+	if not (refs is Array) or refs.is_empty():
+		return
+	var db = _json(ctx, F_MOTHERSHIP, chain)
+	if not (db is Dictionary):
+		return
+	for r in refs:
+		if not (r is Dictionary):
+			continue
+		var hid := String(r.get("blueprint", ""))
+		var h = _find(db, "hulls", hid)
+		if h == null:
+			_broken(ctx, "船体 %s" % hid, _child(chain, F_MOTHERSHIP))
+			continue
+		var guns = h.get("guns", null)
+		if guns is Dictionary:
+			_walk_module(ctx, String(guns.get("module", "")), _child(chain, F_MOTHERSHIP))
 
 
 static func _walk_vehicle(ctx: Dictionary, vid: String, chain: PackedStringArray) -> void:

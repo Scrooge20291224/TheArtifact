@@ -196,3 +196,34 @@ func set_live_port(port_id: StringName, semantic: StringName, shape: StringName)
 
 func clear_live_port(port_id: StringName) -> void:
 	live_ports.erase(port_id)
+
+
+# ---------------------------------------------------------------- 船体钩子（DESIGN §25.11）
+#
+# 下面四个默认实现就是"普通模块"的行为，只有 `HullArtifact` 会改写它们。
+# 放在基类而不是到处写 `is HullArtifact`：调用点各判一次类型，等于把
+# "墙变地板"这条规则散进物理、伤害、绘制三处，迟早有一处漏掉。
+
+## 是否可通行（不出碰撞形状）。默认读定义的 `no_collision`。
+## **形态是实例的、定义是共享的**，所以墙→地板的就地转化只能改写这里，
+## 绝不能回写 `def.no_collision`——那份定义被所有同型号模块共用。
+func is_passable() -> bool:
+	return def.no_collision
+
+
+## 结构伤害入口。返回 true = 这块模块自己结算完了，通用的两段血量不再执行。
+## `kind` 取 `Types.DMG_KINETIC` / `Types.DMG_AREA`，只用于"吃不吃这类伤害"。
+func absorb_structural_damage(_assembly, _amount: float, _kind: StringName) -> bool:
+	return false
+
+
+## 额外能力登记：[{ability, module}]。船体墙用它把 `Contain` 那件的能力代理出来，
+## 所以能力求值时拿到的是**真件自己**（位置/朝向已同步到宿主，血量与冷却留在它身上）。
+func proxy_abilities() -> Array:
+	return []
+
+
+## 外形代理：额外画出来的那一件（Contain）。默认没有。
+func display_proxy():
+	return null
+
