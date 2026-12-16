@@ -1,19 +1,22 @@
 extends RefCounted
 
-## 母舰船壳加载器（DESIGN §25.11，W0）。
+## 母舰船壳加载器（DESIGN §25.11，W0 / §25.17 起可驾驶）。
 ##
-## 数据在 `content/data/hulls.json` 的 **hulls 蓝图表**：尺寸、墙厚/分段、甲板分块、炮位。
-## 这里只把参数摊成"墙 + 地板"的模块清单，交给 `BakeService.spawn_component`
-## 焊成**一个**刚体。**没有推进器、没有核心**——母舰不是车，是静止阵地：
-## 被打只有极轻微的物理位移，省掉一艘巨舰的动力学。
+## 数据在 `content/data/hulls.json` 的 **hulls 蓝图表**：尺寸、墙厚/分段、甲板分块、炮位，
+## 以及 §25.17 加的 `drive`（两条履带）与 `bridge`（舰桥无线模块）。
+## 这里只把参数摊成"墙 + 地板 + 履带 + 舰桥"的模块清单，交给 `BakeService.spawn_component`
+## 焊成**一个**刚体。**没有核心**——母舰的控制权只能来自舰桥那条无线配对（§25.17）。
 ##
 ## 船**摆在哪里是关卡的事**：`content/data/levels/*.json` 里写
 ## `{"blueprint": "core:mothership_corvette", "pos": [0, 0]}`，由 `LevelLoader` 调 `spawn`。
 ## 本文件不认关卡、不认场景，只认蓝图。
 ##
-## 两种件都是 `HullArtifact`（`ModuleDef.hull = true`）：
+## 四种件都是 `HullArtifact`（`ModuleDef.hull = true`）或普通模块：
 ##   墙   = 有碰撞、挡人挡弹；
-##   地板 = 无碰撞、可通行（`no_collision`），踩上去能拿到 `surface_grip`。
+##   地板 = 无碰撞、可通行（`no_collision`），踩上去能拿到 `surface_grip`；
+##   履带 = 无碰撞、可通行，带推力与抓地（§25.17）；
+##   舰桥 = 无碰撞的无线模块，是这艘船唯一的控制入口。
+
 ##
 ## 一份 `ModuleDef` 只带**一个**多边形，所以横墙与竖墙各建一份定义：
 ## 分段长度在两条边上本来就不相等，共用一份定义会让其中一条的碰撞形状是错的。
@@ -25,6 +28,7 @@ const ModuleDefs = preload("res://game/prefabs/module_defs.gd")
 
 const WALL_ID := &"core:hull_wall"
 const FLOOR_ID := &"core:hull_floor"
+const TRACK_ID := &"core:hull_track"
 
 
 ## 读蓝图。`id` 省略时取第一条（只有一型船时够用）；
@@ -175,7 +179,92 @@ static func build_specs(lay: Dictionary) -> Array:
 		var gp := Vector2(wall_x * (-1.0 if gate_side == "left" else 1.0), mid) if gate_on_v \
 			else Vector2(mid, wall_y * (-1.0 if gate_side == "top" else 1.0))
 		specs.append({"def": gate_def, "xform": Transform2D(0.0, gp)})
+
+	specs.append_array(_drive_specs(lay, inner, thickness))
 	return specs
+
+
+## 履带 + 舰桥（§25.17）。两条履带贴着甲板左右内缘各一条，舰桥是甲板上的一块无线模块。
+##
+## 三件事必须这么写：
+##   1. 履带是 `no_collision` 的**可通行件**：它得在甲板层里（车压过去而不被挡住），
+##      但仍要计入质量/惯性，所以 mass / hp 显式给（豁免件不过"面积 × 密度"）。
+##   2. 直行推力走 `CH_FORWARD` + `Scope.ASSEMBLY`：力一律作用在质心，
+##      整船配重怎么变都只平移不甩尾（魔毯那条经验，悬浮换成履带不变）。
+##   3. 转舷走 `CH_TURN` 的首尾横推**力偶**：二维刚体里"左履带正转、右履带反转"
+##      的净效果就是一个纯力偶（r×F 里纵向力乘横向偏置恒为零），
+##      所以不要去摆"左右各一台纵向喷口"——那只会得到零转矩。
+##
+## 几何上必须和甲板**重叠**：`spawn_component` 按多边形接触补 links，
+## 不接触就是一棵独立的游离树，配对/信号全都上溯不到这艘船。
+static func _drive_specs(lay: Dictionary, inner: Vector2, thickness: float) -> Array:
+	var out: Array = []
+	var drive: Dictionary = lay.get("drive", {})
+	if not bool(drive.get("enabled", false)):
+		return out
+	var width := maxf(float(drive.get("track_width", 70.0)), 8.0)
+	var length := maxf(inner.y - 80.0, 40.0)
+	var def := _make_track_def(drive, Vector2(width, length))
+	var x := inner.x * 0.5 - 8.0 - width * 0.5
+	for sx in [-1.0, 1.0]:
+		out.append({"def": def, "xform": Transform2D(0.0, Vector2(x * sx, 0.0))})
+
+	var bridge: Dictionary = lay.get("bridge", {})
+	var bridge_id := StringName(String(bridge.get("module", "")))
+	if bridge_id != &"":
+		var bd := ModuleDefs.get_module(bridge_id, {
+			"no_collision": bool(bridge.get("no_collision", true)),
+		})
+		if bd == null:
+			push_error("[mothership] 舰桥模块 %s 造不出来（这艘船将没有控制入口）" % String(bridge_id))
+		else:
+			var off: Array = bridge.get("offset", [0.0, 0.0])
+			out.append({"def": bd, "xform": Transform2D(0.0,
+				Vector2(float(off[0]), float(off[1])))})
+	return out
+
+
+## 一条履带的定义。`wh` 是这条履带的多边形尺寸（宽 × 长，长沿舰体纵轴）。
+static func _make_track_def(drive: Dictionary, wh: Vector2) -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = TRACK_ID
+	d.polygon = ModuleDef.make_rect(wh.x, wh.y)
+	d.material = ModuleDef.MAT_FRAME
+	var col: Array = drive.get("track_color", [])
+	d.color = Color(float(col[0]), float(col[1]), float(col[2])) if col.size() >= 3 \
+		else Color(0.22, 0.24, 0.28)
+	d.no_collision = true  # 履带压在甲板层里：可通行，不计碰撞
+	d.mass = maxf(float(drive.get("track_mass", 45.0)), 0.1)
+	d.hp = maxf(float(drive.get("track_hp", 1400.0)), 1.0)
+	d.grip = maxf(float(drive.get("grip", 0.0)), 0.0)
+	d.chassis = ModuleDef.CHASSIS_TRACK
+	d.steer_gain = clampf(float(drive.get("steer_gain", 0.1)), 0.0, 1.0)
+
+	var thrust := maxf(float(drive.get("thrust", 0.0)), 1.0)
+	var back := thrust * clampf(float(drive.get("reverse", 0.6)), 0.0, 1.0)
+	var half := wh.y * 0.5 - 60.0
+	if half < 1.0:
+		half = 1.0
+	# 直行 / 倒车：前后两台**平分**一条履带的额定推力（数据里的 thrust 是"每条履带"的数，
+	# 两台各半），力走整机作用域（作用点 = 质心，只平移不甩尾）。
+	for sy in [-1.0, 1.0]:
+		d.add_channel_thruster(Vector2(0.0, half * sy), Vector2.RIGHT, thrust * 0.5,
+			ModuleDef.CH_FORWARD, false, Types.Scope.ASSEMBLY)
+		d.add_channel_thruster(Vector2(0.0, half * sy), Vector2.LEFT, back * 0.5,
+			ModuleDef.CH_FORWARD, true, Types.Scope.ASSEMBLY)
+	# 转舷：首尾一对横向力偶（净力为零，只出转矩），两侧履带各登记一份 → 合起来 ×2。
+	# **两个舷都要有**：`CH_TURN` 的 `side` 只是符号门（LEFT 吃 +steer、RIGHT 吃 −steer），
+	# 只摆 LEFT 的话舵量一为负（按 A）就整组不点火 —— 船只会往一边转。
+	# 两舷的方向必须相反（一舷推 +Y、另一舷推 −Y），才是一对反向力偶。
+	var turn := maxf(float(drive.get("turn_thrust", 0.0)), 0.0)
+	if turn > 0.0:
+		d.add_turn_thruster(Vector2(half, 0.0), Vector2.DOWN, turn, Types.Side.LEFT)
+		d.add_turn_thruster(Vector2(-half, 0.0), Vector2.UP, turn, Types.Side.LEFT)
+		d.add_turn_thruster(Vector2(half, 0.0), Vector2.UP, turn, Types.Side.RIGHT)
+		d.add_turn_thruster(Vector2(-half, 0.0), Vector2.DOWN, turn, Types.Side.RIGHT)
+	d.add_input_port(&"drive", &"throttle")
+	d.add_input_port(&"turn", &"steer")
+	return d
 
 
 ## 按蓝图建一艘船并返回那个刚体。不给 `lay` 就用第一张蓝图。
@@ -201,6 +290,20 @@ static func spawn(bake, lay: Dictionary = {}, skip := []) -> AssemblyBody:
 	var body: AssemblyBody = bake.spawn_component(specs)
 	if body == null:
 		return null
+	# §25.17 两条船级许可，都挂在刚体 meta 上（不新增字段、不认具体船型）：
+	#   drivable      = 玩家可以和它配对后直接开（舰桥无线是它唯一的控制入口）；
+	#   out_of_bounds = 它允许驶出地图边界（整舰 1800，玩家的车停在舰体中后部时，
+	#                   舰体前半截必然已经越过边界墙，不给这个许可玩家就永远开不出去）。
+	var drive: Dictionary = data.get("drive", {})
+	if bool(drive.get("enabled", false)):
+		body.set_meta(&"drivable", true)
+		body.set_meta(&"out_of_bounds", true)
+	# 舰桥的视野能力（§25.17 ⑨）：接管期间玩家的黑幕半径取"本车视野"与它的较大者。
+	# 这是**模块给的能力**，所以跟着舰桥走：舰桥被打掉、配对断开，下一帧就回落。
+	var bridge_cfg: Dictionary = data.get("bridge", {})
+	var vision := maxf(float(bridge_cfg.get("vision", 0.0)), 0.0)
+	if vision > 0.0:
+		body.set_meta(&"vision_radius", vision)
 	# 每块模块记"原始出生规格下标"：持久化算 missing / damage 必须用它，
 	# 模块被彻底打没后会被从 modules 里摘掉，当前下标会前移。
 	var inv: Array = []

@@ -85,6 +85,10 @@ var player_assembly = null:
 var _shield_asms: Array = []
 var _shield_rails: Array = []
 var _shields_closed := false
+## 舰桥接管（§25.17）：玩家当前在开的那艘大船（无核、靠无线配对挂到玩家核心上）。
+## 每帧现算（配对随时会因超距 / 舰桥被打掉而断），只用它做三件事：
+## 静音玩家自己的车、给玩家的车免掉场地边界碰撞、让玩家兜底不再钳位。
+var _helm_ship = null
 
 ## 场景 17/18 潜行：炮台、撤离点、整局累计暴露时长、是否已到撤离点。
 var _stealth_sentries: Array = []
@@ -234,6 +238,13 @@ const VISION_RADIUS := 1500.0
 ## 玩家视野半径（黑幕）：概念示例关由载具模板（`vehicles.json` 的 `player_demo.vision`）决定，
 ## 其余阶段沿用默认值。放变量里是因为它现在是**内容**，不是机制。
 var _vision_radius := VISION_RADIUS
+## 本车的**基线**视野（载具模板给的），接管舰桥期间不减它、只往上取大（§25.17 ⑨）。
+## 交还操舵时 `_vision_radius` 回落到这个数，所以"视野是船给的"这件事永远是暂时的。
+var _base_vision_radius := VISION_RADIUS
+## 滚轮缩放档位（1.0 = 原样）。**只能往小里调**：拉远的上限由当前视野半径决定
+## （`_zoom_floor()` 里算），拉近没有意义，所以上限恒为 1.0。
+## 未接管母舰时 `_zoom_floor()` 返回 1.0 —— 这个能力是舰桥给的，玩家的车没有。
+var _cam_zoom := 1.0
 var _perception = null
 var _fog = null
 ## 遮挡表刷新节流（秒）。墙是静态的，没必要每帧重扫场景树。
@@ -298,6 +309,9 @@ const DEBUG_MODE := false
 
 ## 无线链路：按键能配对的装配体距离（链路本身的有效半径写在模块定义上）。
 const LINK_PICK_RANGE := 260.0
+## 内容层屏蔽电子战时，玩家真去点"入侵"那一下的提示。
+## 注意它**只**属于强制入侵链：配对 / 解链是遥控驾驶，不受这条屏蔽影响。
+const EW_BLOCK_HINT := "电子战已由内容层屏蔽（配对/解链照常；EMP 也不受影响）"
 
 ## 强夺的两条通道，最终都收口成同一件事：**制服一颗还活着的核心**。
 ##   ① 无线通道（阶段 28）：按 U 对远处的有核车建立入侵链路，链路就是物理依据；
@@ -631,10 +645,11 @@ func _stage_builtin_wireless() -> bool:
 	if TEST_STAGE == 52:
 		var sc: Dictionary = Stage52Data.SCENES.get(STAGE52_VARIANT, {})
 		return bool(sc.get("builtin_wireless", true))
-	# 阶段 25：电子战（强制配对 / 强制对接）在内容层已经屏蔽，无线在这关没有任何用途，
-	# 挂在车尾既占体积又抢视线——先不装。它没有"被禁止"，只是这一关用不上。
+	# 阶段 25（概念示例关 / 战役战术图）**需要**内置无线：§25.17 的"捕获 + 操舵"全靠它——
+	# 玩家要把车开进船坞、和舰桥配对才能开走母舰；没有无线模块，U 连候选项都点不出来。
+	# （早先判定它"这一关用不上"是因为电子战在内容层被屏蔽；现在捕获不是电子战，是驾驶入口。）
 	if TEST_STAGE == 25:
-		return false
+		return true
 	return TEST_STAGE >= 14
 
 
@@ -2501,6 +2516,34 @@ func _set_module_output(uid: int, v: float) -> void:
 		asm.module_output[uid] = v
 
 
+## 模块开关（DESIGN §25.18）：信号面板上按 ⏻ 的那一下落在这里。
+## 整棵逻辑树里找 uid 所属的刚体——已配对/夺取的模块在**别的刚体**上，
+## 但它们照样在面板里、照样要能关（否则"一手两台"就关不掉船上那台）。
+func _set_module_enabled(uid: int, on: bool) -> void:
+	for a in assemblies:
+		if not is_instance_valid(a):
+			continue
+		for m in a.modules:
+			if is_instance_valid(m) and int(m.uid) == uid:
+				a.set_module_halted(uid, not on)
+				return
+
+
+## 驻车/熄火（显式动作，`M`）：把**我自己的车**的模块全部关掉或全部唤醒。
+## 这不是"引擎替我关油门"——按 W 前按一下 M，WASD 就完全归我配对的那台大船；
+## 想再开自己的车，再按一下 M。状态是玩家自己的，不是每帧派生出来的。
+func _toggle_park() -> void:
+	var asm = _local_assembly()
+	if not is_instance_valid(asm):
+		return
+	if asm.all_halted():
+		var n: int = asm.halt_all(false)
+		_hint = "本车唤醒：%d 块模块恢复听信号" % n
+	else:
+		var n: int = asm.halt_all(true)
+		_hint = "本车驻车：%d 块模块已关闭输入（WASD 全留给配对的那台）" % n
+
+
 ## 鼠标指示：悬停到模块时在指针旁写“模块名 + 状态”。
 ## 只在 `_process` 里更新内容，真正的绘制在 `HoverLayer`（顶层节点）上。
 func _update_hover_layer() -> void:
@@ -2621,6 +2664,41 @@ func _camera_of(asm):
 	return null
 
 
+## 滚轮缩放的下限（§25.17 ⑥）：屏幕半对角 / 视野半径 = "整个视野圆正好塞进屏幕"。
+## 视野越大 → 能缩得越小；交还操舵后视野回落，下限自己抬回来。
+## 单独拆成静态函数是为了让冒烟能直接验这条口径：headless 的视口尺寸不代表真机，
+## 拿它算出来的数两头都被钳在 0.1，比不出差别。
+static func zoom_floor(half_diag: float, vision: float) -> float:
+	return clampf(half_diag / maxf(vision, 1.0), 0.1, 1.0)
+
+
+## 滚轮缩放的**能力边界**（§25.17 ⑥）：缩放是舰桥给的，玩家自己的车没有这个能力。
+## 所以没接管母舰（或舰桥给的视野还没超过本车基线）时下限恒为 1.0 —— 滚轮推到死也不动。
+## 接管那一下下限松到 `zoom_floor`，交还那一下被钳回 1.0，镜头自己复位。
+func _zoom_floor() -> float:
+	if not is_instance_valid(_helm_ship) or _vision_radius <= _base_vision_radius:
+		return 1.0
+	var half_diag: float = (get_viewport_rect().size * 0.5).length()
+	return zoom_floor(half_diag, _vision_radius)
+
+
+## 滚轮缩放（§25.17 ⑥）：把镜头拉远，看全"当前视野"那一圈。
+## 不给这个下限的话，滚轮可以把镜头拉到黑幕之外，满屏都是黑边，纯属浪费帧时间。
+func _apply_camera_zoom() -> void:
+	var cam = _camera_of(_local_assembly())
+	if not is_instance_valid(cam):
+		return
+	var before := _cam_zoom
+	_cam_zoom = clampf(_cam_zoom, _zoom_floor(), 1.0)
+	cam.zoom = Vector2(_cam_zoom, _cam_zoom)
+	# 缩放变了，黑幕的**涂黑范围**（要盖满整屏）就得跟着重算一次，
+	# 否则缩小时屏幕四角会露出一圈"视野之外的地面"。
+	if absf(_cam_zoom - before) > 0.001:
+		_fog_ready = false
+		if _fog != null:
+			_fog.queue_redraw()
+
+
 ## 切换焦点：相机、黑幕、HUD、位姿安全网都跟着它走。
 ## **这里不碰输入源**——"谁用哪套键位"是会话层/工装的事，引擎的 hub 只认已有的 source。
 func _focus_hub(index: int) -> void:
@@ -2651,6 +2729,26 @@ func _prefab_role_module(asm, role: String, hull_index: int):
 	return asm.modules[hull_index]
 
 
+## 贴在车体**车尾外侧**那块无线模块的规格（§25.17）。
+## 位置按"车体半宽 + 无线半宽"算，保证正好贴边——`spawn_component` 按多边形接触补 links，
+## 留一点缝它就是一棵独立的游离树，配对/信号全都上溯不到这台车的核心。
+func _player_wireless_spec(hull_spec: Dictionary) -> Dictionary:
+	var wl_def := DemoDefs.wireless(2)
+	var hull_def: ModuleDef = hull_spec["def"]
+	var half_w := 12.0
+	for q in hull_def.polygon:
+		half_w = maxf(half_w, absf(q.x))
+	var wl_w := 8.0
+	for q in wl_def.polygon:
+		wl_w = maxf(wl_w, absf(q.x))
+	var hxf: Transform2D = hull_spec.get("xform", Transform2D.IDENTITY)
+	return {
+		"def": wl_def,
+		"xform": Transform2D(hxf.get_rotation(), hxf * Vector2(-(half_w + wl_w), 0.0)),
+		"faction": Types.Faction.PLAYER,
+	}
+
+
 func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float, builtin_wireless := false, mouse_drive := true) -> AssemblyBody:
 	# 概念示例关的出厂清单住在 `vehicles.json`（`player_demo`）：装哪几块、焊在哪、
 	# 出厂接线、视野半径全是内容数据，引擎只负责照着摆。
@@ -2676,7 +2774,18 @@ func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float, builtin_wir
 		wiring = prefab["wiring"]
 		hull_index = int(prefab["hull_index"])
 		_vision_radius = float(prefab.get("vision", VISION_RADIUS))
+		_base_vision_radius = _vision_radius
 		specs[hull_index]["def"].input_group = &"player"
+		# 配装来的车不一定带无线（出厂清单与玩家自己的装配都没有），但 §25.17 的
+		# "进船坞、和舰桥配对、把母舰开走"必须有它。没有就补一块，位置贴着车尾外侧；
+		# 已经在清单里的（玩家自己装了）原样不动，绝不重复装。
+		var has_wl := false
+		for s in specs:
+			if (s["def"] as ModuleDef).bank_size > 0:
+				has_wl = true
+				break
+		if builtin_wireless and not has_wl:
+			specs.append(_player_wireless_spec(specs[hull_index]))
 	else:
 		specs.append({
 			"def": def,
@@ -2684,23 +2793,7 @@ func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float, builtin_wir
 			"faction": Types.Faction.PLAYER,
 		})
 		if builtin_wireless:
-			# 内置无线：和车体一起烘焙，不占对接端口、不挂在外侧。
-			# 位置贴着**车尾**外侧：原来放在车体正中间，和核心完全重叠，
-			# 右键/悬停永远先命中核心，等于根本点不到它。
-			# 偏移按"车体半宽 + 无线半宽"算出来，保证正好贴边——贴边才会被
-			# "构建即对接"连进逻辑树；留缝会变成一棵独立的游离树。
-			var wl_def := DemoDefs.wireless(2)
-			var half_w := 12.0
-			for q in def.polygon:
-				half_w = maxf(half_w, absf(q.x))
-			var wl_w := 8.0
-			for q in wl_def.polygon:
-				wl_w = maxf(wl_w, absf(q.x))
-			specs.append({
-				"def": wl_def,
-				"xform": Transform2D(0.0, Vector2(-(half_w + wl_w), 0.0)),
-				"faction": Types.Faction.PLAYER,
-			})
+			specs.append(_player_wireless_spec(specs[0]))
 		if TEST_STAGE == 16 or TEST_STAGE == 19 or TEST_STAGE == 21 or TEST_STAGE == 25:
 			# 屋顶内朝正前的枪：和车体一起烘焙，位姿完全可控（走对接会歪在某个端口上）。
 			# 枪口 = 模块局部 x 26，模块在整机 x 16 → 枪口在 x 42，正对前方尖顶。
@@ -2760,6 +2853,15 @@ func _unhandled_input(event: InputEvent) -> void:
 			InputSources.mouse_fire_held = event.pressed
 		if event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
 			_try_right_click(get_global_mouse_position())
+		# 滚轮 = 把场景拉远（§25.17 ⑨）。只往远里调：拉近不带信息量，上限恒为原样 1.0。
+		if event.pressed and (event.button_index == MOUSE_BUTTON_WHEEL_DOWN
+				or event.button_index == MOUSE_BUTTON_WHEEL_UP):
+			var step := 1.12
+			if event.button_index == MOUSE_BUTTON_WHEEL_UP:
+				step = 1.0 / 1.12
+			_cam_zoom *= step
+			_apply_camera_zoom()
+			get_viewport().set_input_as_handled()
 		return
 	if not (event is InputEventKey) or not event.pressed or event.echo:
 		return
@@ -2806,10 +2908,14 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_T:
 			_use_ability(KEY_T)
 		KEY_U:
-			if _ew_blocked():
-				_hint = "电子战已由内容层屏蔽（EMP 不受影响；引擎保留）"
-			else:
-				_try_wireless_link()
+			# **不能**整键屏蔽：U 上有两件事——普通配对/解链（遥控驾驶，§25.17 就靠它开母舰）
+			# 和强制入侵链（电子战）。内容层屏蔽的是后者，前者照常；拦截在
+			# `_toggle_link_with` 的④号分支里（只有它才是电子战）。
+			_try_wireless_link()
+		KEY_M:
+			# 驻车/熄火：显式关掉自己那台车的全部输入（§25.18）。
+			# 一人开两台时，这就是"把 WASD 完全让给配对那台"的那个动作。
+			_toggle_park()
 		KEY_V:
 			if TEST_STAGE == 23:
 				_toggle_arm()
@@ -3998,6 +4104,11 @@ func _toggle_link_with(a, host_wl) -> bool:
 			_link_log("配对失败：对方的无线模块不可用")
 		return true
 	# ④ 有控制源（核心 / 正常配对遥控）→ 建强制入侵链（D11，跳板）。
+	# **只有这一支属于电子战**：②③ 的配对/解链是遥控驾驶（无核件配对后直接当车开），
+	# 内容层屏蔽电子战时它们必须照常工作，否则母舰这类战利品永远开不走（§25.17）。
+	if _ew_blocked():
+		_link_log(EW_BLOCK_HINT)
+		return true
 	if wl == null:
 		_link_log("这台车没有可用的无线模块")
 		return true
@@ -4314,7 +4425,11 @@ func _update_player_vision(delta: float) -> void:
 		_fog.poly = _perception.polygon(eye, _vision_radius, facing)
 		_prof_poly_usec += Time.get_ticks_usec() - t0
 		_fog.eye = eye
-		_fog.radius = _vision_radius
+		# 涂黑范围必须**盖满整屏**，不能只到视野半径：滚轮能把镜头拉远（§25.17 ⑥），
+		# 缩到最小时屏幕半对角会超出视野圆，那圈"超出视距"的地面就会露在黑的边上
+		# ——看上去像"能看见视野之外的地形"。
+		var half_diag: float = (get_viewport_rect().size * 0.5).length()
+		_fog.radius = maxf(_vision_radius * 1.02, half_diag / maxf(_cam_zoom, 0.01) + 64.0)
 		_fog_facing = facing
 		_fog_ready = true
 		_fog.queue_redraw()
@@ -4559,6 +4674,8 @@ func _build_hud() -> void:
 	# （联机时这两行换成"发一条命令"，面板一行不用改）
 	signal_panel.on_signal_options = _signal_pick_options
 	signal_panel.on_signal_apply = _apply_signal_override
+	# 模块开关（§25.18）：⏻ 关掉某块模块 = 它不再响应任何输入（停车/熄火）
+	signal_panel.on_module_enable = _set_module_enabled
 	# 左侧出力控制台：滑条只写 output_scale / module_output，燃料由物理侧扣减
 	power_console = PowerConsoleScript.new()
 	add_child(power_console)
@@ -4623,6 +4740,11 @@ var _prev_player_vel := Vector2.ZERO
 func _keep_player_in_world() -> void:
 	if not is_instance_valid(player_assembly):
 		return
+	# 玩家正在开母舰、或者人被母舰的甲板带着走（§25.17）：这时位姿由船决定，**不钳位**。
+	# 船要驶出地图，人被船带出去是预期行为；钳回来会把人从船体里拽出来，
+	# 反而让进出口 Nature 永远等不到"玩家进来了"。
+	if is_instance_valid(_helm_ship) or _carried_out_of_bounds():
+		return
 	var p: Vector2 = player_assembly.global_position
 	var v: Vector2 = player_assembly.linear_velocity
 	var rot: float = player_assembly.rotation
@@ -4672,6 +4794,93 @@ func _keep_player_in_world() -> void:
 	_prev_player_vel = player_assembly.linear_velocity
 	player_assembly.impulse_dv = 0.0
 	player_assembly.impulse_tag = ""
+
+
+## 舰桥接管（DESIGN §25.17）：玩家把车上的无线模块和**舰桥**配对之后，WASD 开的是那艘船。
+##
+## 判据全部是派生的，不存"已接管"这种布尔量：
+##   玩家无线模块的 peer → 对端所在刚体 → 它带 `drivable` 元数据（母舰蓝图自己打）
+##   且它现在有控制源（配对链路还在一帧一帧地校验导电 / 半径）。
+## 链路一断（开太远超半径、舰桥被打掉、玩家核心没了），下一帧就自动交还。
+##
+## **不静音玩家自己的车**：按机制，配对就是把对方的逻辑树挂到我这颗核心下，
+## 于是"我这颗核心里有几台刚体，就有几台听这双手"——同一个槽位帧对链上所有有效模块
+## 一律生效，不做"谁例外"的特判。想让某一台不动，是玩家的**显式操作**
+## （出力控制台把它的模块限到 0），不是引擎偷偷替他关油门。
+##
+## 所以这里只剩两件**船级**的事（都在状态**变化**那一下做，不逐帧刷）：
+##   1. 玩家车与场地边界免碰撞：船要驶出地图，车在船体里，不能被边界墙拦下；
+##   2. 舰炮换边：捕获的船不该拿自己的炮打自己的新船长。
+func _sync_helm() -> void:
+	var ship = null
+	if is_instance_valid(player_assembly):
+		var wl = player_assembly.wireless_module()
+		var peer = wl.get_state(&"peer", null) if wl != null else null
+		if is_instance_valid(peer) and peer.is_active():
+			var other = peer.assembly
+			if is_instance_valid(other) and other != player_assembly \
+					and bool(other.get_meta(&"drivable", false)) and other.has_control_source():
+				ship = other
+	if ship == _helm_ship:
+		return
+	var was = _helm_ship
+	_helm_ship = ship
+	_set_boundary_exception(player_assembly, ship != null)
+	# 视野（§25.17 ⑨）：舰桥是"更大的眼"。接管期间取本车基线与舰桥给的半径的较大者，
+	# 交还就回落到基线——视野是船给的，船一离手就没了。
+	var vision := _base_vision_radius
+	if ship != null:
+		vision = maxf(vision, float(ship.get_meta(&"vision_radius", 0.0)))
+	if not is_equal_approx(vision, _vision_radius):
+		_vision_radius = vision
+		# 半径变了必须让黑幕重算一次：`_update_player_vision` 只在"动了/转了"时重算，
+		# 停在原地接管舰桥时那条判据一条都不成立，不在这里作废就会一直用旧半径。
+		_fog_ready = false
+	if ship != null:
+		_set_hull_guns_faction(ship, Types.Faction.PLAYER)
+		print("[helm] 接管舰桥：%d 块模块 · 质量 %.0f · 视野 %.0f（玩家车与母舰同听一手）" % [
+			ship.modules.size(), ship.mass, _vision_radius])
+	elif is_instance_valid(was):
+		_set_hull_guns_faction(was, Types.Faction.HOSTILE)
+		print("[helm] 交还操舵（视野回落 %.0f）" % _vision_radius)
+
+
+## 玩家是不是正被一艘"允许出界"的船带着走（踩在它甲板上）。
+func _carried_out_of_bounds() -> bool:
+	if not is_instance_valid(player_assembly):
+		return false
+	var sup = player_assembly.support
+	return is_instance_valid(sup) and bool(sup.get_meta(&"out_of_bounds", false))
+
+
+## 玩家车 ↔ 场地边界的碰撞例外（只在接管期间生效；普通载具永远出不了界）。
+func _set_boundary_exception(body, on: bool) -> void:
+	if not is_instance_valid(body):
+		return
+	var res = get_meta(&"level_load", {})
+	if not (res is Dictionary):
+		return
+	for b in res.get("boundary_bodies", []):
+		if not is_instance_valid(b):
+			continue
+		if on:
+			body.add_collision_exception_with(b)
+		else:
+			body.remove_collision_exception_with(b)
+
+
+## 船上的炮换边：捕获前按敌方（蓝图里没写阵营），捕获后归新船长。
+## 只改**装在船壳里的那几门**（它们各自一份独立定义，改一行不会串到别的船上）。
+## 用 `get(&"contain")` 而不是 `m.contain`：船上还有履带/舰桥这类普通模块，
+## 它们没有 contain 这个属性，直接取属性会报错。
+func _set_hull_guns_faction(ship, faction: int) -> void:
+	for m in ship.modules:
+		var piece = m.get(&"contain")
+		if not is_instance_valid(piece):
+			continue
+		for ab in piece.def.abilities:
+			if ab is Abilities.TurretAI:
+				ab.bullet_faction = faction
 
 
 ## --- 性能探针 ---------------------------------------------------------------
@@ -4766,6 +4975,8 @@ func _physics_process(delta: float) -> void:
 			_perf_peak = {"id": a.modules[0].def.id if not a.modules.is_empty() else &"?",
 				"n": a.modules.size(), "us": _du}
 	_perf_mark("物理步进")
+	# 舰桥接管（§25.17）：必须在"玩家兜底"之前——兜底会按老规则把玩家钳回场内。
+	_sync_helm()
 	# 玩家兜底：必须在相机/黑幕读位姿之前修好，否则这一帧世界层就是空的
 	_keep_player_in_world()
 
@@ -4787,6 +4998,9 @@ func _physics_process(delta: float) -> void:
 	# 玩家可见范围：黑幕与 AI 感知共用同一份结果
 	_update_player_vision(delta)
 	_perf_mark("视野计算")
+	# 镜头缩放（§25.17 ⑨）：下限跟着视野半径走，所以每帧都过一遍钳位——
+	# 接管/交还舰桥改了半径的那一帧，缩放会当场被拉回合法区间。
+	_apply_camera_zoom()
 	_profile_vision(delta)
 	_perf_mark("视野绘制")
 

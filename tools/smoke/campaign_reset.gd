@@ -10,6 +10,7 @@ extends Node2D
 
 const StrategyMap = preload("res://game/scenes/strategy_map.gd")
 const StrategyLevelForge = preload("res://engine/strategy/level_forge.gd")
+const Fleet = preload("res://engine/strategy/fleet.gd")
 
 const TEMPLATE := "res://game/data/strategy/templates/dock.json"
 
@@ -29,6 +30,16 @@ func _ready() -> void:
 
 	# 假的位置：重置后应回到"没存过"（Vector2.INF）
 	StrategyMap._saved_pos = Vector2(3, 4)
+	# 位置是落盘的战役进度（`user://strategy/avatar.json`）：重置必须连它一起清，
+	# 否则"格全清了、人还站在老地方"。真文件先备份，测完原样写回。
+	var avatar_backup := _read_text(StrategyMap.AVATAR_PATH)
+	StrategyMap._remember(Vector2(2.5, 7.5))
+	_check(FileAccess.file_exists(StrategyMap.AVATAR_PATH), "位置写盘（avatar.json 已生成）")
+	# 舰队也是战役进度的一部分（§25.17）：先塞一艘进去，重置后必须一起没
+	var fleet_backup := _read_text(Fleet.PATH)
+	var wf := FileAccess.open(Fleet.PATH, FileAccess.WRITE)
+	wf.store_string('{"schema":1,"ships":[{"kind":"npc","npc":"hunter_mbt"}]}')
+	wf.close()
 	var existing := 0
 	for name in _backup.keys():
 		if String(name).ends_with(".json"):
@@ -44,6 +55,25 @@ func _ready() -> void:
 		"非 json 文件不会被误删")
 	_check(FileAccess.file_exists(TEMPLATE), "模板文件不受影响")
 	_check(not StrategyMap._saved_pos.is_finite(), "战略图出生位置被重置")
+	_check(not FileAccess.file_exists(StrategyMap.AVATAR_PATH),
+		"落盘的位置（avatar.json）随重置一起清掉")
+	var fleet_txt := _read_text(Fleet.PATH)
+	_check(not fleet_txt.contains("hunter_mbt"), "捕获的舰队随战役进度一起清空")
+	# 位置文件同样是玩家存档：测完把原来那份写回去
+	if avatar_backup.is_empty():
+		if FileAccess.file_exists(StrategyMap.AVATAR_PATH):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(StrategyMap.AVATAR_PATH))
+	else:
+		var af := FileAccess.open(StrategyMap.AVATAR_PATH, FileAccess.WRITE)
+		af.store_string(avatar_backup)
+		af.close()
+	# 舰队文件是全局存档：测完把玩家原来那份写回去
+	if fleet_backup.is_empty():
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(Fleet.PATH))
+	else:
+		var rf := FileAccess.open(Fleet.PATH, FileAccess.WRITE)
+		rf.store_string(fleet_backup)
+		rf.close()
 
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(
 		StrategyLevelForge.OUT_DIR.path_join("keep_me.txt")))
@@ -75,6 +105,15 @@ func _read_dir() -> Dictionary:
 func _restore() -> void:
 	for name in _backup.keys():
 		_write(String(name), String(_backup[name]))
+
+
+func _read_text(path: String) -> String:
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return ""
+	var text := f.get_as_text()
+	f.close()
+	return text
 
 
 func _write(name: String, text: String) -> void:

@@ -153,6 +153,7 @@ static func load_level(host, level_id: StringName, mode := "") -> Dictionary:
 	out["wall_bodies"] = map_res["wall_bodies"]
 	out["regions"] = map_res["regions"]
 	out["events_by_index"] = map_res["events_by_index"]
+	out["boundary_bodies"] = map_res["boundary_bodies"]
 	if int(out["events"]) > 0:
 		print("[level] 事件区 %d 块（不影响物理）" % int(out["events"]))
 	# 战役：四边自动生成进出口（玩家进出都走它，不用 PlayerSpawnNature）。
@@ -169,6 +170,7 @@ static func load_level(host, level_id: StringName, mode := "") -> Dictionary:
 		var hull_rec := _spawn_hull(host, p)
 		if not hull_rec.is_empty():
 			out["hulls"].append(hull_rec)
+			_exempt_boundary(hull_rec["asm"], out["boundary_bodies"])
 
 	for p in lv.get("npcs", []):
 		if not (p is Dictionary):
@@ -188,6 +190,26 @@ static func load_level(host, level_id: StringName, mode := "") -> Dictionary:
 	return out
 
 
+## 允许驶出地图的大型载具（刚体 meta `out_of_bounds`，由母舰蓝图自己打）与场地边界免碰撞。
+##
+## 为什么必须免碰撞，而不是"把船抬起来"：母舰 1800 见方，玩家把车停在舰体中后部时，
+## 舰体前半截已经越过边界墙一大截——那时船必须还能往前开，直到玩家的车开进进出口 Nature。
+## 只豁免**边界**（nature_materials 里 boundary=true 的那圈墙）：场内的墙、掩体照旧挡船。
+static func _exempt_boundary(body, boundary_bodies) -> void:
+	if not is_instance_valid(body) or not bool(body.get_meta(&"out_of_bounds", false)):
+		return
+	if not (boundary_bodies is Array):
+		return
+	var n := 0
+	for b in boundary_bodies:
+		if not is_instance_valid(b):
+			continue
+		body.add_collision_exception_with(b)
+		n += 1
+	if n > 0:
+		print("[level] 出界许可：%d 块模块的船体与 %d 面场地边界免碰撞" % [body.modules.size(), n])
+
+
 ## 摆一艘大型载具。`{blueprint, pos, rot, faction}`：
 ## `blueprint` 是 `data/hulls.json` 的 hulls id，几何与炮位全在蓝图里；
 ## 关卡只决定**位置与朝向**——同一型船可以在不同关卡摆出好几艘。
@@ -205,6 +227,10 @@ static func _spawn_hull(host, placement: Dictionary) -> Dictionary:
 	body.global_position = _vec2(placement.get("pos"), Vector2.ZERO)
 	body.rotation = deg_to_rad(float(placement.get("rot", 0.0)))
 	_apply_module_damage(body, placement)
+	# 进主循环的装配体表：§25.17 起母舰能被开动，不在 `assemblies` 里就永远不会 step，
+	# 推力、控制权刷新、支撑关系全都停在开场那一刻（同时它也就进不了 U 的候选表）。
+	if host.assemblies != null and not host.assemblies.has(body):
+		host.assemblies.append(body)
 	print("[level] 船体 %s 就位：%d 块模块 · 质量 %.1f · 位置 %s" % [
 		String(lay.get("id", String(id))), body.modules.size(), body.mass,
 		str(body.global_position)])
@@ -419,7 +445,7 @@ static func _spawn_player_in_entry(host, out: Dictionary) -> void:
 static func _build_map(host, map_id: String, inline_regions = null) -> Dictionary:
 	var out := {
 		"walls": 0, "low_obstacles": 0, "markers": 0, "events": 0, "spawns": {},
-		"wall_bodies": {}, "regions": [], "events_by_index": {},
+		"wall_bodies": {}, "regions": [], "events_by_index": {}, "boundary_bodies": [],
 	}
 	var regions = null
 	var label := map_id
@@ -455,6 +481,10 @@ static func _build_map(host, map_id: String, inline_regions = null) -> Dictionar
 				if blocker != null:
 					blocker.set_meta(&"region", i)
 					out["wall_bodies"][i] = blocker
+				# 地图外沿：允许驶出地图的大型载具（§25.17）要和它免碰撞，这里单独记一份
+				if blocker != null and NatureMaterialsScript.is_boundary(mat):
+					blocker.set_meta(&"boundary", true)
+					out["boundary_bodies"].append(blocker)
 				out["walls"] = int(out["walls"]) + 1
 			&"low_obstacle":
 				host._add_low_obstacle(rect.get_center(), rect.size)

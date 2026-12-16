@@ -17,6 +17,10 @@ var view = null
 ## 单机时它们直接落到引擎；联机时它们变成一条命令上传。
 var on_signal_options = null
 var on_signal_apply = null
+## 模块开关（§25.18）：on_module_enable.call(uid, enabled)
+## 关掉 = 这块模块不再响应任何输入口（停车/熄火）。它是**玩家的显式动作**，
+## 所以引擎那边只存"关着"这个事实，不替玩家判断"该不该听"。
+var on_module_enable = null
 
 var _panel: PanelContainer
 var _title: Label
@@ -146,7 +150,8 @@ func refresh() -> void:
 	# 签名里带上"每一路现在听谁的 + 状态"：改了接线，来源文案就变了，面板必然重画。
 	var sig := "%d/%d/%d|" % [ins.size(), outs.size(), int(view.signal_module_total)]
 	for e in ins:
-		sig += "%d:%s=%s/%s;" % [e["uid"], e["port"], e["source"], e["state"]]
+		sig += "%d:%s=%s/%s/%d;" % [e["uid"], e["port"], e["source"], e["state"],
+			int(bool(e.get("enabled", true)))]
 	if sig == _sig:
 		return
 	_sig = sig
@@ -156,9 +161,9 @@ func refresh() -> void:
 	]
 	_clear()
 
-	_in_head.text = "输入 (%d)    点一行改来源" % ins.size()
+	_in_head.text = "输入 (%d)    点一行改来源 · ⏻ 关模块" % ins.size()
 	for e in ins:
-		_in_box.add_child(_src_button(e))
+		_in_box.add_child(_in_row(e))
 
 	_out_head.text = "输出 (%d)" % outs.size()
 	for e in outs:
@@ -182,6 +187,34 @@ func _state_color(state: String) -> Color:
 	return Color(0.80, 0.90, 1.0)
 
 
+## 输入槽一行 = **模块开关** + **这一路听谁的**。
+## 两件事分开成两个控件：开关是"这块模块还听不听信号"，来源是"听谁的"；
+## 合成一个点击面会让玩家分不清自己刚才是关模块还是改了接线。
+func _in_row(e: Dictionary) -> Control:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
+	var on := bool(e.get("enabled", true))
+	var sw := Button.new()
+	sw.text = "⏻" if on else "⨂"
+	sw.tooltip_text = "关掉这块模块的全部输入（停车/熄火）" if on else "唤醒这块模块"
+	sw.flat = true
+	sw.add_theme_font_size_override("font_size", 12)
+	sw.modulate = Color(0.75, 0.95, 0.75) if on else Color(1.0, 0.55, 0.45)
+	sw.pressed.connect(_on_module_toggle.bind(int(e["uid"]), not on))
+	row.add_child(sw)
+	var btn := _src_button(e)
+	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(btn)
+	return row
+
+
+func _on_module_toggle(uid: int, enable: bool) -> void:
+	if on_module_enable != null:
+		on_module_enable.call(uid, enable)
+	_sig = ""
+	refresh()
+
+
 ## 输入槽一行：可点击，点了弹出来源选择。
 ## 第二列显示的就是"这一路现在听谁的"，所以点击点在这一行上。
 func _src_button(e: Dictionary) -> Button:
@@ -190,7 +223,9 @@ func _src_button(e: Dictionary) -> Button:
 	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	b.flat = true
 	b.add_theme_font_size_override("font_size", 11)
-	b.modulate = _state_color(String(e["state"]))
+	# 模块被关掉时整行压灰：不是"来源断了"，是"这块模块不听信号"
+	b.modulate = _state_color(String(e["state"])) if bool(e.get("enabled", true)) \
+		else Color(0.55, 0.55, 0.60)
 	b.set_meta("uid", e["uid"])
 	b.set_meta("port", e["port"])
 	b.set_meta("default_label", e["default_label"])

@@ -73,6 +73,8 @@ static func _build_signal_rows(v, tree: Array) -> void:
 				"source": String(e["source"]),
 				"state": String(e["state"]),
 				"default_label": String(e["default_label"]),
+				# 模块开关（§25.18）：面板上的 ⏻ 读它；关掉 = 这块模块的全部输入读 0
+				"enabled": not body.module_halted(int(m.uid)),
 			})
 		for e in rep["outputs"]:
 			var m = e["module"]

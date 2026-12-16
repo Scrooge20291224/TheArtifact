@@ -17,6 +17,8 @@
 
 const EventNatureScript = preload("res://engine/sim/world/event_nature.gd")
 const EvacPointScript = preload("res://game/prefabs/evac_point.gd")
+const EntryExitScript = preload("res://game/prefabs/entry_exit_nature.gd")
+const CampaignPlan = preload("res://engine/strategy/campaign_plan.gd")
 const NatureMaterialsScript = preload("res://game/prefabs/nature_materials.gd")
 const LevelLoader = preload("res://game/prefabs/level_loader.gd")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
@@ -43,6 +45,7 @@ func _ready() -> void:
 	await _t_trigger_once()
 	await _t_repeatable()
 	await _t_evac_watch_guard()
+	await _t_entry_exit_arm()
 
 	print("[test] 通过 %d · 失败 %d" % [_pass, _fail])
 	await get_tree().process_frame
@@ -160,6 +163,49 @@ func _t_evac_watch_guard() -> void:
 	_ok(int(seen["triggered"]) == 1, "观看端的撤离点照样判定（triggered 1 次）")
 	_ok(get_tree().current_scene == self, "观看端踩到撤离点不会切场景（客户端不和服务器拆散）")
 	ev.free()
+
+
+## ⑥ 战役进出口的武装（BUG 回归）：玩家只出生在四条边里的**一条**，
+## 其余三条从没见过玩家，`left` 永远不会发。如果只在 `left` 时武装，
+## 那三条边的**第一次**进入会被吃掉，要进进出出两趟才生效。
+func _t_entry_exit_arm() -> void:
+	CampaignPlan.clear()
+	var area := Rect2(Vector2.ZERO, Vector2(100.0, 100.0))
+	# ⑥a 开局在区**外**（正常：玩家在地图中间，后来才走到这条边）
+	var asm_out := Node2D.new()
+	add_child(asm_out)
+	asm_out.global_position = Vector2(500.0, 500.0)
+	var host_out := _make_host(asm_out)
+	var ev_out = EntryExitScript.new()
+	ev_out.setup_entry(host_out, area, {}, &"west", Rect2(0.0, 0.0, 2000.0, 2000.0))
+	add_child(ev_out)
+	var seen_out := {"triggered": 0}
+	ev_out.triggered.connect(func(_a) -> void: seen_out["triggered"] += 1)
+	await get_tree().process_frame
+	_ok(int(seen_out["triggered"]) == 0, "开局在区外：还没进来，不触发")
+	asm_out.global_position = Vector2(50.0, 50.0)
+	await get_tree().process_frame
+	_ok(int(seen_out["triggered"]) == 1, "开局在区外：**第一次**走进来就触发（不需要先出去一趟）")
+	ev_out.free()
+
+	# ⑥b 开局就在区**里**（进关时出生在进出口内）：必须先出去，再进来才触发
+	var asm_in := Node2D.new()
+	add_child(asm_in)
+	asm_in.global_position = Vector2(50.0, 50.0)
+	var host_in := _make_host(asm_in)
+	var ev_in = EntryExitScript.new()
+	ev_in.setup_entry(host_in, area, {}, &"west", Rect2(0.0, 0.0, 2000.0, 2000.0))
+	add_child(ev_in)
+	var seen_in := {"triggered": 0}
+	ev_in.triggered.connect(func(_a) -> void: seen_in["triggered"] += 1)
+	await get_tree().process_frame
+	_ok(int(seen_in["triggered"]) == 0, "开局就在区里：不立刻触发（否则一进关就被送回去）")
+	asm_in.global_position = Vector2(500.0, 500.0)
+	await get_tree().process_frame
+	asm_in.global_position = Vector2(50.0, 50.0)
+	await get_tree().process_frame
+	_ok(int(seen_in["triggered"]) == 1, "开局就在区里：出去再进来才触发")
+	ev_in.free()
 
 
 # ---------------------------------------------------------------- 工装

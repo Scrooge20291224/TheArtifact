@@ -113,6 +113,11 @@ const MAX_OUTPUT_SCALE := 1.0
 var output_scale := 1.0
 ## 分模块限幅：key = 模块 uid，value = 0..1。没有登记的模块按 1.0。
 var module_output := {}
+## 模块开关（DESIGN §25.18）：被关掉的模块**不再响应任何输入口**——油门、转向、开火
+## 一律读 0；但模块本身还是"活的"（血量、导电、能被夺取/焊接），只是不听信号了。
+## 这是**玩家按出来的动作**（信号面板一行一个 ⏻ / 驻车键一次关全车），
+## 不是引擎替谁做的判断：一人开两台时，先把自己那台关掉，WASD 就完全归另一台。
+var halted_modules := {}
 ## 本帧的实际出力比例（0..1）：Σ(amount×max_force) / Σ(max_force)，只统计本帧出力的推进器。
 ## 满油门前进 = 1.0；只打转向 = 转向喷口的实际比例。油耗按它算。
 var _output_fraction := 0.0
@@ -1366,6 +1371,9 @@ func _pick(acc: Dictionary, seen: Dictionary, semantic: StringName, fallback: fl
 
 
 func _port_value(m, p, raw: InputFrame) -> float:
+	# 玩家显式关掉的模块（§25.18）：连"被接线接管"的口也一起停——开关就是开关。
+	if halted_modules.has(m.uid):
+		return 0.0
 	var ov = signal_overrides.get(_override_key(m, p.id))
 	if ov != null:
 		var src = ov["module"]
@@ -1446,6 +1454,42 @@ func _module_output(src, semantic: StringName) -> float:
 ## 供能力内部使用：按语义读某模块的输出（无线槽取源值时走这里）。
 func output_value_of(src, semantic: StringName) -> float:
 	return _module_output(src, semantic)
+
+
+# ---------------------------------------------------------------- 模块开关（§25.18）
+
+## 一块模块的输入开关。关掉 = 它的所有输入口读 0（`_port_value` 最先看这个），
+## 模块仍在场、仍导电、仍能被夺，只是"不听信号"。
+func set_module_halted(uid: int, on: bool) -> void:
+	if on:
+		halted_modules[uid] = true
+	else:
+		halted_modules.erase(uid)
+
+
+func module_halted(uid: int) -> bool:
+	return halted_modules.has(uid)
+
+
+## 整车一起关/开——"停车/熄火"那一个显式动作（信号面板与驻车键都走这里）。
+## 返回动过的模块数。关掉的是**本刚体**的模块：已配对/夺取到别的刚体上的那些不在此列。
+func halt_all(on: bool) -> int:
+	var n := 0
+	for m in modules:
+		if not is_instance_valid(m):
+			continue
+		set_module_halted(int(m.uid), on)
+		n += 1
+	return n
+
+
+func all_halted() -> bool:
+	if modules.is_empty():
+		return false
+	for m in modules:
+		if is_instance_valid(m) and not module_halted(int(m.uid)):
+			return false
+	return true
 
 
 func output_point_of(asker, src, semantic: StringName) -> Vector2:
@@ -2045,9 +2089,20 @@ func _refresh_support() -> void:
 
 ## 世界点在"我的"运动参考系里的速度（含 ω×r）。
 ## 摩擦参考系与动量反作用都读这一个函数，保证"平台平移"和"平台旋转"用同一套公式。
+##
+## **参考点必须是质心**：RigidBody2D 的 `linear_velocity` 是质心速度，自转也是绕质心转的，
+## 所以刚体速度场是 v(p) = v_质心 + ω × (p − 质心)。
+## 原来拿 `global_position`（刚体原点）当参考点时，质心偏离原点的刚体（母舰这种
+## 墙/甲板/舰桥不对称拼出来的）会多算一项 ω × (质心 − 原点)——一个**恒定**的假速度。
+##
+## **ω×r 的方向**：Transform2D 的旋转是 [[cosθ, −sinθ], [sinθ, cosθ]]，对 θ 求导在 θ=0 处是
+## `(−y, x)`，所以角速度贡献 = ω·(−r.y, r.x)。
+## 注意 Godot 的 `Vector2.orthogonal()` 返回的是 `(y, −x)`——正好**反过来**，
+## 拿它当 ω×r 会得到一个方向相反的点速度。船自转时车就会以 2·|ω×r| 的速度
+## 相对甲板往后滑（实测 24 px/s，几秒就滑出无线半径，这正是用户报的"转向被甩出去"）。
 func velocity_at_world(p: Vector2) -> Vector2:
-	var r := p - global_position
-	return linear_velocity + r.orthogonal() * angular_velocity
+	var r := p - (global_transform * center_of_mass)
+	return linear_velocity + Vector2(-r.y, r.x) * angular_velocity
 
 
 ## 本刚体有几块模块正踩在支撑上（HUD 与探针用）。
@@ -2573,7 +2628,10 @@ func _apply_friction(delta: float, terrain: float, steer: float) -> void:
 	# 支撑参考系：踩在甲板上时，"安静"指的是**相对甲板**不动，而不是相对世界。
 	# 不改这一条，甲板拖着车跑时摩擦会把车按世界坐标刹停——车会从甲板上往后溜。
 	var on_deck: bool = support != null and is_instance_valid(support)
-	# 表面下限：甲板表面很涩，抓地差的车（轮式 260）踩上去也不容易被甩出去。
+	var base: Vector2 = support.velocity_at_world(_support_point) if on_deck else Vector2.ZERO
+	var v := linear_velocity - base
+	var speed := v.length()
+	# 支撑面的摩擦下限（甲板这类表面比车自己更涩时，按支撑面算）。
 	# 用"下限"而不是"乘数"：乘数会把高抓地的车一起放大，履带/机甲反而推不动自己。
 	var surf := 1.0
 	if _support_grip > 0.0 and friction_authority > 0.0:
@@ -2583,9 +2641,6 @@ func _apply_friction(delta: float, terrain: float, steer: float) -> void:
 	# 稳态时两者相加归零（车匀速、整体无净外力，甲板不该继续加速），
 	# 加速段与"被外力推动"的情况下不为零，甲板就跟着走。
 	var recoil: bool = on_deck
-	var base: Vector2 = support.velocity_at_world(_support_point) if on_deck else Vector2.ZERO
-	var v := linear_velocity - base
-	var speed := v.length()
 	if speed > 0.0001:
 		# 库仑型恒定阻力 + 少量粘性；钳到"本帧最多把速度刹到 0"，不允许反向。
 		var mag := mu + mass * LINEAR_DRAG_K * speed

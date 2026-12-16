@@ -3,7 +3,7 @@ extends Node2D
 ## 【测试工装 · 不属于引擎】W0 母舰船壳冒烟（DESIGN §25.10 W0 验收）。
 ##
 ## 测三条：
-##   ① 空场 300 帧，母舰位移 < 1px（它没有推进器 / 核心，是静止阵地）；
+##   ① 空场 300 帧，母舰位移 < 1px（它没有核心、没有配对 = 没控制源，推力一律不出）；
 ##   ② 小载具能从**左舷坞门**开进船里（地板可通行、支撑成立、母舰不被蹬走）；
 ##   ③ 其它三边仍然是封闭的：小车低油门顶住上舷，进不去（也不能穿墙）。
 ##
@@ -74,7 +74,7 @@ func _t_static() -> void:
 		_mother.step_physics(STEP)
 	var drift: float = _mother.global_position.distance_to(from)
 	_ok(drift < MAX_DRIFT, "空场 300 帧位移 %.3f px < %.1f px" % [drift, MAX_DRIFT])
-	_ok(not _mother.has_control_source(), "母舰没有控制源（无核心、无推进器 = 静止阵地）")
+	_ok(not _mother.has_control_source(), "母舰没有控制源（无核心、没配对 → 一动不动）")
 	# 碰撞形状数必须等于"墙"的块数：地板是可通行件，一块形状都不该有。
 	var walls := 0
 	for m in _mother.modules:
@@ -82,11 +82,12 @@ func _t_static() -> void:
 			walls += 1
 	_ok(_shape_count(_mother) == walls, "只有墙生成碰撞形状（%d 块）" % walls)
 	# 外装甲是炮基座：每边一门炮，炮位由数据给，炮本身不进模块表。
+	# §25.17 起船上还有履带与舰桥（普通模块，没有 contain），所以按 `get` 取。
 	var guns := 0
 	var barrels := 0
 	var up_gun = null
 	for m in _mother.modules:
-		if m.contain == null:
+		if m.get(&"contain") == null:
 			continue
 		guns += 1
 		if m.mount_forward.is_equal_approx(Vector2.UP):
@@ -108,9 +109,12 @@ func _t_static() -> void:
 ##    · support 指向母舰 = 支撑关系成立（踩在甲板上，摩擦按 surface_grip 算）；
 ##    · 母舰几乎不动 = 它不是魔毯那种悬浮平台。
 ##
-## 油门只给 0.9：甲板的 surface_grip 是 900，满油门会把终端速度顶到 430 px/s，
-## 撞上去会触发 §6.2.1 的极限受力当场析构（BREAK_DV = 400）——
-## 那条规则本身没错，但它会让"被墙挡住"这条验收变成"车没了"。
+## 油门只给 0.9：满油门会把终端速度顶到 430 px/s，撞上去会触发 §6.2.1 的极限受力
+## 当场析构（BREAK_DV = 400）——那条规则本身没错，但它会让"被墙挡住"这条验收
+## 变成"车没了"。
+## 注意甲板 `surface_grip` 1800 是**粘附**、只在车不出力时生效（见 assembly.gd
+## 的 `_apply_friction`）：这里一直推着油门，所以阻力仍按车自己的动摩擦算，
+## 启停手感与翻倍前一致——这正是用户要的"甲板带走车，但不拖慢车"。
 func _t_deck_drive() -> void:
 	var car = _bake.spawn_component([
 		{"def": DemoDefs.tank_tread(), "faction": Types.Faction.PLAYER},
@@ -152,7 +156,7 @@ func _t_wall_blocks() -> void:
 	car.global_position = Vector2(0.0, -500.0)
 	# 车头朝 -Y（正对上舷内壁）。
 	car.rotation = -PI * 0.5
-	# 油门 0.85：推力刚过甲板抓地 900，终端约 190 px/s——推得动，但撞上去
+	# 油门 0.85：推力刚过车自己的动摩擦 900，终端约 190 px/s——推得动，但撞上去
 	# 远低于 BREAK_DV（400），所以"被挡住"不会被"车撞碎了"掩盖掉。
 	var frame := InputFrame.new()
 	frame.throttle = 0.85

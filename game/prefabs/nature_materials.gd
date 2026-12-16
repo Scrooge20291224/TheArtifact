@@ -64,6 +64,12 @@ static func hp(id: StringName) -> float:
 	return float((_db.get(id, {}) as Dictionary).get("hp", 0.0))
 
 
+## 这块墙是不是"地图外沿"（场地边界）。允许驶出地图的大型载具会和它免碰撞（§25.17）。
+static func is_boundary(id: StringName) -> bool:
+	_ensure()
+	return bool((_db.get(id, {}) as Dictionary).get("boundary", false))
+
+
 ## 出生点标记的类型（"player"/"npc"/…）。空字符串 = 这块材质不是出生点。
 static func spawn_tag(id: StringName) -> String:
 	_ensure()
@@ -154,6 +160,7 @@ static func _ensure() -> void:
 			"kind": k,
 			"armor": float(e.get("armor", 0.0)),
 			"hp": float(e.get("hp", 0.0)),
+			"boundary": bool(e.get("boundary", false)),
 			"spawn": String(e.get("spawn", "")),
 			"consume": e.get("consume", {}),
 			"event": StringName(String(e.get("event", ""))),

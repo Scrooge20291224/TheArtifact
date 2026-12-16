@@ -24,8 +24,12 @@ const StrategyLevelForge = preload("res://engine/strategy/level_forge.gd")
 const StrikePlan = preload("res://engine/strategy/strike_plan.gd")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const CampaignPlan = preload("res://engine/strategy/campaign_plan.gd")
+const Fleet = preload("res://engine/strategy/fleet.gd")
 
 const MAP_PATH := "data/strategy/map.json"
+## 人在地图上站的位置（格单位）。**落盘**，和格副本 / 舰队一样属于战役进度：
+## 战术关的状态存了、人却每次回到起点，等于"打下来的地还得重新走过去"。
+const AVATAR_PATH := "user://strategy/avatar.json"
 const ARENA := "res://game/scenes/arena.tscn"
 const LOBBY := "res://engine/net/lobby/lobby.tscn"
 ## 巡航导弹在战略图上的飞行速度（格/秒）：只影响"看它飞过去"的节奏，不影响战术关里那一发。
@@ -43,8 +47,8 @@ const C_RANGE := Color(0.40, 0.75, 0.95, 0.55)
 const C_LAND := Color(1.0, 0.45, 0.35)
 const C_MOUSE := Color(0.85, 0.90, 0.60, 0.90)
 
-## 玩家位置跨场景保留（进程内）：从战术关回主菜单再打开地图，人还站在原地。
-## 正式存档（W7 career.json）以后接管这件事，这里只管"同一局内不丢"。
+## 玩家位置跨场景保留：内存里这一份保证"同一局内不丢"，`AVATAR_PATH` 保证
+## "关掉游戏再打开也不丢"。两者同源——`_remember()` 同时写这两处。
 static var _saved_pos := Vector2.INF
 
 var _map: Dictionary = {}
@@ -82,9 +86,14 @@ var _back: Button
 
 ## 重置战役进度（主菜单的"重置"键）：删光所有已生成的格，并把
 ## "回到战略图时站在哪"也清掉——否则重置后打开地图还会站在老位置。
-## 模板不动。返回删掉的格文件数（给菜单显示）。
+## 模板不动，已经捕获的舰队也一起解散（§25.17：舰队是战役进度的一部分，
+## 留着它就会出现"格全清了、船还在"这种半新半旧的存档）。
+## 返回删掉的格文件数（给菜单显示）。
 static func reset_campaign() -> int:
 	_saved_pos = Vector2.INF
+	if FileAccess.file_exists(AVATAR_PATH):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(AVATAR_PATH))
+	Fleet.clear()
 	return StrategyLevelForge.clear_all()
 
 
@@ -102,6 +111,9 @@ func _ready() -> void:
 	_range = maxf(float(_map.get("weapon_range", 5.0)), 0.0)
 	var start: Array = _map.get("player_start", [0.5, 0.5])
 	_pos = Vector2(float(start[0]), float(start[1]))
+	# 位置优先级：内存里的（同一局内刚走过）→ 盘上的（上次关掉游戏时站在哪）→ 出生点。
+	if not _saved_pos.is_finite():
+		_saved_pos = _read_avatar()
 	if _saved_pos.is_finite():
 		_pos = _saved_pos
 	_pos = StrategyGrid.clamp_pos(_pos, _cols, _rows)
@@ -112,7 +124,7 @@ func _ready() -> void:
 		_pos = StrategyGrid.edge_position(
 			pending.get("cell", _cell), pending.get("edge", &""),
 			float(pending.get("ratio", 0.5)))
-		_saved_pos = _pos
+		_remember(_pos)
 	# 已经生成过的格（上一局 / 上一轮的产物）：只用来上色与计数，不碰文件内容。
 	for cell in StrategyLevelForge.existing_cells():
 		_generated[cell] = {
@@ -150,6 +162,8 @@ func _process(delta: float) -> void:
 	_pos = StrategyGrid.move(_pos, dir, _speed, delta, _cols, _rows)
 	if _pos == before:
 		return
+	# 内存里逐帧记住（零成本）；**写盘**只在跨格与离开地图那两处做，不逐帧做 IO。
+	_saved_pos = _pos
 	var cell := StrategyGrid.cell_of(_pos)
 	if cell != _cell:
 		_enter_cell(cell)
@@ -199,6 +213,8 @@ func _enter_cell(cell: Vector2i) -> void:
 	else:
 		_set_status("格 %d,%d · %s · 已有战术关 %s"
 			% [cell.x, cell.y, _tag_label(_tag_of(cell)), String(res.get("path", ""))])
+	# 跨格 = 一个天然的存档点：写盘一次，比重开游戏时退回上一格好。
+	_remember(_pos)
 	_refresh()
 	queue_redraw()
 
@@ -214,7 +230,7 @@ func _enter_tactical() -> void:
 	if not bool(res.get("ok", false)):
 		_set_status("进不了格 %d,%d：%s" % [cell.x, cell.y, String(res.get("error", "未知原因"))])
 		return
-	_saved_pos = _pos
+	_remember(_pos)
 	var path := String(res["path"])
 	ContentResolver.set_level_file(path)
 	# 普通进关不是打击：把任何半截计划清掉，免得关卡里的导演误以为要打。
@@ -229,13 +245,67 @@ func _enter_tactical() -> void:
 
 
 func _back_to_lobby() -> void:
-	_saved_pos = _pos
+	_remember(_pos)
 	# 战略地图是"局外"，回主菜单时必须撤掉关卡文件，免得下一次单人开局误用这一格。
 	ContentResolver.set_level_file("")
 	# 半截的打击计划也一并丢掉：观瞄/在飞状态不该跨出这一局。
 	_flight.clear()
 	StrikePlan.clear()
 	get_tree().change_scene_to_file(LOBBY)
+
+
+# ---------------------------------------------------------------- 位置落盘
+
+## 记住人站在哪：**内存 + 盘**两处一起写。所有"要离开地图"的出口都走它，
+## 所以下次进来（哪怕中间关过游戏）还是原地，不用从 `player_start` 重新走一遍。
+static func _remember(p: Vector2) -> void:
+	_saved_pos = p
+	_write_avatar(p)
+
+
+## 关掉窗口 / 切场景时兜底再写一次：`_process` 只更新内存，最后一小段没跨格的位移
+## 就靠这一次落盘留住。
+func _exit_tree() -> void:
+	if _saved_pos.is_finite():
+		_write_avatar(_saved_pos)
+
+
+static func _read_avatar() -> Vector2:
+	if not FileAccess.file_exists(AVATAR_PATH):
+		return Vector2.INF
+	var f := FileAccess.open(AVATAR_PATH, FileAccess.READ)
+	if f == null:
+		return Vector2.INF
+	var text := f.get_as_text()
+	f.close()
+	var doc = JSON.parse_string(text)
+	if not (doc is Dictionary):
+		push_error("[strategy] %s 不是合法 JSON 对象（当作没存过）" % AVATAR_PATH)
+		return Vector2.INF
+	var pos = doc.get("pos", [])
+	if not (pos is Array) or (pos as Array).size() < 2:
+		return Vector2.INF
+	var p := Vector2(float(pos[0]), float(pos[1]))
+	# 存档被改坏时宁可当作没存过，也不要拿一个 NaN / 无穷把整张地图算废。
+	return p if p.is_finite() else Vector2.INF
+
+
+static func _write_avatar(p: Vector2) -> void:
+	if not p.is_finite():
+		return
+	var dir := AVATAR_PATH.get_base_dir()
+	if not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(dir)):
+		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir))
+	var f := FileAccess.open(AVATAR_PATH, FileAccess.WRITE)
+	if f == null:
+		push_error("[strategy] 写不了 %s（错误码 %d）" % [AVATAR_PATH, FileAccess.get_open_error()])
+		return
+	f.store_string(JSON.stringify({
+		"schema": 1,
+		"pos": [p.x, p.y],
+		"saved_at": Time.get_datetime_string_from_system(true),
+	}, "\t", false) + "\n")
+	f.close()
 
 
 # ---------------------------------------------------------------- 选格 / 巡航导弹打击
@@ -273,7 +343,7 @@ func _pick_cell(cell: Vector2i) -> void:
 	StrikePlan.begin_targeting(cell, _warhead)
 	# 战略武器选点不是玩家进关：不能带任何"玩家进场"状态（也不生成玩家）。
 	CampaignPlan.clear()
-	_saved_pos = _pos
+	_remember(_pos)
 	ContentResolver.set_level_file(String(res["path"]))
 	print("[strategy] 进关卡点目标：格 %d,%d · 弹头 %s · %s"
 		% [cell.x, cell.y, StrikePlan.warhead_label(), String(res["path"])])
@@ -331,7 +401,7 @@ func _arrive() -> void:
 		return
 	StrikePlan.begin_strike(dir, _warhead)
 	CampaignPlan.clear()
-	_saved_pos = _pos
+	_remember(_pos)
 	ContentResolver.set_level_file(String(res["path"]))
 	print("[strategy] 导弹抵达格 %d,%d → 进关（进场方向 %s）· %s"
 		% [cell.x, cell.y, str(dir), String(res["path"])])

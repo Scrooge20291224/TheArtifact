@@ -9,12 +9,16 @@ extends EventNature
 ##
 ## 两个关键细节：
 ##   1. **出生在区内不能立刻触发**：进关时玩家就出生在这个区里，
-##      所以要先"出去过一次"（`left` 信号）才武装；否则一进关就被送回去。
+##      所以"开局就在区里"的那条边要先出去过一次才武装；否则一进关就被送回去。
+##      **开局不在区里的边必须立刻武装**——四条边各有一块进出口，玩家只会出生在
+##      其中一条里，其余三条从没见过玩家，等它们发 `left` 是等不到的，
+##      第一次走进去就会被吃掉（要进出两趟才生效）。
 ##   2. 只认战役（`CampaignPlan.is_player()`）：自由任务 / 联机不会生成这个区，
 ##      即使有也不会走这条路（那边是 PlayerSpawnNature，没有战略图）。
 
 const CampaignPlan = preload("res://engine/strategy/campaign_plan.gd")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
+const Fleet = preload("res://engine/strategy/fleet.gd")
 const NetSession = preload("res://engine/net/session/net_session.gd")
 
 const STRATEGY_SCENE := "res://game/scenes/strategy_map.tscn"
@@ -25,6 +29,8 @@ var edge := &""
 var bounds := Rect2()
 
 var _armed := false
+## 是否已经拿"开局那一帧玩家在哪"做过武装判定（见 `_process`）。
+var _probed := false
 
 
 func setup_entry(p_host, p_rect: Rect2, p_visual: Dictionary,
@@ -32,8 +38,21 @@ func setup_entry(p_host, p_rect: Rect2, p_visual: Dictionary,
 	setup(p_host, p_rect, p_visual, &"exit_entry", "进出口", "player", false)
 	edge = p_edge
 	bounds = p_bounds
-	# 先离开一次，这个口才生效（出生就在口里）
+	# 出生就在这条口里的那条边：等它真的出去一次再武装。
 	left.connect(func(_asm): _armed = true)
+
+
+## 武装判定，在基类判定之前跑一次（玩家出生后就定型，不再变）：
+##   · 开局玩家**不在**这条口的区里 → 立刻武装，第一次走进来就该走；
+##   · 开局玩家**在**区里 → 不武装，等他出去（`left`）再武装，免得一进关就被送回去。
+## 玩家还没出生时不判定（战役外的关卡、或者加载顺序靠后的场），下一帧再看。
+func _process(delta: float) -> void:
+	if not _probed and is_instance_valid(host):
+		var watched: Array = _watched()
+		if not watched.is_empty():
+			_probed = true
+			_armed = not rect.has_point(watched[0].global_position)
+	super._process(delta)
 
 
 func _maybe_trigger(asm) -> void:
@@ -47,6 +66,19 @@ func _maybe_trigger(asm) -> void:
 func _on_trigger(asm) -> void:
 	if not record_exit(asm):
 		return
+	# 离场即结算舰队（§25.17）：此刻逻辑链上还接通的装配体都归玩家，
+	# 它们连同损伤一起进 `user://strategy/fleet.json`，并从这一格的副本里剔除。
+	# 必须在 `record_exit` 之后、切场景之前——`level_state.dump` 是在 `_exit_tree` 里跑的，
+	# 晚一步就会先把这艘船当成"还在原地"写回副本。
+	var fleet: Dictionary = Fleet.record(host, CampaignPlan.cell)
+	if bool(fleet.get("ok", false)):
+		if int(fleet.get("count", 0)) > 0:
+			var ids: Array = []
+			for ship in fleet.get("ships", []):
+				ids.append(String((ship as Dictionary).get("id", "")))
+			print("[campaign] 捕获 %d 艘：%s" % [int(fleet["count"]), str(ids)])
+	else:
+		print("[campaign] 舰队未结算：%s" % String(fleet.get("reason", "")))
 	# 与撤离点同一条离场路：先停会话、撤掉关卡文件，再切场景。
 	NetSession.stop()
 	ContentResolver.set_level_file("")

@@ -111,6 +111,8 @@ static func _npcs(res: Dictionary) -> Array:
 	for rec in res.get("npcs", []):
 		if not (rec is Dictionary):
 			continue
+		if bool(rec.get("captured", false)):
+			continue  # 被玩家带走了（§25.17）：从这一格的副本里剔除，下次不再原地出现
 		var asm = rec.get("asm", null)
 		if not is_instance_valid(asm):
 			continue  # 被打掉的敌人：不再写回，下次就不会出现
@@ -121,8 +123,8 @@ static func _npcs(res: Dictionary) -> Array:
 		p["pos"] = [asm.global_position.x, asm.global_position.y]
 		p["rot"] = rad_to_deg(asm.rotation)
 		p.erase("face")  # 存了明确朝向，就不再让 face=center 覆盖它
-		p["damage"] = _module_damage(asm)
-		var missing := _module_missing(asm)
+		p["damage"] = module_damage(asm)
+		var missing := module_missing(asm)
 		if not missing.is_empty():
 			p["missing"] = missing
 		out.append(p)
@@ -134,6 +136,8 @@ static func _hulls(res: Dictionary) -> Array:
 	for rec in res.get("hulls", []):
 		if not (rec is Dictionary):
 			continue
+		if bool(rec.get("captured", false)):
+			continue  # 被玩家开走了（§25.17）：这一格以后不再有这艘船
 		var asm = rec.get("asm", null)
 		if not is_instance_valid(asm):
 			continue
@@ -143,8 +147,8 @@ static func _hulls(res: Dictionary) -> Array:
 		var p := placement.duplicate(true)
 		p["pos"] = [asm.global_position.x, asm.global_position.y]
 		p["rot"] = rad_to_deg(asm.rotation)
-		p["damage"] = _module_damage(asm)
-		var missing := _module_missing(asm)
+		p["damage"] = module_damage(asm)
+		var missing := module_missing(asm)
 		if not missing.is_empty():
 			p["missing"] = missing
 		out.append(p)
@@ -156,7 +160,7 @@ static func _hulls(res: Dictionary) -> Array:
 ##
 ## 不能只看"还在列表里的 DESTROYED 模块"：真打起来模块会被 `handle_module_destroyed`
 ## **从 `modules` 里摘掉**（后面的下标全部前移）。所以按"原始规格块数 - 当前还在的块"求差集。
-static func _module_missing(asm) -> Array:
+static func module_missing(asm) -> Array:
 	var total := int(asm.get_meta(&"level_spec_count", asm.modules.size()))
 	var present := {}
 	for i in asm.modules.size():
@@ -177,7 +181,8 @@ static func _spec_index(asm, i: int) -> int:
 		var m = asm.modules[i]
 		if m.has_meta(&"spec_index"):
 			return int(m.get_meta(&"spec_index"))
-	var mp = asm.get_meta(&"level_spec_map", null)
+	# 默认值不能传 null：Godot 的 `get_meta(name, null)` 等于"没有默认值"，缺键会报错。
+	var mp = asm.get_meta(&"level_spec_map", [])
 	if mp is Array and i >= 0 and i < mp.size():
 		return int(mp[i])
 	return i
@@ -201,7 +206,8 @@ static func _fired_events(res: Dictionary, remap: Dictionary) -> Array:
 
 ## 每块模块的损伤记录：**只记不再是"出厂满血 + ACTIVE"的模块**。
 ## 已析构（DESTROYED）的模块不在这里——它们由 `missing` 记，重建时直接不装。
-static func _module_damage(asm) -> Array:
+## `fleet.gd` 记录被捕获的载具时也走这一条（同一套"损伤怎么写"的口径）。
+static func module_damage(asm) -> Array:
 	var out: Array = []
 	for i in asm.modules.size():
 		var m = asm.modules[i]
