@@ -1,7 +1,7 @@
 class_name StrategyLevelForge
 extends RefCounted
 
-## 战略格 → 战术关（DESIGN §25.12）：每格**首次访问**按地形标签选模板，生成一份关卡 JSON。
+## 战略格 → 战术关（DESIGN §25.12）：每格**第一次真正进关**时按地形标签选模板，生成一份关卡 JSON。
 ##
 ## 三条约定：
 ##   * 产物落在 `user://strategy/levels/<x>_<y>.json`，**一格一文件**：
@@ -82,7 +82,7 @@ static func clear_all() -> int:
 
 ## 确保这一格有关卡文件。
 ## 返回 `{ok, path, created, tag, template, error}`：
-##   `created=true`  = 本次新生成（首次访问）；
+##   `created=true`  = 本次新生成（第一次进这一格）；
 ##   `created=false` = 文件早就有了，直接复用（**没有写盘**）。
 static func ensure_level(map: Dictionary, cell: Vector2i) -> Dictionary:
 	var tag := tag_at(map, cell)

@@ -38,6 +38,10 @@ const EvacPointScript = preload("res://game/prefabs/evac_point.gd")
 const EVENT_KINDS := {
 	&"evac": EvacPointScript,
 }
+## 战役进出口（DESIGN §25.16）：四边自动生成，同一种口不分进出。
+const EntryExitNatureScript = preload("res://game/prefabs/entry_exit_nature.gd")
+const CampaignPlan = preload("res://engine/strategy/campaign_plan.gd")
+const StrategyLevelForge = preload("res://engine/strategy/level_forge.gd")
 
 ## 可用的 AI 行为（预制枚举）。`hunter` = 看见玩家才追、车头开车、炮塔独立打；
 ## `static` = 不挂控制器，只有炮塔自己转（哨戒/炮台）；`idle` = 什么都不做（摆件/友军）。
@@ -151,6 +155,9 @@ static func load_level(host, level_id: StringName, mode := "") -> Dictionary:
 	out["events_by_index"] = map_res["events_by_index"]
 	if int(out["events"]) > 0:
 		print("[level] 事件区 %d 块（不影响物理）" % int(out["events"]))
+	# 战役：四边自动生成进出口（玩家进出都走它，不用 PlayerSpawnNature）。
+	if _is_campaign():
+		_add_entry_zones(host, out["regions"], out)
 	_restore_event_states(out, lv)
 	_restore_wall_hp(out, lv)
 
@@ -306,6 +313,11 @@ static func _match_module(asm, idx: int, did: String):
 ## 只有"确实在这里生成了"之后，引擎才按模式决定要不要把标记拆掉。
 ## 没有出生点时玩家留在原位（引擎已经把他生成在世界原点）。
 static func _respawn_player(host, lv: Dictionary, spawns: Dictionary, mode: String, out: Dictionary) -> void:
+	# 战役：玩家出生不走 PlayerSpawnNature，而是"最近那条边"的进出口区里随机一点。
+	# 战略武器（观瞄 / 打击）没有玩家，这里自然不进来。
+	if _is_campaign() and CampaignPlan.is_player():
+		_spawn_player_in_entry(host, out)
+		return
 	var marker = spawns.get("player", null)
 	if marker == null or not is_instance_valid(marker):
 		return
@@ -320,6 +332,85 @@ static func _respawn_player(host, lv: Dictionary, spawns: Dictionary, mode: Stri
 	if NatureMaterialsScript.consumes_spawn(marker.material_id, mode):
 		marker.queue_free()
 		out["spawn_consumed"] = true
+
+
+## 这一关是不是"战役副本"（战略图生成的那一份）。自由任务 / 联机不满足。
+static func _is_campaign() -> bool:
+	return ContentResolver.level_file().begins_with(StrategyLevelForge.OUT_DIR + "/")
+
+
+## 战役：在场地四条边上自动生成进出口区（同一个类，只是描的边不同）。
+## 出生与离场都按 `out["entry_zones"]`（边 → Nature）。
+static func _add_entry_zones(host, regions: Array, out: Dictionary) -> void:
+	var bounds := Rect2()
+	var has := false
+	for r in regions:
+		if not (r is Dictionary):
+			continue
+		var rect := _rect(r.get("rect", []))
+		if rect.size.x <= 0.0 or rect.size.y <= 0.0:
+			continue
+		bounds = rect if not has else bounds.merge(rect)
+		has = true
+	if not has:
+		return
+	var thick := clampf(minf(bounds.size.x, bounds.size.y) * 0.08, 90.0, 180.0)
+	var specs := {
+		CampaignPlan.EDGE_WEST: Rect2(bounds.position, Vector2(thick, bounds.size.y)),
+		CampaignPlan.EDGE_EAST: Rect2(Vector2(bounds.end.x - thick, bounds.position.y),
+			Vector2(thick, bounds.size.y)),
+		CampaignPlan.EDGE_NORTH: Rect2(bounds.position, Vector2(bounds.size.x, thick)),
+		CampaignPlan.EDGE_SOUTH: Rect2(Vector2(bounds.position.x, bounds.end.y - thick),
+			Vector2(bounds.size.x, thick)),
+	}
+	var visual := {
+		"fill": Color(0.16, 0.85, 0.78, 0.07),
+		"border": Color(0.35, 0.95, 0.85, 0.50),
+		"highlight": Color(0.50, 1.0, 0.90, 0.22),
+	}
+	var zones := {}
+	for edge in specs.keys():
+		var ev = EntryExitNatureScript.new()
+		ev.setup_entry(host, specs[edge], visual, edge, bounds)
+		host.add_child(ev)
+		zones[edge] = ev
+	out["entry_zones"] = zones
+	out["arena_bounds"] = bounds
+	print("[level] 战役进出口 4 个（边厚 %.0f，场地 %.0f×%.0f）"
+		% [thick, bounds.size.x, bounds.size.y])
+
+
+## 玩家站在"最近那条边"的进出口区里，**沿边位置与战略格等比例**（和战略武器同一口径），
+## 深度取区中心，车头朝场地中心。
+static func _spawn_player_in_entry(host, out: Dictionary) -> void:
+	if not is_instance_valid(host.player_assembly):
+		return
+	var zone = (out.get("entry_zones", {}) as Dictionary).get(CampaignPlan.entry_edge, null)
+	if zone == null or not is_instance_valid(zone):
+		return
+	var r: Rect2 = zone.rect
+	var bounds: Rect2 = out.get("arena_bounds", r)
+	var ratio := clampf(CampaignPlan.entry_ratio, 0.0, 1.0)
+	var m := 24.0
+	var p := r.get_center()
+	match CampaignPlan.entry_edge:
+		CampaignPlan.EDGE_WEST, CampaignPlan.EDGE_EAST:
+			# 深度取区的**内侧**（靠场地里那一侧）：外侧压在边界墙里，会被物理推出去。
+			var x := r.end.x - m if CampaignPlan.entry_edge == CampaignPlan.EDGE_WEST else r.position.x + m
+			p = Vector2(x, clampf(bounds.position.y + ratio * bounds.size.y,
+				bounds.position.y + m, bounds.end.y - m))
+		_:
+			var y := r.end.y - m if CampaignPlan.entry_edge == CampaignPlan.EDGE_NORTH else r.position.y + m
+			p = Vector2(
+				clampf(bounds.position.x + ratio * bounds.size.x,
+					bounds.position.x + m, bounds.end.x - m),
+				y)
+	host.player_assembly.global_position = p
+	host.player_assembly.rotation = (bounds.get_center() - p).angle()
+	out["spawn"] = p
+	out["spawn_consumed"] = false
+	print("[campaign] 玩家从%s %.2f 处进场：出生在进出口区 %s" % [
+		CampaignPlan.edge_label(CampaignPlan.entry_edge), ratio, str(p)])
 
 
 # ---------------------------------------------------------------- 地图
@@ -384,6 +475,10 @@ static func _build_map(host, map_id: String, inline_regions = null) -> Dictionar
 			&"event":
 				# 事件区：只判定"谁进来了"，没有碰撞、不进 NatureStack、不挡视线与子弹。
 				var ev_id := NatureMaterialsScript.event_id(mat)
+				# 战役的出场只走四边进出口（要记录"哪条边 + 比例"回战略图）；
+				# 地图里老的撤离点只在自由任务 / 联机里保留。
+				if _is_campaign() and ev_id == &"evac":
+					continue
 				var ev_script = EVENT_KINDS.get(ev_id, null)
 				if ev_script == null:
 					push_error("[level] %s 第 %d 块区域的事件 %s 没有登记（跳过）"

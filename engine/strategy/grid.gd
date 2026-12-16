@@ -46,6 +46,49 @@ static func move(pos: Vector2, dir: Vector2, speed: float, delta: float,
 	return clamp_pos(pos + dir.normalized() * speed * delta, cols, rows)
 
 
+## 距四条格子边最近的那条边（战役进关选"从哪边进场"用）。
+## 位置是格内连续坐标：`(2.1, 3.6)` 在格 (2,3) 里更靠左、略靠下。
+static func nearest_edge(pos: Vector2, cell: Vector2i) -> StringName:
+	var left := pos.x - float(cell.x)
+	var right := float(cell.x + 1) - pos.x
+	var top := pos.y - float(cell.y)
+	var bottom := float(cell.y + 1) - pos.y
+	var m := minf(minf(left, right), minf(top, bottom))
+	if is_equal_approx(m, left):
+		return &"west"
+	if is_equal_approx(m, right):
+		return &"east"
+	if is_equal_approx(m, top):
+		return &"north"
+	return &"south"
+
+
+## 离场回图：把玩家点放回这一格"对应边、对应比例"的位置，并向格内缩 `inset`。
+## 缩一点点是为了"人到了这格边境但还没跨进下一格"（格按 `floor` 判定）。
+static func edge_position(cell: Vector2i, edge: StringName, ratio: float, inset := 0.03) -> Vector2:
+	var r := clampf(ratio, 0.0, 1.0)
+	var c := Vector2(cell)
+	match edge:
+		&"west":
+			return Vector2(c.x + inset, c.y + r)
+		&"east":
+			return Vector2(c.x + 1.0 - inset, c.y + r)
+		&"north":
+			return Vector2(c.x + r, c.y + inset)
+		&"south":
+			return Vector2(c.x + r, c.y + 1.0 - inset)
+	return c + Vector2(0.5, 0.5)
+
+
+## 玩家在这条边上的等比例位置（0..1）：东西边看 y，南北边看 x。
+## 与战略武器进场"等比例"同一套口径（用户要求玩家和导弹一致）。
+static func edge_ratio(pos: Vector2, cell: Vector2i, edge: StringName) -> float:
+	var c := Vector2(cell)
+	if edge == &"west" or edge == &"east":
+		return clampf(pos.y - c.y, 0.0, 1.0)
+	return clampf(pos.x - c.x, 0.0, 1.0)
+
+
 ## 射程判定：两点（格单位）的直线距离 ≤ 射程。边界算够得着。
 static func in_range(from: Vector2, to: Vector2, r: float) -> bool:
 	return from.distance_to(to) <= r + 1e-6

@@ -115,7 +115,14 @@ static func entry_point(target: Vector2, dir: Vector2) -> Vector2:
 		t = minf(t, (edge_y - tgt.y) / d.y)
 	if not is_finite(t) or t < 0.0:
 		return tgt
-	return tgt + d * t
+	# 等比例位置：沿边那个坐标取**目标点自己的**，而不是"射线打到哪算哪"
+	# （斜着飞时射线会偏到角上，用户要的是同一条边的同比例位置）。
+	var entry := tgt + d * t
+	if absf(d.x) > absf(d.y):
+		entry.y = tgt.y
+	else:
+		entry.x = tgt.x
+	return entry
 
 
 static func warhead_label(w := "") -> String:

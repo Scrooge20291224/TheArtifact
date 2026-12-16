@@ -111,12 +111,13 @@ func _t_entry_points() -> void:
 		var back: Vector2 = (target - at).normalized()
 		_ok(back.dot(dir) > 0.999, "方向 %s 的进场点 → 目标 与飞行方向一致" % str(dir))
 
-	# 斜着飞：进场边由先碰到的那一侧决定，方向仍完全一致
+	# 斜着飞：进场边由先碰到的那一侧决定；沿边位置取目标点的**等比例**坐标
+	# （不再要求"进场点 → 目标"与飞行方向严格共线——用户要的是同一条边的同比例位置）
 	var diag := Vector2(1.0, 1.0).normalized()
 	var at2: Vector2 = StrikePlan.entry_point(Vector2.ZERO, diag)
-	_ok(absf(at2.x + StrikePlan.ENTRY_INSET) <= StrikePlan.ARENA_BOUNDS.size.x * 0.5,
-		"自左上飞入：进场点在左上边界附近（%s）" % str(at2))
-	_ok((Vector2.ZERO - at2).normalized().dot(diag) > 0.999, "斜飞方向同样守恒")
+	var inner := StrikePlan.ARENA_BOUNDS.grow(-StrikePlan.ENTRY_INSET)
+	_ok(absf(at2.y - inner.position.y) <= 1.0, "自左上飞入：进场点在对应边界上（%s）" % str(at2))
+	_ok(absf(at2.x - 0.0) <= 1.0, "斜飞进场点与目标同比例（x 保持目标 x）")
 
 
 # ---------------------------------------------------------------- ④ 弹头

@@ -4,7 +4,7 @@ extends Node2D
 ##
 ## 与战术关的分工：
 ##   * 这里只有一张横纵网格 + 一艘在地图上走的船，不加载 `LevelLoader`、不摆 NPC；
-##   * 战术关才是"关卡"：每格的**首次访问**按地形标签选模板，生成
+##   * 战术关才是"关卡"：每格**第一次真正进关**时才按地形标签选模板，生成
 ##     `user://strategy/levels/<x>_<y>.json`，Enter 才带着它切到 arena。
 ##   * 巡航导弹（§25.14）：左键选中射程内的一格 → 进那一关点具体目标 →
 ##     回本图看着它飞过去 → 飞到才带着计划进关，导弹从对应边界进场。
@@ -14,7 +14,8 @@ extends Node2D
 ##      所以贴边、跨线、斜走都是连续的；格只由 `floor(位置)` 派生。
 ##   2. **战略武器射程按坐标直线算**（圆，格为单位），**命中判定 = 落点所在格**。
 ##      打不到那么远时落点截在射程边上，判的仍是"那个落点落在哪一格"。
-##   3. 每格**首次访问生成、之后不重写**：同格再进来直接复用已有文件。
+##   3. 每格**lazy 生成、之后不重写**：在图上走动不落盘，进入战术关那一刻才生成；
+##      同格再进来直接复用已有文件。
 ##
 ## 绘制顺序：本节点自己 `_draw`（地面 → 格 → 线 → 范围 → 玩家），HUD 是 CanvasLayer。
 
@@ -22,6 +23,7 @@ const StrategyGrid = preload("res://engine/strategy/grid.gd")
 const StrategyLevelForge = preload("res://engine/strategy/level_forge.gd")
 const StrikePlan = preload("res://engine/strategy/strike_plan.gd")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
+const CampaignPlan = preload("res://engine/strategy/campaign_plan.gd")
 
 const MAP_PATH := "data/strategy/map.json"
 const ARENA := "res://game/scenes/arena.tscn"
@@ -31,7 +33,7 @@ const MISSILE_MAP_SPEED := 9.0
 
 const C_BG := Color(0.055, 0.065, 0.085)
 const C_CELL := Color(0.085, 0.100, 0.125)
-const C_VISITED := Color(0.115, 0.145, 0.175)
+const C_GENERATED := Color(0.115, 0.145, 0.175)
 const C_CURRENT := Color(0.145, 0.255, 0.320)
 const C_GRID := Color(0.22, 0.26, 0.30, 0.85)
 const C_BORDER := Color(0.55, 0.68, 0.78)
@@ -53,12 +55,14 @@ var _speed := 2.6
 var _range := 5.0
 ## 玩家位置（格单位，连续）
 var _pos := Vector2.ZERO
-## 当前所在格（`floor(_pos)`，跨格时触发首次访问）
+## 当前所在格（`floor(_pos)`，跨格只换标记，不生成关卡）
 var _cell := Vector2i(-1, -1)
 ## 地图左上角在屏幕上的位置（随窗口居中）
 var _origin := Vector2.ZERO
-## 进过的格：Vector2i → `ensure_level` 的结果（诊断 "已探索 / 路径 / 模板"）
-var _visits: Dictionary = {}
+## **已经生成过**战术关的格：Vector2i → `ensure_level` 的结果（诊断 "路径 / 模板"）。
+## 生成是 lazy 的：只有真正进战术关（Enter / 点目标 / 导弹抵达）那一刻才落盘，
+## 在战略图上走过路过**不生成**，所以这张表里没有"只是路过"的格。
+var _generated: Dictionary = {}
 ## 鼠标位置（格单位）、鼠标所在格、是否在地图里
 var _mouse := Vector2.ZERO
 var _mouse_cell := Vector2i(-1, -1)
@@ -101,9 +105,17 @@ func _ready() -> void:
 	if _saved_pos.is_finite():
 		_pos = _saved_pos
 	_pos = StrategyGrid.clamp_pos(_pos, _cols, _rows)
+	# 从战术图"进出口 Nature"离开回来的：按"哪条边 + 沿边比例"把玩家点放到
+	# 这一格的边境内侧（缩一点点，仍在这一格）。优先级高于上次记住的位置。
+	var pending := CampaignPlan.take_exit()
+	if not pending.is_empty():
+		_pos = StrategyGrid.edge_position(
+			pending.get("cell", _cell), pending.get("edge", &""),
+			float(pending.get("ratio", 0.5)))
+		_saved_pos = _pos
 	# 已经生成过的格（上一局 / 上一轮的产物）：只用来上色与计数，不碰文件内容。
 	for cell in StrategyLevelForge.existing_cells():
-		_visits[cell] = {
+		_generated[cell] = {
 			"ok": true, "created": false, "path": StrategyLevelForge.level_path(cell),
 			"tag": StrategyLevelForge.tag_at(_map, cell), "template": "", "error": "",
 		}
@@ -111,7 +123,7 @@ func _ready() -> void:
 	_build_ui()
 	get_viewport().size_changed.connect(_layout)
 	_layout()
-	# 出生点所在的格也算"被访问"：第一次打开地图就会有一份战术关落盘。
+	# 只记"当前站在哪一格"，**不在这里落盘**：出生格也一样，进关时才生成。
 	_enter_cell(StrategyGrid.cell_of(_pos))
 	print("[strategy] 战略地图 %d×%d · 起点 %s · 射程 %.1f 格 · 产物 %s"
 		% [_cols, _rows, str(_pos), _range, ProjectSettings.globalize_path(StrategyLevelForge.OUT_DIR)])
@@ -175,22 +187,17 @@ func _unhandled_input(event: InputEvent) -> void:
 
 # ---------------------------------------------------------------- 移动 / 访问
 
-## 进入某格：没生成过就按标签选模板生成（**首次访问**），已有就复用。
+## 走到某格：**只换"当前格"，不生成任何文件**。
+## 关卡副本是 lazy 的——路过不算访问；真要进战术关时才 `ensure_level` 落盘。
+## 因此图上亮色的格 = 已经有副本的格，与"走过就算"无关。
 func _enter_cell(cell: Vector2i) -> void:
 	_cell = cell
-	var res: Dictionary = _visits.get(cell, {})
+	var res: Dictionary = _generated.get(cell, {})
 	if res.is_empty():
-		res = StrategyLevelForge.ensure_level(_map, cell)
-		_visits[cell] = res
-		if not bool(res["ok"]):
-			_set_status("格 %d,%d 生成失败：%s" % [cell.x, cell.y, String(res["error"])])
-		elif bool(res["created"]):
-			_set_status("首次访问格 %d,%d（%s）→ 已生成 %s"
-				% [cell.x, cell.y, _tag_label(String(res["tag"])), String(res["path"])])
-		else:
-			_set_status("格 %d,%d 已有战术关，直接复用 %s" % [cell.x, cell.y, String(res["path"])])
+		_set_status("格 %d,%d · %s · 尚未生成（进关时才生成）"
+			% [cell.x, cell.y, _tag_label(_tag_of(cell))])
 	else:
-		_set_status("格 %d,%d · %s · 战术关 %s"
+		_set_status("格 %d,%d · %s · 已有战术关 %s"
 			% [cell.x, cell.y, _tag_label(_tag_of(cell)), String(res.get("path", ""))])
 	_refresh()
 	queue_redraw()
@@ -199,11 +206,11 @@ func _enter_cell(cell: Vector2i) -> void:
 ## Enter：带着当前格的关卡文件进战术关。切场景的方式与 lobby 的 `--level` 完全同一条路。
 func _enter_tactical() -> void:
 	var cell := _cell
-	var res: Dictionary = _visits.get(cell, {})
-	# 没记录、或文件被外部删掉（"先落盘、再进关"里的落盘这一步必须当场成立）→ 重新生成
+	var res: Dictionary = _generated.get(cell, {})
+	# 没记录（没进过这一格）、或文件被外部删掉 → 就在这一刻生成（lazy 的唯一入口）
 	if res.is_empty() or not FileAccess.file_exists(String(res.get("path", ""))):
 		res = StrategyLevelForge.ensure_level(_map, cell)
-		_visits[cell] = res
+		_generated[cell] = res
 	if not bool(res.get("ok", false)):
 		_set_status("进不了格 %d,%d：%s" % [cell.x, cell.y, String(res.get("error", "未知原因"))])
 		return
@@ -212,8 +219,12 @@ func _enter_tactical() -> void:
 	ContentResolver.set_level_file(path)
 	# 普通进关不是打击：把任何半截计划清掉，免得关卡里的导演误以为要打。
 	StrikePlan.clear()
-	print("[strategy] 进入战术关 %s（格 %d,%d · %s）"
-		% [path, cell.x, cell.y, _tag_label(_tag_of(cell))])
+	# 战役进关：选**离玩家最近的那条边**，关卡里从那条边的进出口区随机出生。
+	var edge := StrategyGrid.nearest_edge(_pos, cell)
+	var ratio := StrategyGrid.edge_ratio(_pos, cell, edge)
+	CampaignPlan.begin_player(cell, edge, ratio)
+	print("[strategy] 进入战术关 %s（格 %d,%d · %s · 从%s %.2f 处进场）"
+		% [path, cell.x, cell.y, _tag_label(_tag_of(cell)), CampaignPlan.edge_label(edge), ratio])
 	get_tree().change_scene_to_file(ARENA)
 
 
@@ -255,11 +266,13 @@ func _pick_cell(cell: Vector2i) -> void:
 			% [cell.x, cell.y, _pos.distance_to(aim), _range])
 		return
 	var res: Dictionary = StrategyLevelForge.ensure_level(_map, cell)
-	_visits[cell] = res
+	_generated[cell] = res
 	if not bool(res.get("ok", false)):
 		_set_status("格 %d,%d 生成不了战术关：%s" % [cell.x, cell.y, String(res.get("error", ""))])
 		return
 	StrikePlan.begin_targeting(cell, _warhead)
+	# 战略武器选点不是玩家进关：不能带任何"玩家进场"状态（也不生成玩家）。
+	CampaignPlan.clear()
 	_saved_pos = _pos
 	ContentResolver.set_level_file(String(res["path"]))
 	print("[strategy] 进关卡点目标：格 %d,%d · 弹头 %s · %s"
@@ -308,7 +321,7 @@ func _arrive() -> void:
 	var cell: Vector2i = _flight["cell"]
 	var dir: Vector2 = _flight["dir"]
 	var res: Dictionary = StrategyLevelForge.ensure_level(_map, cell)
-	_visits[cell] = res
+	_generated[cell] = res
 	if not bool(res.get("ok", false)):
 		_flight.clear()
 		StrikePlan.clear()
@@ -317,6 +330,7 @@ func _arrive() -> void:
 		queue_redraw()
 		return
 	StrikePlan.begin_strike(dir, _warhead)
+	CampaignPlan.clear()
 	_saved_pos = _pos
 	ContentResolver.set_level_file(String(res["path"]))
 	print("[strategy] 导弹抵达格 %d,%d → 进关（进场方向 %s）· %s"
@@ -373,9 +387,9 @@ func _refresh() -> void:
 	if _title == null:
 		return
 	_title.text = "战略地图 · %d × %d 格" % [_cols, _rows]
-	_info.text = "位置 (%.2f, %.2f) · 格 (%d,%d) %s · 已探索 %d / %d · 射程 %.1f 格 · 弹头 %s" % [
+	_info.text = "位置 (%.2f, %.2f) · 格 (%d,%d) %s · 已生成 %d / %d · 射程 %.1f 格 · 弹头 %s" % [
 		_pos.x, _pos.y, _cell.x, _cell.y, _tag_label(_tag_of(_cell)),
-		_visits.size(), _cols * _rows, _range, StrikePlan.warhead_label(_warhead)]
+		_generated.size(), _cols * _rows, _range, StrikePlan.warhead_label(_warhead)]
 
 
 func _set_status(text: String) -> void:
@@ -406,8 +420,8 @@ func _draw() -> void:
 			var cell := Vector2i(x, y)
 			var r := StrategyGrid.cell_rect(cell, _cell_px, _origin)
 			var c := C_CELL
-			if _visits.has(cell):
-				c = C_VISITED
+			if _generated.has(cell):
+				c = C_GENERATED
 			if cell == _cell:
 				c = C_CURRENT
 			draw_rect(r, c)
