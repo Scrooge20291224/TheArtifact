@@ -11,6 +11,7 @@ extends Node2D
 const StrategyMap = preload("res://game/scenes/strategy_map.gd")
 const StrategyLevelForge = preload("res://engine/strategy/level_forge.gd")
 const Fleet = preload("res://engine/strategy/fleet.gd")
+const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
 
 const TEMPLATE := "res://game/data/strategy/templates/dock.json"
 
@@ -40,6 +41,15 @@ func _ready() -> void:
 	var wf := FileAccess.open(Fleet.PATH, FileAccess.WRITE)
 	wf.store_string('{"schema":1,"ships":[{"kind":"npc","npc":"hunter_mbt"}]}')
 	wf.close()
+	# 舰队账本（§26）是同一份进度的另一个面，重置必须一起清
+	var ledger_backup := _read_text(PlayerFleet.PATH)
+	PlayerFleet.clear()
+	PlayerFleet.import_ship({"kind": "npc", "npc": "hunter_mbt", "cell": [98, 98],
+		"modules": [{"def": "t", "pos": [0, 0], "rot": 0, "area": 100.0, "mass": 10.0,
+			"thrust": 1000.0, "grip": 100.0, "fallback": 0.0, "grip_scale": 1.0,
+			"passable": false, "alive": true}]})
+	PlayerFleet.add_resource(&"materials", 55.0)
+	_check(PlayerFleet.count() == 1, "账本里先有一台载具（重置前）")
 	var existing := 0
 	for name in _backup.keys():
 		if String(name).ends_with(".json"):
@@ -59,6 +69,10 @@ func _ready() -> void:
 		"落盘的位置（avatar.json）随重置一起清掉")
 	var fleet_txt := _read_text(Fleet.PATH)
 	_check(not fleet_txt.contains("hunter_mbt"), "捕获的舰队随战役进度一起清空")
+	PlayerFleet.reload()
+	_check(PlayerFleet.count() == 0, "舰队账本（player_fleet.json）随战役进度一起清空")
+	_check(is_zero_approx(float(PlayerFleet.resources().get("materials", -1.0))),
+		"账本里的资源桶一起归零")
 	# 位置文件同样是玩家存档：测完把原来那份写回去
 	if avatar_backup.is_empty():
 		if FileAccess.file_exists(StrategyMap.AVATAR_PATH):
@@ -74,6 +88,13 @@ func _ready() -> void:
 		var rf := FileAccess.open(Fleet.PATH, FileAccess.WRITE)
 		rf.store_string(fleet_backup)
 		rf.close()
+	# 账本同样是玩家存档
+	if ledger_backup.is_empty():
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(PlayerFleet.PATH))
+	else:
+		var lf := FileAccess.open(PlayerFleet.PATH, FileAccess.WRITE)
+		lf.store_string(ledger_backup)
+		lf.close()
 
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(
 		StrategyLevelForge.OUT_DIR.path_join("keep_me.txt")))

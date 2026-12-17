@@ -18,6 +18,10 @@ extends RefCounted
 ## 的记录上打 `captured`，由 `level_state.dump` 跳过），否则下次进同一格它还在原地。
 
 const LevelState = preload("res://engine/strategy/level_state.gd")
+## 舰队账本（§26）：捕获是它的**入库入口**——记完这一格，顺手把同一台车
+## 抄进 `player_fleet.gd`（带模块物理快照，大地图速度要用）。
+## 单向依赖：账本不 preload 本文件（它自己解析这份 json 做迁移），所以不会成环。
+const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
 
 const PATH := "user://strategy/fleet.json"
 
@@ -87,6 +91,8 @@ static func record(host, cell: Vector2i) -> Dictionary:
 	_ensure()
 	var stamp := Time.get_datetime_string_from_system(true)
 	var got: Array = []
+	## 与 `got` 一一对应的活装配体：入库账本时要抄模块快照（含损伤）。
+	var got_bodies: Array = []
 	# npcs / hulls 两类记录形状一致（都是 placement + asm），走同一条路。
 	for key in ["npcs", "hulls"]:
 		for rec in res.get(key, []):
@@ -112,8 +118,11 @@ static func record(host, cell: Vector2i) -> Dictionary:
 				"recorded_at": stamp,
 				"placement": placement,
 			})
-	for ship in got:
-		_ships.append(ship)
+			got_bodies.append(asm)
+	for i in got.size():
+		_ships.append(got[i])
+		# 同一台车同时进账本（§26 P0）：活着的时候抄快照，之后算速度不再依赖场上
+		PlayerFleet.import_ship(got[i], got_bodies[i])
 	if not got.is_empty() and not _write():
 		return {"ok": false, "reason": "舰队写不进 %s" % PATH, "count": 0, "ships": got}
 	return {"ok": true, "reason": "", "count": got.size(), "ships": got}

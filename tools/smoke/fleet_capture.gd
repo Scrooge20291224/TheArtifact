@@ -15,6 +15,7 @@ extends Node2D
 ## 退出码 = 失败条数（0 = 全过）。
 
 const Fleet = preload("res://engine/strategy/fleet.gd")
+const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
 const BakeServiceScript = preload("res://engine/sim/body/bake_service.gd")
 const LifecycleScript = preload("res://engine/sim/rules/lifecycle_service.gd")
 const EventBusScript = preload("res://engine/core/event_bus.gd")
@@ -29,10 +30,13 @@ var _fail := 0
 var _bake = null
 ## 舰队文件是全局存档：测前备份、测后原样写回，别把玩家真实的舰队吞掉
 var _fleet_backup := ""
+## 舰队账本（§26）同样是存档：捕获会顺手入库，测完也要写回
+var _ledger_backup := ""
 
 
 func _ready() -> void:
 	_fleet_backup = _read_text(Fleet.PATH)
+	_ledger_backup = _read_text(PlayerFleet.PATH)
 	Fleet.clear()
 	var bus := EventBusScript.new()
 	var life := LifecycleScript.new()
@@ -101,27 +105,40 @@ func _ready() -> void:
 		var pl: Dictionary = s.get("placement", {})
 		_check(pl.has("pos") and pl.has("rot"), "placement 带位置与朝向（%s）" % str(pl.keys()))
 		_check(pl.has("damage"), "placement 带损伤记录（满血时是空数组）")
+		# 储物：捕获顺手进了账本，而且带着模块物理快照（大地图速度要用）
+		var v := PlayerFleet.find(String(s.get("id", "")))
+		_check(not v.is_empty(), "捕获同时进入舰队账本")
+		_check((v.get("modules", []) as Array).size() > 0,
+			"账本里的载具有模块快照（%d 块）" % (v.get("modules", []) as Array).size())
+		_check(bool(PlayerFleet.cruise_of(v)["known"]), "账本里的载具算得出巡航速度")
 
 	# ④ 清空
 	Fleet.clear()
+	PlayerFleet.clear()
 	_check(Fleet.count() == 0, "clear() 之后内存里的舰队为空")
 	_check((_read_fleet().get("ships", []) as Array).is_empty(), "clear() 之后文件里的舰队为空")
 
 	print("[smoke] 失败 %d" % _fail)
 	_restore_fleet()
+	_restore_text(PlayerFleet.PATH, _ledger_backup)
 	await get_tree().process_frame
 	get_tree().quit(_fail)
 
 
 func _restore_fleet() -> void:
-	if _fleet_backup.is_empty():
-		if FileAccess.file_exists(Fleet.PATH):
-			DirAccess.remove_absolute(ProjectSettings.globalize_path(Fleet.PATH))
+	_restore_text(Fleet.PATH, _fleet_backup)
+
+
+## 存档原样写回：备份为空 = 测前本来就没有这个文件，删掉即可。
+func _restore_text(path: String, backup: String) -> void:
+	if backup.is_empty():
+		if FileAccess.file_exists(path):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 		return
-	var f := FileAccess.open(Fleet.PATH, FileAccess.WRITE)
+	var f := FileAccess.open(path, FileAccess.WRITE)
 	if f == null:
 		return
-	f.store_string(_fleet_backup)
+	f.store_string(backup)
 	f.close()
 
 

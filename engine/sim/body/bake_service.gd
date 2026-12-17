@@ -603,8 +603,10 @@ func _unlink(a) -> void:
 	a.links.clear()
 
 
-## 连接图上的连通分量（只在给定模块集合内计算）
-func _components(mods: Array) -> Array:
+## 连接图上的连通分量（只在给定模块集合内计算）。
+## `skip_a` / `skip_b` 是**预演用的假想断边**：算分量时假装 a↔b 那条边不存在，
+## 但模块的 links 一个字都不改。装配间"先预演、后提交"就靠它（§26.12）。
+func _components(mods: Array, skip_a = null, skip_b = null) -> Array:
 	var alive := {}
 	for m in mods:
 		alive[m] = true
@@ -621,9 +623,12 @@ func _components(mods: Array) -> Array:
 			comp.append(cur)
 			for w in cur.links:
 				var n = w.get_ref()
-				if n != null and alive.has(n) and not seen.has(n):
-					seen[n] = true
-					stack.append(n)
+				if n == null or not alive.has(n) or seen.has(n):
+					continue
+				if (cur == skip_a and n == skip_b) or (cur == skip_b and n == skip_a):
+					continue
+				seen[n] = true
+				stack.append(n)
 		comps.append(comp)
 	return comps
 
@@ -655,7 +660,8 @@ func handle_module_destroyed(body, module) -> void:
 
 ## 把原刚体按分量拆开：原节点留给含控制器的那一块，其余新建。
 ## 每块继承 v = v_C + ω × r，角速度沿用，动量守恒。
-func _split_components(body, comps: Array) -> void:
+## 返回**全部**拆出来的刚体（含原节点那一块，保证调用方拿得到"分裂后的两台车"）。
+func _split_components(body, comps: Array) -> Array:
 	var w: float = body.angular_velocity
 	var com_world: Vector2 = body.global_transform * body.center_of_mass
 	var base_v: Vector2 = body.linear_velocity
@@ -680,6 +686,7 @@ func _split_components(body, comps: Array) -> void:
 			keep = i
 			break
 
+	var out: Array = []
 	for i in infos.size():
 		var info = infos[i]
 		if i == keep:
@@ -691,6 +698,7 @@ func _split_components(body, comps: Array) -> void:
 				m.local_xform = body.global_transform.affine_inverse() * world_xfs[m]
 				body.modules.append(m)
 			body.bake(body.modules)
+			out.append(body)
 		else:
 			var nb := AssemblyBody.new()
 			nb.nature = nature
@@ -705,9 +713,120 @@ func _split_components(body, comps: Array) -> void:
 			nb.angular_velocity = w
 			for m in info["mods"]:
 				m.local_xform = nb.global_transform.affine_inverse() * world_xfs[m]
+			# 拆出去的那一块如果自己有活核心，它就得听自己的核心（与 `undock_last` 同口径）：
+			# 否则 `controller_module` 会退化成"uid 最小的那块"，整块在脱离后全是"不受控"。
+			# 必须在 bake 之前设，bake 只在它为 null 时才兜底。
+			nb.controller_module = _first_live_core(info["mods"])
 			nb.bake(info["mods"])
 			if bus != null:
 				bus.assembly_spawned.emit(nb)
+			out.append(nb)
+	return out
+
+
+## 主动按接缝分裂（装配间 P9，DESIGN §26.12）：在 `module_a ↔ module_b` 这条接缝上
+## 一次切成两台。**唯一的前置条件**是"这条边是真实接缝且是割点"——
+## 切开后两侧各自还是个装配体就够了，**不要求每侧有核心**（用户 2026-12-17 改）：
+## 切出来的可能是一块没驾驶舱、也没无线模块的无人机裸块，它照样进舰队，
+## 只是打上"不能出击"的记号（判据在 `player_fleet.can_deploy()`，与分裂无关）。
+##
+## "回退"不是"先拆再合"：`_components()` 是纯计算，这里先按"假想断开这条边"预演分量，
+## 校验通过之后才真的断边 + 重烘焙。校验不过只返回原因，**一个模块都不动**。
+##
+## 返回 `{ok, reason, parts, cores, deployable, bodies}`：
+##   parts      = 预演出的分量（每项一份模块数组），界面拿它做"点一下预览两块"；
+##   cores      = 每个分量里的核心数（与 parts 一一对应，**只作信息**，不再是门槛）；
+##   deployable = 每个分量能不能出击（有活核或有活无线模块），界面据此标感叹号；
+##   bodies     = 分裂后的刚体（成功时至少两台，含原节点那一块）。
+func split_at(body, module_a, module_b) -> Dictionary:
+	var pre: Dictionary = preview_split(body, module_a, module_b)
+	if not bool(pre["ok"]):
+		return pre
+
+	# 校验过了才动：只断这一条边。两侧**内部**的邻接原样保留，那不是接缝。
+	_unlink_pair(module_a, module_b)
+	var bodies: Array = _split_components(body, pre["parts"])
+	# 分裂结果就是两台独立载具：合并历史（按组解除对接）与夺取候选到此作废，
+	# 否则下次解除对接会去找已经不在本体的模块。
+	for b in bodies:
+		b.dock_groups.clear()
+		b.dock_by.clear()
+		b.capture_scope.clear()
+		b.capture_anchor = null
+	return {"ok": true, "reason": "", "parts": pre["parts"], "cores": pre["cores"],
+		"deployable": pre["deployable"], "bodies": bodies}
+
+
+## 只预演、不提交（装配间的"点一下预览"）：**一个模块都不动**，links 也一个字不改。
+## 返回 `{ok, reason, parts, cores, deployable}`。UI 拿它对每条接缝判断"能不能切、
+## 两侧各几块几核、切开后那半台能不能出击"。
+func preview_split(body, module_a, module_b) -> Dictionary:
+	if not is_instance_valid(body):
+		return _split_refuse("装配体不存在")
+	if module_a == null or module_b == null or module_a == module_b:
+		return _split_refuse("请点接缝两侧的两块模块")
+	if not body.modules.has(module_a) or not body.modules.has(module_b):
+		return _split_refuse("这两块不在同一台装配体上")
+	# 接缝必须是**真实存在**的一条物理邻接边：两块只是挨着、没有边，那不算接缝
+	if not _linked(module_a, module_b):
+		return _split_refuse("这两块之间没有物理邻接边（不是接缝）")
+
+	var comps: Array = _components(body.modules, module_a, module_b)
+	if comps.size() <= 1:
+		return _split_refuse("这条接缝不是割点：断开后两侧还连着别的路", comps, [])
+	var cores: Array = []
+	var deployable: Array = []
+	for comp in comps:
+		var n := 0
+		var remote := false
+		for m in comp:
+			# 核数只作信息：DISABLED / WRECK 的核心同样是核（§26.12）
+			if m.def.is_core and m.state != Types.State.DESTROYED:
+				n += 1
+			# 能出击的另一条路：活无线模块（母舰、无人平台都是这么开的）
+			if m.def.bank_size > 0 and m.is_live():
+				remote = true
+		cores.append(n)
+		deployable.append(n > 0 or remote)
+	return {"ok": true, "reason": "", "parts": comps, "cores": cores, "deployable": deployable}
+
+
+## 这台装配体上的所有接缝（相邻模块对，每对只出现一次）。
+## UI 把每条画成一个可点的"对接口"；能不能切由 `preview_split()` 当场判。
+func seams(body) -> Array:
+	var out: Array = []
+	if not is_instance_valid(body):
+		return out
+	for a in body.modules:
+		for w in a.links:
+			var b = w.get_ref()
+			if b == null or not body.modules.has(b):
+				continue
+			# 每对只收一次：按 uid 定一侧（uid 是创建顺序，稳定且唯一）
+			if a.uid > b.uid:
+				continue
+			out.append({"a": a, "b": b})
+	return out
+
+
+func _split_refuse(reason: String, parts: Array = [], cores: Array = []) -> Dictionary:
+	return {"ok": false, "reason": reason, "parts": parts, "cores": cores,
+		"deployable": [], "bodies": []}
+
+
+## 只断 a↔b 这一条边（两边其余邻接不动）。`_unlink(a)` 会把 a 的所有边都清掉，不能拿来用。
+func _unlink_pair(a, b) -> void:
+	a.links = a.links.filter(func(x): return x.get_ref() != b)
+	b.links = b.links.filter(func(x): return x.get_ref() != a)
+
+
+## 一组模块里的第一颗**活**核心（拆出去的那一半自己得有个"主人"）。
+## 没有活核心返回 null——DISABLED 的核心不产生控制权，不能拿来当 controller。
+func _first_live_core(mods: Array):
+	for m in mods:
+		if m.def.is_core and m.is_live():
+			return m
+	return null
 
 
 ## 结构断裂后的分裂由 handle_module_destroyed 负责。

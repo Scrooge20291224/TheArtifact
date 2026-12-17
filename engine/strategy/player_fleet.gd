@@ -1,0 +1,1032 @@
+extends RefCounted
+
+## 舰队账本（DESIGN §26）：玩家支配的**一切**收在这一个对象里。
+##
+## 分工要分清：
+##   * `fleet.gd`（§25.17）只回答"这一局里哪些装配体归玩家了"——它是**入库入口**；
+##   * 本文件是那本**账**：有哪些载具、每台的载荷/巡航速度、谁被谁运载、资源桶剩多少。
+##   * 大地图能走多快、能带什么进关、死了丢什么，全部由这里算出来（P1 起接战略图）。
+##
+## 三个量别混（它们量纲都不一样）：
+##   * **载荷** `payload`：这台车现在**还活着**的模块面积之和（px²）——"它有多大"；
+##   * **运载容量** `carry_capacity`：运输载具的**可通行面积**（甲板，px²）——"能装多大"；
+##   * **巡航速度** `cruise`：物理量推出来的速度（px/s）——**不吃载荷**，载荷只在运载里用。
+##
+## 速度口径（§26.2，用户 2026-12-16 定）：
+##   a = (推进器总推力 − 摩擦权威) / 质量；巡航速度 = a × 60 秒；a ≤ 0 记 0。
+##   px/s ÷ 3000 = 格/秒（3000 px = 一个战术关墙到墙的内沿，所以"一格 = 一个战术关"）。
+##
+##   **这是游戏口径，不是物理稳态速度**：真稳态还要被粘性阻尼除一遍
+##   （`AssemblyBody.LINEAR_DRAG_K`），母舰只有约 120 px/s，大地图会慢到没法玩。
+##   60 秒匀加速这条规则的作用是给出一个**排序与比例**（谁拖后腿），物理负责这个排序。
+##
+## 为什么模块表要存"物理列"（mass/thrust/grip…）而不是只存 def id：
+## 母舰的履带、地板、墙都是**按蓝图现造的定义**（`mothership.build_specs`），
+## 不在 `modules.json` 里，拿 id 反查根本查不回来。所以入库那一刻把物理量抄下来，
+## 之后算速度、改模块（§26.6 P5）都只读这份快照，不再依赖场上的装配体。
+
+## 落盘路径。**新档**从这里读；旧档（`fleet.json`）只在首次加载时**只读**迁移一次。
+const PATH := "user://strategy/player_fleet.json"
+const LEGACY_PATH := "user://strategy/fleet.json"
+const SCHEMA := 1
+
+## 巡航速度的时间窗（秒）：从 0 满油门匀加速多久（§26.2）。
+const CRUISE_WINDOW_S := 60.0
+## 一个战术关 = 一格 = 3000 px（墙到墙内沿 ±1500）。
+const PX_PER_CELL := 3000.0
+## 物理标定（都是已有设定的推论，不是新拍的数字）：
+##   * 1 px = 1 cm = 0.01 m（子弹按 20 mm 弹头长、弹体 2 px，§26.2 绝对尺度锚点）；
+##   * 1 质量单位 ≈ 1 t：质量 = 面积 × 密度 × MASS_PER_AREA_DENSITY(0.0002) × 0.6，
+##     密度按"吨/米³量纲"登记（`artifact_materials.gd`），1 px² = 1e-4 m²，
+##     于是 1 m² 装甲 ≈ 0.94 质量单位 ≈ 1 t/m² —— 与实际装甲密度同量级。
+const M_PER_PX := 0.01
+const METERS_PER_CELL := PX_PER_CELL * M_PER_PX   # 30 m：一格就是一个战术关
+const KG_PER_MASS_UNIT := 1000.0
+## 1 单位燃料 = 10 MJ（纯刻度，只为让数字好读，不影响任何比例）。
+const FUEL_JOULES_PER_UNIT := 1.0e7
+## 初始燃料桶（新档 / 重置战役）。用户还没给绝对值，先按"够玩家车跑约 130 格"设。
+const STARTER_FUEL := 500.0
+## 资源桶的键（顺序即界面顺序）。
+const RES_KINDS := [&"materials", &"parts", &"modules", &"ammo", &"fuel"]
+
+const Mothership = preload("res://game/prefabs/mothership.gd")
+const Vehicles = preload("res://game/prefabs/vehicles.gd")
+const ContentResolver = preload("res://game/framework/content_resolver.gd")
+
+const NPC_PATH := "data/units/npcs.json"
+
+static var _vehicles: Array = []
+static var _res: Dictionary = {}
+static var _loaded := false
+## 初始载具发过没有。**只发一次**：玩家把车全丢了不会白送第二台；
+## `clear()`（重置战役）会把它复位。
+static var _starter_given := false
+
+
+# ---------------------------------------------------------------- 查询
+
+## 载具清单（深拷贝：调用方改它不会污染内存里的这份）。
+static func vehicles() -> Array:
+	_ensure()
+	return _vehicles.duplicate(true)
+
+
+static func count() -> int:
+	_ensure()
+	return _vehicles.size()
+
+
+## 按 id 找一台（返回**内存里那一份**，改它等于改账本；只读用途请自己 duplicate）。
+static func find(id: String) -> Dictionary:
+	_ensure()
+	for v in _vehicles:
+		if String(v.get("id", "")) == id:
+			return v
+	return {}
+
+
+## 资源桶（拷贝）。
+static func resources() -> Dictionary:
+	_ensure()
+	return _res.duplicate()
+
+
+# ---------------------------------------------------------------- 资源桶
+
+## 加减一种资源。拒绝未知类型、拒绝扣成负数（扣不动就整笔不做，不静默截断）。
+## `save = false` 用于逐帧扣燃料这类高频调用：只改内存，由调用方在自己挑的时机 `save()` 落盘，
+## 否则每帧一次磁盘写（战略图上移动 60 次/秒）。
+static func add_resource(kind: StringName, delta: float, save := true) -> Dictionary:
+	_ensure()
+	if not RES_KINDS.has(kind):
+		return {"ok": false, "reason": "没有这种资源：%s（只有 %s）" % [String(kind), str(RES_KINDS)],
+			"value": 0.0}
+	var cur := float(_res.get(String(kind), 0.0))
+	var next := cur + delta
+	if next < -0.0001:
+		return {"ok": false, "reason": "%s 只剩 %.2f，扣不了 %.2f" % [String(kind), cur, -delta],
+			"value": cur}
+	_res[String(kind)] = maxf(next, 0.0)
+	if save:
+		_write()
+	return {"ok": true, "reason": "", "value": float(_res[String(kind)])}
+
+
+# ---------------------------------------------------------------- 物理量（纯函数）
+
+## 一台载具的物理汇总（全是**存活模块**的口径，destroyed 不算）。
+##
+## 摩擦权威与 `AssemblyBody._rebuild_friction` 同口径：
+## 有抓地模块时取最大抓地，一个都没有就用兜底摩擦；然后乘所有模块的 `grip_scale`。
+static func stats(v: Dictionary) -> Dictionary:
+	var mass := 0.0
+	var thrust := 0.0
+	var grip := 0.0
+	var fallback := 0.0
+	var scale := 1.0
+	var payload := 0.0
+	var deck := 0.0
+	var cores := 0
+	var wireless := 0
+	for r in v.get("modules", []):
+		if not (r is Dictionary) or not bool(r.get("alive", true)):
+			continue
+		mass += float(r.get("mass", 0.0))
+		thrust += float(r.get("thrust", 0.0))
+		grip = maxf(grip, float(r.get("grip", 0.0)))
+		fallback = maxf(fallback, float(r.get("fallback", 0.0)))
+		scale *= float(r.get("grip_scale", 1.0))
+		var area := float(r.get("area", 0.0))
+		payload += area
+		if bool(r.get("passable", false)):
+			deck += area
+		if bool(r.get("core", false)):
+			cores += 1
+		if bool(r.get("wireless", false)):
+			wireless += 1
+	return {
+		"mass": mass,
+		"thrust": thrust,
+		"friction": (grip if grip > 0.0 else fallback) * scale,
+		"payload": payload,
+		"deck_area": deck,
+		# 活核数：界面据此标"这台没核 / 核心被禁用，开不了"（§26.10）。
+		# 注意 DISABLED / WRECK 的核心在快照里 `alive = false`，所以这里算的是**能产生控制权**的核。
+		"cores": cores,
+		# 活无线模块数：无核但能遥控的载具（母舰、无人机）靠它出击（§26.12）。
+		"wireless": wireless,
+	}
+
+
+## 这台车有没有活核（能产生控制权的那颗）。§26.10：到手 ≠ 能开。
+static func has_core(v: Dictionary) -> bool:
+	return int(stats(v)["cores"]) > 0
+
+
+## 快照里有没有 `core` / `wireless` 这两列（§26.8 之前的老档没有）。
+## 两列全缺时一律**放行**：不能拿"字段缺失"把整支舰队判成开不动 / 不能出击。
+static func _has_drive_columns(v: Dictionary) -> bool:
+	for r in v.get("modules", []):
+		if not (r is Dictionary):
+			continue
+		if (r as Dictionary).has("core") or (r as Dictionary).has("wireless"):
+			return true
+	return false
+
+
+## 这台车**能不能被开动**（= 算不算进舰队巡航速度）：活核（有人驾驶）或活无线模块（遥控）。
+## 与"能不能出击"分开：无线载具开得动，但不能**单独**出击（见 `deploy_state`）。
+static func can_move(v: Dictionary) -> bool:
+	if not _has_drive_columns(v):
+		return true
+	var st := stats(v)
+	return int(st["cores"]) > 0 or int(st["wireless"]) > 0
+
+
+## 出击资格，三档（用户 2026-12-17 定，DESIGN §26.12）：
+##   solo    = 有活核 → 可以**单独**出击；
+##   paired  = 无核但有活无线模块 → 只能**随队**：本次编队里必须至少一台 solo。
+##             登场时**不预先连接**，玩家进关后自己配对（§16 U）；
+##   blocked = 两样都没有 → 不能出击，改装补一颗核或一块无线模块才能用。
+##
+## 返回 `{solo, paired, ok, reason}`。`ok` 只表示"这台车本身能带出去（单独或随队）"，
+## 编队层面够不够还要看 `deploy_plan()`。
+static func deploy_state(v: Dictionary) -> Dictionary:
+	# 被运输载具装着（§26.3）：它能出击——跟着运输载具走，不需要自己有核或无线。
+	# 这一条必须早于下面的判据，否则"装上去的裸块"会被判成不能出击，搭载就白设了。
+	var carrier := String(v.get("carrier", ""))
+	if not carrier.is_empty():
+		return {"solo": false, "paired": true, "carried": true, "ok": true,
+			"reason": "由 %s 运载，跟着它出击" % carrier}
+	if not _has_drive_columns(v):
+		# 老快照：不知道有没有核，不拦（放行当作带核心）
+		return {"solo": true, "paired": false, "carried": false, "ok": true, "reason": ""}
+	var st := stats(v)
+	var solo := int(st["cores"]) > 0
+	var paired := (not solo) and int(st["wireless"]) > 0
+	var out := {"solo": solo, "paired": paired, "carried": false, "ok": solo or paired,
+		"reason": ""}
+	if not bool(out["ok"]):
+		out["reason"] = "没有活核、也没有活无线模块：不能出击（改装时补一颗核或一块无线模块）"
+	elif paired:
+		out["reason"] = "没有核心，只能随一台带核心的载具出击（登场后自己配对）"
+	return out
+
+
+## 编队检查：`ids` = 本次想带出去的载具。规则三句：
+##   ① 至少一台 solo（带核心）——无线载具不能单独出击；
+##   ② paired 的跟着走，登场时**不预连**，进关后自己配对；
+##   ③ blocked 的一台都不能带。
+## 返回 `{ok, reason, solo, paired, blocked, missing}`。
+static func deploy_plan(ids: Array) -> Dictionary:
+	_ensure()
+	var solo: Array = []
+	var paired: Array = []
+	var blocked: Array = []
+	var missing: Array = []
+	for raw in ids:
+		var id := String(raw)
+		var v := find(id)
+		if v.is_empty():
+			missing.append(id)
+			continue
+		var st := deploy_state(v)
+		if bool(st["solo"]):
+			solo.append(id)
+		elif bool(st["paired"]):
+			paired.append(id)
+		else:
+			blocked.append(id)
+	var out := {"ok": false, "reason": "", "solo": solo, "paired": paired,
+		"blocked": blocked, "missing": missing}
+	if not missing.is_empty():
+		out["reason"] = "舰队里没有：%s" % ", ".join(missing)
+		return out
+	if not blocked.is_empty():
+		out["reason"] = "%s 没有核也没有无线模块，不能出击" % ", ".join(blocked)
+		return out
+	if solo.is_empty():
+		out["reason"] = "编队里没有带核心的载具：无线载具不能单独出击"
+		return out
+	out["ok"] = true
+	return out
+
+
+static func payload_of(v: Dictionary) -> float:
+	return float(stats(v)["payload"])
+
+
+## 运载容量 = 可通行面积（甲板）。没有甲板的载具是 0，不能当运输载具。
+static func carry_capacity(v: Dictionary) -> float:
+	return float(stats(v)["deck_area"])
+
+
+## 一台载具的巡航速度（§26.2）。
+## 返回 `{known, accel, mass, thrust, friction, px_per_s, cells_per_s, stuck}`。
+## `known = false` 表示这台车**没有模块快照**（老存档迁移时没测过），不能当成 0 速。
+static func cruise_of(v: Dictionary) -> Dictionary:
+	var st := stats(v)
+	var known := not (v.get("modules", []) as Array).is_empty()
+	var accel := 0.0
+	if float(st["mass"]) > 0.0 and float(st["thrust"]) > 0.0:
+		accel = (float(st["thrust"]) - float(st["friction"])) / float(st["mass"])
+	var px := maxf(accel, 0.0) * CRUISE_WINDOW_S
+	return {
+		"known": known,
+		"accel": accel,
+		"mass": float(st["mass"]),
+		"thrust": float(st["thrust"]),
+		"friction": float(st["friction"]),
+		"px_per_s": px,
+		"cells_per_s": px / PX_PER_CELL,
+		# 走不动（推力顶不掉摩擦）：界面标红"这台拖后腿"，不偷偷垫地板速度（§26.7）。
+		"stuck": known and accel <= 0.0,
+	}
+
+
+## 舰队巡航速度 = 所有"自己走"（`carrier` 为空）**且开得动**的载具里**最慢**的那台。
+## 返回 `{known, px_per_s, cells_per_s, bottleneck, reason, carried, disabled}`。
+##
+## "开得动" = 有活核或有活无线模块（`can_move`）。无核无无线的裸块不参与：
+## 它根本动不了，算进瓶颈就等于让一块装甲拖慢整支舰队。
+static func fleet_cruise() -> Dictionary:
+	_ensure()
+	var slowest := INF
+	var who := ""
+	var carried := 0
+	var walkers := 0
+	var disabled := 0
+	var unknown: Array = []
+	for v in _vehicles:
+		if not String(v.get("carrier", "")).is_empty():
+			carried += 1
+			continue
+		if not can_move(v):
+			disabled += 1
+			continue
+		walkers += 1
+		var c := cruise_of(v)
+		if not bool(c["known"]):
+			unknown.append(String(v.get("id", "")))
+			continue
+		if float(c["px_per_s"]) < slowest:
+			slowest = float(c["px_per_s"])
+			who = String(v.get("id", ""))
+	var out := {"known": true, "px_per_s": 0.0, "cells_per_s": 0.0, "bottleneck": who,
+		"reason": "", "carried": carried, "disabled": disabled}
+	if _vehicles.is_empty():
+		out["known"] = false
+		out["reason"] = "舰队里还没有载具"
+		out["bottleneck"] = ""
+		return out
+	if walkers == 0:
+		out["known"] = false
+		if disabled > 0:
+			out["reason"] = "%d 台载具开不动（无核也无无线）" % disabled
+		else:
+			out["reason"] = "全部 %d 台载具都在被运载（没有一台能自己走）" % carried
+		out["bottleneck"] = ""
+		return out
+	if not unknown.is_empty():
+		out["known"] = false
+		out["reason"] = "%d 台载具还没有测速数据：%s" % [unknown.size(), ", ".join(unknown)]
+		return out
+	if not is_finite(slowest):
+		slowest = 0.0
+	out["px_per_s"] = slowest
+	out["cells_per_s"] = slowest / PX_PER_CELL
+	return out
+
+
+# ---------------------------------------------------------------- 运载
+
+## 某台运输载具**已经被占用**的运载力（`exclude` 用来"换绑时先把自己那份让出来"）。
+static func used_capacity(carrier_id: String, exclude: String = "") -> float:
+	_ensure()
+	var sum := 0.0
+	for v in _vehicles:
+		if String(v.get("id", "")) == exclude:
+			continue
+		if String(v.get("carrier", "")) == carrier_id:
+			sum += payload_of(v)
+	return sum
+
+
+## 指定运载关系。`carrier_id` 为空 = 取消运载（容量当场还回去）。
+## 容量不够、运输载具不存在 / 没甲板 / 自己也在被运载 / 它上面还载着别人 —— 全部**拒绝并给原因**。
+static func set_carrier(id: String, carrier_id: String) -> Dictionary:
+	_ensure()
+	var v := find(id)
+	if v.is_empty():
+		return {"ok": false, "reason": "舰队里没有 %s" % id}
+	if carrier_id.is_empty():
+		v["carrier"] = ""
+		_write()
+		return {"ok": true, "reason": ""}
+	if carrier_id == id:
+		return {"ok": false, "reason": "不能自己运自己"}
+	var carrier := find(carrier_id)
+	if carrier.is_empty():
+		return {"ok": false, "reason": "舰队里没有运输载具 %s" % carrier_id}
+	if not String(carrier.get("carrier", "")).is_empty():
+		return {"ok": false, "reason": "%s 自己正被 %s 运载（不做链式运载）"
+			% [carrier_id, String(carrier.get("carrier", ""))]}
+	if used_capacity(id) > 0.0001:
+		return {"ok": false, "reason": "%s 上面还载着别的载具，不能再被运载" % id}
+	var cap := carry_capacity(carrier)
+	if cap <= 0.0:
+		return {"ok": false, "reason": "%s 没有运载力（没有可通行甲板）" % carrier_id}
+	var need := payload_of(v)
+	var left := cap - used_capacity(carrier_id, id)
+	if need > left + 0.0001:
+		return {"ok": false, "reason": "运载力不够：%s 需要 %.0f px²，%s 只剩 %.0f px²（共 %.0f）"
+			% [id, need, carrier_id, left, cap]}
+	v["carrier"] = carrier_id
+	_write()
+	return {"ok": true, "reason": "", "used": used_capacity(carrier_id), "capacity": cap}
+
+
+## 进战术关前解除运载（§26.4）：容量当场还给运载者，活着回来也**不自动装回**。
+static func release(id: String) -> Dictionary:
+	return set_carrier(id, "")
+
+
+# ---------------------------------------------------------------- 入库
+
+## 捕获入库（`fleet.gd` 的记录就是入库单）。重复 id 不会重复记。
+##
+## 模块表来源优先级：活的装配体（最准，含损伤） → 记录里带的 `modules`（工具/测试用）
+## → 按蓝图重建（老存档迁移）。三条都拿不到就标 `needs_measure`，不许当成 0 速。
+static func import_ship(ship: Dictionary, asm = null) -> Dictionary:
+	_ensure()
+	var kind := String(ship.get("kind", "npc"))
+	var base := String(ship.get("blueprint", "")) if kind == "hull" \
+		else String(ship.get("npc", ""))
+	var cell: Array = ship.get("cell", [0, 0])
+	var id := String(ship.get("id", ""))
+	if id.is_empty():
+		id = "%s:%s@%d,%d" % [kind, base, int(cell[0]), int(cell[1])]
+	if not find(id).is_empty():
+		return {"ok": true, "reason": "已经在舰队里", "id": id, "modules": 0}
+
+	var rows: Array = []
+	if is_instance_valid(asm):
+		rows = snapshot_modules(asm)
+	if rows.is_empty() and ship.get("modules") is Array:
+		rows = (ship["modules"] as Array).duplicate(true)
+	if rows.is_empty():
+		rows = _rows_from_placement(kind, base, ship.get("placement", {}))
+
+	var v := {
+		"id": id,
+		"kind": kind,
+		"base": base,
+		"npc": String(ship.get("npc", "")),
+		"blueprint": String(ship.get("blueprint", "")),
+		"cell": [int(cell[0]), int(cell[1])],
+		"recorded_at": String(ship.get("recorded_at", "")),
+		"placement": (ship.get("placement", {}) as Dictionary).duplicate(true),
+		"carrier": "",
+		"modules": rows,
+		# 发动机省油系数（buff，不是物理）：母舰这类运载载具从蓝图 drive 读，其它 1.0
+		"fuel_scale": _fuel_scale_of(kind, base),
+	}
+	if v["recorded_at"] == "":
+		v["recorded_at"] = Time.get_datetime_string_from_system(true)
+	if rows.is_empty():
+		v["needs_measure"] = true
+	_vehicles.append(v)
+	_write()
+	return {"ok": true, "reason": "", "id": id, "modules": rows.size()}
+
+
+## 载具的**发动机省油系数**：只有运载载具（母舰蓝图）在 `drive.fuel_scale` 里登记，
+## 其余一律 1.0。它只影响烧多少油，不影响速度 / 载荷。
+static func _fuel_scale_of(kind: String, base: String) -> float:
+	if kind == "hull":
+		var lay: Dictionary = Mothership.blueprint(StringName(base))
+		if not lay.is_empty():
+			return Mothership.fuel_scale_of(lay)
+	return 1.0
+
+
+## 从一台**活的**装配体抄模块快照（物理列一起抄，理由见文件头）。
+static func snapshot_modules(asm) -> Array:
+	var rows: Array = []
+	if not is_instance_valid(asm):
+		return rows
+	for m in asm.modules:
+		if m == null or not is_instance_valid(m) or m.def == null:
+			continue
+		rows.append(_row_of(m.def, m.local_xform, m.is_passable(), m.is_active()))
+	return rows
+
+
+## 把记录摊成 `vehicles.json` 的 prefab 形状（`specs` / `wiring` / `hull_index` / 可选 `vision`），
+## 供 arena 生成**玩家主控车**（§26.12 P4）。
+##
+## **带核的那块排第一位**：arena 用 `asm.modules[0]` 当控制器，核心不在第一位就开不动。
+## 记录里没有接线信息（快照只存模块与位姿），接线交给 `spawn_component` 的"构建即对接"。
+## 没有核心的记录返回 `{}`——它只能随队，不能当主控车。
+static func as_prefab(id: String) -> Dictionary:
+	var rec := find(id)
+	if rec.is_empty():
+		return {}
+	var specs := to_specs(rec)
+	if specs.is_empty():
+		return {}
+	var hull := -1
+	for i in specs.size():
+		if (specs[i]["def"] as ModuleDef).is_core:
+			hull = i
+			break
+	if hull < 0:
+		return {}
+	if hull != 0:
+		var core_spec = specs[hull]
+		specs.remove_at(hull)
+		specs.insert(0, core_spec)
+	var out := {"specs": specs, "wiring": [], "hull_index": 0}
+	if rec.has("vision"):
+		out["vision"] = float(rec["vision"])
+	return out
+
+
+## 这台车的**占地半径**（外接圆）：所有模块多边形顶点到装配体原点的最远距离。
+## 进关卡时按它排开（§26.12 P4：编队一起放下来，不叠放），保证两车圆心距 ≥ 半径和就不会压住。
+## 没有多边形列的老记录退回"按面积当圆"（√(area/π)），量级够用。
+static func footprint_radius(v: Dictionary) -> float:
+	var best := 0.0
+	var area := 0.0
+	for r in v.get("modules", []):
+		if not (r is Dictionary) or not bool(r.get("alive", true)):
+			continue
+		area += float(r.get("area", 0.0))
+		var poly = r.get("polygon", [])
+		if not (poly is Array) or (poly as Array).is_empty():
+			continue
+		var pos: Array = r.get("pos", [0.0, 0.0])
+		var xf := Transform2D(float(r.get("rot", 0.0)),
+			Vector2(float(pos[0]), float(pos[1])))
+		for p in poly:
+			if p is Array and (p as Array).size() >= 2:
+				best = maxf(best, (xf * Vector2(float(p[0]), float(p[1]))).length())
+	if best > 0.0:
+		return best
+	return sqrt(maxf(area, 0.0) / PI)
+
+
+## 巡航动能（焦耳）：E = ½ m v²（用户 2026-12-17 口径：巡航速度是"从 0 匀加速 60 s"得到的，
+## 这段推进给出的动能除以 60 s 就是执行器的平均功率）。质量、速度都换算到 SI。
+static func cruise_energy_joules(v: Dictionary) -> float:
+	var c := cruise_of(v)
+	if not bool(c["known"]):
+		return 0.0
+	var speed_ms := float(c["px_per_s"]) * M_PER_PX
+	var mass_kg := float(c["mass"]) * KG_PER_MASS_UNIT
+	return 0.5 * mass_kg * speed_ms * speed_ms
+
+
+## 跑完一个格（30 m）要烧多少燃料 = 一次巡航加速的动能 ½mv² ÷ 1 格，**再乘发动机的省油系数**。
+##   * 被运载（`carrier` 非空）→ 0：它不烧油（§26.3）；
+##   * 净推力 ≤ 0（推不动）→ 0：不动就没做功；
+##   * 省油系数是**发动机 buff**（记录上的 `fuel_scale`，默认 1）：母舰这类运载载具的发动机
+##     在同等能耗下只烧 0.01 / 0.001（用户 2026-12-17 定，数值在 `hulls.json` 的 drive 里）。
+##     它是数据属性，不是"重的车省油"这种物理推论。
+static func fuel_per_cell(v: Dictionary) -> float:
+	if not String(v.get("carrier", "")).is_empty():
+		return 0.0
+	var st := stats(v)
+	if float(st["thrust"]) - float(st["friction"]) <= 0.0:
+		return 0.0
+	var e := cruise_energy_joules(v) * float(v.get("fuel_scale", 1.0))
+	return e / FUEL_JOULES_PER_UNIT
+
+
+## 走 1 px 要烧多少燃料。**消耗按轨迹长度累计**（用户 2026-12-17 定）：
+## 不满一格、斜着走都按实际路程扣，不是整格计费。
+static func fuel_per_px(v: Dictionary) -> float:
+	return fuel_per_cell(v) / PX_PER_CELL
+
+
+## 整支舰队走一格要烧多少燃料 = 所有"自己走"的载具之和（被搭载的计 0）。
+static func fleet_fuel_per_cell() -> float:
+	_ensure()
+	var sum := 0.0
+	for v in _vehicles:
+		sum += fuel_per_cell(v)
+	return sum
+
+
+## 把载具从舰队里删掉（阵亡 / 拆解）。
+static func remove(id: String) -> bool:
+	_ensure()
+	for i in _vehicles.size():
+		if String((_vehicles[i] as Dictionary).get("id", "")) == id:
+			_vehicles.remove_at(i)
+			for v in _vehicles:
+				if String(v.get("carrier", "")) == id:
+					v["carrier"] = ""
+			_write()
+			return true
+	return false
+
+
+## 开局把**玩家自己的默认载具**发进账本（只发一次）。
+##
+## 为什么要这一步：默认载具（`vehicles.json` 的 `player_demo`）是**每关由 arena 现造**的，
+## 从来没走过 `fleet.gd::record()`，所以账本里一直是空的——舰队速度退回"步行"、
+## 装配间没东西可拆。这台车是玩家本来就有的资产，本来就该在账本里。
+##
+## 模块行直接按 prefab 的 specs 抄（`_rows_from_specs` 会补 `spec` 下标与物理列），
+## 所以之后实例化 / 分裂 / 改装都走与捕获船完全同一条路。
+## 发不出去（载具表里没有这个 id）就把标记退回去，下次还能发。
+static func ensure_starter(prefab := "player_demo", cell := Vector2i.ZERO) -> Dictionary:
+	_ensure()
+	var nope := {"ok": false, "reason": "", "id": ""}
+	if _starter_given:
+		nope["reason"] = "初始载具已经发过了"
+		return nope
+	if not _vehicles.is_empty():
+		_starter_given = true
+		_write()
+		nope["reason"] = "舰队里已经有载具了"
+		return nope
+	var pre: Dictionary = Vehicles.get_prefab(StringName(prefab), Types.Faction.PLAYER)
+	if pre.is_empty():
+		nope["reason"] = "载具表里没有 %s" % prefab
+		return nope
+	var rows := _rows_from_specs(pre.get("specs", []), [])
+	if rows.is_empty():
+		nope["reason"] = "%s 没有可用模块" % prefab
+		return nope
+	var id := "npc:%s@%d,%d" % [prefab, cell.x, cell.y]
+	_starter_given = true
+	_vehicles.append({
+		"id": id,
+		"kind": "npc",
+		"base": prefab,
+		"npc": prefab,
+		"blueprint": "",
+		"cell": [cell.x, cell.y],
+		"recorded_at": Time.get_datetime_string_from_system(true),
+		"placement": {},
+		"carrier": "",
+		"modules": rows,
+		# 标记一下它从哪来（不是捕获的）：以后想做"初始车不能被拆"之类的规则有据可依
+		"starter": true,
+	})
+	_write()
+	return {"ok": true, "reason": "", "id": id}
+
+
+## 清空（重置战役进度 / 解散舰队）。
+static func clear() -> void:
+	_vehicles = []
+	_res = _default_res()
+	_starter_given = false
+	_loaded = true
+	_write()
+
+
+# ---------------------------------------------------------------- 分裂结算（装配间）
+
+## 一台融合体 → 两台独立载具（DESIGN §26.12，引擎侧 `BakeService.split_at` 的账本那一半）。
+##
+## `keep_body` / `other_body` 就是 `split_at().bodies` 里那两块，顺序无关：
+## **含原控制核心的那一块**沿用原 id（舰队里那台车还是同一台，只是敌车被切走了），
+## 另一块拿 `原 id#n` 当新 id（同格多台的唯一化后缀，`#2`、`#3`…）。
+##
+## 为什么主块不换 id：id 是"这台车"的身份（运载关系、战役位置都挂在它上面），
+## 能不变就不变；设计稿说的"原融合体记录删除"指的是**融合体那台怪车不再是成员**，
+## 而它切开后的主块正好接替这个位置。
+##
+## 返回 `{ok, reason, ids}`（ids = [主块 id, 副块 id]）。
+static func split_record(id: String, keep_body, other_body) -> Dictionary:
+	_ensure()
+	var v := find(id)
+	if v.is_empty():
+		return {"ok": false, "reason": "舰队里没有 %s" % id, "ids": []}
+	if not is_instance_valid(keep_body) or not is_instance_valid(other_body):
+		return {"ok": false, "reason": "分裂的两块都得是活装配体", "ids": []}
+	var rows_keep := snapshot_modules(keep_body)
+	var rows_other := snapshot_modules(other_body)
+	if rows_keep.is_empty() or rows_other.is_empty():
+		return {"ok": false, "reason": "有一块没有模块快照", "ids": []}
+
+	var other_id := _unique_id(id)
+	v["modules"] = rows_keep
+	# 副块的战役摆位：照抄主块的 placement，只把 x 挪开 200 px——
+	# 两台在同格同点出兵会直接叠在一起（P4 出击）。摆位以后仍可改。
+	var other := {
+		"id": other_id,
+		"kind": String(v.get("kind", "npc")),
+		"base": String(v.get("base", "")),
+		"npc": String(v.get("npc", "")),
+		"blueprint": String(v.get("blueprint", "")),
+		"cell": (v.get("cell", [0, 0]) as Array).duplicate(),
+		"recorded_at": Time.get_datetime_string_from_system(true),
+		"placement": _shifted_placement(v.get("placement", {})),
+		"carrier": "",
+		"modules": rows_other,
+	}
+	_vehicles.append(other)
+	_write()
+	return {"ok": true, "reason": "", "ids": [id, other_id]}
+
+
+## `base_id#2`、`#3`… 里第一个没被占用的。分裂可以反复做，所以不能写死 `#2`。
+static func _unique_id(base_id: String) -> String:
+	var n := 2
+	while not find("%s#%d" % [base_id, n]).is_empty():
+		n += 1
+	return "%s#%d" % [base_id, n]
+
+
+## placement 深拷贝，`pos` 横移 200 px（只给分裂出来的副块用）。
+static func _shifted_placement(placement) -> Dictionary:
+	var out: Dictionary = {}
+	if placement is Dictionary:
+		out = (placement as Dictionary).duplicate(true)
+	if out.get("pos") is Array and (out["pos"] as Array).size() >= 2:
+		out["pos"] = [float(out["pos"][0]) + 200.0, float(out["pos"][1])]
+	return out
+
+
+# ---------------------------------------------------------------- 模块行
+
+## 一行模块：结构量（area / mass / 抓地）与"活着没"。
+## `passable` 是**实例**语义（船体墙被打穿后就地变地板），所以问实例不问定义。
+static func _row_of(def: ModuleDef, xform: Transform2D, passable: bool, alive: bool,
+		spec := -1) -> Dictionary:
+	var poly: Array = []
+	for p in def.polygon:
+		poly.append(p.x)
+		poly.append(p.y)
+	return {
+		"def": String(def.id),
+		# 出生规格下标：在 `Mothership.build_specs` / `Vehicles.get_prefab` 那份清单里的位置。
+		# 装配间实例化（§26.12）靠它把**真定义**取回来——推进器、端口、装进墙里的炮都在定义上；
+		# 母舰的履带、地板、墙是蓝图现造的，拿 def id 去 `modules.json` 查根本查不回来。
+		"spec": spec,
+		"pos": [xform.origin.x, xform.origin.y],
+		"rot": rad_to_deg(xform.get_rotation()),
+		# 兜底形状与材质：规格对不上时（蓝图改过 / 锻造件 / 老存档）至少还能摆出来看。
+		"polygon": poly,
+		"material": String(def.material),
+		"area": def.area(),
+		"mass": def.mass * (1.0 if def.ballistic else AssemblyBody.MASS_SCALE),
+		"thrust": _forward_thrust(def),
+		"grip": def.grip,
+		"fallback": def.fallback_grip,
+		"grip_scale": def.grip_scale,
+		"passable": passable,
+		"alive": alive,
+		# 是不是核心。界面据此标"这台能不能开"（§26.10：核心被禁用 = 无核，是资产不是废铁）。
+		"core": def.is_core,
+		# 无线能力：`bank_size > 0` 就是无线模块（tx/rx 槽）。无核的载具靠它出击（§26.12）。
+		"wireless": def.bank_size > 0,
+	}
+
+
+## 满油门直行时这块模块出多少推力（牛顿）。
+## 与 `AssemblyBody._apply_thrust` 的通道口径一致（油门 +1、舵量 0）：
+## 差速 / 前进组 / 前进矢量点火；侧移轴为 0、倒车件与纯转向件不点火。
+static func _forward_thrust(def: ModuleDef) -> float:
+	var sum := 0.0
+	for spec in def.thrusters:
+		if spec.reverse:
+			continue
+		match spec.channel:
+			ModuleDef.CH_STRAFE, ModuleDef.CH_TVC_REV, ModuleDef.CH_TURN:
+				continue
+		sum += spec.max_force
+	return sum
+
+
+## 按"蓝图 / 载具表"重建模块行（老存档迁移用：那时候只有 placement，没有活装配体）。
+static func _rows_from_placement(kind: String, base: String, placement: Dictionary) -> Array:
+	var specs: Array = []
+	if kind == "hull":
+		var lay: Dictionary = Mothership.blueprint(StringName(base))
+		if lay.is_empty():
+			return []
+		specs = Mothership.build_specs(lay)
+	else:
+		var npc: Dictionary = _npc_entry(base)
+		var pre: Dictionary = {}
+		if not npc.is_empty():
+			pre = Vehicles.get_prefab(
+				StringName(String(npc.get("vehicle", ""))), Types.Faction.PLAYER)
+		if pre.is_empty():
+			# 载具 id 直连（初始载具 `player_demo` 不在 npcs.json 里）
+			pre = Vehicles.get_prefab(StringName(base), Types.Faction.PLAYER)
+		if pre.is_empty():
+			return []
+		specs = pre.get("specs", [])
+	return _rows_from_specs(specs, placement.get("missing", []))
+
+
+static func _rows_from_specs(specs: Array, missing) -> Array:
+	var drop := {}
+	if missing is Array:
+		for i in missing:
+			drop[int(i)] = true
+	var rows: Array = []
+	for i in specs.size():
+		if drop.has(i):
+			continue  # 上一局已经析构的模块：重建时直接不装（与 `level_loader` 同口径）
+		var sp = specs[i]
+		if not (sp is Dictionary):
+			continue
+		var d: ModuleDef = sp.get("def")
+		if d == null:
+			continue
+		# 蓝图 / 载具表里的定义是**出厂态**：质量还是构造函数里的占位值 1.0，
+		# 真正的质量要等 `bake_service.make_module` 调 `apply_physical_model()`。
+		# 重建路径没有烘焙，所以在这里补一次（结构件幂等；抛射体 / 可通行件自动跳过）。
+		d.apply_physical_model()
+		var xf: Transform2D = sp.get("xform", Transform2D.IDENTITY)
+		rows.append(_row_of(d, xf, d.no_collision, true, i))
+	return rows
+
+
+# ---------------------------------------------------------------- 实例化（装配间）
+
+## 记录 → 真装配体的模块清单，格式就是 `BakeService.spawn_component` 要的 specs
+## （装配间 P5/P9 的地基，DESIGN §26.12：没有真装配体就没有"接缝"可点）。
+##
+## 取定义的三条路，按优先级：
+##   ① 行里记了 `spec`（出生规格下标）→ 取那份规格的**原样副本**（`forward` / `contain` 都在）。
+##      母舰墙里装着的那门炮就是这样回来的——它在快照里没有自己的行，只活在规格里。
+##   ② 没下标（从活装配体抄的快照走这条）→ 在规格清单里按 **def id 相同 + 位置最近** 一一配对。
+##   ③ 两条都落空 → 用行里抄下的 polygon / 材质 / 物理列造一份**一次性兜底定义**：
+##      能摆、能画、能算质量，但没有推进器与端口。它的用途只是"在装配间里占住这块形状"，
+##      载荷与速度读的是记录本身，不受影响。
+##
+## 位姿一律取**记录里的**，不取规格里的：损伤、被撞歪、被拆过的布局都要能原样复原。
+## 位姿是装配体局部坐标，调用方拿到 specs 后自己决定整台车摆哪儿。
+static func to_specs(v: Dictionary) -> Array:
+	var source := _source_specs(String(v.get("kind", "")), String(v.get("base", "")))
+	var used := {}
+	var out: Array = []
+	for r in v.get("modules", []):
+		if not (r is Dictionary) or not bool(r.get("alive", true)):
+			continue  # 已经打没的模块不重建（快照本来只该有活着的，防御一下）
+		var sp := _spec_for_row(r, source, used)
+		sp["xform"] = _row_xform(r)
+		if not sp.has("faction"):
+			sp["faction"] = Types.Faction.PLAYER
+		out.append(sp)
+	return out
+
+
+## 把一个载具记录实例化成真的装配体（返回 null = 这台车还没有模块快照）。
+static func instantiate(bake, id: String) -> AssemblyBody:
+	if bake == null:
+		return null
+	var sp := to_specs(find(id))
+	if sp.is_empty():
+		return null
+	return bake.spawn_component(sp)
+
+
+## 出生规格清单（与入库时 `_rows_from_specs` 用的是**同一个顺序**，所以 `spec` 下标可比）。
+## 查不到返回空数组——这时实例化只能走兜底定义。
+static func _source_specs(kind: String, base: String) -> Array:
+	if kind == "hull":
+		var lay: Dictionary = Mothership.blueprint(StringName(base))
+		if lay.is_empty():
+			return []
+		return Mothership.build_specs(lay)
+	var pre: Dictionary = {}
+	var npc: Dictionary = _npc_entry(base)
+	if not npc.is_empty():
+		pre = Vehicles.get_prefab(
+			StringName(String(npc.get("vehicle", ""))), Types.Faction.PLAYER)
+	if pre.is_empty():
+		# 不是 NPC 名，而是**载具 id 直连**（初始载具 `player_demo` 就是这种：它不在 npcs.json 里）
+		pre = Vehicles.get_prefab(StringName(base), Types.Faction.PLAYER)
+	if pre.is_empty():
+		return []
+	return pre.get("specs", [])
+
+
+static func _spec_for_row(r: Dictionary, source: Array, used: Dictionary) -> Dictionary:
+	var idx := int(r.get("spec", -1))
+	if idx >= 0 and idx < source.size() and not used.has(idx):
+		var sp = source[idx]
+		if sp is Dictionary and sp.get("def") != null \
+				and String((sp["def"] as ModuleDef).id) == String(r.get("def", "")):
+			used[idx] = true
+			return (sp as Dictionary).duplicate()
+	# 没有下标 / 下标指错了（老存档、蓝图改过）：按 id + 位置最近配对，一对一消耗
+	var want := String(r.get("def", ""))
+	var pos := _row_xform(r).origin
+	var best := -1
+	var best_d := INF
+	for i in source.size():
+		if used.has(i):
+			continue
+		var sp = source[i]
+		if not (sp is Dictionary) or sp.get("def") == null:
+			continue
+		if String((sp["def"] as ModuleDef).id) != want:
+			continue
+		var sx: Transform2D = sp.get("xform", Transform2D.IDENTITY)
+		var dist := sx.origin.distance_to(pos)
+		if dist < best_d:
+			best_d = dist
+			best = i
+	if best >= 0:
+		used[best] = true
+		return (source[best] as Dictionary).duplicate()
+	return _fallback_spec(r)
+
+
+## 兜底定义：只有结构量（形状 / 材质 / 质量 / 抓地），没有推进器、端口、能力。
+static func _fallback_spec(r: Dictionary) -> Dictionary:
+	var d := ModuleDef.new()
+	d.id = StringName(String(r.get("def", "core:unknown")))
+	var flat = r.get("polygon", [])
+	var pts := PackedVector2Array()
+	if flat is Array:
+		for i in range(0, (flat as Array).size() - 1, 2):
+			pts.append(Vector2(float(flat[i]), float(flat[i + 1])))
+	if pts.size() < 3:
+		pts = ModuleDef.make_rect(20.0, 20.0)
+	d.polygon = pts
+	d.material = StringName(String(r.get("material", "armor")))
+	d.mass = float(r.get("mass", 1.0))
+	d.grip = float(r.get("grip", 0.0))
+	d.fallback_grip = float(r.get("fallback", 150.0))
+	d.grip_scale = float(r.get("grip_scale", 1.0))
+	d.no_collision = bool(r.get("passable", false))
+	# 核心标记必须带上：装配间"每侧至少一核"的判据读的是 `def.is_core`，
+	# 兜底件丢了这一位，看起来合法的接缝会被判成"没核"。
+	d.is_core = bool(r.get("core", false))
+	return {"def": d}
+
+
+## 行里的位姿（装配体局部坐标）。
+static func _row_xform(r: Dictionary) -> Transform2D:
+	var p = r.get("pos", [0.0, 0.0])
+	var x := 0.0
+	var y := 0.0
+	if p is Array and (p as Array).size() >= 2:
+		x = float(p[0])
+		y = float(p[1])
+	return Transform2D(deg_to_rad(float(r.get("rot", 0.0))), Vector2(x, y))
+
+
+## npc id → npcs.json 里那一条（迁移时用它找"这个 NPC 开的是什么载具"）。
+static func _npc_entry(npc_id: String) -> Dictionary:
+	var text := ContentResolver.read_text(NPC_PATH)
+	if text.is_empty():
+		return {}
+	var parsed = JSON.parse_string(text)
+	if not (parsed is Dictionary):
+		return {}
+	for e in parsed.get("npcs", []):
+		if e is Dictionary and String(e.get("id", "")) == npc_id:
+			return e
+	return {}
+
+
+# ---------------------------------------------------------------- 落盘
+
+static func _default_res() -> Dictionary:
+	var out := {}
+	for k in RES_KINDS:
+		out[String(k)] = 0.0
+	# 燃料要有起步量，否则进战略图第一步就走不动（其余资源从 0 开始，靠打/拆获得）。
+	out["fuel"] = STARTER_FUEL
+	return out
+
+
+static func _ensure() -> void:
+	if _loaded:
+		return
+	_loaded = true
+	_vehicles = []
+	_res = _default_res()
+	_starter_given = false
+	var doc := _read_json(PATH)
+	if doc.is_empty():
+		_migrate()
+		return
+	var arr = doc.get("vehicles", [])
+	_vehicles = arr if arr is Array else []
+	_starter_given = bool(doc.get("starter_given", false))
+	# 老档没有 `fuel_scale`：按蓝图补上（母舰是 0.01，其它 1.0），否则老档里的母舰会按 1 倍烧油。
+	for v in _vehicles:
+		if v is Dictionary and not (v as Dictionary).has("fuel_scale"):
+			(v as Dictionary)["fuel_scale"] = _fuel_scale_of(
+				String(v.get("kind", "")), String(v.get("base", "")))
+	var res = doc.get("resources", {})
+	if res is Dictionary:
+		for k in RES_KINDS:
+			_res[String(k)] = float((res as Dictionary).get(String(k), 0.0))
+	# 老档没有燃料这一项（或刚好为 0）：补上起步量，否则一进战略图就走不动。
+	if float(_res.get("fuel", 0.0)) <= 0.0:
+		_res["fuel"] = STARTER_FUEL
+
+
+## 重新从盘上读（测试与"外部改了存档"用）。
+static func reload() -> void:
+	_loaded = false
+	_ensure()
+
+
+static func save() -> bool:
+	_ensure()
+	return _write()
+
+
+## 从旧档 `fleet.json` 只读迁移。旧文件**保留原样不再写**（§26.1）。
+## 返回迁过来的台数。
+static func _migrate() -> int:
+	var doc := _read_json(LEGACY_PATH)
+	if doc.is_empty():
+		return 0
+	var ships = doc.get("ships", [])
+	if not (ships is Array):
+		return 0
+	var n := 0
+	for ship in ships:
+		if not (ship is Dictionary):
+			continue
+		var r := import_ship(ship)
+		if bool(r.get("ok", false)):
+			n += 1
+	return n
+
+
+static func _read_json(path: String) -> Dictionary:
+	if not FileAccess.file_exists(path):
+		return {}
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return {}
+	var text := f.get_as_text()
+	f.close()
+	var parsed = JSON.parse_string(text)
+	return parsed if parsed is Dictionary else {}
+
+
+static func _write() -> bool:
+	var dir := PATH.get_base_dir()
+	if not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(dir)):
+		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir))
+	var f := FileAccess.open(PATH, FileAccess.WRITE)
+	if f == null:
+		push_error("[fleet] 写不了 %s（错误码 %d）" % [PATH, FileAccess.get_open_error()])
+		return false
+	f.store_string(JSON.stringify({
+		"schema": SCHEMA,
+		"resources": _res,
+		"vehicles": _vehicles,
+		"starter_given": _starter_given,
+	}, "\t", false) + "\n")
+	f.close()
+	return true

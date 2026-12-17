@@ -235,6 +235,9 @@ const PerceptionScript = preload("res://engine/sim/rules/perception.gd")
 const FogLayerScript = preload("res://engine/view/hud/fog_layer.gd")
 ## 玩家视野半径（≈ 一屏对角，超出部分一律黑的）
 const VISION_RADIUS := 1500.0
+## 出击编队（§26.12 P4）：战略图选过载具时，第一台（带核）拿来当玩家主控车。
+const CampaignPlan = preload("res://engine/strategy/campaign_plan.gd")
+const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
 ## 玩家视野半径（黑幕）：概念示例关由载具模板（`vehicles.json` 的 `player_demo.vision`）决定，
 ## 其余阶段沿用默认值。放变量里是因为它现在是**内容**，不是机制。
 var _vision_radius := VISION_RADIUS
@@ -2069,6 +2072,9 @@ func _ready() -> void:
 	if TEST_STAGE != 8 and TEST_STAGE != 25 and TEST_STAGE != 54 and TEST_STAGE != 56 and TEST_STAGE != 57:
 		_spawn_reference()
 	_apply_test_stage()
+	# 出击编队里其余的载具：进关时**全部放下来**、按外接圆排开、互不叠放（§26.12 P4）。
+	# 放在摆场之后：关卡墙体已经就位，被墙压住的会被物理推开而不是穿过去。
+	_spawn_deploy_escorts()
 	# 摆场会触发内容加载（关卡/载具/模块/材质），这里汇总一次"内容从哪儿来的"：
 	# 外部同名文件优先，看这几行就知道这一局用的是外置内容还是 pck 内置。
 	ContentResolver.report()
@@ -2605,6 +2611,72 @@ func _draw_stealth() -> void:
 		draw_polyline(pts, col, 2.0)
 
 
+## 出击编队里的**其余**载具（第一台已经在 `_spawn_player()` 里当玩家主控车）。
+##
+## 进关时必然全部**放下来**：不搭乘、不叠放，按各自外接圆半径在玩家车旁边排开。
+## 它们**不接输入、也不预连**（§26.12：进关后玩家自己配对）——
+## 所以这里不 `_open_hub`、不 `players.bind_core`，只把刚体摆进世界。
+func _spawn_deploy_escorts() -> void:
+	var ids: Array = CampaignPlan.deploy_ids
+	if ids.size() <= 1:
+		return
+	var anchor := Vector2.ZERO
+	var taken: Array = []
+	# 玩家主控车的圆先占住，随队的不能压在它身上
+	if not hubs.is_empty() and is_instance_valid(hubs[0].asm):
+		anchor = hubs[0].asm.global_position
+		taken.append({"c": anchor, "r": PlayerFleet.footprint_radius(
+			PlayerFleet.find(String(ids[0])))})
+	for i in range(1, ids.size()):
+		var id := String(ids[i])
+		var prefab: Dictionary = PlayerFleet.as_prefab(id)
+		if prefab.is_empty():
+			push_warning("[deploy] 随队载具 %s 没有可用快照，跳过" % id)
+			continue
+		var specs: Array = _player_faction_specs(prefab["specs"])
+		var asm := bake.spawn_component(specs)
+		var r := PlayerFleet.footprint_radius(PlayerFleet.find(id))
+		asm.position = _escort_spot(anchor, r, taken)
+		asm.rotation = 0.0
+		# 没有控制器模块：没人开、也不会自己动，等玩家靠近按 U 配对（§16 U）
+		taken.append({"c": asm.position, "r": r})
+		assemblies.append(asm)
+		print("[deploy] 随队落地 %s（r=%.0f，位置 %.0f,%.0f）" % [id, r, asm.position.x, asm.position.y])
+
+
+## 给编队载具的规格补上玩家阵营（着色调色用；控制权与阵营无关）。
+func _player_faction_specs(specs: Array) -> Array:
+	var out: Array = []
+	for s in specs:
+		var spec: Dictionary = (s as Dictionary).duplicate()
+		if not spec.has("faction"):
+			spec["faction"] = Types.Faction.PLAYER
+		out.append(spec)
+	return out
+
+
+## 找一个不压住任何已占圆的位置：先试最近的一圈 8 个方向，太挤就往外退一圈。
+func _escort_spot(anchor: Vector2, r: float, taken: Array) -> Vector2:
+	var dirs := [Vector2.LEFT, Vector2.DOWN, Vector2.UP, Vector2.RIGHT,
+		Vector2(-1.0, 1.0).normalized(), Vector2(-1.0, -1.0).normalized(),
+		Vector2(1.0, 1.0).normalized(), Vector2(1.0, -1.0).normalized()]
+	var widest := 0.0
+	for u in taken:
+		widest = maxf(widest, float(u["r"]))
+	var step := r + widest + 80.0
+	for ring in range(1, 16):
+		for d in dirs:
+			var p: Vector2 = anchor + (d as Vector2) * step * float(ring)
+			var ok := true
+			for u in taken:
+				if p.distance_to(u["c"]) < float(u["r"]) + r + 40.0:
+					ok = false
+					break
+			if ok:
+				return p
+	return anchor + Vector2(step * 16.0, 0.0)
+
+
 func _spawn_player() -> void:
 	# 测试场固定出生在网格原点、朝向 +X，这样参照物与坐标读数才对得上。
 	# 概念示例关从履带起步：矮障碍是它要教的第一件事，抓地高、转向稳，不会一进场就滑。
@@ -2749,7 +2821,20 @@ func _player_wireless_spec(hull_spec: Dictionary) -> Dictionary:
 	}
 
 
+## 舰队记录 → 和 `vehicles.json` 的 prefab 同形状（specs / wiring / hull_index / vision），
+## 这样玩家车的生成、相机、控制绑定全部复用同一条路径。
+## 真正的摊平在 `PlayerFleet.as_prefab()`（带核那块排第一，arena 用 modules[0] 当控制器）。
+func _fleet_prefab(id: String) -> Dictionary:
+	var p: Dictionary = PlayerFleet.as_prefab(id)
+	if p.is_empty():
+		push_warning("[deploy] 编队里的 %s 不能当主控车（不在账本 / 没有核心 / 没有快照），回落到出厂模板" % id)
+		return {}
+	print("[deploy] 用舰队载具 %s：%d 块模块" % [id, (p["specs"] as Array).size()])
+	return p
+
+
 func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float, builtin_wireless := false, mouse_drive := true) -> AssemblyBody:
+
 	# 概念示例关的出厂清单住在 `vehicles.json`（`player_demo`）：装哪几块、焊在哪、
 	# 出厂接线、视野半径全是内容数据，引擎只负责照着摆。
 	# **玩家在装配台配过车就用玩家的**（`data/builds/<名字>.json`，§23.9）；
@@ -2757,7 +2842,11 @@ func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float, builtin_wir
 	# 这里再坏一次说明那道门漏了——报错并回落，至少不带着半台车进战场。
 	# 其余阶段仍是"单块底盘 + 内置枪"的测试件，走下面的历史分支。
 	var prefab: Dictionary = {}
-	if TEST_STAGE == 25:
+	# 出击编队优先（§26.12 P4）：战略图选过载具，就用第一台（带核的那台）当玩家主控车。
+	# 编队为空 = 老路径（玩家配装 / 出厂模板），行为一字不变。
+	if not CampaignPlan.deploy_ids.is_empty():
+		prefab = _fleet_prefab(String(CampaignPlan.deploy_ids[0]))
+	if prefab.is_empty() and TEST_STAGE == 25:
 		prefab = BuildFileScript.load_build(BuildFileScript.selected, Types.Faction.PLAYER)
 		if not prefab.is_empty():
 			# 一行指认"这局开的是玩家配的车"：没它的话，配装生效与否只能靠数模块猜

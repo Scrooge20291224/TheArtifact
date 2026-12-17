@@ -25,13 +25,19 @@ const StrikePlan = preload("res://engine/strategy/strike_plan.gd")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const CampaignPlan = preload("res://engine/strategy/campaign_plan.gd")
 const Fleet = preload("res://engine/strategy/fleet.gd")
+const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
 
 const MAP_PATH := "data/strategy/map.json"
 ## 人在地图上站的位置（格单位）。**落盘**，和格副本 / 舰队一样属于战役进度：
 ## 战术关的状态存了、人却每次回到起点，等于"打下来的地还得重新走过去"。
 const AVATAR_PATH := "user://strategy/avatar.json"
 const ARENA := "res://game/scenes/arena.tscn"
+## 进战术关之前先选编队（§26.12 P4）：这个场景的「出击」才真正切到 ARENA。
+const DEPLOY_SELECT := "res://game/scenes/deploy_select.tscn"
+
 const LOBBY := "res://engine/net/lobby/lobby.tscn"
+## 舰队配置 / 装配间（§26.5）。从战略图进、回战略图，位置由 `_saved_pos` 记住。
+const FLEET_CONFIG := "res://game/scenes/fleet_config.tscn"
 ## 巡航导弹在战略图上的飞行速度（格/秒）：只影响"看它飞过去"的节奏，不影响战术关里那一发。
 const MISSILE_MAP_SPEED := 9.0
 
@@ -56,6 +62,11 @@ var _cols := 0
 var _rows := 0
 var _cell_px := 56.0
 var _speed := 2.6
+## 舰队速度（§26 P1）：`_speed` 的来源。
+##   `known` = 账本里至少有一台自己能走的载具，`cells_per_s` 就是大地图速度；
+##   否则退回 `map.json` 的 `move_speed`——那是**人自己走过去**的速度，
+##   不是舰队速度（P4 之前玩家根本没有舰队，这条兜底必须留着，否则一步都走不动）。
+var _fleet: Dictionary = {}
 var _range := 5.0
 ## 玩家位置（格单位，连续）
 var _pos := Vector2.ZERO
@@ -82,6 +93,7 @@ var _info: Label
 var _status_label: Label
 var _hint: Label
 var _back: Button
+var _fleet_btn: Button
 
 
 ## 重置战役进度（主菜单的"重置"键）：删光所有已生成的格，并把
@@ -94,6 +106,9 @@ static func reset_campaign() -> int:
 	if FileAccess.file_exists(AVATAR_PATH):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(AVATAR_PATH))
 	Fleet.clear()
+	# 舰队账本（§26）是同一份进度的另一个面：载具清单 + 资源桶。
+	# 只清旧的 `fleet.json` 会留下"格清空了、账本里还有船"的半新半旧存档。
+	PlayerFleet.clear()
 	return StrategyLevelForge.clear_all()
 
 
@@ -107,8 +122,8 @@ func _ready() -> void:
 	_cols = maxi(int(_map.get("cols", 0)), 1)
 	_rows = maxi(int(_map.get("rows", 0)), 1)
 	_cell_px = maxf(float(_map.get("cell_px", 56.0)), 8.0)
-	_speed = maxf(float(_map.get("move_speed", 2.6)), 0.1)
 	_range = maxf(float(_map.get("weapon_range", 5.0)), 0.0)
+	_refresh_speed()
 	var start: Array = _map.get("player_start", [0.5, 0.5])
 	_pos = Vector2(float(start[0]), float(start[1]))
 	# 位置优先级：内存里的（同一局内刚走过）→ 盘上的（上次关掉游戏时站在哪）→ 出生点。
@@ -137,6 +152,11 @@ func _ready() -> void:
 	_layout()
 	# 只记"当前站在哪一格"，**不在这里落盘**：出生格也一样，进关时才生成。
 	_enter_cell(StrategyGrid.cell_of(_pos))
+	# 开局把玩家自己的默认载具发进舰队账本（§26.12：账本里本来就该有它）。
+	# 只发一次；玩家已有的船不动，重置战役后重新发。
+	var starter := PlayerFleet.ensure_starter("player_demo", StrategyGrid.cell_of(_pos))
+	if bool(starter["ok"]):
+		print("[strategy] 初始载具入账：%s" % String(starter["id"]))
 	print("[strategy] 战略地图 %d×%d · 起点 %s · 射程 %.1f 格 · 产物 %s"
 		% [_cols, _rows, str(_pos), _range, ProjectSettings.globalize_path(StrategyLevelForge.OUT_DIR)])
 	# 从关卡里点完目标回来：导弹该出场了（可见飞行，飞到目标格才加载那一关）。
@@ -160,12 +180,28 @@ func _process(delta: float) -> void:
 		return
 	var before := _pos
 	_pos = StrategyGrid.move(_pos, dir, _speed, delta, _cols, _rows)
-	if _pos == before:
+	var moved := _pos.distance_to(before)
+	if moved <= 0.0:
 		return
+	# 燃料按**轨迹长度**扣（§26.2，用户 2026-12-17 定）：走了多少就烧多少，不满一格也扣。
+	# 每帧写盘太贵，这里只改内存；跨格 / 离开地图时统一 `save()`。
+	var rate := PlayerFleet.fleet_fuel_per_cell()
+	if rate > 0.0:
+		var need := rate * moved
+		var left := float(PlayerFleet.resources().get("fuel", 0.0))
+		if need > left + 0.0001:
+			_pos = before
+			_set_status("燃料不够：走这 %.2f 格要 %.2f，桶里只剩 %.2f（去拆解 / 拾取补给）"
+				% [moved, need, left])
+			queue_redraw()
+			return
+		PlayerFleet.add_resource(&"fuel", -need, false)
 	# 内存里逐帧记住（零成本）；**写盘**只在跨格与离开地图那两处做，不逐帧做 IO。
 	_saved_pos = _pos
 	var cell := StrategyGrid.cell_of(_pos)
 	if cell != _cell:
+		# 跨格 = 存档点：把这一路扣掉的燃料一并落盘
+		PlayerFleet.save()
 		_enter_cell(cell)
 	else:
 		_refresh()
@@ -241,7 +277,9 @@ func _enter_tactical() -> void:
 	CampaignPlan.begin_player(cell, edge, ratio)
 	print("[strategy] 进入战术关 %s（格 %d,%d · %s · 从%s %.2f 处进场）"
 		% [path, cell.x, cell.y, _tag_label(_tag_of(cell)), CampaignPlan.edge_label(edge), ratio])
-	get_tree().change_scene_to_file(ARENA)
+	# 先选出击编队（§26.12 P4）：这一格、这条边、这个比例已经定好，
+	# 编队场景的「出击」直接进 ARENA；它只负责往 `CampaignPlan.deploy_ids` 里放列表。
+	get_tree().change_scene_to_file(DEPLOY_SELECT)
 
 
 func _back_to_lobby() -> void:
@@ -252,6 +290,13 @@ func _back_to_lobby() -> void:
 	_flight.clear()
 	StrikePlan.clear()
 	get_tree().change_scene_to_file(LOBBY)
+
+
+## 进舰队配置（装配间，§26.5 / §26.12）。位置先记住：那个场景返回时读的是
+## 静态的 `_saved_pos`，所以回来还站在原处。
+func _open_fleet_config() -> void:
+	_remember(_pos)
+	get_tree().change_scene_to_file(FLEET_CONFIG)
 
 
 # ---------------------------------------------------------------- 位置落盘
@@ -268,6 +313,8 @@ static func _remember(p: Vector2) -> void:
 func _exit_tree() -> void:
 	if _saved_pos.is_finite():
 		_write_avatar(_saved_pos)
+	# 逐帧扣的燃料只改了内存，离开地图时补一次落盘（§26.2）
+	PlayerFleet.save()
 
 
 static func _read_avatar() -> Vector2:
@@ -430,6 +477,11 @@ func _build_ui() -> void:
 	_back.pressed.connect(_back_to_lobby)
 	layer.add_child(_back)
 
+	_fleet_btn = Button.new()
+	_fleet_btn.text = "舰队配置"
+	_fleet_btn.pressed.connect(_open_fleet_config)
+	layer.add_child(_fleet_btn)
+
 
 func _make_label(parent: Node, font_size: int) -> Label:
 	var lab := Label.new()
@@ -450,16 +502,61 @@ func _layout() -> void:
 	if _back != null:
 		_back.position = Vector2(vp.x - 124.0, 12.0)
 		_back.custom_minimum_size = Vector2(108.0, 32.0)
+	if _fleet_btn != null:
+		_fleet_btn.position = Vector2(vp.x - 244.0, 12.0)
+		_fleet_btn.custom_minimum_size = Vector2(112.0, 32.0)
 	queue_redraw()
 
 
 func _refresh() -> void:
 	if _title == null:
 		return
+	_refresh_speed()
 	_title.text = "战略地图 · %d × %d 格" % [_cols, _rows]
-	_info.text = "位置 (%.2f, %.2f) · 格 (%d,%d) %s · 已生成 %d / %d · 射程 %.1f 格 · 弹头 %s" % [
+	_info.text = "位置 (%.2f, %.2f) · 格 (%d,%d) %s · 已生成 %d / %d · 射程 %.1f 格 · 弹头 %s · %s" % [
 		_pos.x, _pos.y, _cell.x, _cell.y, _tag_label(_tag_of(_cell)),
-		_generated.size(), _cols * _rows, _range, StrikePlan.warhead_label(_warhead)]
+		_generated.size(), _cols * _rows, _range, StrikePlan.warhead_label(_warhead),
+		_speed_text()]
+
+
+## 大地图速度 = 舰队巡航速度（§26.2）。账本每换一次（捕获 / 运载 / 改装）都要重算，
+## 所以这里不做缓存，> 跨格与刚进地图时各算一次，成本只是几次乘加。
+func _refresh_speed() -> void:
+	_fleet = PlayerFleet.fleet_cruise()
+	if _fleet.is_empty():
+		return
+	if bool(_fleet.get("known", false)) and float(_fleet.get("cells_per_s", 0.0)) > 0.0:
+		_speed = float(_fleet["cells_per_s"])
+		return
+	# 没有舰队 / 全被运载 / 还没测速 / 走不动 —— 退回"人自己走"的速度。
+	_speed = maxf(float(_map.get("move_speed", 2.6)), 0.1)
+
+
+## HUD 那一截：舰队速度 + 瓶颈 + 燃料余量/每格消耗（§26.2）。
+## 玩家看不出"运一台车有没有用"就白做了（§26.5）。
+func _speed_text() -> String:
+	var fuel := float(PlayerFleet.resources().get("fuel", 0.0))
+	var burn := PlayerFleet.fleet_fuel_per_cell()
+	var tail := " · 燃料 %.1f（%.2f/格）" % [fuel, burn] if burn > 0.0 else " · 燃料 %.1f" % fuel
+	if _fleet.is_empty():
+		return "步行 %.2f 格/秒%s" % [_speed, tail]
+	if bool(_fleet.get("known", false)) and float(_fleet.get("cells_per_s", 0.0)) > 0.0:
+		return "舰队 %.2f 格/秒 · 瓶颈 %s%s" % [_speed,
+			_short_id(String(_fleet.get("bottleneck", ""))), tail]
+	var reason := String(_fleet.get("reason", ""))
+	if reason.is_empty():
+		reason = "舰队走不动"
+	return "步行 %.2f 格/秒（%s）%s" % [_speed, reason, tail]
+
+
+## id 形如 `npc:scout@3,4` → 取中间那段给 HUD 看，别把整串塞进一行。
+func _short_id(id: String) -> String:
+	var s := id
+	if s.contains(":"):
+		s = s.substr(s.find(":") + 1)
+	if s.contains("@"):
+		s = s.substr(0, s.find("@"))
+	return s if not s.is_empty() else id
 
 
 func _set_status(text: String) -> void:

@@ -1,0 +1,214 @@
+extends Node2D
+
+## 【测试工装 · 不属于引擎】出击编队界面（DESIGN §26.12 P4）。
+##
+## 测的是"选人 + 编队检查"这一层，判据仍全在 `player_fleet.deploy_plan()`：
+##   * 战略图上的进关入口指的是这个场景（不是直接进 ARENA）；
+##   * 舰队里的载具都列出来，不能出击的那台按钮直接禁用；
+##   * 默认带上能带的所有台；取消带核那台 → 出击键灰掉并写明原因；
+##   * 选中的顺序是"带核的在前"（第一台 = 玩家主控车）。
+##
+## 用法：godot --headless --path . --quit-after 1200 res://tools/tests/deploy_select_unit.tscn
+## 退出码 = 失败条数（0 = 全过）。会动真实存档：先备份、测完写回。
+
+const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
+const CampaignPlan = preload("res://engine/strategy/campaign_plan.gd")
+const StrategyMapScript = preload("res://game/scenes/strategy_map.gd")
+const DeploySelectScene = preload("res://game/scenes/deploy_select.tscn")
+
+const ID_SOLO := "npc:带核@3,3"
+const ID_PAIRED := "npc:随队@3,4"
+const ID_BARE := "npc:裸块@3,5"
+
+var _pass := 0
+var _fail := 0
+var _backup := {}
+
+
+func _ready() -> void:
+	_backup[PlayerFleet.PATH] = _read_text(PlayerFleet.PATH)
+	_backup[PlayerFleet.LEGACY_PATH] = _read_text(PlayerFleet.LEGACY_PATH)
+	PlayerFleet.clear()
+	CampaignPlan.clear()
+	CampaignPlan.begin_player(Vector2i(2, 3), &"east", 0.5)
+
+	_t_entry()
+	PlayerFleet.import_ship({"kind": "npc", "npc": "带核", "cell": [3, 3],
+		"modules": [_row({"core": true})]})
+	PlayerFleet.import_ship({"kind": "npc", "npc": "随队", "cell": [3, 4],
+		"modules": [_row({"wireless": true})]})
+	PlayerFleet.import_ship({"kind": "npc", "npc": "裸块", "cell": [3, 5],
+		"modules": [_row({})]})
+
+	await _t_scene()
+	await _t_toggle()
+	await _t_fuel()
+
+	PlayerFleet.clear()
+	CampaignPlan.clear()
+	_restore()
+	print("[test] 通过 %d · 失败 %d" % [_pass, _fail])
+	await get_tree().process_frame
+	get_tree().quit(_fail)
+
+
+func _t_entry() -> void:
+	_check(StrategyMapScript.DEPLOY_SELECT == "res://game/scenes/deploy_select.tscn",
+		"战略图的进关入口是出击编队（%s）" % StrategyMapScript.DEPLOY_SELECT)
+	_check(StrategyMapScript.DEPLOY_SELECT == DeploySelectScene.resource_path,
+		"常量与场景文件一致")
+
+
+func _t_scene() -> void:
+	var sv = DeploySelectScene.instantiate()
+	add_child(sv)
+	for i in 3:
+		await get_tree().process_frame
+	_check(String(sv._title.text).contains("2,3"), "标题写明目标格（%s）" % sv._title.text)
+	var buttons: Array = sv._list.get_children()
+	_check(buttons.size() == 3, "三台载具都列出来（%d）" % buttons.size())
+	var disabled := 0
+	for b in buttons:
+		if b is Button and b.disabled:
+			disabled += 1
+	_check(disabled == 1, "只有裸块那台被禁用（%d）" % disabled)
+	_check(not sv._go.disabled, "默认编队（带核 + 随队）可以出击")
+	_check(String(sv._summary.text).contains("可以出击"), "摘要写明可以出击（%s）"
+		% sv._summary.text)
+	_check(String(sv._summary.text).contains("随队"), "摘要分出随队台数（%s）"
+		% sv._summary.text)
+	# 选中顺序：带核的排第一（它进场当玩家主控车）
+	var ids: Array = sv._selected()
+	_check(ids.size() == 2, "默认选中 2 台（%d）" % ids.size())
+	if ids.size() == 2:
+		_check(String(ids[0]) == ID_SOLO, "第一台是带核的（%s）" % str(ids[0]))
+		_check(String(ids[1]) == ID_PAIRED, "第二台是随队的（%s）" % str(ids[1]))
+	sv.queue_free()
+	await get_tree().process_frame
+
+
+func _t_toggle() -> void:
+	var sv = DeploySelectScene.instantiate()
+	add_child(sv)
+	for i in 3:
+		await get_tree().process_frame
+	# 取消带核那台 → 只剩无线随队 → 不许出击
+	sv._toggle(false, ID_SOLO)
+	_check(sv._go.disabled, "没有带核的载具时出击键灰掉")
+	_check(String(sv._summary.text).contains("没有带核心的载具"), "原因写清没带核心（%s）"
+		% sv._summary.text)
+	# 无力载具单独也带不走
+	sv._toggle(true, ID_SOLO)
+	_check(not sv._go.disabled, "重新带上带核的那台 → 又能出击")
+	var plan: Dictionary = PlayerFleet.deploy_plan([ID_PAIRED])
+	_check(not bool(plan["ok"]), "只有无线载具的编队被拒")
+	# 主控车用的 prefab：带核那块必须排第一（arena 用 modules[0] 当控制器）
+	var pref: Dictionary = PlayerFleet.as_prefab(ID_SOLO)
+	_check(not pref.is_empty(), "带核的载具能摊成 prefab")
+	if not pref.is_empty():
+		var specs: Array = pref["specs"]
+		_check(specs.size() == 1, "prefab 块数与记录一致（%d）" % specs.size())
+		_check((specs[0]["def"] as ModuleDef).is_core, "第一块就是核心")
+		_check(int(pref["hull_index"]) == 0, "hull_index 指向第一块（%d）" % int(pref["hull_index"]))
+	_check(PlayerFleet.as_prefab(ID_PAIRED).is_empty(), "无核的载具摊不成主控 prefab")
+	# 占地半径（外接圆）：进关排开靠它判"会不会压在一起"
+	var r1: float = PlayerFleet.footprint_radius(PlayerFleet.find(ID_SOLO))
+	_check(absf(r1 - sqrt(100.0 / PI)) < 0.5, "没有多边形列时按面积当圆（%.2f）" % r1)
+	var poly_rec := {"id": "npc:方块@0,0", "modules": [{
+		"area": 5000.0, "alive": true, "pos": [0.0, 0.0], "rot": 0.0,
+		"polygon": [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0]]}]}
+	_check(absf(PlayerFleet.footprint_radius(poly_rec) - 141.42) < 0.5,
+		"有多边形列时取顶点最远距离（%.2f）" % PlayerFleet.footprint_radius(poly_rec))
+	sv.queue_free()
+	await get_tree().process_frame
+
+
+# ---------------------------------------------------------------- 燃料（§26.2）
+
+## 口径：每格 = 一次 60 s 匀加速的动能 ½mv²（质量参与），按轨迹长度分摊。
+## 1 px = 1 cm、1 质量单位 ≈ 1 t；1 单位燃料 = 10 MJ。
+func _t_fuel() -> void:
+	PlayerFleet.clear()
+	_check(absf(float(PlayerFleet.resources().get("fuel", 0.0)) - PlayerFleet.STARTER_FUEL) < 0.01,
+		"新档有起步燃料（%.1f）" % float(PlayerFleet.resources().get("fuel", 0.0)))
+
+	# 一行：mass 10、thrust 1000、grip 100 → 巡航 (900/10)*60 = 5400 px/s = 54 m/s
+	# E = ½ × 10000 kg × 54² = 14.58 MJ → 1.458 单位/格
+	var rec := {"id": "npc:油耗车@1,1", "kind": "npc", "modules": [_row({})]}
+	var per_cell: float = PlayerFleet.fuel_per_cell(rec)
+	_check(absf(per_cell - 1.458) < 0.01, "每格燃料 = ½mv² 折算（%.3f，期望 1.458）" % per_cell)
+	_check(absf(PlayerFleet.fuel_per_px(rec) - per_cell / 3000.0) < 1e-6,
+		"按轨迹长度分摊到每 px（%.6f）" % PlayerFleet.fuel_per_px(rec))
+
+	# 质量真的参与：同样的推力、质量翻倍 → 动能减半
+	var heavy := {"id": "npc:重车@1,2", "kind": "npc",
+		"modules": [_row({"mass": 20.0})]}
+	_check(absf(PlayerFleet.fuel_per_cell(heavy) - per_cell * 0.5) < 0.01,
+		"质量翻倍 → 每格耗能减半（%.3f vs %.3f）"
+		% [PlayerFleet.fuel_per_cell(heavy), per_cell])
+
+	# 搭载状态不烧油
+	var carried := {"id": "npc:被载@1,3", "kind": "npc", "carrier": "npc:母舰@1,4",
+		"modules": [_row({})]}
+	_check(PlayerFleet.fuel_per_cell(carried) == 0.0, "被搭载的载具不烧燃料")
+
+	# 省油系数是**发动机 buff**（记录上的 fuel_scale），不是物理结果：
+	# 同等能耗下母舰的发动机只烧 0.01，玩家车是 1.0
+	var hull := {"id": "hull:core:mothership_corvette@1,5", "kind": "hull",
+		"fuel_scale": 0.01, "modules": [_row({})]}
+	_check(absf(PlayerFleet.fuel_per_cell(hull) - per_cell * 0.01) < 0.001,
+		"母舰发动机 buff：同等能耗只烧 0.01（%.5f vs %.3f）"
+		% [PlayerFleet.fuel_per_cell(hull), per_cell])
+	_check(PlayerFleet.fuel_per_cell(rec) == PlayerFleet.fuel_per_cell(
+		{"id": "x", "kind": "npc", "fuel_scale": 1.0, "modules": [_row({})]}),
+		"普通载具没有折扣（fuel_scale 默认 1）")
+
+
+	# 走不动的车不烧油
+	var stuck := {"id": "npc:死车@1,6", "kind": "npc",
+		"modules": [_row({"thrust": 50.0})]}
+	_check(PlayerFleet.fuel_per_cell(stuck) == 0.0, "推不动的车不算油耗")
+	await get_tree().process_frame
+
+
+# ---------------------------------------------------------------- 工具
+
+func _row(flags: Dictionary) -> Dictionary:
+	return {
+		"def": "core:test", "pos": [0.0, 0.0], "rot": 0.0,
+		"area": 100.0, "mass": float(flags.get("mass", 10.0)),
+		"thrust": float(flags.get("thrust", 1000.0)), "grip": 100.0,
+		"fallback": 150.0, "grip_scale": 1.0, "passable": false, "alive": true,
+		"core": bool(flags.get("core", false)),
+		"wireless": bool(flags.get("wireless", false)),
+	}
+
+
+func _check(cond: bool, what: String) -> void:
+	if cond:
+		_pass += 1
+		print("[test] PASS  %s" % what)
+	else:
+		_fail += 1
+		print("[test] FAIL  %s" % what)
+
+
+func _read_text(path: String) -> String:
+	if not FileAccess.file_exists(path):
+		return ""
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return ""
+	return f.get_as_text()
+
+
+func _restore() -> void:
+	for path in _backup.keys():
+		var text := String(_backup[path])
+		if text.is_empty():
+			if FileAccess.file_exists(path):
+				DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+			continue
+		var f := FileAccess.open(path, FileAccess.WRITE)
+		if f != null:
+			f.store_string(text)

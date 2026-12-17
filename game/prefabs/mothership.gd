@@ -55,6 +55,14 @@ static func blueprint(id: StringName = &"") -> Dictionary:
 	return {}
 
 
+## 发动机省油系数（**发动机 buff，不是物理机制**；用户 2026-12-17 定）：
+## 别人同等能耗烧 1 单位油，母舰这类运载载具的发动机只烧 `fuel_scale`（0.01 / 0.001 级别）。
+## 燃料本身的换算是纯物理（每格 = ½mv²），系数只在这个意义上打折。
+static func fuel_scale_of(lay: Dictionary) -> float:
+	var drive: Dictionary = lay.get("drive", {})
+	return float(drive.get("fuel_scale", 1.0))
+
+
 ## 母舰占地（世界单位）。
 static func size_of(lay: Dictionary) -> Vector2:
 	var s: Array = lay.get("size", [1800.0, 1800.0])

@@ -28,6 +28,11 @@ static var entry_edge := &""
 ## 和战略武器进场用同一套"等比例"口径（用户要求两者一致）。
 static var entry_ratio := 0.5
 
+## 本次出击带出去的载具（`PlayerFleet` 的 id，顺序即编队顺序）。
+## **第一台必须带核**（它进场后是玩家主控车），其余无核有无线的随队：
+## 一起出现在场上，但**不预先连接**，玩家进关后自己配对（§26.12，用户 2026-12-17 定）。
+static var deploy_ids: Array = []
+
 ## 离开战术图时暂存的"从哪条边、哪个比例走的"，等战略图下次 `_ready` 取走
 static var _pending := {}
 
@@ -45,6 +50,7 @@ static func clear() -> void:
 	cell = Vector2i(-1, -1)
 	entry_edge = &""
 	entry_ratio = 0.5
+	deploy_ids = []
 
 
 ## 战略图按 Enter 进格：记下这一格、"最近的那条边"、以及在这条边上的等比例位置。
