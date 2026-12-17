@@ -197,7 +197,7 @@ func _build_repair_ui() -> void:
 	col.add_theme_constant_override("separation", 6)
 	box.add_child(col)
 	var head := UITheme.label(14)
-	head.text = "修理（只修功能血量）"
+	head.text = "修理（点下面一行选中 · 拉滑条决定修多少）"
 	col.add_child(head)
 	_repair_hint = UITheme.label(12)
 	_repair_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -363,41 +363,81 @@ func _refresh_repair() -> void:
 	for c in _repair_list.get_children():
 		_repair_list.remove_child(c)
 		c.queue_free()
-	var broken: Array = []
+	var damaged: Array = []
 	if is_instance_valid(_body):
 		for m in _body.modules:
-			if m != null and m.def != null and int(m.state) != int(Types.State.ACTIVE):
-				broken.append(m)
-	if broken.is_empty():
-		_repair_hint.text = "没有可修的模块。\n打没的永久消失（要回来只能造一块同型件）；功能血量回舰队不会自动补，缺口留在这里花钱修。"
+			if m == null or m.def == null:
+				continue
+			# **受损 = 功能血量没满**，不只看"瘫没瘫"：带伤（还 ACTIVE 但掉血）的模块
+			# 在关卡里一样吃"性能随损"，也必须能在这里看到并修（用户 2026-12-17 报的问题）
+			if float(m.hp) < float(m.def.hp) - 0.01:
+				damaged.append(m)
+	# 瘫的排前面，其次缺口大的排前面
+	damaged.sort_custom(func(a, b):
+		var sa := int(a.state) != int(Types.State.ACTIVE)
+		var sb := int(b.state) != int(Types.State.ACTIVE)
+		if sa != sb:
+			return sa
+		return (float(a.def.hp) - float(a.hp)) > (float(b.def.hp) - float(b.hp)))
+	if damaged.is_empty():
+		_repair_hint.text = "这台车没有受损模块（功能血量都是满的）。\n打没的模块不会出现在这里——它永久消失，要回来只能造一块同型件。"
 		_repair_slider.max_value = 0.0
 		_repair_slider.editable = false
 		_repair_btn.disabled = true
 		_repair_btn.text = "修理"
+		queue_redraw()
 		return
-	for m in broken:
+	for m in damaged:
 		var b := Button.new()
-		b.text = "%s · %d/%d" % [String(m.def.id), int(ceil(m.hp)), int(ceil(m.def.hp))]
+		var tag := "瘫 " if int(m.state) != int(Types.State.ACTIVE) else "伤 "
+		b.text = "%s%s  %.1f/%.1f" % [tag, _short_id(m.def.id), float(m.hp), float(m.def.hp)]
 		b.pressed.connect(_pick_repair.bind(m))
 		_repair_list.add_child(b)
-	_pick_repair(broken[0])
+	_pick_repair(damaged[0])
 
 
+## 模块 id 去掉 `core:` 前缀，面板上短一点。
+func _short_id(id: StringName) -> String:
+	return String(id).replace("core:", "")
+
+
+## 选中一块要修的模块。滑条按**百分比**（0~100）走，不按整点——
+## 功能血量是浮点（面积 × 密度，比如 6.5059 / 18.6214），按整点做滑条会在"缺口 < 1"时
+## 一步都拖不动，最后一小截永远修不满（用户 2026-12-17 报的两个现象是同一个根）。
 func _pick_repair(m) -> void:
 	_repair_target = m
+	var slider := _repair_slider
+	slider.min_value = 0.0
+	slider.max_value = 100.0
+	slider.step = 1.0
 	if m == null:
+		slider.value = 0.0
+		slider.editable = false
 		return
 	var need := maxf(float(m.def.hp) - float(m.hp), 0.0)
-	var budget := _affordable_hp()
-	_repair_slider.max_value = minf(need, budget)
-	if _repair_slider.max_value <= 0.0:
-		_repair_slider.value = 0.0
-		_repair_slider.editable = false
-	else:
-		_repair_slider.editable = true
-		# 默认"能修多少修多少"，玩家可以往回拉少修一点省钱
-		_repair_slider.value = _repair_slider.max_value
+	if need <= 0.0001:
+		slider.value = 0.0
+		slider.editable = false
+		_update_repair_hint()
+		queue_redraw()
+		return
+	# 上限 = 现在买得起的那部分（调试期 = 无限，直接 100%）
+	var cap := 100.0
+	if not CostModel.DEBUG_UNLIMITED:
+		cap = clampf(_affordable_hp() / need * 100.0, 0.0, 100.0)
+	slider.editable = cap > 0.0
+	# 默认"能修多少修多少"，玩家可以往回拉少修一点省钱
+	slider.value = cap
 	_update_repair_hint()
+	queue_redraw()
+
+
+## 当前滑条对应的**功能血量点数**（缺口 × 百分比）。修理与计价都用它，避免整数截断。
+func _repair_amount() -> float:
+	if not is_instance_valid(_repair_target):
+		return 0.0
+	var need := maxf(float(_repair_target.def.hp) - float(_repair_target.hp), 0.0)
+	return need * clampf(float(_repair_slider.value) / 100.0, 0.0, 1.0)
 
 
 ## 手上的零件够修多少点功能血量（向下取整：修理按整点计价）。
@@ -416,15 +456,17 @@ func _update_repair_hint() -> void:
 	if not is_instance_valid(_repair_target):
 		_repair_hint.text = "零件 %d" % int(parts)
 		return
-	var amount := float(int(_repair_slider.value))
+	var amount := _repair_amount()
 	var cost := CostModel.cost_of(CostModel.OP_REPAIR, {"hp": amount})
 	var stock := "∞（调试：不真扣）" if CostModel.DEBUG_UNLIMITED \
 		else "%d" % int(PlayerFleet.resources().get(String(CostModel.REPAIR_KIND), 0.0))
-	_repair_hint.text = "零件 %s · 每点功能血量 %.2f · 这块修满还需 %d 点\n结构血量一修即满（不计价）" % [
-		stock, CostModel.REPAIR_PER_HP,
-		int(ceil(float(_repair_target.def.hp) - float(_repair_target.hp)))]
-	_repair_btn.text = "修 %d 点 · 花 %d 零件" % [int(amount), cost]
-	_repair_btn.disabled = amount <= 0.0 \
+	var tag := "瘫" if int(_repair_target.state) != int(Types.State.ACTIVE) else "伤"
+	_repair_hint.text = "选中：%s %s %.1f/%.1f\n本次修 %.1f 点 · 花 %d 零件 · 零件 %s\n结构血量一修即满（不计价）" % [
+		tag, _short_id(_repair_target.def.id),
+		float(_repair_target.hp), float(_repair_target.def.hp),
+		amount, cost, stock]
+	_repair_btn.text = "修 %.1f 点 · 花 %d 零件" % [amount, cost]
+	_repair_btn.disabled = amount <= 0.0001 \
 		or (not CostModel.DEBUG_UNLIMITED and float(cost) > float(
 			PlayerFleet.resources().get(String(CostModel.REPAIR_KIND), 0.0)))
 
@@ -433,8 +475,8 @@ func _update_repair_hint() -> void:
 func _on_repair() -> void:
 	if not is_instance_valid(_repair_target) or not is_instance_valid(_body):
 		return
-	var amount := float(int(_repair_slider.value))
-	if amount <= 0.0:
+	var amount := _repair_amount()
+	if amount <= 0.0001:
 		return
 	var cost := CostModel.cost_of(CostModel.OP_REPAIR, {"hp": amount})
 	# 调试期（`CostModel.DEBUG_UNLIMITED`）**照常记账显示**，但不真扣零件
@@ -457,8 +499,8 @@ func _on_repair() -> void:
 	_refresh_list()
 	_rebuild_seams()
 	_refresh_repair()
-	_say("修好 %d 点功能血量（花 %d 零件%s）· 结构血量已补满" % [
-		int(got), cost, " · 调试不扣" if CostModel.DEBUG_UNLIMITED else ""])
+	_say("修好 %.1f 点功能血量（花 %d 零件%s）· 结构血量已补满" % [
+		got, cost, " · 调试不扣" if CostModel.DEBUG_UNLIMITED else ""])
 
 
 func _clear_stage() -> void:
@@ -729,6 +771,23 @@ func _draw() -> void:
 	# 选中的那条加一圈醒目的环
 	if not _pick.is_empty():
 		draw_arc(xf * _pick["local"], 12.0, 0.0, TAU, 24, UITheme.PICK, 2.5)
+	# 受损模块：按缺口画描边（越缺越亮），选中的那块再铺一层高亮——
+	# "哪儿坏了、我在修哪块"要能一眼看出来，不能只靠右侧文字列表。
+	for m in _body.modules:
+		if m == null or m.def == null:
+			continue
+		var ratio := float(m.hp) / maxf(float(m.def.hp), 0.001)
+		if ratio >= 0.999:
+			continue
+		var mxf: Transform2D = xf * m.local_xform
+		if m == _repair_target:
+			_poly(mxf, m.def.polygon, Color(UITheme.PICK, 0.30), Color(UITheme.PICK, 0.95))
+		var closed := PackedVector2Array()
+		for p in m.def.polygon:
+			closed.append(mxf * p)
+		if closed.size() >= 3:
+			closed.append(closed[0])
+			draw_polyline(closed, Color(UITheme.BAD, 0.55 + 0.45 * (1.0 - clampf(ratio, 0.0, 1.0))), 2.0)
 
 
 func _poly(xf: Transform2D, poly: PackedVector2Array, fill: Color, edge: Color) -> void:

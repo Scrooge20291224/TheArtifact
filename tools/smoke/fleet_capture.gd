@@ -216,6 +216,15 @@ func _ready() -> void:
 				"结构血量一修即满（7 → %d）" % int(m.wreck_hp))
 		_check(CostModel.cost_of(CostModel.OP_REPAIR, {"hp": 5.0}) == 3,
 			"修 5 点 = 3 零件（每点 %.2f）" % CostModel.REPAIR_PER_HP)
+		# 带伤但没瘫的模块也能修（用户 2026-12-17 报的：装配间看不到受损、也没法修）
+		for m in preview.modules:
+			if m.def.id != &"core:t001_tank":
+				continue
+			m.hp = float(m.def.hp) * 0.5
+			var fix2 := repair_svc.repair_partial(preview, m, 7.0)
+			_check(is_equal_approx(fix2, 7.0),
+				"带伤（未瘫）模块也能修（+%d 点）" % int(fix2))
+			_check(int(m.state) == int(Types.State.ACTIVE), "修带伤模块不会把它改成瘫")
 		# 修过之后回写账本：不再是 disabled，但**功能血量缺口要留在账本里**
 		PlayerFleet.resync(main_id, preview)
 		var still := 0

@@ -150,7 +150,7 @@ func repair(assembly, module) -> bool:
 func repair_partial(assembly, module, hp_amount: float) -> float:
 	if not is_instance_valid(assembly) or module == null:
 		return 0.0
-	if module.state != Types.State.WRECK:
+	if int(module.state) == int(Types.State.DESTROYED):
 		return 0.0
 	var need := float(module.def.hp) - float(module.hp)
 	var give := clampf(hp_amount, 0.0, need)
@@ -159,7 +159,7 @@ func repair_partial(assembly, module, hp_amount: float) -> float:
 	module.hp = minf(float(module.hp) + give, float(module.def.hp))
 	# 结构补满：残骸耐久没有"部分"这一档（0 = 按 2× 功能血量）
 	module.wreck_hp = module.def.hp_wreck if module.def.hp_wreck > 0.0 else module.def.hp * 2.0
-	# 功能血量 > 0 = 能重新干活（`性能随损` 的档位照旧按比例算）
+	# 这里有功能血量 = 能干活：**打瘫的**和**带伤没瘫的**一视同仁
 	module.state = Types.State.ACTIVE
 	assembly.refresh_after_damage()
 	return give
