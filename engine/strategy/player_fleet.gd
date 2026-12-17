@@ -54,6 +54,8 @@ const RES_KINDS := [&"materials", &"parts", &"modules", &"ammo", &"fuel"]
 const Mothership = preload("res://game/prefabs/mothership.gd")
 const Vehicles = preload("res://game/prefabs/vehicles.gd")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
+## 模块表（`modules.json`）：账本里"出厂清单里没有的模块"（加装件 / 改装件）靠它按 id 重建。
+const ModuleDefs = preload("res://game/prefabs/module_defs.gd")
 
 const NPC_PATH := "data/units/npcs.json"
 
@@ -442,6 +444,34 @@ static func import_ship(ship: Dictionary, asm = null) -> Dictionary:
 	return {"ok": true, "reason": "", "id": id, "modules": rows.size()}
 
 
+## 用一台**活的**装配体刷新账本里那条记录（§25.15 / §26.12）。
+##
+## 为什么需要：玩家自己那台车**不进捕获流程**（`fleet.gd` 只记"从别人那儿拿到的"），
+## 它账本里的快照停在出厂那一刻——关卡里内容层加装的模块（概念示例关的车尾近防塔）、
+## 战斗中拆下/焊上的件，账本一无所知。而"舰队配置界面"和"下一关的玩家车"
+## （`arena._fleet_prefab` → `as_prefab`）都是**按账本重建**的，于是表现成
+## "关卡里明明车尾有近防炮，配置界面里却少一块"。
+##
+## 与 `import_ship` 的分工：那是**入库**（没有就记、有就跳过）；这里是**刷新**（账本里必须有）。
+## 只刷新模块行与时间戳：位置 / 损伤归关卡副本（`level_state`），账本只回答"这台车由哪些块构成"。
+static func resync(id: String, asm) -> Dictionary:
+	if id.is_empty() or not is_instance_valid(asm):
+		return {"ok": false, "reason": "没有 id 或装配体", "modules": 0}
+	_ensure()
+	var rec := find(id)
+	if rec.is_empty():
+		return {"ok": false, "reason": "账本里没有 %s" % id, "modules": 0}
+	var rows := snapshot_modules(asm)
+	if rows.is_empty():
+		return {"ok": false, "reason": "装配体没有可用模块", "modules": 0}
+	rec["modules"] = rows
+	rec["recorded_at"] = Time.get_datetime_string_from_system(true)
+	# 之前按蓝图重建失败留下的"待测"标记，现在有真快照了就该撤掉
+	rec.erase("needs_measure")
+	_write()
+	return {"ok": true, "reason": "", "id": id, "modules": rows.size()}
+
+
 ## 载具的**发动机省油系数**：只有运载载具（母舰蓝图）在 `drive.fuel_scale` 里登记，
 ## 其余一律 1.0。它只影响烧多少油，不影响速度 / 载荷。
 static func _fuel_scale_of(kind: String, base: String) -> float:
@@ -457,7 +487,19 @@ static func _fuel_scale_of(kind: String, base: String) -> float:
 ## `with_health = true` 时额外抄 hp / 状态 / 残骸耐久，并把"已析构"的模块标成 `alive = false`。
 ## 这条口径是给**关卡副本里的无主载具**用的（`level_state.loose_snapshot`）：
 ## 那种条目没有 `damage`/`missing` 两套表，必须让行自己带上损伤，重进时才不会"修好"。
-## 舰队账本（`snapshot_modules(asm)`）不加这些列：损伤由 placement 的 damage/missing 负责。
+##
+## `with_health = false` 是**舰队账本口径**（用户 2026-12-17 定）：
+##   * `DESTROYED`（残骸耐久也归零）= 这块**永远没了** → 行根本不写，
+##     重建时不生成、装配界面不画；
+##   * `WRECK` / `DISABLED`（打瘫 / 被拿下）= 行写 `disabled = true` + 残骸耐久 `wk`
+##     → 装配界面**变暗**、可以修，修好之前一直是这样；
+##   * `ACTIVE` = 好的 → 也写**当前功能血量**（见下条），回舰队**不会**替玩家把缺口补上。
+##
+## **回舰队的两条恢复（用户 2026-12-17 定，替代"未瘫痪自动满血"）**：
+##   1. **功能血量不补**：缺口原样留在账本里，要满必须花钱修——否则"修理收费"是白收
+##      （出去一趟回来就满，等于免费修理）；
+##   2. **结构血量（残骸耐久）免费补满**：所以账本**一行都不存 `wk`**——存了反而会和
+##      "一修即满 / 回港即满"打架。装配界面上因此永远看不到"结构没满"的模块。
 static func snapshot_modules(asm, with_health := false) -> Array:
 	var rows: Array = []
 	if not is_instance_valid(asm):
@@ -465,16 +507,81 @@ static func snapshot_modules(asm, with_health := false) -> Array:
 	for m in asm.modules:
 		if m == null or not is_instance_valid(m) or m.def == null:
 			continue
-		var row := _row_of(m.def, m.local_xform, m.is_passable(), m.is_active())
+		var state := int(m.state)
+		if not with_health and state == int(Types.State.DESTROYED):
+			continue  # 打没的永久没了，账本里不留位置
+		# 行里的 `alive` 含义是**这块还在不在**，不是"能不能动"：
+		# 打瘫的模块照样是车上的一件东西（`disabled`），只是不产生机制。
+		# 把它写成 `is_active()` 会让 `to_specs` 把残骸当成"已经打没"直接跳过。
+		var row := _row_of(m.def, m.local_xform, m.is_passable(), true)
 		if with_health:
 			row["hp"] = float(m.hp)
-			row["st"] = int(m.state)
+			row["st"] = state
 			row["wk"] = float(m.wreck_hp)
 			# 析构掉的模块重进时直接不装（与 `level_loader` 的 missing 同口径）；
 			# 残骸 / 被关掉的模块要留下来，否则会凭空消失或复活成满血常态件。
-			row["alive"] = int(m.state) != int(Types.State.DESTROYED)
+			row["alive"] = state != int(Types.State.DESTROYED)
+		else:
+			# 功能血量**一律记**（含好的模块）：这是"回港不补"的凭据
+			row["hp"] = float(m.hp)
+			if state != int(Types.State.ACTIVE):
+				# 只认"结构状态"，不认 EMP 干扰条：干扰是暂时的，不该被记成永久瘫
+				row["disabled"] = true
 		rows.append(row)
 	return rows
+
+
+## 把模块行的**状态**落到一台刚生成的装配体上（行与模块按"定义 + 位姿"配对）。
+##
+## 为什么按位姿配对而不是按下标：`as_prefab()` 会把带核那块挪到第一位（arena 用
+## `modules[0]` 当控制器），行序与场上模块序从此不一致；按 def + 坐标配对才不怕重排。
+##
+## 与 `snapshot_modules` 对称：
+##   * 每行都按 `hp` 还原**功能血量**——回港不补，所以缺口会一直带下去，直到花钱修满；
+##   * `disabled` 行落成 WRECK（可修、画暗）；
+##   * **结构血量**默认按定义补满（回港即满）；只有关卡副本的无主载具会带 `wk`，那时按它还原；
+##   * `alive = false` 的行直接跳过（永久没了）。
+static func apply_rows(asm, rows: Array) -> void:
+	if not is_instance_valid(asm) or rows.is_empty():
+		return
+	var index := {}
+	for r in rows:
+		if not (r is Dictionary) or not bool((r as Dictionary).get("alive", true)):
+			continue
+		index[_row_key(r)] = r
+	if index.is_empty():
+		return
+	for m in asm.modules:
+		if m == null or m.def == null:
+			continue
+		var r = index.get(_module_key(m), null)
+		if r == null:
+			continue
+		# 结构血量：账本不存它 = 回港自动补满；带 `wk` 的（关卡副本）按它还原
+		var full_wreck: float = m.def.hp_wreck if m.def.hp_wreck > 0.0 else m.def.hp * 2.0
+		m.wreck_hp = float(r.get("wk", full_wreck))
+		if bool(r.get("disabled", false)):
+			# 打瘫 / 被拿下：功能停摆但件还在（`_module_draw_color` 会画成暗色）
+			m.state = int(Types.State.WRECK)
+			m.hp = clampf(float(r.get("hp", 0.0)), 0.0, m.hp_max)
+			continue
+		if r.has("hp"):
+			m.hp = clampf(float(r["hp"]), 0.0, m.hp_max)
+		if r.has("st"):
+			m.state = int(r["st"])
+		if r.has("wk"):
+			m.wreck_hp = maxf(float(r["wk"]), 0.0)
+
+
+## 行 / 模块的配对键：定义 id + 局部原点（取整到 0.1 px，够区分同型件的不同位置）。
+static func _row_key(r: Dictionary) -> String:
+	var pos: Array = r.get("pos", [0.0, 0.0])
+	return "%s@%.1f,%.1f" % [String(r.get("def", "")), float(pos[0]), float(pos[1])]
+
+
+static func _module_key(m) -> String:
+	var o: Vector2 = m.local_xform.origin
+	return "%s@%.1f,%.1f" % [String(m.def.id), o.x, o.y]
 
 
 ## 把记录摊成 `vehicles.json` 的 prefab 形状（`specs` / `wiring` / `hull_index` / 可选 `vision`），
@@ -502,6 +609,9 @@ static func as_prefab(id: String) -> Dictionary:
 		specs.remove_at(hull)
 		specs.insert(0, core_spec)
 	var out := {"specs": specs, "wiring": [], "hull_index": 0}
+	# 账本行**原样带出去**：specs 只描述"怎么造"，而行里的 `disabled` 才是"这块现在是什么状态"。
+	# 调用方生成完装配体后要 `apply_rows()` 落一次，否则打瘫的模块进关卡又变成好的。
+	out["rows"] = rec.get("modules", [])
 	if rec.has("vision"):
 		out["vision"] = float(rec["vision"])
 	return out
@@ -948,13 +1058,21 @@ static func to_specs(v: Dictionary) -> Array:
 
 
 ## 把一个载具记录实例化成真的装配体（返回 null = 这台车还没有模块快照）。
+## **预览与实战同一条路**：造完就把行里的状态落上去，打瘫的模块在装配间里也是暗的，
+## 而不是"装配间看着好的、进关卡才发现是残骸"。
 static func instantiate(bake, id: String) -> AssemblyBody:
 	if bake == null:
 		return null
-	var sp := to_specs(find(id))
+	var rec := find(id)
+	var sp := to_specs(rec)
 	if sp.is_empty():
 		return null
-	return bake.spawn_component(sp)
+	var asm: AssemblyBody = bake.spawn_component(sp)
+	if asm == null:
+		return null
+	apply_rows(asm, rec.get("modules", []))
+	asm.refresh_after_damage()
+	return asm
 
 
 ## 出生规格清单（与入库时 `_rows_from_specs` 用的是**同一个顺序**，所以 `spec` 下标可比）。
@@ -1010,8 +1128,18 @@ static func _spec_for_row(r: Dictionary, source: Array, used: Dictionary) -> Dic
 	return _fallback_spec(r)
 
 
-## 兜底定义：只有结构量（形状 / 材质 / 质量 / 抓地），没有推进器、端口、能力。
+## 兜底定义：**先问内容表**（`modules.json` 里有这个 id 就按完整定义重建），
+## 再退到"只有结构量"的形状件（老存档 / 内容表里已经删掉的 id）。
+##
+## 为什么要有第一档：账本里会出现"出厂清单里没有的模块"——关卡里加装的近防塔、
+## 从别人车上拆下来焊上的件。只按形状重建会让它变成一块**没有炮塔、没有武器**的钢板：
+## 配置界面里看着还在，实际进关卡却打不了（用户 2026-12-17 报的"近防炮画不出来"同一个根）。
 static func _fallback_spec(r: Dictionary) -> Dictionary:
+	var id := StringName(String(r.get("def", "")))
+	if not String(id).is_empty() and ModuleDefs.has(id):
+		var full := ModuleDefs.get_module(id, {}, int(r.get("faction", -1)))
+		if full != null:
+			return {"def": full}
 	var d := ModuleDef.new()
 	d.id = StringName(String(r.get("def", "core:unknown")))
 	var flat = r.get("polygon", [])

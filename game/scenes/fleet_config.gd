@@ -19,6 +19,8 @@ extends Control
 const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
 const BakeServiceScript = preload("res://engine/sim/body/bake_service.gd")
 const LifecycleScript = preload("res://engine/sim/rules/lifecycle_service.gd")
+## 修理的定价口（`OP_REPAIR` / 每点功能血量的零件数）：调用点不写死数字。
+const CostModel = preload("res://engine/sim/rules/cost_model.gd")
 const EventBusScript = preload("res://engine/core/event_bus.gd")
 ## 配色 / 面板 / 标签的跨屏基线（三屏统一，改一处即可）。
 const UITheme = preload("res://engine/view/ui_theme.gd")
@@ -56,12 +58,23 @@ var _body = null
 var _seams: Array = []
 ## 选中的接缝（空 = 没选）
 var _pick: Dictionary = {}
+## 生命周期服务：修理要它（`repair_partial` 只补功能血量）
+var _life = null
+## 修理面板：只列"瘫了但还在"的模块（打没的永久消失，不在这里出现）
+var _repair_box: PanelContainer
+var _repair_list: VBoxContainer
+var _repair_hint: Label
+var _repair_slider: HSlider
+var _repair_btn: Button
+## 当前选中要修的那块模块
+var _repair_target = null
 
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	var bus := EventBusScript.new()
 	var life := LifecycleScript.new()
+	_life = life
 	_bake = BakeServiceScript.new(self)
 	_bake.bus = bus
 	_bake.lifecycle = life
@@ -167,7 +180,45 @@ func _build_ui() -> void:
 	_status = UITheme.label(13)
 	_status.modulate = Color(1.0, 0.86, 0.62)
 	add_child(_status)
+	_build_repair_ui()
 	_say("左键点接缝（绿=能切 / 红=切不了）· Esc 返回战略图")
+
+
+## 修理面板（用户 2026-12-17 定）：
+##   ① 只修**功能血量**，结构损伤（残骸耐久）修理不动；
+##   ② 花多少钱按"修回多少"算，滑条决定修多少——钱不够就先修一部分（模块带伤工作）；
+##   ③ 打没的模块不在列表里（它永久消失，要回来只能以后造一块同型件）。
+func _build_repair_ui() -> void:
+	var box := PanelContainer.new()
+	box.add_theme_stylebox_override("panel", UITheme.panel_style())
+	add_child(box)
+	_repair_box = box
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 6)
+	box.add_child(col)
+	var head := UITheme.label(14)
+	head.text = "修理（只修功能血量）"
+	col.add_child(head)
+	_repair_hint = UITheme.label(12)
+	_repair_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_repair_hint.custom_minimum_size = Vector2(288.0, 0.0)
+	_repair_hint.modulate = UITheme.DIM
+	col.add_child(_repair_hint)
+	_repair_list = VBoxContainer.new()
+	_repair_list.add_theme_constant_override("separation", 4)
+	col.add_child(_repair_list)
+	_repair_slider = HSlider.new()
+	_repair_slider.min_value = 0.0
+	_repair_slider.max_value = 0.0
+	_repair_slider.step = 1.0
+	_repair_slider.custom_minimum_size = Vector2(288.0, 22.0)
+	_repair_slider.value_changed.connect(func(_v): _update_repair_hint())
+	col.add_child(_repair_slider)
+	_repair_btn = Button.new()
+	_repair_btn.text = "修理"
+	_repair_btn.disabled = true
+	_repair_btn.pressed.connect(_on_repair)
+	col.add_child(_repair_btn)
 
 
 func _layout() -> void:
@@ -179,6 +230,9 @@ func _layout() -> void:
 	if box != null:
 		box.position = Vector2(vp.x - 328.0, vp.y - 156.0)
 		box.custom_minimum_size = Vector2(312.0, 0.0)
+	if _repair_box != null:
+		_repair_box.position = Vector2(vp.x - 328.0, 92.0)
+		_repair_box.custom_minimum_size = Vector2(312.0, 0.0)
 	_empty.position = Vector2(vp.x * 0.5 - 140.0, vp.y * 0.45)
 	_status.position = Vector2(18.0, vp.y - 30.0)
 	# 车摆在左栏右边的画布中央偏上
@@ -266,6 +320,7 @@ func _select(id: String) -> void:
 		_say("%s 没有模块快照，实例化不了（老存档需要先测一次）" % id)
 		_preview_label.text = "—"
 		_confirm.disabled = true
+		_refresh_repair()
 		queue_redraw()
 		return
 	# 装配间只看不动：冻结、不吃重力、不参与碰撞
@@ -292,7 +347,118 @@ func _select(id: String) -> void:
 
 	_rebuild_seams()
 	_update_carrier_buttons()
+	_refresh_repair()
 	_say("%s · %d 块 · %d 条接缝（绿=能切）" % [id, body.modules.size(), _seams.size()])
+
+
+# ---------------------------------------------------------------- 修理
+
+## 重新摆修理面板：列出 BODY 上所有"瘫了但还在"的模块。
+## 滑条上限 = min(这块还差多少功能血量, 现在买得起的血量)——"钱不够"是滑不上去，
+## 不是按下去才报错。
+func _refresh_repair() -> void:
+	if _repair_box == null:
+		return
+	_repair_target = null
+	for c in _repair_list.get_children():
+		_repair_list.remove_child(c)
+		c.queue_free()
+	var broken: Array = []
+	if is_instance_valid(_body):
+		for m in _body.modules:
+			if m != null and m.def != null and int(m.state) != int(Types.State.ACTIVE):
+				broken.append(m)
+	if broken.is_empty():
+		_repair_hint.text = "没有可修的模块。\n打没的永久消失（要回来只能造一块同型件）；功能血量回舰队不会自动补，缺口留在这里花钱修。"
+		_repair_slider.max_value = 0.0
+		_repair_slider.editable = false
+		_repair_btn.disabled = true
+		_repair_btn.text = "修理"
+		return
+	for m in broken:
+		var b := Button.new()
+		b.text = "%s · %d/%d" % [String(m.def.id), int(ceil(m.hp)), int(ceil(m.def.hp))]
+		b.pressed.connect(_pick_repair.bind(m))
+		_repair_list.add_child(b)
+	_pick_repair(broken[0])
+
+
+func _pick_repair(m) -> void:
+	_repair_target = m
+	if m == null:
+		return
+	var need := maxf(float(m.def.hp) - float(m.hp), 0.0)
+	var budget := _affordable_hp()
+	_repair_slider.max_value = minf(need, budget)
+	if _repair_slider.max_value <= 0.0:
+		_repair_slider.value = 0.0
+		_repair_slider.editable = false
+	else:
+		_repair_slider.editable = true
+		# 默认"能修多少修多少"，玩家可以往回拉少修一点省钱
+		_repair_slider.value = _repair_slider.max_value
+	_update_repair_hint()
+
+
+## 手上的零件够修多少点功能血量（向下取整：修理按整点计价）。
+## 调试期（`CostModel.DEBUG_UNLIMITED`）当作无限：滑条能直接拉到修满，代价照常显示。
+func _affordable_hp() -> float:
+	if CostModel.DEBUG_UNLIMITED:
+		return 1.0e9
+	var parts := float(PlayerFleet.resources().get(String(CostModel.REPAIR_KIND), 0.0))
+	return floor(parts / maxf(CostModel.REPAIR_PER_HP, 0.001))
+
+
+func _update_repair_hint() -> void:
+	if _repair_btn == null:
+		return
+	var parts := float(PlayerFleet.resources().get(String(CostModel.REPAIR_KIND), 0.0))
+	if not is_instance_valid(_repair_target):
+		_repair_hint.text = "零件 %d" % int(parts)
+		return
+	var amount := float(int(_repair_slider.value))
+	var cost := CostModel.cost_of(CostModel.OP_REPAIR, {"hp": amount})
+	var stock := "∞（调试：不真扣）" if CostModel.DEBUG_UNLIMITED \
+		else "%d" % int(PlayerFleet.resources().get(String(CostModel.REPAIR_KIND), 0.0))
+	_repair_hint.text = "零件 %s · 每点功能血量 %.2f · 这块修满还需 %d 点\n结构血量一修即满（不计价）" % [
+		stock, CostModel.REPAIR_PER_HP,
+		int(ceil(float(_repair_target.def.hp) - float(_repair_target.hp)))]
+	_repair_btn.text = "修 %d 点 · 花 %d 零件" % [int(amount), cost]
+	_repair_btn.disabled = amount <= 0.0 \
+		or (not CostModel.DEBUG_UNLIMITED and float(cost) > float(
+			PlayerFleet.resources().get(String(CostModel.REPAIR_KIND), 0.0)))
+
+
+## 花钱把选中的那块**功能血量**补上去（结构损伤不动），再回写账本。
+func _on_repair() -> void:
+	if not is_instance_valid(_repair_target) or not is_instance_valid(_body):
+		return
+	var amount := float(int(_repair_slider.value))
+	if amount <= 0.0:
+		return
+	var cost := CostModel.cost_of(CostModel.OP_REPAIR, {"hp": amount})
+	# 调试期（`CostModel.DEBUG_UNLIMITED`）**照常记账显示**，但不真扣零件
+	if not CostModel.DEBUG_UNLIMITED:
+		var paid: Dictionary = PlayerFleet.add_resource(CostModel.REPAIR_KIND, -float(cost))
+		if not bool(paid.get("ok", false)):
+			_say("修不了：%s" % String(paid.get("reason", "")))
+			_refresh_repair()
+			return
+	var got: float = _life.repair_partial(_body, _repair_target, amount)
+	if got <= 0.0:
+		# 一块都没修上就不该扣钱（防御：正常路径走不到）
+		if not CostModel.DEBUG_UNLIMITED:
+			PlayerFleet.add_resource(CostModel.REPAIR_KIND, float(cost))
+		_say("这块已经不用修了")
+		_refresh_repair()
+		return
+	# 立刻回写账本：下次进关带下去的就是这台修过的车
+	PlayerFleet.resync(_id, _body)
+	_refresh_list()
+	_rebuild_seams()
+	_refresh_repair()
+	_say("修好 %d 点功能血量（花 %d 零件%s）· 结构血量已补满" % [
+		int(got), cost, " · 调试不扣" if CostModel.DEBUG_UNLIMITED else ""])
 
 
 func _clear_stage() -> void:

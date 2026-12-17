@@ -79,6 +79,11 @@ func _on_trigger(asm) -> void:
 			print("[campaign] 捕获 %d 艘：%s" % [int(fleet["count"]), str(ids)])
 	else:
 		print("[campaign] 舰队未结算：%s" % String(fleet.get("reason", "")))
+	# 玩家自己那台车也回写账本：这一局在关卡里加装/拆掉的模块（车尾近防塔等），
+	# 不回写的话舰队配置界面与下一关的玩家车都会停在出厂清单上。
+	var refreshed := Fleet.record_player(host)
+	if not refreshed.is_empty():
+		print("[campaign] 玩家车回写账本：%s" % refreshed)
 	# 与撤离点同一条离场路：先停会话、撤掉关卡文件，再切场景。
 	NetSession.stop()
 	ContentResolver.set_level_file("")

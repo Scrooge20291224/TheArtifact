@@ -301,14 +301,15 @@
 		{
 			"id": "player_demo",
 			"label": "玩家车（第七码头）",
-			"comment": "概念示例关的玩家车出厂清单。顺序即烘焙顺序：第一块是车体（核心），控制器挂它；相邻块之间建链式物理边。vision = 玩家视野半径（黑幕）。wiring = 出厂接线：车体 turn 的输入改由自己的 steer 输出供给（鼠标驾驶），删掉这条就回到键盘 A/D。wiring 用角色名寻址（hull），不写下标，清单增删模块时不用改接线。",
+			"comment": "概念示例关的玩家车出厂清单。顺序即烘焙顺序：第一块是车体（核心），控制器挂它；相邻块之间建链式物理边。vision = 玩家视野半径（黑幕）。wiring = 出厂接线：车体 turn 的输入改由自己的 steer 输出供给（鼠标驾驶），删掉这条就回到键盘 A/D。wiring 用角色名寻址（hull），不写下标，清单增删模块时不用改接线。车尾近防塔（w3_ciws_turret）是这台车的**固有配置**，不是某一关的赠品——放在这里，出厂/装配间/战术关三处看到的是同一台车。",
 			"vision": 1500,
 			"modules": [
 				{"module": "core:demo_hull", "role": "hull", "pos": [0, 0]},
 				{"module": "core:demo_cannon", "pos": [8, 0]},
 				{"module": "core:demo_skirt", "pos": [0, -20.5]},
 				{"module": "core:demo_skirt", "pos": [0, 20.5]},
-				{"module": "core:demo_glacis", "pos": [40, 0]}
+				{"module": "core:demo_glacis", "pos": [40, 0]},
+				{"module": "core:w3_ciws_turret", "pos": [-46, 0]}
 			],
 			"wiring": [
 				{"module": "hull", "input": "turn", "source": "hull", "output": "steer"}

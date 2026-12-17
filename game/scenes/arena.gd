@@ -682,6 +682,12 @@ func _apply_test_stage() -> void:
 		_content_api.caps = caps
 		_content_level.setup(_content_api)
 		_hint = _content_level.hint
+		# 开场那台车 = 账本快照 + 内容层这一关给它装上的东西（概念示例关的车尾近防塔）。
+		# 开场就回写一次账本：装配间 / 下一关看到的永远是"玩家真开的那台车"，
+		# 不要求玩家一定从进出口离场（用户 2026-12-17 手动测试：装配间看不到车尾近防炮）。
+		var refreshed := Fleet.record_player(self)
+		if not refreshed.is_empty():
+			print("[campaign] 开场回写玩家车：%s" % refreshed)
 		# 通用补枪：射击是每个阶段的通用手段，内容脚本不必重复这件事
 		if TEST_STAGE < 8:
 			_spawn_gun(Vector2(-160.0, 0.0))
@@ -3092,6 +3098,11 @@ func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float, builtin_wir
 				"faction": Types.Faction.PLAYER,
 			})
 	var asm := bake.spawn_component(specs)
+	# 账本里的**模块状态**要落到场上那台车上：打瘫的（WRECK）进关卡还是瘫的，
+	# 得回舰队修；打没的压根不在行里（永久没了）。与装配间预览同一条路。
+	if prefab.has("rows"):
+		PlayerFleet.apply_rows(asm, prefab["rows"])
+		asm.refresh_after_damage()
 	# 补图：出厂就一起烘焙的模块之间建链式物理边（DESIGN 16.7 第一步）。
 	# 链式 connected_by 重建依赖它；外装模块（capture 等）走 merge 的 seam 边。
 	for i in range(asm.modules.size() - 1):

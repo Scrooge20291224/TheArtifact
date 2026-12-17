@@ -184,6 +184,12 @@ func _ready() -> void:
 		if s != null and String(s.resource_path).ends_with("entry_exit_nature.gd"):
 			n.set("_probed", true)
 			n.set("_armed", false)
+			# 只清 `_armed` 挡不住：进出口的 `left` 信号会在玩家**离开**区时重新武装它
+			# （那是给"开局出生在区内"那条边留的正经逻辑），而出界的 240 帧里玩家必然
+			# 从区里穿出去一次。之后一进来就把整场拉去战略图，工装节点会跟着场景被释放，
+			# 后面的断言全部丢失、进程挂住（本工装以前就这么静默挂过）。
+			for c in n.left.get_connections():
+				n.left.disconnect(c["callable"])
 			disarmed += 1
 	print("[smoke] 解除进出口武装 %d 处（工装不验离场切场景）" % disarmed)
 	var slot: int = arena.players.slot_of_core(player.control_core())

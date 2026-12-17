@@ -23,6 +23,7 @@ extends RefCounted
 
 const LevelState = preload("res://engine/strategy/level_state.gd")
 const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
+const CampaignPlan = preload("res://engine/strategy/campaign_plan.gd")
 
 
 # ---------------------------------------------------------------- 捕获
@@ -140,6 +141,28 @@ static func release_left(host) -> Array:
 		if PlayerFleet.remove(id):
 			out.append(id)
 	return out
+
+
+## 玩家自己那台车也回写账本（与捕获同一份快照口径，§25.15 / §26.12）。
+##
+## 离场那一刻场上那台车 = 出厂快照 + 这一局加装/拆掉的模块（概念示例关的车尾近防塔就是
+## 内容层在进关时装上去的）。不回写的话，"舰队配置界面"和"下一关的玩家车"都按旧快照重建，
+## 看起来就像配置界面里少画了一块（用户 2026-12-17 报的 bug）。
+##
+## 账本 id 取**这一程编队的第一台**（`CampaignPlan.deploy_ids[0]`，主控车）。
+## 返回刷新的 id；没刷新（非战役 / 账本里没有 / 没有玩家）返回空串。
+static func record_player(host) -> String:
+	var ids: Array = CampaignPlan.deploy_ids
+	if ids.is_empty():
+		return ""
+	var asm = host.get("player_assembly")
+	if not is_instance_valid(asm):
+		return ""
+	var r: Dictionary = PlayerFleet.resync(String(ids[0]), asm)
+	if not bool(r.get("ok", false)):
+		print("[fleet] 玩家车没回写账本：%s" % String(r.get("reason", "")))
+		return ""
+	return String(ids[0])
 
 
 # ---------------------------------------------------------------- 记录形状

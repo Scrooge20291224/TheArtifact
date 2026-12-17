@@ -137,3 +137,29 @@ func repair(assembly, module) -> bool:
 	module.wreck_hp = module.def.hp_wreck if module.def.hp_wreck > 0.0 else module.def.hp * 2.0
 	assembly.refresh_after_damage()
 	return true
+
+
+## **部分修理**（用户 2026-12-17 定）：功能血量按钱补，**结构血量一次补满**。
+##
+## 两条血量分开看：
+##   * **功能血量**（`hp`）决定"这块能不能干活"，可以只补一部分（钱不够就先修一点），
+##     补到多少就按多少计费；
+##   * **残骸耐久**（`wreck_hp`）是结构损伤，**修理直接补满**——结构没有"修一半"这回事，
+##     一修就是把壳子恢复完整（费用不按它算，费用只看功能血量加了多少）。
+## 返回**实际修回的功能血量**，调用方按它扣费。
+func repair_partial(assembly, module, hp_amount: float) -> float:
+	if not is_instance_valid(assembly) or module == null:
+		return 0.0
+	if module.state != Types.State.WRECK:
+		return 0.0
+	var need := float(module.def.hp) - float(module.hp)
+	var give := clampf(hp_amount, 0.0, need)
+	if give <= 0.0:
+		return 0.0
+	module.hp = minf(float(module.hp) + give, float(module.def.hp))
+	# 结构补满：残骸耐久没有"部分"这一档（0 = 按 2× 功能血量）
+	module.wreck_hp = module.def.hp_wreck if module.def.hp_wreck > 0.0 else module.def.hp * 2.0
+	# 功能血量 > 0 = 能重新干活（`性能随损` 的档位照旧按比例算）
+	module.state = Types.State.ACTIVE
+	assembly.refresh_after_damage()
+	return give

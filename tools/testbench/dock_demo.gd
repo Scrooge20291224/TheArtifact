@@ -127,14 +127,15 @@ func setup(h) -> void:
 	if host.caps != null:
 		host.caps.limit_player_vision = true
 	_build_task_label()
-	# 自动拦截塔：近防炮 + 只认榴弹的火控合成一体，装在车尾。
-	# 它只打飞行中的榴弹，玩家只管用半自动炮打点目标。
-	# 测 EMP 时不能带车尾近防塔：它会把这些慢速干扰弹全打下来，测出来的是近防不是干扰条
-	# 测远程入侵时也不要：它正好装在行走模块的位置上，两块叠在一起，读条看起来像挂在近防塔上
-	if not (DEBUG_EMP_TEST or DEBUG_HOSTILE_DOCK_TEST or DEBUG_REMOTE_HACK_TEST \
-			or DEBUG_MULTI_HACK_TEST or DEBUG_MULTI_FOE_HACK_TEST or DEBUG_TURNCOAT_TEST):
-		if host._install_on_player(DemoDefs.ciws_turret(), Vector2(-46.0, 0.0)) == null:
-			print("[ciws] 车尾装不上，检查车身几何")
+	# 车尾近防塔（近防炮 + 只认榴弹的火控）是**这台车的标准配置**：
+	# 它写在 `data/units/vehicles.json` 的 `player_demo` 出厂清单里，是静态配置的一部分。
+	# 内容脚本**不许**再"装"它——用代码往车上拼标准配置，等于把配置表拆成两半。
+	#
+	# 反过来，下面这些调试场景需要把它**拆掉**（那是场景编排，属于脚本该做的事）：
+	# 测 EMP 时它会把这些慢速干扰弹全打下来；测远程入侵时它正好装在行走模块的位置上。
+	if DEBUG_EMP_TEST or DEBUG_HOSTILE_DOCK_TEST or DEBUG_REMOTE_HACK_TEST \
+			or DEBUG_MULTI_HACK_TEST or DEBUG_MULTI_FOE_HACK_TEST or DEBUG_TURNCOAT_TEST:
+		_strip_player_def(&"core:w3_ciws_turret")
 	if DEBUG_HOWITZER_TEST:
 		# 调试期先拆掉盾：盾挂在车身两侧，会挡住近防塔的出弹口
 		for s in host._shield_asms:
@@ -177,6 +178,27 @@ func setup(h) -> void:
 	host.add_child(_sfx)
 	_sfx.setup(host)
 	_refresh_task()
+
+
+## 把这件模块从玩家车上**拆掉**（按模块 id 认）。只给调试场景用：
+## 标准配置里带着的东西挡住了要测的机制时，场景脚本才有资格动它。
+## 注意方向：脚本可以"拆"，但**不许"装"**——往车上装东西属于配置表（`vehicles.json`）。
+func _strip_player_def(def_id: StringName) -> void:
+	var p = host.player_assembly
+	if not is_instance_valid(p):
+		return
+	var keep: Array = []
+	var dropped := 0
+	for m in p.modules:
+		if m != null and m.def != null and String(m.def.id) == String(def_id):
+			dropped += 1
+			continue
+		keep.append(m)
+	if dropped == 0:
+		return
+	p.modules = keep
+	p.bake(p.modules)
+	print("[demo] 调试场景拆掉标准配置 %s ×%d" % [String(def_id), dropped])
 
 
 ## 调试期不死：只拉血量，装甲保持原样，便于反复观察弹道。

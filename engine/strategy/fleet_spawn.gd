@@ -51,7 +51,9 @@ static func spawn(bake, placement: Dictionary, faction := int(Types.Faction.PLAY
 		# 船级许可（§25.17）：drivable / out_of_bounds / vision_radius。
 		# 这条路不走 `Mothership.spawn`，不补 meta 就配不上对、舰桥接管不了。
 		Mothership.apply_meta_by_id(asm, base)
-	_restore_modules(asm, placement.get("modules", []))
+	# 损伤 / 打瘫状态：与装配间预览共用 `PlayerFleet.apply_rows`（按"定义 + 位姿"配对，
+	# 不怕 `as_prefab` 把核心挪到第一位）。
+	PlayerFleet.apply_rows(asm, placement.get("modules", []))
 	asm.refresh_after_damage()
 	return {
 		"asm": asm, "kind": kind, "base": base,
@@ -60,26 +62,3 @@ static func spawn(bake, placement: Dictionary, faction := int(Types.Faction.PLAY
 		"fleet_id": String(placement.get("fleet_id", "")),
 		"faction": faction, "hull": is_hull,
 	}
-
-
-## 逐块还原损伤。
-##
-## `to_specs` 会跳过已析构的行，所以先把行按 `alive` 过滤一遍，才能和 `asm.modules`
-## 一一对齐（不然中间少一块，后面全部对错位）。
-##
-## 只存 `hp` 是不够的：功能血归零的模块会进 WRECK（残骸），只把 hp 存回来会让它
-## 变成"1 点血的正常模块"，看上去等于修好了。所以状态与残骸血一起还原。
-static func _restore_modules(asm, rows: Array) -> void:
-	var alive_rows: Array = []
-	for r in rows:
-		if r is Dictionary and bool((r as Dictionary).get("alive", true)):
-			alive_rows.append(r)
-	for i in mini(alive_rows.size(), asm.modules.size()):
-		var r: Dictionary = alive_rows[i]
-		var m = asm.modules[i]
-		if r.has("hp"):
-			m.hp = clampf(float(r["hp"]), 0.0, m.hp_max)
-		if r.has("st"):
-			m.state = int(r["st"])
-		if r.has("wk"):
-			m.wreck_hp = maxf(float(r["wk"]), 0.0)
