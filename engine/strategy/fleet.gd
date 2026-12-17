@@ -93,24 +93,41 @@ static func record(host, cell: Vector2i) -> Dictionary:
 	var got: Array = []
 	## 与 `got` 一一对应的活装配体：入库账本时要抄模块快照（含损伤）。
 	var got_bodies: Array = []
-	# npcs / hulls 两类记录形状一致（都是 placement + asm），走同一条路。
-	for key in ["npcs", "hulls"]:
+	# npcs / hulls / loose 三类记录形状不完全一样，但都带 `asm`，走同一条路：
+	#   npcs / hulls = 关卡模板摆的东西（placement 已在记录里）；
+	#   loose        = 从外面带进这一格、模板里没有的装配体（出击编队随队生成的车）。
+	#                  它本身就是一份 `PlayerFleet` 快照，补一份 placement 才符合舰队记录的形状。
+	for key in ["npcs", "hulls", "loose"]:
 		for rec in res.get(key, []):
 			if not (rec is Dictionary):
 				continue
 			var asm = rec.get("asm", null)
 			if not is_instance_valid(asm) or not bodies.has(asm):
 				continue
-			var placement := _placement_of(asm, rec.get("placement", {}))
+			var raw_placement = rec.get("placement", {})
+			if key == "loose":
+				raw_placement = {
+					"kind": String(rec.get("kind", "npc")),
+					"base": String(rec.get("base", "")),
+					"npc": String(rec.get("npc", "")),
+					"blueprint": String(rec.get("blueprint", "")),
+				}
+			var placement := _placement_of(asm, raw_placement)
 			if placement.is_empty():
 				continue
 			# 从这一格的副本里剔除：`level_state.dump` 见到这条就不写回
 			rec["captured"] = true
 			var kind := "npc" if key == "npcs" else "hull"
+			if key == "loose":
+				kind = String(rec.get("kind", "npc"))
 			var base: String = String(rec.get("npc", "")) if kind == "npc" \
 				else String(rec.get("blueprint", ""))
+			# 编队带出来的车本来就有账本 id：沿用，别在"开走"时换一个身份
+			var ship_id := String(rec.get("fleet_id", ""))
+			if ship_id.is_empty():
+				ship_id = "%s:%s@%d,%d" % [kind, base, cell.x, cell.y]
 			got.append({
-				"id": "%s:%s@%d,%d" % [kind, base, cell.x, cell.y],
+				"id": ship_id,
 				"kind": kind,
 				"npc": String(rec.get("npc", "")),
 				"blueprint": String(rec.get("blueprint", "")),
@@ -126,6 +143,31 @@ static func record(host, cell: Vector2i) -> Dictionary:
 	if not got.is_empty() and not _write():
 		return {"ok": false, "reason": "舰队写不进 %s" % PATH, "count": 0, "ships": got}
 	return {"ok": true, "reason": "", "count": got.size(), "ships": got}
+
+
+## 反向结算（§26.12，用户 2026-12-17 定）：**带出去、没带回来**的编队载具留给这一格。
+##
+## `record()` 打不上 `captured` 的 `loose` 条目，说明离场那一刻它并不在玩家链路里
+## （没配对、没开走、也没被焊到玩家车上）——那它就只是这一格里的普通 Artifact：
+## 资产留在副本里（`level_state` 会写回位置与损伤），**账本里那条必须删掉**。
+## 不删的话会出现"丢在关卡里却跟着回舰队、下次还能从舰队带出来"的幽灵载具。
+## 返回被移除的 id 列表（日志/测试用）。
+static func release_left(host) -> Array:
+	var res = host.get_meta(&"level_load", null)
+	if not (res is Dictionary):
+		return []
+	var out: Array = []
+	for rec in (res as Dictionary).get("loose", []):
+		if not (rec is Dictionary):
+			continue
+		if bool((rec as Dictionary).get("captured", false)):
+			continue  # 已经开走：账本留着它
+		var id := String((rec as Dictionary).get("fleet_id", ""))
+		if id.is_empty():
+			continue
+		if PlayerFleet.remove(id):
+			out.append(id)
+	return out
 
 
 # ---------------------------------------------------------------- 落盘

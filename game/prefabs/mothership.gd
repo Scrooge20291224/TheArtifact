@@ -25,6 +25,7 @@ const DATA_PATH := "data/units/hulls.json"
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const ArtifactMaterialsScript = preload("res://game/prefabs/artifact_materials.gd")
 const ModuleDefs = preload("res://game/prefabs/module_defs.gd")
+const DrawLayers = preload("res://engine/view/draw_layers.gd")
 
 const WALL_ID := &"core:hull_wall"
 const FLOOR_ID := &"core:hull_floor"
@@ -226,6 +227,14 @@ static func _drive_specs(lay: Dictionary, inner: Vector2, thickness: float) -> A
 		if bd == null:
 			push_error("[mothership] 舰桥模块 %s 造不出来（这艘船将没有控制入口）" % String(bridge_id))
 		else:
+			# 舰桥同时是**电子传感设备**（§25.17 ⑥）：视野/缩放是模块 ability，
+			# 不是船级元数据。接进玩家逻辑链路就有、解链就没有，判据与开火同源。
+			# `get_module` 每次都现造一份定义，所以往这里加能力不会串到别的船上。
+			var vision := maxf(float(bridge.get("vision", 0.0)), 0.0)
+			if vision > 0.0:
+				var sensor := Abilities.Sensor.new()
+				sensor.vision_radius = vision
+				bd.abilities.append(sensor)
 			var off: Array = bridge.get("offset", [0.0, 0.0])
 			out.append({"def": bd, "xform": Transform2D(0.0,
 				Vector2(float(off[0]), float(off[1])))})
@@ -298,20 +307,7 @@ static func spawn(bake, lay: Dictionary = {}, skip := []) -> AssemblyBody:
 	var body: AssemblyBody = bake.spawn_component(specs)
 	if body == null:
 		return null
-	# §25.17 两条船级许可，都挂在刚体 meta 上（不新增字段、不认具体船型）：
-	#   drivable      = 玩家可以和它配对后直接开（舰桥无线是它唯一的控制入口）；
-	#   out_of_bounds = 它允许驶出地图边界（整舰 1800，玩家的车停在舰体中后部时，
-	#                   舰体前半截必然已经越过边界墙，不给这个许可玩家就永远开不出去）。
-	var drive: Dictionary = data.get("drive", {})
-	if bool(drive.get("enabled", false)):
-		body.set_meta(&"drivable", true)
-		body.set_meta(&"out_of_bounds", true)
-	# 舰桥的视野能力（§25.17 ⑨）：接管期间玩家的黑幕半径取"本车视野"与它的较大者。
-	# 这是**模块给的能力**，所以跟着舰桥走：舰桥被打掉、配对断开，下一帧就回落。
-	var bridge_cfg: Dictionary = data.get("bridge", {})
-	var vision := maxf(float(bridge_cfg.get("vision", 0.0)), 0.0)
-	if vision > 0.0:
-		body.set_meta(&"vision_radius", vision)
+	apply_blueprint_meta(body, data)
 	# 每块模块记"原始出生规格下标"：持久化算 missing / damage 必须用它，
 	# 模块被彻底打没后会被从 modules 里摘掉，当前下标会前移。
 	var inv: Array = []
@@ -329,14 +325,42 @@ static func spawn(bake, lay: Dictionary = {}, skip := []) -> AssemblyBody:
 		if j < inv.size():
 			orig = int(inv[j])
 		body.modules[j].set_meta(&"spec_index", orig)
-	# 船壳是"地板"，必须画在开上来的载具**下面**，否则整块甲板会把车盖掉。
-	# 但不能用负 z：地面是宿主节点自己在 `_draw()` 里画的，负 z 的子节点
-	# 会被画到地面底下——船会整个看不见，只剩碰撞体（"撞到一堵看不见的墙"）。
-	# 所以改成**先画**：把船插到子列表最前，绘制顺序 = 地面 → 船壳 → 载具/子弹。
-	var host = bake.host
-	if host != null and body.get_parent() == host:
-		host.move_child(body, 0)
+	# 船壳是"地板"，必须画在开上来的载具**下面**——按层级表给号，不看生成顺序。
+	# 用负 z 是不行的：地面是宿主自己 `_draw()` 画的，负 z 会掉到地面底下（船整个看不见）。
+	DrawLayers.apply(body, DrawLayers.HULL)
 	return body
+
+
+## 把"船级许可"挂到刚体上（§25.17）。**任何生成母舰的路径都必须调它**：
+##   * `drivable`      = 玩家可以和它配对后直接开（舰桥无线是它唯一的控制入口）；
+##   * `out_of_bounds` = 它允许驶出地图边界（整舰 1800，玩家的车停在舰体中后部时，
+##                       舰体前半截必然已经越过边界墙，不给这个许可玩家就永远开不出去）。
+##
+## **视野不在这里**：它已经是模块能力（`Abilities.Sensor`，挂在舰桥模块上，见 `_drive_specs`）。
+## 早先给刚体打 `vision_radius` 元数据，等于只认"母舰舰桥"这一种船，是船级特例。
+##
+## 为什么必须抽成一个函数：除了 `spawn()`，还有两条"只按模块行摊开"的生成路径——
+## 出击编队随队车（`arena._spawn_deploy_escorts`）和关卡副本里的无主载具
+## （`level_loader._spawn_loose`）。它们不走蓝图建造，于是 meta 一个都没有：
+## 结果是母舰配不上对、舰桥接管不了。
+static func apply_blueprint_meta(body, lay: Dictionary) -> void:
+	if body == null or not is_instance_valid(body) or lay.is_empty():
+		return
+	var drive: Dictionary = lay.get("drive", {})
+	if bool(drive.get("enabled", false)):
+		body.set_meta(&"drivable", true)
+		body.set_meta(&"out_of_bounds", true)
+
+
+## 按蓝图 id 打船级许可（只拿得到 id、拿不到蓝图字典的路径用）。
+static func apply_meta_by_id(body, blueprint_id: String) -> void:
+	if blueprint_id.is_empty():
+		return
+	var lay: Dictionary = blueprint(StringName(blueprint_id))
+	if lay.is_empty():
+		push_warning("[mothership] 没有这张蓝图：%s（船级许可没打上）" % blueprint_id)
+		return
+	apply_blueprint_meta(body, lay)
 
 
 ## 一件船体件的定义。`passable` 决定它是地板还是墙，其余参数两边共用。

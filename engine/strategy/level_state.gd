@@ -14,6 +14,10 @@ extends RefCounted
 ##   * `wall_hp`：还活着的可破坏墙的剩余耐久（区域索引 → 血量）；
 ##   * `npcs`：存活敌人（尸体会从 `assemblies` 里消失，自然就不写了）+ 位置/朝向/损伤；
 ##   * `hulls`：存活母舰 + 位置/朝向/损伤；
+##   * `loose`：**从外面带进这一格、模板里没有的装配体**（出击编队随队生成的车、丢下的载具）。
+##     它们不按蓝图/预制件重建，而是整份存**模块行**（含每块 hp/状态），所以玩家改装过的车
+##     也原样回来。"不是玩家控制的 Artifact 都不会从地图消失"就是这一条（用户 2026-12-17 定）。
+##     没登记进这三张表的装配体不会被写回——编队母舰"丢在关卡里却消失"就是漏了这一步。
 ##   * `damage`（每个敌人/舰船一个数组）：**只记不再完好的模块**——
 ##     `{i: 模块下标, d: 模块 id, hp: 当前功能血, st: 状态, wk: 残骸耐久}`。
 ##     没有这条记录 = 满血满状态（用户要的"默认就是好的，有损失才额外记"）。
@@ -24,6 +28,7 @@ extends RefCounted
 ## 只有**战役副本**才写：`--level` 指到别处、或普通单人开局时，这里什么都不做。
 
 const StrategyLevelForge = preload("res://engine/strategy/level_forge.gd")
+const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
 
 
 static func is_campaign_path(path: String) -> bool:
@@ -71,11 +76,13 @@ static func dump(host) -> Dictionary:
 	doc["wall_hp"] = _wall_hp(bodies, remap)
 	doc["npcs"] = _npcs(res)
 	doc["hulls"] = _hulls(res)
+	doc["loose"] = _loose(res)
 	doc["event_fired"] = _fired_events(res, remap)
 	doc["_runtime"] = {
 		"dumped_at": Time.get_datetime_string_from_system(true),
 		"npcs": (doc["npcs"] as Array).size(),
 		"hulls": (doc["hulls"] as Array).size(),
+		"loose": (doc["loose"] as Array).size(),
 		"walls_fallen": fallen,
 	}
 
@@ -87,7 +94,7 @@ static func dump(host) -> Dictionary:
 	return {
 		"ok": true, "path": path, "reason": "",
 		"counts": {"npcs": (doc["npcs"] as Array).size(), "hulls": (doc["hulls"] as Array).size(),
-			"walls_fallen": fallen},
+			"loose": (doc["loose"] as Array).size(), "walls_fallen": fallen},
 	}
 
 
@@ -152,6 +159,45 @@ static func _hulls(res: Dictionary) -> Array:
 		if not missing.is_empty():
 			p["missing"] = missing
 		out.append(p)
+	return out
+
+
+## 无主载具（`loose`）：**从外面带进这一格、模板里没有的装配体**（出击编队随队生成的车、
+## 玩家丢下的载具）。判据只有一条：它还在场上、而且没被玩家开走（`captured`）。
+##
+## 存的是**模块行本身**（`PlayerFleet.snapshot_modules(asm, true)`，含每块 hp/状态），
+## 不用蓝图/预制件重建——所以玩家在装配间改装过的车、被打到半血/残骸的车，重进时原样回来。
+static func _loose(res: Dictionary) -> Array:
+	var out: Array = []
+	for rec in res.get("loose", []):
+		if not (rec is Dictionary):
+			continue
+		if bool(rec.get("captured", false)):
+			continue  # 被玩家开走（配对接管）：从这一格的副本里剔除，进舰队账本
+		var asm = rec.get("asm", null)
+		if not is_instance_valid(asm):
+			continue  # 被打掉了：不再写回，下次不会出现
+		out.append(loose_snapshot(asm, rec))
+	return out
+
+
+## 一台"无主载具"在副本里的样子：身份（kind/base）+ 位置朝向 + 全部模块行。
+## `raw` 是 `level_load.loose` 里那条登记（带 `fleet_id` / `kind` / `npc` / `blueprint`）——
+## 撤离时舰队账本那条可能已经被删掉了，所以身份必须随登记一起带着，不能回头去账本查。
+static func loose_snapshot(asm, raw: Dictionary) -> Dictionary:
+	var kind := String(raw.get("kind", "npc"))
+	var out := {
+		"kind": kind,
+		"base": String(raw.get("base", "")),
+		"npc": String(raw.get("npc", "")),
+		"blueprint": String(raw.get("blueprint", "")),
+		"fleet_id": String(raw.get("fleet_id", "")),
+		# 阵营要留住：丢下的母舰重进时仍是玩家配色、能被再次配对开走，而不是变成敌人。
+		"faction": int(raw.get("faction", Types.Faction.PLAYER)),
+		"pos": [asm.global_position.x, asm.global_position.y],
+		"rot": rad_to_deg(asm.rotation),
+		"modules": PlayerFleet.snapshot_modules(asm, true),
+	}
 	return out
 
 

@@ -10,6 +10,8 @@ extends RefCounted
 const HullArtifactScript = preload("res://engine/sim/body/hull_artifact.gd")
 ## 炮基座：外装甲，带自己的正向（§25.11 ⑦）。
 const HullGunMountScript = preload("res://engine/sim/body/hull_gun_mount.gd")
+## 绘制层级表：装配体的层号只在这里读一次（见文件头）。
+const DrawLayers = preload("res://engine/view/draw_layers.gd")
 
 var host: Node
 var bus = null
@@ -70,6 +72,15 @@ func spawn_component(specs: Array) -> AssemblyBody:
 			push_error("单模块布局不合法 [%s]：%s" % [mods[0].def.id, err])
 	host.add_child(body)
 	body.bake(mods)
+	# 绘制层号在这里一次定死：**所有装配体都从这条路生成**（玩家车、NPC、编队随队车、
+	# 靶子、平台、子弹），所以没有哪条生成路径会"漏设"而被画到别人下面。
+	# 弹体单独一档：它要飞过车顶，不能被任何载具挡住（见 `draw_layers.gd`）。
+	var layer := DrawLayers.ARTIFACT
+	for m in mods:
+		if m.def != null and m.def.ballistic:
+			layer = DrawLayers.BULLET
+			break
+	DrawLayers.apply(body, layer)
 	# **构建即对接**：一次 spawn 出多块，等于把这几块当场焊成一台车。
 	# 对接会留下 links（物理邻接），构建也必须留——否则它们在逻辑上是各自独立的树
 	# （根的 parent = null），配对/接管/信号全都上溯不到同一个根。

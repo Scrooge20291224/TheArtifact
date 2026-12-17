@@ -111,6 +111,9 @@ func _t_toggle() -> void:
 		_check((specs[0]["def"] as ModuleDef).is_core, "第一块就是核心")
 		_check(int(pref["hull_index"]) == 0, "hull_index 指向第一块（%d）" % int(pref["hull_index"]))
 	_check(PlayerFleet.as_prefab(ID_PAIRED).is_empty(), "无核的载具摊不成主控 prefab")
+	# 但**随队**要能摊：无核的载具（航母/无线机）照样有自己的块
+	_check(PlayerFleet.to_specs(PlayerFleet.find(ID_PAIRED)).size() == 1,
+		"无核的载具仍能摊成随队 specs")
 	# 占地半径（外接圆）：进关排开靠它判"会不会压在一起"
 	var r1: float = PlayerFleet.footprint_radius(PlayerFleet.find(ID_SOLO))
 	_check(absf(r1 - sqrt(100.0 / PI)) < 0.5, "没有多边形列时按面积当圆（%.2f）" % r1)
@@ -119,6 +122,56 @@ func _t_toggle() -> void:
 		"polygon": [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0]]}]}
 	_check(absf(PlayerFleet.footprint_radius(poly_rec) - 141.42) < 0.5,
 		"有多边形列时取顶点最远距离（%.2f）" % PlayerFleet.footprint_radius(poly_rec))
+
+	# 进关排布：母舰 1800×1800 先落中心，小车照样能落在场内且不压上去
+	var hull_box: Rect2 = PlayerFleet.footprint_box(poly_rec)
+	_check(absf(hull_box.size.x - 100.0) < 1.0, "包围盒按多边形顶点算（%.1f）" % hull_box.size.x)
+	var big := Rect2(Vector2(-900.0, -900.0), Vector2(1800.0, 1800.0))
+	var small := Rect2(Vector2(-100.0, -60.0), Vector2(200.0, 120.0))
+	var bounds := Rect2(-1500.0, -1500.0, 3000.0, 3000.0).grow(-80.0)
+	var centres: Array = PlayerFleet.layout_boxes(bounds, [small, big])
+	_check(centres.size() == 2, "两台都排到了位置")
+	var big_centre: Vector2 = centres[1]
+	_check(big_centre.length() < 100.0, "大件先落中心（%.0f,%.0f）"
+		% [big_centre.x, big_centre.y])
+	var placed_big := Rect2(big_centre - big.size * 0.5, big.size)
+	var placed_small := Rect2((centres[0] as Vector2) - small.size * 0.5, small.size)
+	_check(bounds.encloses(placed_big) and bounds.encloses(placed_small),
+		"两台都留在场界内（大件 %s / 小车 %s）" % [str(placed_big), str(placed_small)])
+	_check(not placed_small.intersects(placed_big), "小车没有压在大件上")
+	# 从码头左侧进场：**超大件（母舰）回场心**，小件才跟着进场点
+	# （母舰 1800 在 2840 的可排区里无处可躲，跟着起点只会紧贴玩家 = "盖在载具上"）
+	var hull_at_centre: Array = PlayerFleet.layout_boxes(bounds, [big], Vector2(-1300.0, 0.0), [])
+	_check(absf((hull_at_centre[0] as Vector2).x) < 300.0,
+		"超大件回场心（%.0f）" % (hull_at_centre[0] as Vector2).x)
+	var small_follow: Array = PlayerFleet.layout_boxes(bounds, [small], Vector2(-1300.0, 0.0), [])
+	_check((small_follow[0] as Vector2).x < -1000.0,
+		"小件跟着进场点（%.0f）" % (small_follow[0] as Vector2).x)
+	# 进场点附近的槽位被主控车占住时，母舰要避开它
+	var reserved_box := Rect2(Vector2(-1400.0, -60.0), Vector2(200.0, 120.0))
+	var avoided: Array = PlayerFleet.layout_boxes(bounds, [big], Vector2(-1300.0, 0.0),
+		[reserved_box])
+	var avoided_rect := Rect2((avoided[0] as Vector2) - big.size * 0.5, big.size)
+	_check(not avoided_rect.intersects(reserved_box), "母舰不与主控车重叠")
+
+	# 甲板是**共享活动面**：运输舰的甲板上跑着别的载具（含敌人的），
+	# 所以它的 AABB 不能拿来排斥小车，否则队友全被推到船外。`ghosts` 里的盒子不占位。
+	var deck := Rect2(Vector2(-800.0, -800.0), Vector2(1600.0, 1600.0))
+	var tiny := Rect2(Vector2(-100.0, -60.0), Vector2(200.0, 120.0))
+	var blocked: Array = PlayerFleet.layout_boxes(bounds, [deck, tiny], Vector2.ZERO, [], [])
+	var blocked_rect := Rect2((blocked[1] as Vector2) - tiny.size * 0.5, tiny.size)
+	_check(not blocked_rect.intersects(deck), "不标 ghost 时，大件把小车挤出去（%.0f,%.0f）"
+		% [(blocked[1] as Vector2).x, (blocked[1] as Vector2).y])
+	var shared: Array = PlayerFleet.layout_boxes(bounds, [deck, tiny], Vector2.ZERO, [], [deck])
+	_check((shared[1] as Vector2).is_equal_approx(Vector2.ZERO),
+		"甲板（ghost）不排斥小车：小车就落在甲板上（%.0f,%.0f）"
+		% [(shared[1] as Vector2).x, (shared[1] as Vector2).y])
+	# ghost 只是"不挡别人"，它自己仍要避开已占位的主控车
+	var main_slot := Rect2(Vector2(400.0, -60.0), Vector2(200.0, 120.0))
+	var ghost_away: Array = PlayerFleet.layout_boxes(bounds, [deck], Vector2.ZERO, [main_slot])
+	var ghost_rect := Rect2((ghost_away[0] as Vector2) - deck.size * 0.5, deck.size)
+	_check(not ghost_rect.intersects(main_slot), "ghost 自己照样躲开主控车（%.0f,%.0f）"
+		% [(ghost_away[0] as Vector2).x, (ghost_away[0] as Vector2).y])
 	sv.queue_free()
 	await get_tree().process_frame
 

@@ -15,6 +15,9 @@ const StrikePlan = preload("res://engine/strategy/strike_plan.gd")
 const ArenaScene = preload("res://game/scenes/arena.tscn")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const LevelState = preload("res://engine/strategy/level_state.gd")
+const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
+const CampaignPlan = preload("res://engine/strategy/campaign_plan.gd")
+const DrawLayers = preload("res://engine/view/draw_layers.gd")
 
 const TEMPLATE := "res://game/data/strategy/templates/dock.json"
 const CELL := Vector2i(99, 99)
@@ -113,6 +116,9 @@ func _ready() -> void:
 
 	# ⑦ 敌人受损程度：打掉一半血 → 离开 → 重进，不能"修好"
 	await _wound_phase()
+
+	# ⑧ 丢在关卡里的载具（无主载具）：快照要存它，且不能跟着回舰队账本
+	await _loose_phase()
 
 	_cleanup(path)
 	ContentResolver.set_level_file("")
@@ -245,6 +251,136 @@ func _wound_phase() -> void:
 	_cleanup(path)
 
 
+## 丢在关卡里的载具（无主载具，§25.15 / §26.12）：
+## 用户口径是"**只要不是玩家控制的 Artifact，都不会从地图消失，最后移动到哪，快照就保存哪**"。
+## 这里走**真实路径**（出击编队带一台母舰进关 → 不带回来 → 撤离），验四件事：
+##   1) 编队载具被登记成这一格的 `loose`（不登记就永远写不进副本——这就是消失的根因）；
+##   2) 副本能在重进时按原位置把它重生（含 56 块模块行）；
+##   3) 挪走 + 打残以后，快照存的是**最后位置与损伤**；
+##   4) 没带回来的车**从舰队账本删掉**，而玩家自己那台留着（否则下次还能从舰队带出来）。
+func _loose_phase() -> void:
+	var cell := Vector2i(95, 95)
+	var path := LevelState.StrategyLevelForge.level_path(cell)
+	_cleanup(path)
+	_make_copy_from("res://game/data/strategy/templates/dock.json", path, cell)
+	# 这一段会动真实存档 + 战役会话：先备份，测完原样写回
+	var fleet_backup := _read_text(PlayerFleet.PATH)
+	var main_id := "npc:player_demo@95,95"
+	var hull_id := "hull:core:mothership_corvette@95,95"
+	PlayerFleet.clear()
+	PlayerFleet.import_ship({"id": main_id, "kind": "npc", "npc": "player_demo", "cell": [95, 95]})
+	PlayerFleet.import_ship({"id": hull_id, "kind": "hull",
+		"blueprint": "core:mothership_corvette", "cell": [95, 95]})
+	CampaignPlan.begin_player(cell, CampaignPlan.EDGE_WEST, 0.5)
+	CampaignPlan.deploy_ids = [main_id, hull_id]
+
+	# ① 进关：主控车 + 随队母舰都放下来，母舰要登记成 loose
+	ContentResolver.set_level_file(path)
+	StrikePlan.clear()
+	var arena = ArenaScene.instantiate()
+	add_child(arena)
+	for i in 30:
+		await get_tree().physics_frame
+	var loose0: Array = (arena.get_meta(&"level_load", {}) as Dictionary).get("loose", [])
+	_check(loose0.size() == 1, "编队随队载具登记成无主载具（%d）" % loose0.size())
+	var hull_asm = (loose0[0] as Dictionary).get("asm", null) if loose0.size() == 1 else null
+	_check(is_instance_valid(hull_asm), "母舰生成了真装配体（%d 块）" % (
+		hull_asm.modules.size() if is_instance_valid(hull_asm) else -1))
+	if not is_instance_valid(hull_asm):
+		arena.free()
+		await get_tree().process_frame
+		CampaignPlan.clear()
+		PlayerFleet.clear()
+		_cleanup(path)
+		_restore_text(PlayerFleet.PATH, fleet_backup)
+		return
+	var rows0: Array = PlayerFleet.snapshot_modules(hull_asm, true)
+	_check((rows0[0] as Dictionary).has("hp"), "模块行带损伤列（重进不会'修好'）")
+	# 绘制层级（`engine/view/draw_layers.gd`）：运输舰永远在载具下面，与生成顺序无关
+	_check(hull_asm.z_index == DrawLayers.HULL, "母舰在 HULL 层（%d）" % hull_asm.z_index)
+	var player_asm = arena.get("player_assembly")
+	_check(is_instance_valid(player_asm) and player_asm.z_index == DrawLayers.ARTIFACT,
+		"玩家车在 ARTIFACT 层（%d）" % (player_asm.z_index if is_instance_valid(player_asm) else -99))
+	_check(is_instance_valid(player_asm) and player_asm.z_index > hull_asm.z_index,
+		"载具画在母舰之上（%d > %d）" % [
+			player_asm.z_index if is_instance_valid(player_asm) else -99, hull_asm.z_index])
+	# 船级许可（§25.17）：编队/副本里"按模块行摊开"的船也必须带，
+	# 否则配不上对、舰桥接管不了
+	_check(bool(hull_asm.get_meta(&"drivable", false)), "母舰带 drivable 许可（舰桥能接管）")
+	# 视野/缩放是**模块能力**（`Abilities.Sensor` 挂在舰桥模块上），不是刚体元数据
+	var hull_vision := _sensor_vision(hull_asm)
+	_check(hull_vision > 0.0, "母舰的舰桥带传感能力（视野 %.0f，缩放上限靠它）" % hull_vision)
+	# 玩家把母舰丢在原地就走：挪一下 + 打掉一块血
+	var dropped_pos := Vector2(420.0, -160.0)
+	hull_asm.global_position = dropped_pos
+	hull_asm.modules[0].hp = hull_asm.modules[0].def.hp * 0.4
+	var want_hp := float(hull_asm.modules[0].hp)
+	arena.free()  # = 撤离：`_exit_tree` 里 release_left + dump
+	await get_tree().process_frame
+
+	# ② 路径结算：母舰留在关卡（账本删掉），玩家自己那台还在
+	_check(PlayerFleet.find(hull_id).is_empty(), "没带回来的母舰不再跟着回舰队（账本已删）")
+	_check(not PlayerFleet.find(main_id).is_empty(), "玩家自己那台仍然在账本里")
+	var doc := _read(path)
+	var loose_doc: Array = doc.get("loose", [])
+	_check(loose_doc.size() == 1, "副本里记下了无主母舰（%d）" % loose_doc.size())
+	if loose_doc.size() == 1:
+		var p: Dictionary = loose_doc[0]
+		var pos: Array = p.get("pos", [])
+		_check(pos.size() >= 2 and Vector2(float(pos[0]), float(pos[1])).distance_to(dropped_pos) < 2.0,
+			"快照存的是最后位置（%s）" % str(pos))
+		_check((p.get("modules", []) as Array).size() == rows0.size(),
+			"整份模块行都进快照（%d vs %d）" % [
+				(p.get("modules", []) as Array).size(), rows0.size()])
+		var first_hp := -1.0
+		if not (p.get("modules", []) as Array).is_empty():
+			first_hp = float((p["modules"] as Array)[0].get("hp", -1.0))
+		_check(first_hp > 0.0 and absf(first_hp - want_hp) < 1.0, "快照存下了损伤（%.1f）" % first_hp)
+
+	# ③ 只带玩家那台再进这一格：母舰还在原地（无主，可再配对开走）
+	CampaignPlan.begin_player(cell, CampaignPlan.EDGE_WEST, 0.5)
+	CampaignPlan.deploy_ids = [main_id]
+	ContentResolver.set_level_file(path)
+	var again = ArenaScene.instantiate()
+	add_child(again)
+	for i in 30:
+		await get_tree().physics_frame
+	var loose1: Array = (again.get_meta(&"level_load", {}) as Dictionary).get("loose", [])
+	_check(loose1.size() == 1, "重进后关卡里还有那台母舰（%d）" % loose1.size())
+	var back = (loose1[0] as Dictionary).get("asm", null) if loose1.size() == 1 else null
+	_check(is_instance_valid(back) and back.global_position.distance_to(dropped_pos) < 2.0,
+		"重生的母舰就在丢下的位置（%s）" % (str(back.global_position) if is_instance_valid(back) else "无"))
+	_check(is_instance_valid(back) and back.modules.size() == rows0.size(),
+		"重进的母舰模块数一致（%d vs %d）" % [
+			back.modules.size() if is_instance_valid(back) else -1, rows0.size()])
+	_check(is_instance_valid(back) and back.z_index == DrawLayers.HULL,
+		"重进的母舰仍在 HULL 层（%d）" % (back.z_index if is_instance_valid(back) else -99))
+	_check(is_instance_valid(back) and bool(back.get_meta(&"drivable", false))
+		and _sensor_vision(back) > 0.0,
+		"重进的母舰仍可配对 / 舰桥仍带传感能力")
+	again.free()
+	await get_tree().process_frame
+
+	CampaignPlan.clear()
+	PlayerFleet.clear()
+	_cleanup(path)
+	_restore_text(PlayerFleet.PATH, fleet_backup)
+
+
+## 一辆车身上最强的那块"电子传感"给多少视野（0 = 没有）。
+func _sensor_vision(asm) -> float:
+	if not is_instance_valid(asm):
+		return 0.0
+	var best := 0.0
+	for m in asm.modules:
+		if m == null or m.def == null:
+			continue
+		for ab in m.def.abilities:
+			if ab is Abilities.Sensor:
+				best = maxf(best, float(ab.vision_radius))
+	return best
+
+
 func _hps(asm) -> Array:
 	var out: Array = []
 	if not is_instance_valid(asm):
@@ -360,6 +496,29 @@ func _read(path: String) -> Dictionary:
 func _cleanup(path: String) -> void:
 	if FileAccess.file_exists(path):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+
+func _read_text(path: String) -> String:
+	if not FileAccess.file_exists(path):
+		return ""
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return ""
+	var text := f.get_as_text()
+	f.close()
+	return text
+
+
+## 原样写回（空 = 原来没有这个文件，删掉）
+func _restore_text(path: String, text: String) -> void:
+	if text.is_empty():
+		if FileAccess.file_exists(path):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+		return
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f != null:
+		f.store_string(text)
+		f.close()
 
 
 func _check(cond: bool, what: String) -> void:

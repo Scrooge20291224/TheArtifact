@@ -238,6 +238,12 @@ const VISION_RADIUS := 1500.0
 ## 出击编队（§26.12 P4）：战略图选过载具时，第一台（带核）拿来当玩家主控车。
 const CampaignPlan = preload("res://engine/strategy/campaign_plan.gd")
 const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
+## 离场结算（§25.17）：链上接通的进账本；带出去没带回来的留在关卡（`release_left`）。
+const Fleet = preload("res://engine/strategy/fleet.gd")
+## 绘制层级表：地面之上的先后顺序只由它决定（见 `engine/view/draw_layers.gd`）。
+const DrawLayers = preload("res://engine/view/draw_layers.gd")
+## 母舰蓝图：编队/副本里"按模块行摊开"的船要补船级许可（`apply_meta_by_id`）。
+const MothershipScript = preload("res://game/prefabs/mothership.gd")
 ## 玩家视野半径（黑幕）：概念示例关由载具模板（`vehicles.json` 的 `player_demo.vision`）决定，
 ## 其余阶段沿用默认值。放变量里是因为它现在是**内容**，不是机制。
 var _vision_radius := VISION_RADIUS
@@ -248,6 +254,9 @@ var _base_vision_radius := VISION_RADIUS
 ## （`_zoom_floor()` 里算），拉近没有意义，所以上限恒为 1.0。
 ## 未接管母舰时 `_zoom_floor()` 返回 1.0 —— 这个能力是舰桥给的，玩家的车没有。
 var _cam_zoom := 1.0
+## 我的逻辑链路上有没有电子传感（`Abilities.Sensor`）：决定滚轮能不能缩放。
+## 每帧由 `_refresh_sensor()` 现算，不存"已接管"这类状态。
+var _sensor_zoom := false
 var _perception = null
 var _fog = null
 ## 遮挡表刷新节流（秒）。墙是静态的，没必要每帧重扫场景树。
@@ -1128,9 +1137,8 @@ func _apply_test_stage() -> void:
 				{"def": DemoDefs.wireless(), "xform": Transform2D(0.0, Vector2(0.0, 170.0)), "faction": Types.Faction.NEUTRAL},
 			])
 			deck.position = Vector2(420.0, 0.0)
-			# 甲板压在最底层：它是"地板"，开上去的车必须画在它之上，
-			# 否则整块甲板会把车盖住（视觉上像车消失了）。
-			deck.z_index = -10
+			# 甲板是"地板"：按层级表压在载具下面（不能用负 z，会掉到地面底下）
+			DrawLayers.apply(deck, DrawLayers.HULL)
 			# 甲板初始位置框：开阔地上唯一的静止参照（场地参照墙已去掉）
 			_deck_ghost = Rect2(270.0, -150.0, 300.0, 300.0)
 			for i in range(1, deck.modules.size()):
@@ -1759,6 +1767,7 @@ func _add_low_obstacle(center: Vector2, size: Vector2) -> void:
 	body.position = center
 	body.collision_layer = Types.LAYER_LOW_OBSTACLE
 	body.collision_mask = 0
+	DrawLayers.apply(body, DrawLayers.NATURE)
 	var cs := CollisionShape2D.new()
 	var shape := RectangleShape2D.new()
 	shape.size = size
@@ -2160,6 +2169,8 @@ func _add_wall(center: Vector2, size: Vector2, armor := 20.0, hp := 0.0) -> Natu
 	var blocker := NatureBlocker.new()
 	blocker.setup(Rect2(center - size * 0.5, size), armor, hp)
 	add_child(blocker)
+	# 地形压在甲板之上、载具之下（层级表）：运输舰开过墙时，墙不会被甲板盖掉。
+	DrawLayers.apply(blocker, DrawLayers.NATURE)
 	_wall_centers.append(center)
 
 	var wall_layer := NatureStack.Layer.new()
@@ -2611,37 +2622,98 @@ func _draw_stealth() -> void:
 		draw_polyline(pts, col, 2.0)
 
 
-## 出击编队里的**其余**载具（第一台已经在 `_spawn_player()` 里当玩家主控车）。
+## 出击编队全体（含主控车）在场上的排布（§26.12 P4）。
 ##
-## 进关时必然全部**放下来**：不搭乘、不叠放，按各自外接圆半径在玩家车旁边排开。
-## 它们**不接输入、也不预连**（§26.12：进关后玩家自己配对）——
-## 所以这里不 `_open_hub`、不 `players.bind_core`，只把刚体摆进世界。
+## 规则：进关必然全部放下来，不搭乘、不叠放；**按各自包围盒排开、全程留在场界内**。
+## 三条经验都来自实测：
+##   1) **大件先占位**（母舰 1800×1800 先落中心），否则小车把中间占满，母舰只剩墙外可去；
+##   2) 判据用**包围盒**不用外接圆——母舰是空心框，外接圆 1273 px 会占满 3000 px 场地；
+##   3) 位置必须 `bounds.encloses()`，贴边生成会被边界墙挤压、物理一推就飞出视野。
 func _spawn_deploy_escorts() -> void:
 	var ids: Array = CampaignPlan.deploy_ids
+	print("[deploy] 出击编队：%s" % str(ids))
 	if ids.size() <= 1:
 		return
-	var anchor := Vector2.ZERO
-	var taken: Array = []
-	# 玩家主控车的圆先占住，随队的不能压在它身上
+	var entries: Array = []
+	# 主控车**留在进场点**（不重排）：玩家从哪边进场，队友就得摆在他看得见的地方
+	var origin := Vector2.ZERO
+	var reserved: Array = []
 	if not hubs.is_empty() and is_instance_valid(hubs[0].asm):
-		anchor = hubs[0].asm.global_position
-		taken.append({"c": anchor, "r": PlayerFleet.footprint_radius(
-			PlayerFleet.find(String(ids[0])))})
+		var main_box: Rect2 = PlayerFleet.footprint_box(PlayerFleet.find(String(ids[0])))
+		origin = hubs[0].asm.global_position + main_box.get_center()
+		reserved.append(Rect2(origin - main_box.size * 0.5, main_box.size))
+	print("[deploy] 进场点 %.0f,%.0f" % [origin.x, origin.y])
 	for i in range(1, ids.size()):
 		var id := String(ids[i])
-		var prefab: Dictionary = PlayerFleet.as_prefab(id)
-		if prefab.is_empty():
+		# 随队车**不走 `as_prefab`**：那是"主控车 prefab"，找不到核心就返回空
+		# （航母/无线机本来就没核心，之前就是被它整台跳过 → "没看到航母"）。
+		var rec: Dictionary = PlayerFleet.find(id)
+		var specs: Array = PlayerFleet.to_specs(rec) if not rec.is_empty() else []
+		if specs.is_empty():
 			push_warning("[deploy] 随队载具 %s 没有可用快照，跳过" % id)
+			print("[deploy] 跳过 %s（没有可用快照）" % id)
 			continue
-		var specs: Array = _player_faction_specs(prefab["specs"])
-		var asm := bake.spawn_component(specs)
-		var r := PlayerFleet.footprint_radius(PlayerFleet.find(id))
-		asm.position = _escort_spot(anchor, r, taken)
+		var asm := bake.spawn_component(_player_faction_specs(specs))
+		var is_hull := String(rec.get("kind", "")) == "hull"
+		if is_hull:
+			# 运输舰是甲板：整船画在小载具**下面**（含敌人的车）。层号来自层级表，
+			# 与"谁先被 add_child"无关——生成顺序怎么变都不会再盖住别人。
+			DrawLayers.apply(asm, DrawLayers.HULL)
+			# 船级许可（§25.17）：drivable / out_of_bounds / vision_radius。
+			# 编队车是"按模块行摊开"的，不走 `Mothership.spawn`，不补这一步就配不上对、
+			# 舰桥接管不了，**滚轮缩放会失效**（缩放上限是舰桥给的视野半径）。
+			MothershipScript.apply_meta_by_id(asm, String(rec.get("base", "")))
+		entries.append({"asm": asm, "id": id, "hull": is_hull,
+			"box": PlayerFleet.footprint_box(rec)})
+		# **必须登记进这一格的加载记录**：`level_state.dump` 只遍历记录里的表，
+		# 不在表里的装配体不会被写回副本——母舰"丢在关卡里却消失"就是漏了这一步。
+		_register_loose(asm, id, rec)
+	# 面积大的先摆（母舰先落中心）、每个盒子都留场内：规则都在 `PlayerFleet.layout_boxes()`
+	var boxes: Array = []
+	var ghosts: Array = []
+	for e in entries:
+		boxes.append(e["box"])
+		if bool(e.get("hull", false)):
+			ghosts.append(e["box"])   # 甲板不挡别的车（允许停在它上面）
+	var centres: Array = PlayerFleet.layout_boxes(
+		StrikePlanScript.ARENA_BOUNDS.grow(-80.0), boxes, origin, reserved, ghosts)
+	for i in entries.size():
+		var e: Dictionary = entries[i]
+		var box: Rect2 = e["box"]
+		var centre: Vector2 = centres[i]
+		var asm = e["asm"]
+		asm.position = centre - box.get_center()
 		asm.rotation = 0.0
-		# 没有控制器模块：没人开、也不会自己动，等玩家靠近按 U 配对（§16 U）
-		taken.append({"c": asm.position, "r": r})
-		assemblies.append(asm)
-		print("[deploy] 随队落地 %s（r=%.0f，位置 %.0f,%.0f）" % [id, r, asm.position.x, asm.position.y])
+		if not assemblies.has(asm):
+			assemblies.append(asm)
+		print("[deploy] 落点 %s：中心 %.0f,%.0f 尺寸 %.0f×%.0f" % [String(e["id"]),
+			centre.x, centre.y, box.size.x, box.size.y])
+
+
+## 把一台编队载具登记成这一格的"无主载具"（`level_load.loose`，DESIGN §25.15 / §26.12）。
+##
+## 契约只有一条：**场上不是玩家控制的东西，离场时都要被快照写回**。
+## 不登记就写不进副本（`level_state.dump` 只遍历记录里的表），于是"丢在关卡里的母舰"
+## 下次进关凭空消失；同时舰队账本里那条还在，变成能反复带出来的幽灵载具。
+## 记的是 `fleet_id`（账本 id，撤离时按它把账本那条删掉）+ 模块行（重进时整份摊开）。
+func _register_loose(asm, fleet_id: String, rec: Dictionary) -> void:
+	if not is_instance_valid(asm) or fleet_id.is_empty() or rec.is_empty():
+		return
+	var res = get_meta(&"level_load", null)
+	if not (res is Dictionary):
+		# 不是 LevelLoader 摆的场（自由任务 / 联机）：这一格没有副本可写，无需登记
+		return
+	var loose: Array = res.get("loose", [])
+	loose.append({
+		"fleet_id": fleet_id,
+		"kind": String(rec.get("kind", "npc")),
+		"base": String(rec.get("base", "")),
+		"npc": String(rec.get("npc", "")),
+		"blueprint": String(rec.get("blueprint", "")),
+		"faction": int(Types.Faction.PLAYER),
+		"asm": asm,
+	})
+	res["loose"] = loose
 
 
 ## 给编队载具的规格补上玩家阵营（着色调色用；控制权与阵营无关）。
@@ -2653,28 +2725,6 @@ func _player_faction_specs(specs: Array) -> Array:
 			spec["faction"] = Types.Faction.PLAYER
 		out.append(spec)
 	return out
-
-
-## 找一个不压住任何已占圆的位置：先试最近的一圈 8 个方向，太挤就往外退一圈。
-func _escort_spot(anchor: Vector2, r: float, taken: Array) -> Vector2:
-	var dirs := [Vector2.LEFT, Vector2.DOWN, Vector2.UP, Vector2.RIGHT,
-		Vector2(-1.0, 1.0).normalized(), Vector2(-1.0, -1.0).normalized(),
-		Vector2(1.0, 1.0).normalized(), Vector2(1.0, -1.0).normalized()]
-	var widest := 0.0
-	for u in taken:
-		widest = maxf(widest, float(u["r"]))
-	var step := r + widest + 80.0
-	for ring in range(1, 16):
-		for d in dirs:
-			var p: Vector2 = anchor + (d as Vector2) * step * float(ring)
-			var ok := true
-			for u in taken:
-				if p.distance_to(u["c"]) < float(u["r"]) + r + 40.0:
-					ok = false
-					break
-			if ok:
-				return p
-	return anchor + Vector2(step * 16.0, 0.0)
 
 
 func _spawn_player() -> void:
@@ -2744,14 +2794,57 @@ static func zoom_floor(half_diag: float, vision: float) -> float:
 	return clampf(half_diag / maxf(vision, 1.0), 0.1, 1.0)
 
 
-## 滚轮缩放的**能力边界**（§25.17 ⑥）：缩放是舰桥给的，玩家自己的车没有这个能力。
-## 所以没接管母舰（或舰桥给的视野还没超过本车基线）时下限恒为 1.0 —— 滚轮推到死也不动。
-## 接管那一下下限松到 `zoom_floor`，交还那一下被钳回 1.0，镜头自己复位。
+## 滚轮缩放的**能力边界**（§25.17 ⑥）：缩放是**感知能力**给的，不是玩家车自带的。
+## `_sensor_zoom` 为真 = 我的逻辑链路上挂着一块电子传感模块；没有就恒 1.0（滚轮推到死也不动）。
 func _zoom_floor() -> float:
-	if not is_instance_valid(_helm_ship) or _vision_radius <= _base_vision_radius:
+	if not _sensor_zoom:
 		return 1.0
 	var half_diag: float = (get_viewport_rect().size * 0.5).length()
 	return zoom_floor(half_diag, _vision_radius)
+
+
+## 态势感知刷新（§25.17 ⑥）：视野半径与缩放许可都来自**模块 ability**（`Abilities.Sensor`）。
+##
+## 判据与"武器能不能开火"完全同源：模块沿 `connected_by` 上溯到**我自己的核心**
+## （`AssemblyBody.owner_root`）。所以母舰的舰桥一配对上来就生效，
+## 解链 / 舰桥被打掉 / 超距，下一帧自动失效——不存"接管/交还"这种状态，也不看刚体元数据。
+func _refresh_sensor() -> void:
+	var core = null
+	if is_instance_valid(player_assembly):
+		core = player_assembly.control_core()
+	var best := _base_vision_radius
+	var found := false
+	if core != null:
+		for a in AssemblyBody._all_bodies:
+			if not is_instance_valid(a) or a.modules.is_empty():
+				continue
+			for m in a.modules:
+				if not is_instance_valid(m) or not m.is_active():
+					continue
+				var rad := _sensor_radius(m.def)
+				if rad <= 0.0:
+					continue  # 绝大多数模块走到这里就结束，不碰链路查询
+				if a.owner_root(m) != core:
+					continue  # 不是我这棵树上的传感器：看得见也不能用它的视野
+				found = true
+				best = maxf(best, rad)
+	_sensor_zoom = found
+	if not is_equal_approx(best, _vision_radius):
+		_vision_radius = best
+		# 半径变了必须让黑幕重算：`_update_player_vision` 只在"动了 / 转了"时重算，
+		# 站着不动接管传感器时两条判据都不成立，不作废就会一直用旧半径。
+		_fog_ready = false
+
+
+## 一块模块定义上的最强传感半径（没有 = 0）。纯查定义，不涉及归属。
+static func _sensor_radius(def) -> float:
+	if def == null:
+		return 0.0
+	var best := 0.0
+	for ab in def.abilities:
+		if ab is Abilities.Sensor:
+			best = maxf(best, float(ab.vision_radius))
+	return best
 
 
 ## 滚轮缩放（§25.17 ⑥）：把镜头拉远，看全"当前视野"那一圈。
@@ -4915,23 +5008,15 @@ func _sync_helm() -> void:
 	var was = _helm_ship
 	_helm_ship = ship
 	_set_boundary_exception(player_assembly, ship != null)
-	# 视野（§25.17 ⑨）：舰桥是"更大的眼"。接管期间取本车基线与舰桥给的半径的较大者，
-	# 交还就回落到基线——视野是船给的，船一离手就没了。
-	var vision := _base_vision_radius
-	if ship != null:
-		vision = maxf(vision, float(ship.get_meta(&"vision_radius", 0.0)))
-	if not is_equal_approx(vision, _vision_radius):
-		_vision_radius = vision
-		# 半径变了必须让黑幕重算一次：`_update_player_vision` 只在"动了/转了"时重算，
-		# 停在原地接管舰桥时那条判据一条都不成立，不在这里作废就会一直用旧半径。
-		_fog_ready = false
+	# 视野不在这里算：它现在是**模块能力**（`Abilities.Sensor`），由 `_refresh_sensor()`
+	# 按"链路归属"现算。原先从刚体元数据取半径的写法只认舰桥这一种船，属于船级特例。
 	if ship != null:
 		_set_hull_guns_faction(ship, Types.Faction.PLAYER)
-		print("[helm] 接管舰桥：%d 块模块 · 质量 %.0f · 视野 %.0f（玩家车与母舰同听一手）" % [
-			ship.modules.size(), ship.mass, _vision_radius])
+		print("[helm] 接管舰桥：%d 块模块 · 质量 %.0f（视野/缩放由它身上的传感模块给）" % [
+			ship.modules.size(), ship.mass])
 	elif is_instance_valid(was):
 		_set_hull_guns_faction(was, Types.Faction.HOSTILE)
-		print("[helm] 交还操舵（视野回落 %.0f）" % _vision_radius)
+		print("[helm] 交还操舵（视野回落到本车基线 %.0f）" % _base_vision_radius)
 
 
 ## 玩家是不是正被一艘"允许出界"的船带着走（踩在它甲板上）。
@@ -5066,6 +5151,9 @@ func _physics_process(delta: float) -> void:
 	_perf_mark("物理步进")
 	# 舰桥接管（§25.17）：必须在"玩家兜底"之前——兜底会按老规则把玩家钳回场内。
 	_sync_helm()
+	# 态势感知（§25.17 ⑥）：视野半径 / 缩放许可来自"我链路上的电子传感模块"。
+	# 放在这里：链路与配对在本帧已经校验完，黑幕与相机紧接着就要读它。
+	_refresh_sensor()
 	# 玩家兜底：必须在相机/黑幕读位姿之前修好，否则这一帧世界层就是空的
 	_keep_player_in_world()
 
@@ -5946,9 +6034,14 @@ func _random_safe_position() -> Vector2:
 func _exit_tree() -> void:
 	if _net_watch or NetSession.mode == NetSession.CLIENT:
 		return
+	# 双向结算（§26.12）：编队带出去、这一程又没开回来的载具，资产留在这一格，
+	# 账本里那条删掉。必须在 `dump` 之前——dump 要按"它还活着"把位置与损伤写进副本。
+	var left: Array = Fleet.release_left(self)
+	if not left.is_empty():
+		print("[fleet] 留在关卡（不进账本）：%s" % str(left))
 	var rec: Dictionary = LevelStateScript.dump(self)
 	if bool(rec.get("ok", false)):
 		var c: Dictionary = rec.get("counts", {})
-		print("[level] 关卡状态写回副本 %s（敌人 %d · 舰船 %d · 塌墙 %d）" % [
+		print("[level] 关卡状态写回副本 %s（敌人 %d · 舰船 %d · 无主载具 %d · 塌墙 %d）" % [
 			String(rec.get("path", "")), int(c.get("npcs", 0)), int(c.get("hulls", 0)),
-			int(c.get("walls_fallen", 0))])
+			int(c.get("loose", 0)), int(c.get("walls_fallen", 0))])

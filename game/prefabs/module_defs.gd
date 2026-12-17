@@ -313,6 +313,8 @@ static func _ability_type(ab) -> StringName:
 		return &"mouse_aim"
 	if ab is Abilities.Wireless:
 		return &"wireless"
+	if ab is Abilities.Sensor:
+		return &"sensor"
 	if ab is Abilities.Crush:
 		return &"crush"
 	if ab is Abilities.Gait:
@@ -360,6 +362,8 @@ static func _new_ability(t: StringName):
 			return Abilities.Homing.new()
 		&"wireless":
 			return Abilities.Wireless.new()
+		&"sensor":
+			return Abilities.Sensor.new()
 		&"pose_report":
 			return Abilities.PoseReport.new()
 		&"pose_servo":

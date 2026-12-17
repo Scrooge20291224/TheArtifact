@@ -451,14 +451,27 @@ static func _fuel_scale_of(kind: String, base: String) -> float:
 
 
 ## 从一台**活的**装配体抄模块快照（物理列一起抄，理由见文件头）。
-static func snapshot_modules(asm) -> Array:
+##
+## `with_health = true` 时额外抄 hp / 状态 / 残骸耐久，并把"已析构"的模块标成 `alive = false`。
+## 这条口径是给**关卡副本里的无主载具**用的（`level_state.loose_snapshot`）：
+## 那种条目没有 `damage`/`missing` 两套表，必须让行自己带上损伤，重进时才不会"修好"。
+## 舰队账本（`snapshot_modules(asm)`）不加这些列：损伤由 placement 的 damage/missing 负责。
+static func snapshot_modules(asm, with_health := false) -> Array:
 	var rows: Array = []
 	if not is_instance_valid(asm):
 		return rows
 	for m in asm.modules:
 		if m == null or not is_instance_valid(m) or m.def == null:
 			continue
-		rows.append(_row_of(m.def, m.local_xform, m.is_passable(), m.is_active()))
+		var row := _row_of(m.def, m.local_xform, m.is_passable(), m.is_active())
+		if with_health:
+			row["hp"] = float(m.hp)
+			row["st"] = int(m.state)
+			row["wk"] = float(m.wreck_hp)
+			# 析构掉的模块重进时直接不装（与 `level_loader` 的 missing 同口径）；
+			# 残骸 / 被关掉的模块要留下来，否则会凭空消失或复活成满血常态件。
+			row["alive"] = int(m.state) != int(Types.State.DESTROYED)
+		rows.append(row)
 	return rows
 
 
@@ -556,6 +569,99 @@ static func fleet_fuel_per_cell() -> float:
 	for v in _vehicles:
 		sum += fuel_per_cell(v)
 	return sum
+
+
+## 这台车的**包围盒**（装配体局部坐标，AABB）。
+## 进关卡排开用它，而不是外接圆：母舰是 1800×1800 的**空心框**，外接圆半径 1273 px
+## 会把整个 3000 px 场地占满，任何小车都"塞不下"；包围盒才是它真正占的地方。
+## 没有多边形列的老记录退回"按面积当正方形"。
+static func footprint_box(v: Dictionary) -> Rect2:
+	var lo := Vector2(INF, INF)
+	var hi := Vector2(-INF, -INF)
+	for r in v.get("modules", []):
+		if not (r is Dictionary) or not bool(r.get("alive", true)):
+			continue
+		var poly = r.get("polygon", [])
+		if not (poly is Array) or (poly as Array).is_empty():
+			continue
+		var pos: Array = r.get("pos", [0.0, 0.0])
+		var xf := Transform2D(float(r.get("rot", 0.0)),
+			Vector2(float(pos[0]), float(pos[1])))
+		for p in poly:
+			if p is Array and (p as Array).size() >= 2:
+				var q: Vector2 = xf * Vector2(float(p[0]), float(p[1]))
+				lo = lo.min(q)
+				hi = hi.max(q)
+	if not (lo.is_finite() and hi.is_finite()):
+		var side := sqrt(maxf(payload_of(v), 1.0))
+		return Rect2(Vector2(-side, -side) * 0.5, Vector2(side, side))
+	return Rect2(lo, hi - lo)
+
+
+## 把一组包围盒排进场界 `bounds`，返回每台的**中心点**（与输入同序）。
+## `origin` 是扫描起点（默认场界中心）——**必须传玩家进场点**：从码头左侧进场时，
+## 把编队排到场地中心，玩家在左侧根本看不到队友（实测"航母没出现"就是这个）。
+## `reserved` 是已经占住的盒子（主控车——它就该待在进场点，不参与重排）。
+## `ghosts` 是**不挡别人的盒子**：运输舰的甲板本来就是给别人（包括敌人）活动的地方，
+## 拿它的 AABB 去排斥小车，等于把队友全推到船外。ghost 自己仍要避开 `reserved` / 已占位。
+## 两条实测教训（§26.12 P4）：
+##   1) **面积大的先摆**：母舰 1800×1800 必须先落位，否则小车把附近占满，它只能被挤到墙外；
+##   2) 每个盒子都必须 `bounds.encloses()`：贴边生成会被边界墙挤压，物理一推就飞出视野。
+## 排不下（场地比盒子还小）就各摆放起点，宁可挤也不扔到场外看不见。
+static func layout_boxes(bounds: Rect2, boxes: Array, origin := Vector2.INF,
+		reserved: Array = [], ghosts: Array = []) -> Array:
+	var order: Array = []
+	for i in boxes.size():
+		order.append(i)
+	order.sort_custom(func(a, b):
+		return (boxes[a] as Rect2).get_area() > (boxes[b] as Rect2).get_area())
+	var out: Array = []
+	out.resize(boxes.size())
+	var placed: Array = []
+	for p in reserved:
+		placed.append(p)
+	var centre := origin if origin.is_finite() else bounds.get_center()
+	var step := 100.0
+	var rings := int(ceil(maxf(bounds.size.x, bounds.size.y) / step)) + 1
+	for i in order:
+		var box: Rect2 = boxes[i]
+		var half := box.size * 0.5
+		# **超大件（宽或高超过场地一半）忽略起点、直接找场心**：母舰 1800 在 3120 的场地里
+		# 无论怎么贴边都只剩几十 px 空隙，跟着进场点扫只会紧贴玩家（实测"又盖在我载具上"）。
+		# 场心 + 玩家留在进场点 = 母舰左缘离玩家约 400 px，既看得见又不压人。
+		var start := centre
+		if box.size.x > bounds.size.x * 0.5 or box.size.y > bounds.size.y * 0.5:
+			start = bounds.get_center()
+		var pick := start
+		if bounds.size.x >= box.size.x and bounds.size.y >= box.size.y:
+			for ring in range(0, rings):
+				var found := false
+				for iy in range(-ring, ring + 1):
+					for ix in range(-ring, ring + 1):
+						if maxi(absi(ix), absi(iy)) != ring:
+							continue
+						var c: Vector2 = start + Vector2(float(ix), float(iy)) * step
+						var r := Rect2(c - half, box.size)
+						if not bounds.encloses(r):
+							continue
+						var ok := true
+						for p in placed:
+							if (p as Rect2).grow(30.0).intersects(r):
+								ok = false
+								break
+						if ok:
+							pick = c
+							found = true
+							break
+					if found:
+						break
+				if found:
+					break
+		out[i] = pick
+		# ghost（运输舰甲板）不占位：别的车可以停/开在它上面
+		if not ghosts.has(box):
+			placed.append(Rect2(pick - half, box.size))
+	return out
 
 
 ## 把载具从舰队里删掉（阵亡 / 拆解）。

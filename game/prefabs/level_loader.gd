@@ -42,6 +42,10 @@ const EVENT_KINDS := {
 const EntryExitNatureScript = preload("res://game/prefabs/entry_exit_nature.gd")
 const CampaignPlan = preload("res://engine/strategy/campaign_plan.gd")
 const StrategyLevelForge = preload("res://engine/strategy/level_forge.gd")
+## 无主载具的模块行 → specs（`loose` 条目整份存的是 `PlayerFleet` 的快照形状）。
+const PlayerFleetScript = preload("res://engine/strategy/player_fleet.gd")
+## 绘制层级表：运输舰（甲板）要压在载具下面，见文件头说明。
+const DrawLayers = preload("res://engine/view/draw_layers.gd")
 
 ## 可用的 AI 行为（预制枚举）。`hunter` = 看见玩家才追、车头开车、炮塔独立打；
 ## `static` = 不挂控制器，只有炮塔自己转（哨戒/炮台）；`idle` = 什么都不做（摆件/友军）。
@@ -128,7 +132,7 @@ static func load_level(host, level_id: StringName, mode := "") -> Dictionary:
 	var out := {
 		"level": key, "mode": mode, "spawn": null, "spawn_consumed": false, "spawns": {},
 		"walls": 0, "low_obstacles": 0, "markers": 0, "events": 0,
-		"npcs": [], "hunters": [], "hunter_asms": [], "hulls": [],
+		"npcs": [], "hunters": [], "hunter_asms": [], "hulls": [], "loose": [],
 		"wall_bodies": {}, "regions": [], "events_by_index": {},
 		"manifest": manifest,
 	}
@@ -171,6 +175,16 @@ static func load_level(host, level_id: StringName, mode := "") -> Dictionary:
 		if not hull_rec.is_empty():
 			out["hulls"].append(hull_rec)
 			_exempt_boundary(hull_rec["asm"], out["boundary_bodies"])
+
+	# 「无主载具」（DESIGN §25.15 / §26.12）：从外面带进这一格、模板里没有的装配体——
+	# 出击编队随队生成的车、玩家上一趟丢下的载具。它们存的是**模块行本身**，
+	# 所以改装/损伤原样回来；这类东西不生成就会"凭空消失"（用户 2026-12-17 报的 bug）。
+	for p in lv.get("loose", []):
+		if not (p is Dictionary):
+			continue
+		var loose_rec := _spawn_loose(host, p)
+		if not loose_rec.is_empty():
+			out["loose"].append(loose_rec)
 
 	for p in lv.get("npcs", []):
 		if not (p is Dictionary):
@@ -235,6 +249,70 @@ static func _spawn_hull(host, placement: Dictionary) -> Dictionary:
 		String(lay.get("id", String(id))), body.modules.size(), body.mass,
 		str(body.global_position)])
 	return {"blueprint": String(lay.get("id", String(id))), "asm": body, "placement": placement}
+
+
+## 摆一台**无主载具**（`loose` 条目，DESIGN §25.15 / §26.12）。
+##
+## 与 `_spawn_hull` / `_spawn_npc` 的根本区别：那两种只能按**蓝图/预制件**重建（改装件会丢），
+## 这里存的是**模块行本身**，所以玩家改装过的车、被打到半残的车都原样回来。
+## 条目形状 = `{kind, base, npc, blueprint, fleet_id, faction, pos, rot, modules:[行...]}`，
+## 正好是 `PlayerFleet.to_specs()` 认的那一份（`kind/base` 取源规格、`modules` 给位姿）。
+##
+## 损伤逐块还原：`to_specs` 会跳过已析构的行，所以先按 `alive` 过滤一遍行，才能和
+## `asm.modules` 一一对齐（不然中间少一块，后面全部对错位）。
+static func _spawn_loose(host, placement: Dictionary) -> Dictionary:
+	if host == null or not ("bake" in host) or host.bake == null:
+		return {}
+	var specs: Array = PlayerFleetScript.to_specs(placement)
+	if specs.is_empty():
+		push_error("[level] 无主载具摊不出规格（kind=%s base=%s），跳过" % [
+			String(placement.get("kind", "")), String(placement.get("base", ""))])
+		return {}
+	var faction := int(placement.get("faction", int(Types.Faction.PLAYER)))
+	for s in specs:
+		if s is Dictionary:
+			(s as Dictionary)["faction"] = faction
+	var asm = host.bake.spawn_component(specs)
+	if asm == null:
+		return {}
+	asm.global_position = _vec2(placement.get("pos", []), Vector2.ZERO)
+	asm.rotation = deg_to_rad(float(placement.get("rot", 0.0)))
+	# 运输舰是甲板：按层级表压到载具下面。**这一条不能漏**——重进这一格时，
+	# 无主母舰是在玩家车之后生成的，光靠"谁先 add_child"就会正好盖住玩家（实测踩过）。
+	if String(placement.get("kind", "")) == "hull":
+		DrawLayers.apply(asm, DrawLayers.HULL)
+		# 船级许可（§25.17）：这条路径只按模块行摊开、不走 `Mothership.spawn`，
+		# 不补 drivable / vision_radius，母舰就配不上对、舰桥接管不了、**滚轮缩放失效**。
+		MothershipScript.apply_meta_by_id(asm, String(placement.get("base", "")))
+	var rows: Array = placement.get("modules", [])
+	var alive_rows: Array = []
+	for r in rows:
+		if r is Dictionary and bool((r as Dictionary).get("alive", true)):
+			alive_rows.append(r)
+	for i in mini(alive_rows.size(), asm.modules.size()):
+		var r: Dictionary = alive_rows[i]
+		var m = asm.modules[i]
+		if r.has("hp"):
+			m.hp = clampf(float(r["hp"]), 0.0, m.hp_max)
+		if r.has("st"):
+			m.state = int(r["st"])
+		if r.has("wk"):
+			m.wreck_hp = maxf(float(r["wk"]), 0.0)
+	asm.refresh_after_damage()
+	if host.assemblies != null and not host.assemblies.has(asm):
+		host.assemblies.append(asm)
+	var rec := {
+		"fleet_id": String(placement.get("fleet_id", "")),
+		"kind": String(placement.get("kind", "npc")),
+		"base": String(placement.get("base", "")),
+		"npc": String(placement.get("npc", "")),
+		"blueprint": String(placement.get("blueprint", "")),
+		"faction": faction,
+		"asm": asm,
+	}
+	print("[level] 无主载具就位：%s · %d 块 · 位置 %s" % [
+		String(placement.get("base", "")), asm.modules.size(), str(asm.global_position)])
+	return rec
 
 
 ## 按持久化的损伤记录恢复模块（`damage`：只含不再完好的模块）。
