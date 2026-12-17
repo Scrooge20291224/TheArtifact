@@ -598,6 +598,32 @@ static func footprint_box(v: Dictionary) -> Rect2:
 	return Rect2(lo, hi - lo)
 
 
+## 这台载具**实例化之后会占的**包围盒（装配体局部 AABB）。
+##
+## 与 `footprint_box()` 的区别：那个函数读记录里的 `polygon` 列，而真实记录里的
+## `polygon` 是**扁平浮点数组**（`[x0,y0,x1,y1,…]`，见 `_row_of`），它只认"点数组"，
+## 于是顶点一个都读不到、一路退化成"按面积当正方形"——巨型载具因此被量小一圈，
+## 落点判定就会出现"看着不重叠、实际压住"。这里直接量出生规格（与 `to_specs` 同一份），
+## 所以和场上真刚体的外形对得上。规格拿不到时退回 `footprint_box()`。
+static func spec_box(v: Dictionary) -> Rect2:
+	var lo := Vector2(INF, INF)
+	var hi := Vector2(-INF, -INF)
+	for s in to_specs(v):
+		if not (s is Dictionary):
+			continue
+		var def = (s as Dictionary).get("def", null)
+		if def == null:
+			continue
+		var xf: Transform2D = (s as Dictionary).get("xform", Transform2D.IDENTITY)
+		for p in def.polygon:
+			var q: Vector2 = xf * p
+			lo = lo.min(q)
+			hi = hi.max(q)
+	if not (lo.is_finite() and hi.is_finite()):
+		return footprint_box(v)
+	return Rect2(lo, hi - lo)
+
+
 ## 把一组包围盒排进场界 `bounds`，返回每台的**中心点**（与输入同序）。
 ## `origin` 是扫描起点（默认场界中心）——**必须传玩家进场点**：从码头左侧进场时，
 ## 把编队排到场地中心，玩家在左侧根本看不到队友（实测"航母没出现"就是这个）。

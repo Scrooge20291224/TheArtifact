@@ -242,6 +242,9 @@ func _update_plan() -> void:
 		lines.append("不能出击：%s" % ", ".join(plan["blocked"]))
 	lines.append("")
 	lines.append("可以出击" if bool(plan["ok"]) else String(plan["reason"]))
+	# 「出击」不是直接开打：进关后先给每台选空投落点（§26.12 P4b），
+	# 放不下的 / 没放的这一程不出击（留在舰队）。
+	lines.append("进关后先选落点：Q/E 换载具 · 左键放下 · Enter 开打")
 	_summary.text = "\n".join(lines)
 	_go.disabled = not bool(plan["ok"])
 	_status.text = String(plan["reason"]) if not bool(plan["ok"]) else "编队合法，可以出击"

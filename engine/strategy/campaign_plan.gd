@@ -33,6 +33,12 @@ static var entry_ratio := 0.5
 ## 一起出现在场上，但**不预先连接**，玩家进关后自己配对（§26.12，用户 2026-12-17 定）。
 static var deploy_ids: Array = []
 
+## 空投落点（§26.12 P4b）：载具 id → 装配体包围盒**中心**的世界坐标。
+## 进关后不立刻摊开编队，而是先由玩家在地图上找地方（轮廓跟鼠标），
+## 放下的记在这里；Enter 时才按它生成了。没落点的 = 这一程没上飞机，
+## 从 `deploy_ids` 里剔掉（舰队账本一动不动）。
+static var deploy_spots := {}
+
 ## 离开战术图时暂存的"从哪条边、哪个比例走的"，等战略图下次 `_ready` 取走
 static var _pending := {}
 
@@ -51,6 +57,7 @@ static func clear() -> void:
 	entry_edge = &""
 	entry_ratio = 0.5
 	deploy_ids = []
+	deploy_spots = {}
 
 
 ## 战略图按 Enter 进格：记下这一格、"最近的那条边"、以及在这条边上的等比例位置。
@@ -59,6 +66,32 @@ static func begin_player(p_cell: Vector2i, p_edge: StringName, p_ratio := 0.5) -
 	cell = p_cell
 	entry_edge = p_edge
 	entry_ratio = clampf(p_ratio, 0.0, 1.0)
+	# 上一格留下的落点不能跟着进来：它属于另一张地图的坐标
+	deploy_spots = {}
+
+
+# ---------------------------------------------------------------- 空投布场
+
+## 这一局进关后要不要先布场：**只有战役 + 编队里真有载具**才布。
+## 自由任务 / 联机 / 编队为空的普通开局都不经过这一步（行为一字不变）。
+static func needs_placement() -> bool:
+	return mode == MODE_PLAYER and not deploy_ids.is_empty()
+
+
+## 这台载具放下的位置（包围盒中心）；没放返回 `Vector2.INF`。
+static func spot_of(id: String) -> Vector2:
+	var p = deploy_spots.get(id, null)
+	return p if p is Vector2 else Vector2.INF
+
+
+## Enter 时按落点收编队：**没放下的从这一程剔掉**（等于本次不出击）。
+## 账本一行不动——载具还在舰队里，下一格照样能带。
+static func drop_unplaced() -> void:
+	var keep: Array = []
+	for id in deploy_ids:
+		if deploy_spots.has(String(id)):
+			keep.append(String(id))
+	deploy_ids = keep
 
 
 ## 从进出口 Nature 离开：把"边 + 沿边比例"暂存起来，切回战略图时由它摆放玩家点。

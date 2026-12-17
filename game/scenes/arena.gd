@@ -224,6 +224,8 @@ const ContentResolver = preload("res://game/framework/content_resolver.gd")
 ## 战略打击计划（DESIGN §25.14）：由战略地图跨场景带进来；普通开局这里是空的。
 const StrikePlanScript = preload("res://engine/strategy/strike_plan.gd")
 const StrikeMissionScript = preload("res://game/prefabs/strike_mission.gd")
+## 空投布场导演（§26.12 P4b）：带编队进关时先把载具放下来，再开打。
+const DeployPlaceScript = preload("res://game/prefabs/deploy_place.gd")
 const LevelStateScript = preload("res://engine/strategy/level_state.gd")
 ## 观瞄模式只摆地形与 NPC，不经过内容脚本，直接调加载器。
 const LevelLoaderScript = preload("res://game/prefabs/level_loader.gd")
@@ -282,6 +284,8 @@ var _content_api = null
 var _demo = null
 ## 战略巡航导弹打击导演（null = 这一局不是从战略地图打过来的）
 var _strike = null
+## 空投布场导演（null = 这一局不需要先布场：自由任务 / 联机 / 编队为空）
+var _deploy_place = null
 
 ## 测试阶段：按 TESTPLAN.md 逐条推进，改这个常量就是切换场景配置。
 ## 1 对接资格 · 2 打断后捡零件 · 3 UAV 会动 · 4 打掉核心后可捡 · 5 雷达自动瞄准
@@ -2081,16 +2085,21 @@ func _ready() -> void:
 	if TEST_STAGE != 8 and TEST_STAGE != 25 and TEST_STAGE != 54 and TEST_STAGE != 56 and TEST_STAGE != 57:
 		_spawn_reference()
 	_apply_test_stage()
-	# 出击编队里其余的载具：进关时**全部放下来**、按外接圆排开、互不叠放（§26.12 P4）。
-	# 放在摆场之后：关卡墙体已经就位，被墙压住的会被物理推开而不是穿过去。
-	_spawn_deploy_escorts()
+	# 空投布场（§26.12 P4b）：带编队进关时**先把载具放下来，再开打**。
+	# 布场期间编队不摊开、物理/AI 整段停住（见 `_physics_process` 的提前返回）：
+	# 进关当场摊开只看"彼此不叠"，不看墙——巨型载具就会落进墙里被卡死。
+	var placing: bool = _begin_deploy_placement()
+	if not placing:
+		# 出击编队里其余的载具：进关时**全部放下来**、按外接圆排开、互不叠放（§26.12 P4）。
+		# 放在摆场之后：关卡墙体已经就位，被墙压住的会被物理推开而不是穿过去。
+		_spawn_deploy_escorts()
 	# 摆场会触发内容加载（关卡/载具/模块/材质），这里汇总一次"内容从哪儿来的"：
 	# 外部同名文件优先，看这几行就知道这一局用的是外置内容还是 pck 内置。
 	ContentResolver.report()
 	# 战略打击（DESIGN §25.14）：只有从战略地图带着计划进来才存在。
 	# 关卡已经摆好（墙/出生点/敌人都在），导弹才有东西可撞、目标点才有意义。
 	# 联机观看端不跑：它只是服务器快照的投影，本地没有真实弹体可言。
-	if StrikePlanScript.is_active() and NetSession.mode != NetSession.CLIENT:
+	if not placing and StrikePlanScript.is_active() and NetSession.mode != NetSession.CLIENT:
 		_strike = StrikeMissionScript.new()
 		add_child(_strike)
 		_strike.setup(self)
@@ -2098,7 +2107,9 @@ func _ready() -> void:
 	# 顺序有讲究：HUD 第一帧就该是空的（客户端不拥有载具），不能先闪一下房主的读数。
 	if NetSession.mode == NetSession.CLIENT:
 		_net_enter_watch()
-	_build_hud()
+	# 布场模式下 HUD 由 `finish_deploy_placement()` 建：布场那一屏只该看见地形与轮廓。
+	if not placing:
+		_build_hud()
 	bus.assembly_destroyed.connect(_on_assembly_destroyed)
 	if NetSession.mode == NetSession.HOST:
 		# 命令/输入归属：新连接到达时告诉传输层"这个人是谁"（会话层的事）。
@@ -2629,6 +2640,10 @@ func _draw_stealth() -> void:
 ##   1) **大件先占位**（母舰 1800×1800 先落中心），否则小车把中间占满，母舰只剩墙外可去；
 ##   2) 判据用**包围盒**不用外接圆——母舰是空心框，外接圆 1273 px 会占满 3000 px 场地；
 ##   3) 位置必须 `bounds.encloses()`，贴边生成会被边界墙挤压、物理一推就飞出视野。
+##
+## 注意：这条路现在只走"**没有**布场"的场合（自由任务 / 联机 / 编队为空）。
+## 战役带编队进关会先让玩家放落点（§26.12 P4b，见 `_begin_deploy_placement`），
+## 落点之后由 `_spawn_placed_fleet()` 按玩家选的位置生成。
 func _spawn_deploy_escorts() -> void:
 	var ids: Array = CampaignPlan.deploy_ids
 	print("[deploy] 出击编队：%s" % str(ids))
@@ -2639,35 +2654,14 @@ func _spawn_deploy_escorts() -> void:
 	var origin := Vector2.ZERO
 	var reserved: Array = []
 	if not hubs.is_empty() and is_instance_valid(hubs[0].asm):
-		var main_box: Rect2 = PlayerFleet.footprint_box(PlayerFleet.find(String(ids[0])))
+		var main_box: Rect2 = PlayerFleet.spec_box(PlayerFleet.find(String(ids[0])))
 		origin = hubs[0].asm.global_position + main_box.get_center()
 		reserved.append(Rect2(origin - main_box.size * 0.5, main_box.size))
 	print("[deploy] 进场点 %.0f,%.0f" % [origin.x, origin.y])
 	for i in range(1, ids.size()):
-		var id := String(ids[i])
-		# 随队车**不走 `as_prefab`**：那是"主控车 prefab"，找不到核心就返回空
-		# （航母/无线机本来就没核心，之前就是被它整台跳过 → "没看到航母"）。
-		var rec: Dictionary = PlayerFleet.find(id)
-		var specs: Array = PlayerFleet.to_specs(rec) if not rec.is_empty() else []
-		if specs.is_empty():
-			push_warning("[deploy] 随队载具 %s 没有可用快照，跳过" % id)
-			print("[deploy] 跳过 %s（没有可用快照）" % id)
-			continue
-		var asm := bake.spawn_component(_player_faction_specs(specs))
-		var is_hull := String(rec.get("kind", "")) == "hull"
-		if is_hull:
-			# 运输舰是甲板：整船画在小载具**下面**（含敌人的车）。层号来自层级表，
-			# 与"谁先被 add_child"无关——生成顺序怎么变都不会再盖住别人。
-			DrawLayers.apply(asm, DrawLayers.HULL)
-			# 船级许可（§25.17）：drivable / out_of_bounds / vision_radius。
-			# 编队车是"按模块行摊开"的，不走 `Mothership.spawn`，不补这一步就配不上对、
-			# 舰桥接管不了，**滚轮缩放会失效**（缩放上限是舰桥给的视野半径）。
-			MothershipScript.apply_meta_by_id(asm, String(rec.get("base", "")))
-		entries.append({"asm": asm, "id": id, "hull": is_hull,
-			"box": PlayerFleet.footprint_box(rec)})
-		# **必须登记进这一格的加载记录**：`level_state.dump` 只遍历记录里的表，
-		# 不在表里的装配体不会被写回副本——母舰"丢在关卡里却消失"就是漏了这一步。
-		_register_loose(asm, id, rec)
+		var e: Dictionary = _spawn_escort(String(ids[i]))
+		if not e.is_empty():
+			entries.append(e)
 	# 面积大的先摆（母舰先落中心）、每个盒子都留场内：规则都在 `PlayerFleet.layout_boxes()`
 	var boxes: Array = []
 	var ghosts: Array = []
@@ -2687,6 +2681,119 @@ func _spawn_deploy_escorts() -> void:
 		if not assemblies.has(asm):
 			assemblies.append(asm)
 		print("[deploy] 落点 %s：中心 %.0f,%.0f 尺寸 %.0f×%.0f" % [String(e["id"]),
+			centre.x, centre.y, box.size.x, box.size.y])
+
+
+## 生成一台随队载具（只生成、不摆位，也不登记进 `assemblies`）。
+##
+## 随队车**不走 `as_prefab`**：那是"主控车 prefab"，找不到核心就返回空
+## （航母/无线机本来就没核心，之前就是被它整台跳过 → "没看到航母"）。
+## 返回 `{asm, id, hull, box}`；没有可用快照返回 `{}`。
+func _spawn_escort(id: String) -> Dictionary:
+	var rec: Dictionary = PlayerFleet.find(id)
+	var specs: Array = PlayerFleet.to_specs(rec) if not rec.is_empty() else []
+	if specs.is_empty():
+		push_warning("[deploy] 随队载具 %s 没有可用快照，跳过" % id)
+		print("[deploy] 跳过 %s（没有可用快照）" % id)
+		return {}
+	var asm := bake.spawn_component(_player_faction_specs(specs))
+	var is_hull := String(rec.get("kind", "")) == "hull"
+	if is_hull:
+		# 运输舰是甲板：整船画在小载具**下面**（含敌人的车）。层号来自层级表，
+		# 与"谁先被 add_child"无关——生成顺序怎么变都不会再盖住别人。
+		DrawLayers.apply(asm, DrawLayers.HULL)
+		# 船级许可（§25.17）：drivable / out_of_bounds / vision_radius。
+		# 编队车是"按模块行摊开"的，不走 `Mothership.spawn`，不补这一步就配不上对、
+		# 舰桥接管不了，**滚轮缩放会失效**（缩放上限是舰桥给的视野半径）。
+		MothershipScript.apply_meta_by_id(asm, String(rec.get("base", "")))
+	# **必须登记进这一格的加载记录**：`level_state.dump` 只遍历记录里的表，
+	# 不在表里的装配体不会被写回副本——母舰"丢在关卡里却消失"就是漏了这一步。
+	_register_loose(asm, id, rec)
+	# 盒子按**出生规格**量（`spec_box`），不按记录里的扁平 `polygon` 列：
+	# 后者量不出顶点，会退化成"按面积当正方形"，巨型载具就少算一圈。
+	return {"asm": asm, "id": id, "hull": is_hull, "box": PlayerFleet.spec_box(rec)}
+
+
+# ---------------------------------------------------------------- 空投布场（§26.12 P4b）
+
+## 带编队进关：先把载具放下来，再开打。返回 true = 这一局已经进入布场模式。
+##
+## 为什么不在进关当场摊开：`layout_boxes` 只保证"彼此不叠"，不看墙。
+## 巨型载具偶尔正好落在一堵墙上，被物理卡在正中间推不动（用户实测）。
+## 这里把落点交给玩家（轮廓跟鼠标），放不下的那一程干脆不上飞机。
+func _begin_deploy_placement() -> bool:
+	if not CampaignPlan.needs_placement():
+		return false
+	if NetSession.mode != NetSession.SOLO:
+		return false   # 联机没有"战略编队"这条路，进关必然直接开打
+	_park_for_placement(true)
+	_deploy_place = DeployPlaceScript.new()
+	add_child(_deploy_place)
+	_deploy_place.setup(self)
+	return true
+
+
+## 布场那一屏只该看见地形与轮廓：关黑幕、收内容引导层、藏 HUD。
+func _park_for_placement(on: bool) -> void:
+	if _fog != null:
+		_fog.enabled = not on
+	if _demo != null:
+		var intro = _demo.get("_intro")
+		if is_instance_valid(intro):
+			intro.visible = not on
+			# 引导层靠"任意键"关掉自己：布场时玩家的每一次按键都属于放载具，
+			# 不禁用的话 Q/E 第一个键就把教学层吞了。
+			intro.process_mode = Node.PROCESS_MODE_DISABLED if on else Node.PROCESS_MODE_INHERIT
+	if on and is_instance_valid(_hud_layer):
+		_hud_layer.visible = false
+
+
+## 布场结束（玩家按 Enter）：按落点生成随队载具，把镜头交还给玩家。
+##
+## 主控车不在这里生成——它一直在场，布场期间被导演"静音"（隐身 / 去碰撞 / 冻结），
+## 放下的那一刻已经按落点摆回去了。
+func finish_deploy_placement() -> void:
+	_deploy_place = null
+	_park_for_placement(false)
+	if not is_instance_valid(_hud_layer):
+		_build_hud()
+	if is_instance_valid(_hud_layer):
+		_hud_layer.visible = true
+	_spawn_placed_fleet()
+	_update_hud()
+	var cam = _camera_of(_local_assembly())
+	if is_instance_valid(cam):
+		cam.enabled = true
+		cam.make_current()
+		# 位姿刚从进场点跳到落点：不重置平滑，镜头会从旧位置慢慢飘过来
+		cam.reset_smoothing()
+
+
+## 布场取消（Esc / 主控车没放就按 Enter）：回战略地图，镜头不交还（场景马上换掉）。
+func abort_deploy_placement() -> void:
+	_deploy_place = null
+	_park_for_placement(false)
+
+
+## 按玩家放下的位置生成随队载具（主控车已经在场，不重复生成）。
+func _spawn_placed_fleet() -> void:
+	var ids: Array = CampaignPlan.deploy_ids
+	print("[deploy] 空投收编队：%d 台 · %s" % [ids.size(), str(ids)])
+	for i in range(1, ids.size()):
+		var id := String(ids[i])
+		var centre: Vector2 = CampaignPlan.spot_of(id)
+		if not centre.is_finite():
+			continue
+		var e: Dictionary = _spawn_escort(id)
+		if e.is_empty():
+			continue
+		var box: Rect2 = e["box"]
+		var asm = e["asm"]
+		asm.position = centre - box.get_center()
+		asm.rotation = 0.0
+		if not assemblies.has(asm):
+			assemblies.append(asm)
+		print("[deploy] 落点 %s：中心 %.0f,%.0f 尺寸 %.0f×%.0f" % [id,
 			centre.x, centre.y, box.size.x, box.size.y])
 
 
@@ -3019,6 +3126,12 @@ func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float, builtin_wir
 
 ## 测试场只保留一个载具：型号由 _current_model 固定，不再提供换型号按键。
 func _unhandled_input(event: InputEvent) -> void:
+	# 空投布场（§26.12 P4b）：导演先拿输入——左键是"放下载具"，不是开火。
+	# 必须先标记已处理再回调：回调里可能切场景，切完 `get_viewport()` 就是 null。
+	if _deploy_place != null and _deploy_place.wants_input(event):
+		get_viewport().set_input_as_handled()
+		_deploy_place.handle_input(event)
+		return
 	# 观瞄模式（DESIGN §25.14）：打击导演先拿输入——左键定打击点、Esc 取消、Enter 不许重开。
 	# 必须先标记已处理再回调：回调里可能切场景，切完 `get_viewport()` 就是 null。
 	if _strike != null and _strike.wants_input(event):
@@ -5133,6 +5246,11 @@ func _physics_process(delta: float) -> void:
 	# 客户端观看模式：本机不模拟，只把快照套上位姿，然后照常刷 HUD
 	if _net_watch:
 		_net_watch_step(delta)
+		return
+	# 空投布场（§26.12 P4b）：载具还没落地，物理 / AI / 内容推进整段让位。
+	# 只 tick 导演（镜头平移、轮廓合法性、HUD）——否则玩家在找落点时就被敌人先开一轮。
+	if _deploy_place != null:
+		_deploy_place.tick(delta)
 		return
 	_perf_t0 = Time.get_ticks_usec()
 	for c in controllers:

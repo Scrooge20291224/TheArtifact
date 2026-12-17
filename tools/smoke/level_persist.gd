@@ -262,7 +262,10 @@ func _loose_phase() -> void:
 	var cell := Vector2i(95, 95)
 	var path := LevelState.StrategyLevelForge.level_path(cell)
 	_cleanup(path)
-	_make_copy_from("res://game/data/strategy/templates/dock.json", path, cell)
+	# 空投布场（§26.12 P4b）之后，母舰的落点由玩家自己挑：这里用**没有 NPC 的船坞**
+	# （x/y 各 ±1490 的空场，只有四边边界墙），1800×1800 的船体才放得下去。
+	# 这份工装验的是"丢在关卡里的载具会不会留下来"，与关卡里有没有敌人无关。
+	_make_copy_from("res://game/data/strategy/templates/open.json", path, cell, true)
 	# 这一段会动真实存档 + 战役会话：先备份，测完原样写回
 	var fleet_backup := _read_text(PlayerFleet.PATH)
 	var main_id := "npc:player_demo@95,95"
@@ -279,6 +282,7 @@ func _loose_phase() -> void:
 	StrikePlan.clear()
 	var arena = ArenaScene.instantiate()
 	add_child(arena)
+	await _auto_place(arena)
 	for i in 30:
 		await get_tree().physics_frame
 	var loose0: Array = (arena.get_meta(&"level_load", {}) as Dictionary).get("loose", [])
@@ -343,6 +347,7 @@ func _loose_phase() -> void:
 	ContentResolver.set_level_file(path)
 	var again = ArenaScene.instantiate()
 	add_child(again)
+	await _auto_place(again)
 	for i in 30:
 		await get_tree().physics_frame
 	var loose1: Array = (again.get_meta(&"level_load", {}) as Dictionary).get("loose", [])
@@ -468,16 +473,48 @@ func _player_phase() -> void:
 	_cleanup(path)
 
 
+## 空投布场（§26.12 P4b）：工装没有鼠标，就用导演自己的环形扫描替玩家找落点。
+## **大件先放**：1800×1800 的船体一旦被小车的 AABB 挡住就再没有容身之处；
+## 真人也是先把母舰放到空处、再把小车放到船旁边。
+## 找不到落点的那台就不放（Enter 时留在舰队）——这正是"放不下就不出击"的口径。
+func _auto_place(arena) -> void:
+	var place = arena.get("_deploy_place")
+	if place == null:
+		return
+	for i in 3:
+		await get_tree().physics_frame
+	var order: Array = CampaignPlan.deploy_ids.duplicate()
+	order.sort_custom(func(a, b):
+		return place.box_of(String(a)).get_area() > place.box_of(String(b)).get_area())
+	for id in order:
+		if not place.select(String(id)):
+			continue
+		var c: Vector2 = place.find_legal_centre(String(id))
+		if not c.is_finite():
+			print("[smoke] 布场：%s 在这张图里放不下（留在舰队）" % String(id))
+			continue
+		place.place_current(c)
+		await get_tree().physics_frame
+	if place.main_placed():
+		place.confirm()
+	else:
+		print("[smoke] 布场：主控车没放下，工装不再按 Enter（那会取消整场行动）")
+	for i in 3:
+		await get_tree().physics_frame
+
+
 func _make_copy(path: String) -> void:
 	_make_copy_from(TEMPLATE, path, CELL)
 
 
-func _make_copy_from(template: String, path: String, cell: Vector2i) -> void:
+func _make_copy_from(template: String, path: String, cell: Vector2i, strip_npcs := false) -> void:
 	var f := FileAccess.open(template, FileAccess.READ)
 	var doc = JSON.parse_string(f.get_as_text())
 	f.close()
 	doc["id"] = "strategy_%d_%d" % [cell.x, cell.y]
 	doc["_strategy"] = {"cell": [cell.x, cell.y], "tag": "smoke", "template": template}
+	if strip_npcs:
+		doc["npcs"] = []
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(LevelState.StrategyLevelForge.OUT_DIR))
 	var w := FileAccess.open(path, FileAccess.WRITE)
 	w.store_string(JSON.stringify(doc, "\t", false) + "\n")
