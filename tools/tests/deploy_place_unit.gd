@@ -67,7 +67,7 @@ func _t_placement() -> void:
 	for _i in 20:
 		await get_tree().physics_frame
 
-	var place = arena.get("_deploy_place")
+	var place = arena.get("_phase")
 	_check(place != null, "关卡里生成了布场导演（%s）" % str(place))
 	var player = arena.get("player_assembly")
 	_check(is_instance_valid(player), "主控车已经生成（它要跟着玩家落地，不能等 Enter 才造）")
@@ -129,7 +129,7 @@ func _t_placement() -> void:
 	place.confirm()
 	for _i in 12:
 		await get_tree().physics_frame
-	_check(arena.get("_deploy_place") == null, "布场收尾后导演已交班")
+	_check(arena.get("_phase") == null, "布场收尾后导演已交班")
 	_check(CampaignPlan.deploy_ids == [ID_MAIN],
 		"没放下的那台从编队剔掉（%s）" % str(CampaignPlan.deploy_ids))
 	_check(PlayerFleet.vehicles().size() == before,
@@ -140,7 +140,7 @@ func _t_placement() -> void:
 	_check(is_instance_valid(player) and player.visible, "主控车重新可见")
 	_check(is_instance_valid(player) and player.collision_layer != 0, "主控车重新参与碰撞")
 	_check(not player.freeze, "主控车解除冻结")
-	var local := _body_box(player)
+	var local: Rect2 = player.local_aabb()
 	var got := Rect2(player.global_position + local.position, local.size)
 	var want := Rect2(main_spot - box.size * 0.5, box.size)
 	_check(got.get_center().distance_to(want.get_center()) < 3.0,
@@ -159,7 +159,7 @@ func _t_placement() -> void:
 	add_child(again)
 	for _i in 20:
 		await get_tree().physics_frame
-	var p2 = again.get("_deploy_place")
+	var p2 = again.get("_phase")
 	_check(p2 != null, "第二次进关同样先布场")
 	if p2 != null:
 		var s1: Vector2 = p2.find_legal_centre(ID_MAIN)
@@ -176,11 +176,11 @@ func _t_placement() -> void:
 			var escort = (loose2[0] as Dictionary).get("asm", null)
 			_check(is_instance_valid(escort), "随队车生成了真装配体")
 			if is_instance_valid(escort):
-				var eb: Rect2 = PlayerFleet.spec_box(PlayerFleet.find(ID_SCOUT))
+				var eb: Rect2 = PlayerFleet.footprint_box(PlayerFleet.find(ID_SCOUT))
 				_check(escort.global_position.distance_to(s2 - eb.get_center()) < 3.0,
 					"随队车就在玩家放的位置上（%s vs %s）"
 						% [str(escort.global_position.round()), str((s2 - eb.get_center()).round())])
-		_check(again.get("_deploy_place") == null, "收尾后布场交班")
+		_check(again.get("_phase") == null, "收尾后布场交班")
 	again.free()
 	await get_tree().process_frame
 
@@ -198,24 +198,6 @@ func _wall_centre(arena) -> Vector2:
 		if is_instance_valid(b) and inner.has_point(b.global_position):
 			return b.global_position
 	return Vector2.INF
-
-
-## 一台装配体的实测 AABB（与 `deploy_place.gd::_body_box` 同一口径）。
-func _body_box(asm) -> Rect2:
-	var lo := Vector2(INF, INF)
-	var hi := Vector2(-INF, -INF)
-	if not is_instance_valid(asm):
-		return Rect2()
-	for m in asm.modules:
-		if m == null or not is_instance_valid(m) or m.def == null:
-			continue
-		for p in m.def.polygon:
-			var q: Vector2 = m.local_xform * p
-			lo = lo.min(q)
-			hi = hi.max(q)
-	if not (lo.is_finite() and hi.is_finite()):
-		return Rect2()
-	return Rect2(lo, hi - lo)
 
 
 func _check(cond: bool, what: String) -> void:

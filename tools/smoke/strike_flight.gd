@@ -38,7 +38,7 @@ func _ready() -> void:
 	await get_tree().physics_frame
 	_arena = _arena  # keep
 
-	_strike = _arena.get("_strike")
+	_strike = _arena.get("_phase")
 	_check(_strike != null, "arena 按计划生成了打击导演")
 	if _strike == null:
 		_finish()

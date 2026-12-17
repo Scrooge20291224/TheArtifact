@@ -313,6 +313,25 @@ func bake(p_modules: Array) -> void:
 		bus.assembly_baked.emit(self)
 
 
+## 这台装配体的局部包围盒（AABB，所有模块按当前位姿算）。
+## 摆放 / 落点判定要"它到底占多大"：外接圆会把空心母舰算成半径 1273 px 的圆，
+## 而账本里的包围盒（`PlayerFleet.footprint_box`）在"内容层往车上外挂了模块"之后就不准了。
+func local_aabb() -> Rect2:
+	var lo := Vector2(INF, INF)
+	var hi := Vector2(-INF, -INF)
+	for m in modules:
+		if m == null or not is_instance_valid(m) or m.def == null:
+			continue
+		var xf: Transform2D = m.local_xform
+		for p in m.def.polygon:
+			var q: Vector2 = xf * p
+			lo = lo.min(q)
+			hi = hi.max(q)
+	if not (lo.is_finite() and hi.is_finite()):
+		return Rect2()
+	return Rect2(lo, hi - lo)
+
+
 ## 接入顺序栈（后进先出）。解除对接必须用它，不能用 uid：
 ## uid 是模块的创建顺序，与"什么时候接上来的"无关。
 ## 例如场景里最后生成的散件 uid 最大，但它可能最先被接上，
@@ -359,6 +378,47 @@ func mark_noise() -> void:
 
 func is_loud(window: float = 2.0) -> bool:
 	return float(Time.get_ticks_msec()) / 1000.0 - last_noise_time < window
+
+
+## 「静音」：这台装配体**暂时不参与世界**（布场阶段还没放下的主控车、以后的开场过场）。
+##
+## 为什么放在刚体上而不是调用方：静音要同时改 visible / collision_layer / collision_mask /
+## freeze / 速度五个字段，而"解除时必须原样还回去"——以前是调用方（`deploy_place`）各存一份
+## 副本，于是"谁改的谁还原"散在内容层，多一个调用方就会互相踩（A 存的值被 B 的还原覆盖）。
+## 现在谁来静音都只说一句 `set_dormant(true)`，原值由刚体自己记。
+var _dormant := false
+var _dormant_saved := {}
+
+
+## 静音 / 解除。同一档重复调用无副作用。
+func set_dormant(on: bool) -> void:
+	if on == _dormant:
+		return
+	_dormant = on
+	if on:
+		_dormant_saved = {
+			"visible": visible, "layer": collision_layer,
+			"mask": collision_mask, "freeze": freeze,
+		}
+		visible = false
+		collision_layer = 0
+		collision_mask = 0
+		linear_velocity = Vector2.ZERO
+		angular_velocity = 0.0
+		freeze = true
+		return
+	if _dormant_saved.is_empty():
+		return
+	visible = bool(_dormant_saved["visible"])
+	collision_layer = int(_dormant_saved["layer"])
+	collision_mask = int(_dormant_saved["mask"])
+	freeze = bool(_dormant_saved["freeze"])
+	_dormant_saved = {}
+
+
+func is_dormant() -> bool:
+	return _dormant
+
 ## 同一对刚体的撞击冷却，防止弹开再撞被连续结算
 var _impact_cooldown := {}
 ## 待施加的外部冲量（后坐力等），本帧末尾统一 flush

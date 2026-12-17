@@ -20,17 +20,13 @@ const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
 const BakeServiceScript = preload("res://engine/sim/body/bake_service.gd")
 const LifecycleScript = preload("res://engine/sim/rules/lifecycle_service.gd")
 const EventBusScript = preload("res://engine/core/event_bus.gd")
+## 配色 / 面板 / 标签的跨屏基线（三屏统一，改一处即可）。
+const UITheme = preload("res://engine/view/ui_theme.gd")
 
 const STRATEGY_MAP := "res://game/scenes/strategy_map.tscn"
 
-const C_BG := Color(0.055, 0.065, 0.085)
-const C_PANEL := Color(0.085, 0.100, 0.125, 0.96)
-const C_TEXT := Color(0.86, 0.90, 0.94)
-const C_DIM := Color(0.60, 0.68, 0.74)
-const C_OK := Color(0.42, 0.90, 0.58)
-const C_BAD := Color(0.95, 0.48, 0.42)
-const C_PICK := Color(1.0, 0.86, 0.42)
-## 两块预览的配色：第一块绿（留在原记录上），第二块橙（切出去成为新载具）
+## 两块预览的配色：第一块绿（留在原记录上），第二块橙（切出去成为新载具）。
+## 这两色是**接缝语义**，只在这一屏有，所以不放进共用主题。
 const C_SIDE_A := Color(0.36, 0.78, 0.60, 0.30)
 const C_SIDE_B := Color(0.95, 0.62, 0.30, 0.30)
 ## 点接缝的命中半径（屏幕像素）
@@ -96,27 +92,22 @@ func _unhandled_input(event: InputEvent) -> void:
 # ---------------------------------------------------------------- 界面
 
 func _build_ui() -> void:
-	var bg := ColorRect.new()
-	bg.color = C_BG
-	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
-	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	# 背景必须压到最底下：它是不透明的，晚于画布节点加进来会盖住车（画布 z 见 _select）
-	bg.z_index = -2
-	add_child(bg)
+	UITheme.full_bg(self)
 
-	_title = _label(20)
+	_title = UITheme.label(20)
 	_title.text = "舰队配置 · 装配间"
 	add_child(_title)
 
 	var side := PanelContainer.new()
 	side.position = Vector2(12.0, 48.0)
 	side.custom_minimum_size = Vector2(296.0, 0.0)
-	side.add_theme_stylebox_override("panel", _panel_style())
+	side.add_theme_stylebox_override("panel", UITheme.panel_style())
 	add_child(side)
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", 6)
 	side.add_child(col)
-	var head := _label(14)
+	var head := UITheme.label(14)
 	head.text = "舰队"
 	col.add_child(head)
 	_head = head
@@ -129,8 +120,8 @@ func _build_ui() -> void:
 	_list.add_theme_constant_override("separation", 4)
 	scroll.add_child(_list)
 
-	_empty = _label(14)
-	_empty.modulate = C_DIM
+	_empty = UITheme.label(14)
+	_empty.modulate = UITheme.DIM
 	_empty.visible = false
 	add_child(_empty)
 
@@ -140,13 +131,13 @@ func _build_ui() -> void:
 	add_child(_back)
 
 	var box := PanelContainer.new()
-	box.add_theme_stylebox_override("panel", _panel_style())
+	box.add_theme_stylebox_override("panel", UITheme.panel_style())
 	add_child(box)
 	_box = box
 	var pcol := VBoxContainer.new()
 	pcol.add_theme_constant_override("separation", 6)
 	box.add_child(pcol)
-	_preview_label = _label(13)
+	_preview_label = UITheme.label(13)
 	_preview_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_preview_label.custom_minimum_size = Vector2(288.0, 0.0)
 	_preview_label.text = "点一条接缝看预览"
@@ -173,27 +164,10 @@ func _build_ui() -> void:
 	_unload_btn.pressed.connect(_unload)
 	row.add_child(_unload_btn)
 
-	_status = _label(13)
+	_status = UITheme.label(13)
 	_status.modulate = Color(1.0, 0.86, 0.62)
 	add_child(_status)
 	_say("左键点接缝（绿=能切 / 红=切不了）· Esc 返回战略图")
-
-
-func _label(font_size: int) -> Label:
-	var lab := Label.new()
-	lab.add_theme_font_size_override("font_size", font_size)
-	lab.add_theme_color_override("font_color", C_TEXT)
-	return lab
-
-
-func _panel_style() -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = C_PANEL
-	sb.border_color = Color(0.25, 0.32, 0.38)
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(6)
-	sb.set_content_margin_all(10)
-	return sb
 
 
 func _layout() -> void:
@@ -268,7 +242,7 @@ func _refresh_list() -> void:
 		b.custom_minimum_size = Vector2(264.0, 0.0)
 		b.pressed.connect(_select.bind(vid))
 		if vid == _id:
-			b.modulate = C_PICK
+			b.modulate = UITheme.PICK
 		elif not bool(ds["ok"]):
 			b.modulate = Color(1.0, 0.78, 0.72)
 		elif bool(ds["paired"]):
@@ -583,12 +557,12 @@ func _draw() -> void:
 	# 接缝点
 	for s in _seams:
 		var p: Vector2 = xf * s["local"]
-		var col := C_OK if bool(s["ok"]) else C_BAD
+		var col := UITheme.OK if bool(s["ok"]) else UITheme.BAD
 		draw_circle(p, 5.0, col)
 		draw_arc(p, 7.0, 0.0, TAU, 16, Color(col, 0.55), 1.5)
 	# 选中的那条加一圈醒目的环
 	if not _pick.is_empty():
-		draw_arc(xf * _pick["local"], 12.0, 0.0, TAU, 24, C_PICK, 2.5)
+		draw_arc(xf * _pick["local"], 12.0, 0.0, TAU, 24, UITheme.PICK, 2.5)
 
 
 func _poly(xf: Transform2D, poly: PackedVector2Array, fill: Color, edge: Color) -> void:

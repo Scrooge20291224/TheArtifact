@@ -14,9 +14,15 @@ extends Node2D
 
 const StrategyGrid = preload("res://engine/strategy/grid.gd")
 const StrategyLevelForge = preload("res://engine/strategy/level_forge.gd")
+const StrategyMapDef = preload("res://engine/strategy/map_def.gd")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const ContentManifest = preload("res://game/framework/content_manifest.gd")
 const LevelLoader = preload("res://game/prefabs/level_loader.gd")
+const ArenaSpace = preload("res://engine/sim/world/arena_space.gd")
+const StrikePlan = preload("res://engine/strategy/strike_plan.gd")
+const LevelPhase = preload("res://engine/view/level_phase.gd")
+const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
+const NatureMaterials = preload("res://game/prefabs/nature_materials.gd")
 
 const MAP_PATH := "data/strategy/map.json"
 ## 单测专用格：远离 10×8 的地图，不会和玩家真用到的产物撞名。
@@ -24,25 +30,24 @@ const TEST_CELL := Vector2i(997, 997)
 
 var _pass := 0
 var _fail := 0
-var _map: Dictionary = {}
+var _map: StrategyMapDef = null
 
 
 func _ready() -> void:
 	print("[test] 战略地图 · 工程目录 %s" % ProjectSettings.globalize_path("res://"))
-	var text := ContentResolver.read_text(MAP_PATH)
-	var parsed = JSON.parse_string(text) if not text.is_empty() else null
-	if not (parsed is Dictionary):
-		push_error("[test] 读不到战略地图 %s" % MAP_PATH)
+	_map = StrategyMapDef.new()
+	if not _map.read(MAP_PATH):
+		push_error("[test] %s" % _map.error)
 		await get_tree().process_frame
 		get_tree().quit(99)
 		return
-	_map = parsed
 
 	_t_coords()
 	_t_range()
 	_t_tags()
 	_t_forge()
 	_t_generated_level_loads()
+	_t_space()
 
 	print("[test] 通过 %d · 失败 %d" % [_pass, _fail])
 	await get_tree().process_frame
@@ -91,28 +96,42 @@ func _t_range() -> void:
 	_ok(clipped == Vector2i(0, 0), "落点越出地图时钳到边上（→ 格 (0,0)）")
 
 
-## ③ 标签 → 模板
+## ③ 标签 → 模板（地图定义对象 `StrategyMapDef`：读 / 校验 / 取地形只有这一处）
 func _t_tags() -> void:
-	_ok(StrategyLevelForge.tag_at(_map, Vector2i(0, 4)) == "open", "默认地形是 open")
-	_ok(StrategyLevelForge.tag_at(_map, Vector2i(3, 2)) == "dock", "dock 区左上是 dock")
-	_ok(StrategyLevelForge.tag_at(_map, Vector2i(4, 3)) == "dock", "dock 区右下仍是 dock（右/下开区间）")
-	_ok(StrategyLevelForge.tag_at(_map, Vector2i(5, 3)) == "open", "dock 区右边一格外回 open")
-	_ok(StrategyLevelForge.tag_at(_map, Vector2i(7, 5)) == "yard", "yard 区单独一格是 yard")
-	_ok(StrategyLevelForge.template_path(_map, "dock") == "data/strategy/templates/dock.json",
+	_ok(_map.cols == 10 and _map.rows == 8, "map.json 读出 10×8（校验通过）")
+	_ok(_map.tag_at(Vector2i(0, 4)) == "open", "默认地形是 open")
+	_ok(_map.tag_at(Vector2i(3, 2)) == "dock", "dock 区左上是 dock")
+	_ok(_map.tag_at(Vector2i(4, 3)) == "dock", "dock 区右下仍是 dock（右/下开区间）")
+	_ok(_map.tag_at(Vector2i(5, 3)) == "open", "dock 区右边一格外回 open")
+	_ok(_map.tag_at(Vector2i(7, 5)) == "yard", "yard 区单独一格是 yard")
+	_ok(_map.template_path("dock") == "data/strategy/templates/dock.json",
 		"标签 dock → 码头模板")
-	_ok(StrategyLevelForge.template_path(_map, "unknown") == "data/strategy/templates/open.json",
+	_ok(_map.template_path("unknown") == "data/strategy/templates/open.json",
 		"没配模板的标签回落默认标签的模板")
+	_ok(_map.tag_label("dock") == "码头", "标签有中文名就显示中文名")
+	_ok(_map.tag_label("nope") == "nope", "没配中文名就显示标签本身")
+	_ok(_map.cell_count() == _map.cols * _map.rows, "格数 = 列 × 行")
+
+	# 校验：缺 cols/rows 的图**不可用**（以前是静默退化成 1×1 空图继续跑）
+	var broken := StrategyMapDef.new()
+	broken.parse({"templates": {"open": "x.json"}})
+	_ok(not broken.ok and not broken.error.is_empty(), "缺 cols/rows → 判定不可用并报错")
+	# 默认地形没配模板也不行：那种图每一格都要等玩家站上去才报错
+	var no_tpl := StrategyMapDef.new()
+	no_tpl.parse({"cols": 4, "rows": 4, "default_tag": "open"})
+	_ok(not no_tpl.ok and no_tpl.error.contains("模板"), "默认地形没模板 → 判定不可用")
 
 	# 后写的区间盖住前面的：同一格先 open 再 dock，取 dock
-	var layered := {
+	var layered := StrategyMapDef.new()
+	layered.parse({
 		"default_tag": "open",
 		"zones": [
 			{"tag": "open", "rect": [0, 0, 4, 4]},
 			{"tag": "dock", "rect": [1, 1, 2, 2]},
 		],
-	}
-	_ok(StrategyLevelForge.tag_at(layered, Vector2i(2, 2)) == "dock", "后写的区间覆盖前面的")
-	_ok(StrategyLevelForge.tag_at(layered, Vector2i(0, 0)) == "open", "区间外仍按前一条")
+	})
+	_ok(layered.tag_at(Vector2i(2, 2)) == "dock", "后写的区间覆盖前面的")
+	_ok(layered.tag_at(Vector2i(0, 0)) == "open", "区间外仍按前一条")
 
 
 ## ④ 首次访问生成：一格一文件、已有不重写
@@ -150,7 +169,8 @@ func _t_forge() -> void:
 		"已有文件没有被重写（人工标记仍在）")
 
 	# 没配模板：明确失败，不写半份文件
-	var empty_map := {"default_tag": "open", "templates": {}}
+	var empty_map := StrategyMapDef.new()
+	empty_map.parse({"default_tag": "open", "templates": {}})
 	var bad := StrategyLevelForge.ensure_level(empty_map, Vector2i(998, 998))
 	_ok(not bool(bad["ok"]) and not String(bad["error"]).is_empty(), "没有模板 → 报错且不生成")
 
@@ -170,6 +190,34 @@ func _t_generated_level_loads() -> void:
 	ContentResolver.set_level_file("")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 	_ok(not FileAccess.file_exists(path), "清理单测产物")
+
+
+## ⑥ 场地尺度只有一个真源：三处常量 + 内容层地图的边界墙必须对得上
+## （以前 ±1500 / 3000 px 各写一份，`level_loader` 还按"含边界墙厚度的外接矩形"算场地，
+##   于是空投落点内缩 70 px 之后反而压进墙里 10 px——巨型载具落下就卡住。）
+func _t_space() -> void:
+	var b: Rect2 = ArenaSpace.BOUNDS
+	_ok(is_equal_approx(b.size.x, ArenaSpace.CELL) and is_equal_approx(b.size.x, b.size.y),
+		"场地是正方形，边长 = 一格（%.0f px）" % b.size.x)
+	_ok(StrikePlan.ARENA_BOUNDS == b, "巡航导弹的场地 = arena_space.BOUNDS")
+	_ok(LevelPhase.DEFAULT_BOUNDS == b, "关前阶段导演的兜底场地同上")
+	_ok(is_equal_approx(PlayerFleet.PX_PER_CELL, ArenaSpace.CELL), "px/格换算用同一个边长")
+	var maps = JSON.parse_string(ContentResolver.read_text("data/world/maps.json"))
+	for m in (maps as Dictionary).get("maps", []):
+		var regions: Array = (m as Dictionary).get("regions", [])
+		var boundaries: Array = []
+		for r in regions:
+			if r is Dictionary and NatureMaterials.is_boundary(
+					StringName(String((r as Dictionary).get("material", "")))):
+				boundaries.append(r)
+		var inner: Rect2 = ArenaSpace.inner_bounds(regions, boundaries)
+		_ok(inner == b, "地图 %s 的边界墙内沿 = 标准场地 %s"
+			% [String((m as Dictionary).get("id", "")), str(b)])
+	# 没有边界墙条目时退回外接矩形（老存档 / 自定义地图的兜底，与被重构前的行为一致）
+	var bare := [{"material": "ground", "rect": [-100, -100, 200, 200]}]
+	_ok(ArenaSpace.inner_bounds(bare, []) == Rect2(-100, -100, 200, 200),
+		"没有边界墙条目时不内收（退回外接矩形）")
+	_ok(is_equal_approx(ArenaSpace.world_to_cells(ArenaSpace.CELL), 1.0), "一格 = CELL px")
 
 
 func _ok(cond: bool, what: String) -> void:

@@ -44,7 +44,7 @@ func _ready() -> void:
 			spawn_marker = c
 	_check(spawn_marker != null, "玩家出生点标记还在（它是位置，不是生成器）")
 
-	var strike = arena.get("_strike")
+	var strike = arena.get("_phase")
 	_check(strike != null, "观瞄生成了打击导演")
 	if strike != null:
 		_check(strike.mode == StrikePlan.MODE_TARGETING, "导演处在 targeting 模式")

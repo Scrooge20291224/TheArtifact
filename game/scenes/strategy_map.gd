@@ -20,17 +20,20 @@ extends Node2D
 ## 绘制顺序：本节点自己 `_draw`（地面 → 格 → 线 → 范围 → 玩家），HUD 是 CanvasLayer。
 
 const StrategyGrid = preload("res://engine/strategy/grid.gd")
+const StrategyTravel = preload("res://engine/strategy/travel.gd")
 const StrategyLevelForge = preload("res://engine/strategy/level_forge.gd")
 const StrikePlan = preload("res://engine/strategy/strike_plan.gd")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const CampaignPlan = preload("res://engine/strategy/campaign_plan.gd")
-const Fleet = preload("res://engine/strategy/fleet.gd")
 const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
+## 战役进度（格副本 / 站位 / 舰队）归它清、归它落盘。
+const CampaignSave = preload("res://engine/strategy/campaign_save.gd")
+## 地图定义（尺寸 / 地形 / 模板 / 速度兜底）：读 + 校验都在它里面。
+const StrategyMapDef = preload("res://engine/strategy/map_def.gd")
+## 配色 / 面板 / 标签的跨屏基线（战略图只借底色，地形色是本屏语义）。
+const UITheme = preload("res://engine/view/ui_theme.gd")
 
 const MAP_PATH := "data/strategy/map.json"
-## 人在地图上站的位置（格单位）。**落盘**，和格副本 / 舰队一样属于战役进度：
-## 战术关的状态存了、人却每次回到起点，等于"打下来的地还得重新走过去"。
-const AVATAR_PATH := "user://strategy/avatar.json"
 const ARENA := "res://game/scenes/arena.tscn"
 ## 进战术关之前先选编队（§26.12 P4）：这个场景的「出击」才真正切到 ARENA。
 const DEPLOY_SELECT := "res://game/scenes/deploy_select.tscn"
@@ -41,7 +44,6 @@ const FLEET_CONFIG := "res://game/scenes/fleet_config.tscn"
 ## 巡航导弹在战略图上的飞行速度（格/秒）：只影响"看它飞过去"的节奏，不影响战术关里那一发。
 const MISSILE_MAP_SPEED := 9.0
 
-const C_BG := Color(0.055, 0.065, 0.085)
 const C_CELL := Color(0.085, 0.100, 0.125)
 const C_GENERATED := Color(0.115, 0.145, 0.175)
 const C_CURRENT := Color(0.145, 0.255, 0.320)
@@ -53,21 +55,18 @@ const C_RANGE := Color(0.40, 0.75, 0.95, 0.55)
 const C_LAND := Color(1.0, 0.45, 0.35)
 const C_MOUSE := Color(0.85, 0.90, 0.60, 0.90)
 
-## 玩家位置跨场景保留：内存里这一份保证"同一局内不丢"，`AVATAR_PATH` 保证
-## "关掉游戏再打开也不丢"。两者同源——`_remember()` 同时写这两处。
+## 玩家位置跨场景保留：内存里这一份保证"同一局内不丢"，`campaign_save.AVATAR_PATH`
+## 保证"关掉游戏再打开也不丢"。两者同源——`_remember()` 同时写这两处。
 static var _saved_pos := Vector2.INF
 
-var _map: Dictionary = {}
-var _cols := 0
-var _rows := 0
-var _cell_px := 56.0
+## 这一局用的地图定义。null = 没读到，整层不跑（只在 `_ready` 里赋值一次）。
+var _map: StrategyMapDef = null
 var _speed := 2.6
 ## 舰队速度（§26 P1）：`_speed` 的来源。
 ##   `known` = 账本里至少有一台自己能走的载具，`cells_per_s` 就是大地图速度；
-##   否则退回 `map.json` 的 `move_speed`——那是**人自己走过去**的速度，
+##   否则退回 `map.walk_speed`——那是**人自己走过去**的速度，
 ##   不是舰队速度（P4 之前玩家根本没有舰队，这条兜底必须留着，否则一步都走不动）。
 var _fleet: Dictionary = {}
-var _range := 5.0
 ## 玩家位置（格单位，连续）
 var _pos := Vector2.ZERO
 ## 当前所在格（`floor(_pos)`，跨格只换标记，不生成关卡）
@@ -96,42 +95,29 @@ var _back: Button
 var _fleet_btn: Button
 
 
-## 重置战役进度（主菜单的"重置"键）：删光所有已生成的格，并把
-## "回到战略图时站在哪"也清掉——否则重置后打开地图还会站在老位置。
-## 模板不动，已经捕获的舰队也一起解散（§25.17：舰队是战役进度的一部分，
-## 留着它就会出现"格全清了、船还在"这种半新半旧的存档）。
+## 重置战役进度（主菜单的"重置"键）：整个进度归 `CampaignSave` 清（格副本 / 站位 / 舰队
+## 一起清，只清一半就是半新半旧的存档），这里只把"同一局内的位置"也丢掉。
 ## 返回删掉的格文件数（给菜单显示）。
 static func reset_campaign() -> int:
 	_saved_pos = Vector2.INF
-	if FileAccess.file_exists(AVATAR_PATH):
-		DirAccess.remove_absolute(ProjectSettings.globalize_path(AVATAR_PATH))
-	Fleet.clear()
-	# 舰队账本（§26）是同一份进度的另一个面：载具清单 + 资源桶。
-	# 只清旧的 `fleet.json` 会留下"格清空了、账本里还有船"的半新半旧存档。
-	PlayerFleet.clear()
-	return StrategyLevelForge.clear_all()
+	return int(CampaignSave.clear().get("cells", 0))
 
 
 func _ready() -> void:
-	var text := ContentResolver.read_text(MAP_PATH)
-	var parsed = JSON.parse_string(text) if not text.is_empty() else null
-	if not (parsed is Dictionary):
-		push_error("[strategy] 读不到战略地图 %s（%s）" % [MAP_PATH, ContentResolver.source_of(MAP_PATH)])
+	var def := StrategyMapDef.new()
+	if not def.read(MAP_PATH):
+		# 数据不合法就**不开局**：以前是静默退化成 1×1 的空图继续跑，错出在别处最难查。
+		push_error("[strategy] %s" % def.error)
 		return
-	_map = parsed
-	_cols = maxi(int(_map.get("cols", 0)), 1)
-	_rows = maxi(int(_map.get("rows", 0)), 1)
-	_cell_px = maxf(float(_map.get("cell_px", 56.0)), 8.0)
-	_range = maxf(float(_map.get("weapon_range", 5.0)), 0.0)
+	_map = def
 	_refresh_speed()
-	var start: Array = _map.get("player_start", [0.5, 0.5])
-	_pos = Vector2(float(start[0]), float(start[1]))
+	_pos = _map.player_start
 	# 位置优先级：内存里的（同一局内刚走过）→ 盘上的（上次关掉游戏时站在哪）→ 出生点。
 	if not _saved_pos.is_finite():
-		_saved_pos = _read_avatar()
+		_saved_pos = CampaignSave.read_avatar()
 	if _saved_pos.is_finite():
 		_pos = _saved_pos
-	_pos = StrategyGrid.clamp_pos(_pos, _cols, _rows)
+	_pos = _map.clamp_pos(_pos)
 	# 从战术图"进出口 Nature"离开回来的：按"哪条边 + 沿边比例"把玩家点放到
 	# 这一格的边境内侧（缩一点点，仍在这一格）。优先级高于上次记住的位置。
 	var pending := CampaignPlan.take_exit()
@@ -144,7 +130,7 @@ func _ready() -> void:
 	for cell in StrategyLevelForge.existing_cells():
 		_generated[cell] = {
 			"ok": true, "created": false, "path": StrategyLevelForge.level_path(cell),
-			"tag": StrategyLevelForge.tag_at(_map, cell), "template": "", "error": "",
+			"tag": _map.tag_at(cell), "template": "", "error": "",
 		}
 	_warhead = StrikePlan.warhead
 	_build_ui()
@@ -158,58 +144,55 @@ func _ready() -> void:
 	if bool(starter["ok"]):
 		print("[strategy] 初始载具入账：%s" % String(starter["id"]))
 	print("[strategy] 战略地图 %d×%d · 起点 %s · 射程 %.1f 格 · 产物 %s"
-		% [_cols, _rows, str(_pos), _range, ProjectSettings.globalize_path(StrategyLevelForge.OUT_DIR)])
+		% [_map.cols, _map.rows, str(_pos), _map.weapon_range,
+			ProjectSettings.globalize_path(StrategyLevelForge.OUT_DIR)])
 	# 从关卡里点完目标回来：导弹该出场了（可见飞行，飞到目标格才加载那一关）。
 	if StrikePlan.mode == StrikePlan.MODE_ARMED:
 		_start_flight()
 
 
 func _process(delta: float) -> void:
-	if _map.is_empty():
+	if _map == null:
 		return
 	# 导弹在飞的时候地图照常可以走（它是"已经发射出去"的东西，不该锁人）
 	if not _flight.is_empty():
 		_tick_flight(delta)
-	var dir := Input.get_vector("left", "right", "up", "down")
-	if dir == Vector2.ZERO:
-		# 方向键不在 InputMap 里（WASD 才是），但战略图上用方向键更顺手，这里直接读键
-		dir = Vector2(
-			float(Input.is_key_pressed(KEY_RIGHT)) - float(Input.is_key_pressed(KEY_LEFT)),
-			float(Input.is_key_pressed(KEY_DOWN)) - float(Input.is_key_pressed(KEY_UP)))
+	var dir := _read_dir()
 	if dir == Vector2.ZERO:
 		return
-	var before := _pos
-	_pos = StrategyGrid.move(_pos, dir, _speed, delta, _cols, _rows)
-	var moved := _pos.distance_to(before)
-	if moved <= 0.0:
+	# 移动 / 扣油 / 跨格判定都在 `StrategyTravel`（玩法规则，不在这层）。
+	var step: Dictionary = StrategyTravel.step(_pos, dir, _speed, delta, _map.cols, _map.rows)
+	if not bool(step["ok"]):
+		_set_status(String(step["reason"]))
+		queue_redraw()
 		return
-	# 燃料按**轨迹长度**扣（§26.2，用户 2026-12-17 定）：走了多少就烧多少，不满一格也扣。
-	# 每帧写盘太贵，这里只改内存；跨格 / 离开地图时统一 `save()`。
-	var rate := PlayerFleet.fleet_fuel_per_cell()
-	if rate > 0.0:
-		var need := rate * moved
-		var left := float(PlayerFleet.resources().get("fuel", 0.0))
-		if need > left + 0.0001:
-			_pos = before
-			_set_status("燃料不够：走这 %.2f 格要 %.2f，桶里只剩 %.2f（去拆解 / 拾取补给）"
-				% [moved, need, left])
-			queue_redraw()
-			return
-		PlayerFleet.add_resource(&"fuel", -need, false)
+	if float(step["moved"]) <= 0.0:
+		return
+	_pos = step["pos"]
 	# 内存里逐帧记住（零成本）；**写盘**只在跨格与离开地图那两处做，不逐帧做 IO。
 	_saved_pos = _pos
-	var cell := StrategyGrid.cell_of(_pos)
-	if cell != _cell:
+	if bool(step["crossed"]):
 		# 跨格 = 存档点：把这一路扣掉的燃料一并落盘
 		PlayerFleet.save()
-		_enter_cell(cell)
+		_enter_cell(step["cell"])
 	else:
 		_refresh()
 	queue_redraw()
 
 
+## 这一步的方向：先读输入映射（InputMap 里只有 WASD），再兜底读方向键——
+## 战略图上用方向键更顺手，但方向键不在 InputMap 里。
+func _read_dir() -> Vector2:
+	var dir := Input.get_vector("left", "right", "up", "down")
+	if dir != Vector2.ZERO:
+		return dir
+	return Vector2(
+		float(Input.is_key_pressed(KEY_RIGHT)) - float(Input.is_key_pressed(KEY_LEFT)),
+		float(Input.is_key_pressed(KEY_DOWN)) - float(Input.is_key_pressed(KEY_UP)))
+
+
 func _unhandled_input(event: InputEvent) -> void:
-	if _map.is_empty():
+	if _map == null:
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
@@ -245,10 +228,10 @@ func _enter_cell(cell: Vector2i) -> void:
 	var res: Dictionary = _generated.get(cell, {})
 	if res.is_empty():
 		_set_status("格 %d,%d · %s · 尚未生成（进关时才生成）"
-			% [cell.x, cell.y, _tag_label(_tag_of(cell))])
+			% [cell.x, cell.y, _map.tag_label(_map.tag_at(cell))])
 	else:
 		_set_status("格 %d,%d · %s · 已有战术关 %s"
-			% [cell.x, cell.y, _tag_label(_tag_of(cell)), String(res.get("path", ""))])
+			% [cell.x, cell.y, _map.tag_label(_map.tag_at(cell)), String(res.get("path", ""))])
 	# 跨格 = 一个天然的存档点：写盘一次，比重开游戏时退回上一格好。
 	_remember(_pos)
 	_refresh()
@@ -276,7 +259,7 @@ func _enter_tactical() -> void:
 	var ratio := StrategyGrid.edge_ratio(_pos, cell, edge)
 	CampaignPlan.begin_player(cell, edge, ratio)
 	print("[strategy] 进入战术关 %s（格 %d,%d · %s · 从%s %.2f 处进场）"
-		% [path, cell.x, cell.y, _tag_label(_tag_of(cell)), CampaignPlan.edge_label(edge), ratio])
+		% [path, cell.x, cell.y, _map.tag_label(_map.tag_at(cell)), CampaignPlan.edge_label(edge), ratio])
 	# 先选出击编队（§26.12 P4）：这一格、这条边、这个比例已经定好，
 	# 编队场景的「出击」直接进 ARENA；它只负责往 `CampaignPlan.deploy_ids` 里放列表。
 	get_tree().change_scene_to_file(DEPLOY_SELECT)
@@ -305,82 +288,45 @@ func _open_fleet_config() -> void:
 ## 所以下次进来（哪怕中间关过游戏）还是原地，不用从 `player_start` 重新走一遍。
 static func _remember(p: Vector2) -> void:
 	_saved_pos = p
-	_write_avatar(p)
+	CampaignSave.write_avatar(p)
 
 
 ## 关掉窗口 / 切场景时兜底再写一次：`_process` 只更新内存，最后一小段没跨格的位移
 ## 就靠这一次落盘留住。
 func _exit_tree() -> void:
 	if _saved_pos.is_finite():
-		_write_avatar(_saved_pos)
+		CampaignSave.write_avatar(_saved_pos)
 	# 逐帧扣的燃料只改了内存，离开地图时补一次落盘（§26.2）
 	PlayerFleet.save()
-
-
-static func _read_avatar() -> Vector2:
-	if not FileAccess.file_exists(AVATAR_PATH):
-		return Vector2.INF
-	var f := FileAccess.open(AVATAR_PATH, FileAccess.READ)
-	if f == null:
-		return Vector2.INF
-	var text := f.get_as_text()
-	f.close()
-	var doc = JSON.parse_string(text)
-	if not (doc is Dictionary):
-		push_error("[strategy] %s 不是合法 JSON 对象（当作没存过）" % AVATAR_PATH)
-		return Vector2.INF
-	var pos = doc.get("pos", [])
-	if not (pos is Array) or (pos as Array).size() < 2:
-		return Vector2.INF
-	var p := Vector2(float(pos[0]), float(pos[1]))
-	# 存档被改坏时宁可当作没存过，也不要拿一个 NaN / 无穷把整张地图算废。
-	return p if p.is_finite() else Vector2.INF
-
-
-static func _write_avatar(p: Vector2) -> void:
-	if not p.is_finite():
-		return
-	var dir := AVATAR_PATH.get_base_dir()
-	if not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(dir)):
-		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir))
-	var f := FileAccess.open(AVATAR_PATH, FileAccess.WRITE)
-	if f == null:
-		push_error("[strategy] 写不了 %s（错误码 %d）" % [AVATAR_PATH, FileAccess.get_open_error()])
-		return
-	f.store_string(JSON.stringify({
-		"schema": 1,
-		"pos": [p.x, p.y],
-		"saved_at": Time.get_datetime_string_from_system(true),
-	}, "\t", false) + "\n")
-	f.close()
 
 
 # ---------------------------------------------------------------- 选格 / 巡航导弹打击
 
 ## 鼠标位置 → 格单位。地图外不算格（不画高亮、点击也不选格）。
 func _update_mouse(screen: Vector2) -> void:
-	_mouse = StrategyGrid.to_pos(screen, _cell_px, _origin)
-	var map_px := Vector2(_cols, _rows) * _cell_px
+	var cell_px := _map.cell_px
+	_mouse = StrategyGrid.to_pos(screen, cell_px, _origin)
+	var map_px := Vector2(_map.cols, _map.rows) * cell_px
 	_mouse_inside = Rect2(_origin, map_px).has_point(screen)
 	_mouse_cell = Vector2i(-1, -1)
 	if _mouse_inside:
-		_mouse_cell = StrategyGrid.cell_of(StrategyGrid.clamp_pos(_mouse, _cols, _rows))
+		_mouse_cell = StrategyGrid.cell_of(_map.clamp_pos(_mouse))
 	queue_redraw()
 
 
 ## 战略图点了一格：射程内才可打，然后**进这一格的战术关去点具体目标**。
 ## 射程仍是坐标直线（圆）、判定点取格中心——和"落点落在哪一格"同一套口径。
 func _pick_cell(cell: Vector2i) -> void:
-	if not StrategyGrid.in_bounds(cell, _cols, _rows):
+	if not _map.in_bounds(cell):
 		return
 	if not _flight.is_empty():
 		var flying: Vector2i = _flight["cell"]
 		_set_status("上一枚还在飞（目标格 %d,%d）" % [flying.x, flying.y])
 		return
 	var aim := StrategyGrid.cell_center(cell)
-	if not StrategyGrid.in_range(_pos, aim, _range):
+	if not StrategyGrid.in_range(_pos, aim, _map.weapon_range):
 		_set_status("格 %d,%d 超出射程（%.1f 格，射程 %.1f 格）"
-			% [cell.x, cell.y, _pos.distance_to(aim), _range])
+			% [cell.x, cell.y, _pos.distance_to(aim), _map.weapon_range])
 		return
 	var res: Dictionary = StrategyLevelForge.ensure_level(_map, cell)
 	_generated[cell] = res
@@ -470,7 +416,7 @@ func _build_ui() -> void:
 	_status_label.modulate = Color(1.0, 0.86, 0.62)
 	_hint = _make_label(layer, 13)
 	_hint.modulate = Color(0.75, 0.82, 0.88)
-	_hint.text = "WASD / 方向键 移动（连续坐标，格只做判定）· 左键 选格打击（射程 %.1f 格，进关卡点目标）· 1 常规 / 2 核弹头 · Enter 进入本格战术关 · Esc 回主菜单" % _range
+	_hint.text = "WASD / 方向键 移动（连续坐标，格只做判定）· 左键 选格打击（射程 %.1f 格，进关卡点目标）· 1 常规 / 2 核弹头 · Enter 进入本格战术关 · Esc 回主菜单" % _map.weapon_range
 
 	_back = Button.new()
 	_back.text = "回主菜单"
@@ -491,10 +437,10 @@ func _make_label(parent: Node, font_size: int) -> Label:
 
 
 func _layout() -> void:
-	if _map.is_empty():
+	if _map == null:
 		return
 	var vp := get_viewport_rect().size
-	var map_px := Vector2(_cols, _rows) * _cell_px
+	var map_px := Vector2(_map.cols, _map.rows) * _map.cell_px
 	# 地图居中、略往下：上面留给标题，下面留给提示行
 	_origin = ((vp - map_px) * 0.5 + Vector2(0.0, 18.0)).round()
 	if _hint != null:
@@ -512,11 +458,11 @@ func _refresh() -> void:
 	if _title == null:
 		return
 	_refresh_speed()
-	_title.text = "战略地图 · %d × %d 格" % [_cols, _rows]
+	_title.text = "战略地图 · %d × %d 格" % [_map.cols, _map.rows]
 	_info.text = "位置 (%.2f, %.2f) · 格 (%d,%d) %s · 已生成 %d / %d · 射程 %.1f 格 · 弹头 %s · %s" % [
-		_pos.x, _pos.y, _cell.x, _cell.y, _tag_label(_tag_of(_cell)),
-		_generated.size(), _cols * _rows, _range, StrikePlan.warhead_label(_warhead),
-		_speed_text()]
+		_pos.x, _pos.y, _cell.x, _cell.y, _map.tag_label(_map.tag_at(_cell)),
+		_generated.size(), _map.cell_count(), _map.weapon_range,
+		StrikePlan.warhead_label(_warhead), _speed_text()]
 
 
 ## 大地图速度 = 舰队巡航速度（§26.2）。账本每换一次（捕获 / 运载 / 改装）都要重算，
@@ -529,14 +475,14 @@ func _refresh_speed() -> void:
 		_speed = float(_fleet["cells_per_s"])
 		return
 	# 没有舰队 / 全被运载 / 还没测速 / 走不动 —— 退回"人自己走"的速度。
-	_speed = maxf(float(_map.get("move_speed", 2.6)), 0.1)
+	_speed = _map.walk_speed
 
 
 ## HUD 那一截：舰队速度 + 瓶颈 + 燃料余量/每格消耗（§26.2）。
 ## 玩家看不出"运一台车有没有用"就白做了（§26.5）。
 func _speed_text() -> String:
-	var fuel := float(PlayerFleet.resources().get("fuel", 0.0))
-	var burn := PlayerFleet.fleet_fuel_per_cell()
+	var fuel: float = StrategyTravel.fuel_left()
+	var burn: float = StrategyTravel.fuel_per_cell()
 	var tail := " · 燃料 %.1f（%.2f/格）" % [fuel, burn] if burn > 0.0 else " · 燃料 %.1f" % fuel
 	if _fleet.is_empty():
 		return "步行 %.2f 格/秒%s" % [_speed, tail]
@@ -564,58 +510,53 @@ func _set_status(text: String) -> void:
 		_status_label.text = text
 
 
-func _tag_of(cell: Vector2i) -> String:
-	return StrategyLevelForge.tag_at(_map, cell)
-
-
-func _tag_label(tag: String) -> String:
-	var labels: Dictionary = _map.get("tag_labels", {})
-	return String(labels.get(tag, tag))
-
-
 # ---------------------------------------------------------------- 绘制
 
 func _draw() -> void:
-	if _map.is_empty():
+	if _map == null:
 		return
 	var font := ThemeDB.fallback_font
-	var map_px := Vector2(_cols, _rows) * _cell_px
-	draw_rect(Rect2(_origin, map_px), C_BG)
+	# 逐格画，本帧内把尺寸/像素边长取成局部变量：只是省重复，不留第二份状态。
+	var cols := _map.cols
+	var rows := _map.rows
+	var cell_px := _map.cell_px
+	var map_px := Vector2(cols, rows) * cell_px
+	draw_rect(Rect2(_origin, map_px), UITheme.BG)
 	# 格：先铺底色，再标非默认地形（默认地形不用每格都写一遍字，太吵）
-	for y in _rows:
-		for x in _cols:
+	for y in rows:
+		for x in cols:
 			var cell := Vector2i(x, y)
-			var r := StrategyGrid.cell_rect(cell, _cell_px, _origin)
+			var r := StrategyGrid.cell_rect(cell, cell_px, _origin)
 			var c := C_CELL
 			if _generated.has(cell):
 				c = C_GENERATED
 			if cell == _cell:
 				c = C_CURRENT
 			draw_rect(r, c)
-			var tag := _tag_of(cell)
-			if tag != String(_map.get("default_tag", "open")):
-				draw_string(font, r.position + Vector2(5.0, 14.0), _tag_label(tag),
+			var tag := _map.tag_at(cell)
+			if tag != _map.default_tag:
+				draw_string(font, r.position + Vector2(5.0, 14.0), _map.tag_label(tag),
 					HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_TAG)
 	# 网格线
-	for x in _cols + 1:
-		var px := _origin.x + x * _cell_px
+	for x in cols + 1:
+		var px := _origin.x + x * cell_px
 		draw_line(Vector2(px, _origin.y), Vector2(px, _origin.y + map_px.y), C_GRID, 1.0)
-	for y in _rows + 1:
-		var py := _origin.y + y * _cell_px
+	for y in rows + 1:
+		var py := _origin.y + y * cell_px
 		draw_line(Vector2(_origin.x, py), Vector2(_origin.x + map_px.x, py), C_GRID, 1.0)
 	# 鼠标格
-	if _mouse_inside and StrategyGrid.in_bounds(_mouse_cell, _cols, _rows):
-		draw_rect(StrategyGrid.cell_rect(_mouse_cell, _cell_px, _origin), C_MOUSE, false, 1.5)
+	if _mouse_inside and _map.in_bounds(_mouse_cell):
+		draw_rect(StrategyGrid.cell_rect(_mouse_cell, cell_px, _origin), C_MOUSE, false, 1.5)
 	# 射程圆（格 → 像素，圆心是玩家）
-	var center := StrategyGrid.to_px(_pos, _cell_px, _origin)
-	draw_arc(center, _range * _cell_px, 0.0, TAU, 96, C_RANGE, 1.5)
+	var center := StrategyGrid.to_px(_pos, cell_px, _origin)
+	draw_arc(center, _map.weapon_range * cell_px, 0.0, TAU, 96, C_RANGE, 1.5)
 	# 巡航导弹在飞：发射点 → 目标格内那一点的直线 + 弹头位置 + 目标圈
 	if not _flight.is_empty():
-		var frm: Vector2 = StrategyGrid.to_px(_flight["from"], _cell_px, _origin)
-		var dst: Vector2 = StrategyGrid.to_px(_flight["to"], _cell_px, _origin)
-		var fly: Vector2 = StrategyGrid.to_px(_flight["pos"], _cell_px, _origin)
+		var frm: Vector2 = StrategyGrid.to_px(_flight["from"], cell_px, _origin)
+		var dst: Vector2 = StrategyGrid.to_px(_flight["to"], cell_px, _origin)
+		var fly: Vector2 = StrategyGrid.to_px(_flight["pos"], cell_px, _origin)
 		var fc: Vector2i = _flight["cell"]
-		draw_rect(StrategyGrid.cell_rect(fc, _cell_px, _origin), C_LAND, false, 2.0)
+		draw_rect(StrategyGrid.cell_rect(fc, cell_px, _origin), C_LAND, false, 2.0)
 		draw_line(frm, dst, C_LAND, 1.5)
 		draw_arc(dst, 7.0, 0.0, TAU, 20, C_LAND, 1.5)
 		draw_circle(fly, 4.5, C_PLAYER)

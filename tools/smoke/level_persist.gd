@@ -478,7 +478,7 @@ func _player_phase() -> void:
 ## 真人也是先把母舰放到空处、再把小车放到船旁边。
 ## 找不到落点的那台就不放（Enter 时留在舰队）——这正是"放不下就不出击"的口径。
 func _auto_place(arena) -> void:
-	var place = arena.get("_deploy_place")
+	var place = arena.get("_phase")
 	if place == null:
 		return
 	for i in 3:

@@ -38,14 +38,10 @@ const EvacPointScript = preload("res://game/prefabs/evac_point.gd")
 const EVENT_KINDS := {
 	&"evac": EvacPointScript,
 }
-## 战役进出口（DESIGN §25.16）：四边自动生成，同一种口不分进出。
-const EntryExitNatureScript = preload("res://game/prefabs/entry_exit_nature.gd")
-const CampaignPlan = preload("res://engine/strategy/campaign_plan.gd")
-const StrategyLevelForge = preload("res://engine/strategy/level_forge.gd")
-## 无主载具的模块行 → specs（`loose` 条目整份存的是 `PlayerFleet` 的快照形状）。
-const PlayerFleetScript = preload("res://engine/strategy/player_fleet.gd")
-## 绘制层级表：运输舰（甲板）要压在载具下面，见文件头说明。
-const DrawLayers = preload("res://engine/view/draw_layers.gd")
+## 战役进出口 / 玩家进场（DESIGN §25.16）：这一关若是战略图生成的格，规则归它。
+const CampaignEntry = preload("res://engine/strategy/campaign_entry.gd")
+## 模块行 → 装配体（甲板层 / 母舰 meta / 逐块还原损伤）：与出击编队共用同一条路。
+const FleetSpawn = preload("res://engine/strategy/fleet_spawn.gd")
 
 ## 可用的 AI 行为（预制枚举）。`hunter` = 看见玩家才追、车头开车、炮塔独立打；
 ## `static` = 不挂控制器，只有炮塔自己转（哨戒/炮台）；`idle` = 什么都不做（摆件/友军）。
@@ -161,8 +157,8 @@ static func load_level(host, level_id: StringName, mode := "") -> Dictionary:
 	if int(out["events"]) > 0:
 		print("[level] 事件区 %d 块（不影响物理）" % int(out["events"]))
 	# 战役：四边自动生成进出口（玩家进出都走它，不用 PlayerSpawnNature）。
-	if _is_campaign():
-		_add_entry_zones(host, out["regions"], out)
+	if CampaignEntry.is_campaign():
+		CampaignEntry.add_entry_zones(host, out["regions"], _boundary_regions(out["regions"]), out)
 	_restore_event_states(out, lv)
 	_restore_wall_hp(out, lv)
 
@@ -255,63 +251,22 @@ static func _spawn_hull(host, placement: Dictionary) -> Dictionary:
 ##
 ## 与 `_spawn_hull` / `_spawn_npc` 的根本区别：那两种只能按**蓝图/预制件**重建（改装件会丢），
 ## 这里存的是**模块行本身**，所以玩家改装过的车、被打到半残的车都原样回来。
-## 条目形状 = `{kind, base, npc, blueprint, fleet_id, faction, pos, rot, modules:[行...]}`，
-## 正好是 `PlayerFleet.to_specs()` 认的那一份（`kind/base` 取源规格、`modules` 给位姿）。
-##
-## 损伤逐块还原：`to_specs` 会跳过已析构的行，所以先按 `alive` 过滤一遍行，才能和
-## `asm.modules` 一一对齐（不然中间少一块，后面全部对错位）。
+## "模块行 → 装配体"这件事（含甲板层、母舰 meta、逐块还原损伤）归 `FleetSpawn`，
+## 与出击编队共用同一条路；这里只负责**把它摆到关卡里写的位置**并登记。
 static func _spawn_loose(host, placement: Dictionary) -> Dictionary:
 	if host == null or not ("bake" in host) or host.bake == null:
 		return {}
-	var specs: Array = PlayerFleetScript.to_specs(placement)
-	if specs.is_empty():
-		push_error("[level] 无主载具摊不出规格（kind=%s base=%s），跳过" % [
-			String(placement.get("kind", "")), String(placement.get("base", ""))])
+	var rec: Dictionary = FleetSpawn.spawn(host.bake, placement,
+		int(placement.get("faction", int(Types.Faction.PLAYER))))
+	if rec.is_empty():
 		return {}
-	var faction := int(placement.get("faction", int(Types.Faction.PLAYER)))
-	for s in specs:
-		if s is Dictionary:
-			(s as Dictionary)["faction"] = faction
-	var asm = host.bake.spawn_component(specs)
-	if asm == null:
-		return {}
+	var asm = rec["asm"]
 	asm.global_position = _vec2(placement.get("pos", []), Vector2.ZERO)
 	asm.rotation = deg_to_rad(float(placement.get("rot", 0.0)))
-	# 运输舰是甲板：按层级表压到载具下面。**这一条不能漏**——重进这一格时，
-	# 无主母舰是在玩家车之后生成的，光靠"谁先 add_child"就会正好盖住玩家（实测踩过）。
-	if String(placement.get("kind", "")) == "hull":
-		DrawLayers.apply(asm, DrawLayers.HULL)
-		# 船级许可（§25.17）：这条路径只按模块行摊开、不走 `Mothership.spawn`，
-		# 不补 drivable / vision_radius，母舰就配不上对、舰桥接管不了、**滚轮缩放失效**。
-		MothershipScript.apply_meta_by_id(asm, String(placement.get("base", "")))
-	var rows: Array = placement.get("modules", [])
-	var alive_rows: Array = []
-	for r in rows:
-		if r is Dictionary and bool((r as Dictionary).get("alive", true)):
-			alive_rows.append(r)
-	for i in mini(alive_rows.size(), asm.modules.size()):
-		var r: Dictionary = alive_rows[i]
-		var m = asm.modules[i]
-		if r.has("hp"):
-			m.hp = clampf(float(r["hp"]), 0.0, m.hp_max)
-		if r.has("st"):
-			m.state = int(r["st"])
-		if r.has("wk"):
-			m.wreck_hp = maxf(float(r["wk"]), 0.0)
-	asm.refresh_after_damage()
 	if host.assemblies != null and not host.assemblies.has(asm):
 		host.assemblies.append(asm)
-	var rec := {
-		"fleet_id": String(placement.get("fleet_id", "")),
-		"kind": String(placement.get("kind", "npc")),
-		"base": String(placement.get("base", "")),
-		"npc": String(placement.get("npc", "")),
-		"blueprint": String(placement.get("blueprint", "")),
-		"faction": faction,
-		"asm": asm,
-	}
 	print("[level] 无主载具就位：%s · %d 块 · 位置 %s" % [
-		String(placement.get("base", "")), asm.modules.size(), str(asm.global_position)])
+		String(rec["base"]), asm.modules.size(), str(asm.global_position)])
 	return rec
 
 
@@ -419,8 +374,8 @@ static func _match_module(asm, idx: int, did: String):
 static func _respawn_player(host, lv: Dictionary, spawns: Dictionary, mode: String, out: Dictionary) -> void:
 	# 战役：玩家出生不走 PlayerSpawnNature，而是"最近那条边"的进出口区里随机一点。
 	# 战略武器（观瞄 / 打击）没有玩家，这里自然不进来。
-	if _is_campaign() and CampaignPlan.is_player():
-		_spawn_player_in_entry(host, out)
+	if CampaignEntry.takes_player():
+		CampaignEntry.spawn_player(host, out)
 		return
 	var marker = spawns.get("player", null)
 	if marker == null or not is_instance_valid(marker):
@@ -438,83 +393,16 @@ static func _respawn_player(host, lv: Dictionary, spawns: Dictionary, mode: Stri
 		out["spawn_consumed"] = true
 
 
-## 这一关是不是"战役副本"（战略图生成的那一份）。自由任务 / 联机不满足。
-static func _is_campaign() -> bool:
-	return ContentResolver.level_file().begins_with(StrategyLevelForge.OUT_DIR + "/")
-
-
-## 战役：在场地四条边上自动生成进出口区（同一个类，只是描的边不同）。
-## 出生与离场都按 `out["entry_zones"]`（边 → Nature）。
-static func _add_entry_zones(host, regions: Array, out: Dictionary) -> void:
-	var bounds := Rect2()
-	var has := false
+## 区域表里"场地边界墙"的那些条目。材质 id 是内容层的词，所以由这里挑、
+## 引擎的 `ArenaSpace.inner_bounds()`（经 `CampaignEntry`）只做几何。
+static func _boundary_regions(regions: Array) -> Array:
+	var out: Array = []
 	for r in regions:
 		if not (r is Dictionary):
 			continue
-		var rect := _rect(r.get("rect", []))
-		if rect.size.x <= 0.0 or rect.size.y <= 0.0:
-			continue
-		bounds = rect if not has else bounds.merge(rect)
-		has = true
-	if not has:
-		return
-	var thick := clampf(minf(bounds.size.x, bounds.size.y) * 0.08, 90.0, 180.0)
-	var specs := {
-		CampaignPlan.EDGE_WEST: Rect2(bounds.position, Vector2(thick, bounds.size.y)),
-		CampaignPlan.EDGE_EAST: Rect2(Vector2(bounds.end.x - thick, bounds.position.y),
-			Vector2(thick, bounds.size.y)),
-		CampaignPlan.EDGE_NORTH: Rect2(bounds.position, Vector2(bounds.size.x, thick)),
-		CampaignPlan.EDGE_SOUTH: Rect2(Vector2(bounds.position.x, bounds.end.y - thick),
-			Vector2(bounds.size.x, thick)),
-	}
-	var visual := {
-		"fill": Color(0.16, 0.85, 0.78, 0.07),
-		"border": Color(0.35, 0.95, 0.85, 0.50),
-		"highlight": Color(0.50, 1.0, 0.90, 0.22),
-	}
-	var zones := {}
-	for edge in specs.keys():
-		var ev = EntryExitNatureScript.new()
-		ev.setup_entry(host, specs[edge], visual, edge, bounds)
-		host.add_child(ev)
-		zones[edge] = ev
-	out["entry_zones"] = zones
-	out["arena_bounds"] = bounds
-	print("[level] 战役进出口 4 个（边厚 %.0f，场地 %.0f×%.0f）"
-		% [thick, bounds.size.x, bounds.size.y])
-
-
-## 玩家站在"最近那条边"的进出口区里，**沿边位置与战略格等比例**（和战略武器同一口径），
-## 深度取区中心，车头朝场地中心。
-static func _spawn_player_in_entry(host, out: Dictionary) -> void:
-	if not is_instance_valid(host.player_assembly):
-		return
-	var zone = (out.get("entry_zones", {}) as Dictionary).get(CampaignPlan.entry_edge, null)
-	if zone == null or not is_instance_valid(zone):
-		return
-	var r: Rect2 = zone.rect
-	var bounds: Rect2 = out.get("arena_bounds", r)
-	var ratio := clampf(CampaignPlan.entry_ratio, 0.0, 1.0)
-	var m := 24.0
-	var p := r.get_center()
-	match CampaignPlan.entry_edge:
-		CampaignPlan.EDGE_WEST, CampaignPlan.EDGE_EAST:
-			# 深度取区的**内侧**（靠场地里那一侧）：外侧压在边界墙里，会被物理推出去。
-			var x := r.end.x - m if CampaignPlan.entry_edge == CampaignPlan.EDGE_WEST else r.position.x + m
-			p = Vector2(x, clampf(bounds.position.y + ratio * bounds.size.y,
-				bounds.position.y + m, bounds.end.y - m))
-		_:
-			var y := r.end.y - m if CampaignPlan.entry_edge == CampaignPlan.EDGE_NORTH else r.position.y + m
-			p = Vector2(
-				clampf(bounds.position.x + ratio * bounds.size.x,
-					bounds.position.x + m, bounds.end.x - m),
-				y)
-	host.player_assembly.global_position = p
-	host.player_assembly.rotation = (bounds.get_center() - p).angle()
-	out["spawn"] = p
-	out["spawn_consumed"] = false
-	print("[campaign] 玩家从%s %.2f 处进场：出生在进出口区 %s" % [
-		CampaignPlan.edge_label(CampaignPlan.entry_edge), ratio, str(p)])
+		if NatureMaterialsScript.is_boundary(StringName(String(r.get("material", "")))):
+			out.append(r)
+	return out
 
 
 # ---------------------------------------------------------------- 地图
@@ -585,7 +473,7 @@ static func _build_map(host, map_id: String, inline_regions = null) -> Dictionar
 				var ev_id := NatureMaterialsScript.event_id(mat)
 				# 战役的出场只走四边进出口（要记录"哪条边 + 比例"回战略图）；
 				# 地图里老的撤离点只在自由任务 / 联机里保留。
-				if _is_campaign() and ev_id == &"evac":
+				if CampaignEntry.is_campaign() and ev_id == &"evac":
 					continue
 				var ev_script = EVENT_KINDS.get(ev_id, null)
 				if ev_script == null:

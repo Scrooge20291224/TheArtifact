@@ -1,4 +1,4 @@
-extends Node2D
+extends "res://engine/view/level_phase.gd"
 
 ## 空投布场导演（DESIGN §26.12 P4b）：带编队进关后，**先把载具放下来再开打**。
 ##
@@ -7,8 +7,9 @@ extends Node2D
 ## 这里把落点交回玩家：轮廓跟着鼠标走，**轮廓里有墙 / 矮障碍 / 载具，或者出了场地，就放不下**。
 ## 设定上这就是空投：放不下的（含玩家没放的）这一程没上飞机，留在舰队。
 ##
-## 与 `strike_mission.gd` 同一类导演节点：自建相机、接管输入、自己 `_draw`。
-## 布场期间关卡的物理与 AI 整段停住（`arena._physics_process` 见到这个节点只 tick 它），
+## 与 `strike_mission.gd` 同一类导演节点（公共部分在 `engine/view/level_phase.gd`：
+## 自建相机、贴边平移、状态行、输入接管）；这里只写"什么算合法落点"与轮廓绘制。
+## 布场期间世界被挂起（`arena.suspend_world`）：物理与 AI 都不跑，
 ## 所以"敌人在你找落点时开枪"这种事先不会发生。
 ##
 ## 三条规则（用户 2026-12-17 拍板）：
@@ -18,8 +19,6 @@ extends Node2D
 ##   3) Esc = 取消整场（同"主控车没放"）。
 
 const CampaignPlan = preload("res://engine/strategy/campaign_plan.gd")
-const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
-const StrikePlan = preload("res://engine/strategy/strike_plan.gd")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 
 const STRATEGY_SCENE := "res://game/scenes/strategy_map.tscn"
@@ -31,12 +30,8 @@ const C_BAD_FILL := Color(1.0, 0.30, 0.25, 0.12)
 const C_PLACED := Color(0.55, 0.85, 1.0, 0.75)
 const C_PLACED_FILL := Color(0.45, 0.75, 1.0, 0.08)
 const C_BOUND := Color(0.45, 0.70, 1.0, 0.22)
-const C_TEXT := Color(0.92, 0.96, 1.0, 0.96)
 const C_WARN := Color(1.0, 0.82, 0.55, 0.96)
 
-## 观瞄相机：满偏（鼠标贴边）时的平移速度（px/s），与打击观瞄同一口径
-const PAN_SPEED := 1100.0
-const PAN_DEADZONE := 0.12
 ## 判定收紧量：边缘正好贴墙时，物理会判成"已经挤上了"
 const EPS := 2.0
 ## 场地内缩：贴边落地会被边界墙挤压、物理一推就飞出视野
@@ -44,69 +39,73 @@ const BOUND_INSET := 70.0
 ## 两台载具之间至少留的空隙
 const BLOCK_GAP := 20.0
 
-var host = null
-
-## 这一程要放的载具（顺序 = `CampaignPlan.deploy_ids`，第 0 台是主控车）
+## 这一程要放的载具清单，**由 arena 注入**：`[{id, box}]`，第 0 台是主控车。
+##
+## 为什么不在这里查舰队账本：这一屏只负责"摆"，而"这台车多大"是账本快照
+## （`PlayerFleet.footprint_box`）的事。上一版直接在导演里查账本，结果布场跟着
+## 账本的数据形状一起变——账本改一次字段，这里就要跟着改一次，而它其实只想要一个框。
+var formation: Array = []
+## 这一程要放的载具（顺序 = `formation`，第 0 台是主控车）
 var _ids: Array = []
 ## 当前选中的下标（Q/E 切换）
 var _index := 0
 ## 已放下的落点：id → 包围盒中心（世界坐标）
 var _spots := {}
-## 每台的局部包围盒（AABB）：主控车用场上那台的实测值，随队用账本快照
+## 每台的局部包围盒（AABB）：随队用注入的账本快照，主控车用场上那台的实测值
 var _boxes := {}
 
 var _main = null
 var _main_box := Rect2()
 var _main_orig_pos := Vector2.ZERO
 var _main_orig_rot := 0.0
-var _main_layer := 0
-var _main_mask := 0
-var _main_visible := true
-var _main_frozen := false
 
-var _cam: Camera2D = null
-var _hud: Label = null
-var _hud_bg: ColorRect = null
 var _legal := false
 var _reason := ""
 var _hint := ""
 var _done := false
 
 
-func setup(p_host) -> void:
-	host = p_host
+## 这一屏要压住内容层的引导层（它挂在 11）。
+func hud_layer_id() -> int:
+	return 12
+
+
+func _on_setup() -> void:
 	_ids = []
-	for id in CampaignPlan.deploy_ids:
-		_ids.append(String(id))
+	_boxes = {}
+	for item in formation:
+		if not (item is Dictionary):
+			continue
+		var id := String((item as Dictionary).get("id", ""))
+		if id.is_empty():
+			continue
+		_ids.append(id)
+		var box: Rect2 = (item as Dictionary).get("box", Rect2())
+		# 账本查不到那种（快照坏了）给一个摆得下的方框，别让一台车卡住整场布场
+		_boxes[id] = box if box.size.x > 0.0 and box.size.y > 0.0 \
+			else Rect2(Vector2(-60.0, -60.0), Vector2(120.0, 120.0))
 	if _ids.is_empty():
 		# 防御：没有编队就不该进来，直接放行，别把玩家困在一个空布场里
 		host.finish_deploy_placement()
 		queue_free()
 		return
-	_boxes = {}
-	for id in _ids:
-		var rec: Dictionary = PlayerFleet.find(id)
-		_boxes[id] = PlayerFleet.spec_box(rec) if not rec.is_empty() \
-			else Rect2(Vector2(-60.0, -60.0), Vector2(120.0, 120.0))
 	# 主控车**已经在场**（arena 按老路径生成、内容层可能还给它外挂了模块），
 	# 布场期间把它静音：隐身、去碰撞、冻结。它既是"还没空投的那台"，
 	# 也不该成为自己落点的障碍。
 	_main = host.player_assembly
 	_park_main()
 	if is_instance_valid(_main):
-		var measured := _body_box(_main)
+		var measured: Rect2 = _main.local_aabb()
 		if measured.size.x > 1.0 and measured.size.y > 1.0:
 			_boxes[_ids[0]] = measured
 			_main_box = measured
-	InputSources.mouse_fire_held = false
 	_index = 0
-	_build_camera(_bounds().get_center())
-	_build_hud()
+	build_camera(bounds().get_center())
 	_refresh_legality()
 	_refresh_status()
 	print("[deploy] 空投布场：%d 台待放（主控 %s · %.0f×%.0f）· 场地 %s" % [
 		_ids.size(), String(_ids[0]), box_of(String(_ids[0])).size.x,
-		box_of(String(_ids[0])).size.y, str(_bounds())])
+		box_of(String(_ids[0])).size.y, str(bounds())])
 
 
 # ---------------------------------------------------------------- 输入
@@ -161,7 +160,7 @@ func select(id: String) -> bool:
 func tick(delta: float) -> void:
 	if _done:
 		return
-	_tick_aim_camera(delta)
+	pan_camera_by_mouse(delta)
 	_refresh_legality()
 	_refresh_status()
 	queue_redraw()
@@ -205,7 +204,7 @@ func legal_at(centre: Vector2, box: Rect2, ignore_id := "") -> Dictionary:
 	if box.size.x <= 0.0 or box.size.y <= 0.0:
 		return {"ok": false, "reason": "这台载具量不出轮廓"}
 	var rect := Rect2(centre - box.size * 0.5, box.size)
-	if not _bounds().grow(-BOUND_INSET).encloses(rect):
+	if not bounds().grow(-BOUND_INSET).encloses(rect):
 		return {"ok": false, "reason": "超出场地"}
 	for id in _spots.keys():
 		if String(id) == ignore_id:
@@ -242,10 +241,10 @@ func find_legal_centre(id: String, from := Vector2.INF) -> Vector2:
 	var box := box_of(id)
 	if box.size.x <= 0.0:
 		return Vector2.INF
-	var centre := from if from.is_finite() else _bounds().get_center()
+	var centre := from if from.is_finite() else bounds().get_center()
 	# 步长跟形体走：巨舰走大步（否则环形扫描要绕几十圈），小车走小步（否则缝隙里进不去）
 	var step := clampf(minf(box.size.x, box.size.y) * 0.5, 40.0, 200.0)
-	var rings := int(ceil(maxf(_bounds().size.x, _bounds().size.y) / step)) + 1
+	var rings := int(ceil(maxf(bounds().size.x, bounds().size.y) / step)) + 1
 	for ring in range(0, rings):
 		for iy in range(-ring, ring + 1):
 			for ix in range(-ring, ring + 1):
@@ -327,35 +326,23 @@ func _abort(note: String) -> void:
 
 # ---------------------------------------------------------------- 主控车的"静音"与归位
 
+## 把主控车"收起来"：它已经进场了（进场点就是轮廓的起点），但这一程还没放下。
+## 隐藏 / 不碰撞 / 不参与物理是**引擎给的被动状态**（`AssemblyBody.set_dormant`）——
+## 这里只记住"原来摆在哪"，用来在取消时退回原处。
 func _park_main() -> void:
 	if not is_instance_valid(_main):
 		return
 	_main_orig_pos = _main.global_position
 	_main_orig_rot = _main.rotation
-	_main_layer = _main.collision_layer
-	_main_mask = _main.collision_mask
-	_main_visible = _main.visible
-	_main_frozen = _main.freeze
-	_main.visible = false
-	_main.collision_layer = 0
-	_main.collision_mask = 0
-	_main.linear_velocity = Vector2.ZERO
-	_main.angular_velocity = 0.0
-	_main.freeze = true
+	_main.set_dormant(true)
 	if _main_box.size.x <= 0.0:
-		var rec: Dictionary = PlayerFleet.find(String(_ids[0])) if not _ids.is_empty() else {}
-		_main_box = PlayerFleet.spec_box(rec) if not rec.is_empty() else Rect2()
+		_main_box = box_of(String(_ids[0])) if not _ids.is_empty() else Rect2()
 
 
 ## 归位：`centre` 有效 = 按落点放下；否则原样退回进场点（取消 / 没放）。
 func _restore_main(centre := Vector2.INF) -> void:
 	if not is_instance_valid(_main):
 		return
-	_main.visible = _main_visible
-	_main.collision_layer = _main_layer
-	_main.collision_mask = _main_mask
-	_main.linear_velocity = Vector2.ZERO
-	_main.angular_velocity = 0.0
 	if centre.is_finite():
 		# 轮廓不旋转：AABB 中心就是"落点 → 原点"的偏移
 		_main.rotation = 0.0
@@ -363,91 +350,13 @@ func _restore_main(centre := Vector2.INF) -> void:
 	else:
 		_main.global_position = _main_orig_pos
 		_main.rotation = _main_orig_rot
-	_main.freeze = _main_frozen
+	# 先摆好位姿再解除静音：解冻那一刻速度必须已经是 0，否则会被物理弹飞。
+	_main.linear_velocity = Vector2.ZERO
+	_main.angular_velocity = 0.0
+	_main.set_dormant(false)
 
 
-## 装配体的实测 AABB（含外挂模块）。量不出来返回空矩形。
-static func _body_box(asm) -> Rect2:
-	var lo := Vector2(INF, INF)
-	var hi := Vector2(-INF, -INF)
-	if not is_instance_valid(asm):
-		return Rect2()
-	for m in asm.modules:
-		if not is_instance_valid(m) or m.def == null:
-			continue
-		var xf: Transform2D = m.local_xform
-		for p in m.def.polygon:
-			var q: Vector2 = xf * p
-			lo = lo.min(q)
-			hi = hi.max(q)
-	if not (lo.is_finite() and hi.is_finite()):
-		return Rect2()
-	return Rect2(lo, hi - lo)
-
-
-# ---------------------------------------------------------------- 场地
-
-## 这一关的场地：战役进出口给的是真实关卡边界；没有就回落到战术关默认矩形。
-func _bounds() -> Rect2:
-	var res = host.get_meta(&"level_load", null)
-	if res is Dictionary:
-		var b = (res as Dictionary).get("arena_bounds", null)
-		if b is Rect2 and (b as Rect2).size.x > 1.0 and (b as Rect2).size.y > 1.0:
-			return b
-	return StrikePlan.ARENA_BOUNDS
-
-
-# ---------------------------------------------------------------- 相机
-
-func _build_camera(at: Vector2) -> void:
-	if _cam != null:
-		return
-	_cam = Camera2D.new()
-	_cam.global_position = at
-	add_child(_cam)
-	_cam.enabled = true
-	_cam.make_current()
-
-
-## 鼠标离屏幕中心越远，平移越快；回到中心就停（与打击观瞄同一套手感）。
-func _tick_aim_camera(delta: float) -> void:
-	if _cam == null:
-		return
-	var half := get_viewport_rect().size * 0.5
-	if half.x <= 0.0 or half.y <= 0.0:
-		return
-	var mouse := get_viewport().get_mouse_position()
-	var off := Vector2(_pan_axis(mouse.x - half.x, half.x),
-		_pan_axis(mouse.y - half.y, half.y)).limit_length(1.0)
-	if off == Vector2.ZERO:
-		return
-	var b := _bounds()
-	_cam.global_position = Vector2(
-		clampf(_cam.global_position.x + off.x * PAN_SPEED * delta, b.position.x, b.end.x),
-		clampf(_cam.global_position.y + off.y * PAN_SPEED * delta, b.position.y, b.end.y))
-
-
-func _pan_axis(d: float, half: float) -> float:
-	var t: float = clampf(d / half, -1.0, 1.0)
-	if absf(t) <= PAN_DEADZONE:
-		return 0.0
-	return signf(t) * (absf(t) - PAN_DEADZONE) / (1.0 - PAN_DEADZONE)
-
-
-# ---------------------------------------------------------------- 界面
-
-func _build_hud() -> void:
-	var layer := CanvasLayer.new()
-	layer.layer = 12
-	add_child(layer)
-	_hud_bg = ColorRect.new()
-	_hud_bg.color = Color(0.05, 0.06, 0.08, 0.78)
-	layer.add_child(_hud_bg)
-	_hud = Label.new()
-	_hud.add_theme_font_size_override("font_size", 16)
-	_hud.add_theme_color_override("font_color", C_TEXT)
-	layer.add_child(_hud)
-
+# ---------------------------------------------------------------- 界面（基座）
 
 func _refresh_legality() -> void:
 	if _ids.is_empty():
@@ -460,9 +369,10 @@ func _refresh_legality() -> void:
 	_reason = String(v["reason"])
 
 
-## 状态行两行：现状 + 操作。永远写清"已放下几台"，免得玩家以为漏了谁。
+## 状态行三行：现状 + 这一处能不能放 + 操作。永远写清"已放下几台"，
+## 免得玩家以为漏了谁。
 func _refresh_status() -> void:
-	if _hud == null or _ids.is_empty():
+	if _ids.is_empty():
 		return
 	var id := current_id()
 	var box := box_of(id)
@@ -472,13 +382,8 @@ func _refresh_status() -> void:
 	var what := _hint
 	if what.is_empty():
 		what = "可放" if _legal else _reason
-	_hud.text = "%s\n%s\nQ/E 切换载具 · 鼠标移动轮廓 · 左键放下 · Enter 出击 · Esc 取消" % [head, what]
-	_hud.add_theme_color_override("font_color", C_TEXT if _legal else C_WARN)
-	var size := _hud.get_minimum_size()
-	var vp := get_viewport_rect().size
-	_hud.position = Vector2((vp.x - size.x) * 0.5, 18.0)
-	_hud_bg.position = _hud.position + Vector2(-10.0, -4.0)
-	_hud_bg.size = size + Vector2(20.0, 8.0)
+	set_hud("%s\n%s\nQ/E 切换载具 · 鼠标移动轮廓 · 左键放下 · Enter 出击 · Esc 取消"
+		% [head, what], C_TEXT if _legal else C_WARN)
 
 
 ## 只取 id 的尾巴（`npc:xxx@3,4` → `xxx@3,4`），一长串 id 会把状态行撑爆。
@@ -492,7 +397,7 @@ func _short(id: String) -> String:
 func _draw() -> void:
 	if _ids.is_empty():
 		return
-	draw_rect(_bounds().grow(-BOUND_INSET), C_BOUND, false, 2.0)
+	draw_rect(bounds().grow(-BOUND_INSET), C_BOUND, false, 2.0)
 	for id in _spots.keys():
 		var box := box_of(String(id))
 		var c: Vector2 = _spots[id]

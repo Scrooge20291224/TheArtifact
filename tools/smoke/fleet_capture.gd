@@ -22,6 +22,8 @@ const EventBusScript = preload("res://engine/core/event_bus.gd")
 const DemoDefs = preload("res://game/prefabs/demo_defs.gd")
 
 const CELL := Vector2i(7, 9)
+## 旧档 `fleet.json`（只读迁移来源）
+const LEGACY_FLEET := "user://strategy/fleet.json"
 
 ## `Fleet.record(host, ...)` 从 host 上读这两个口，所以本测试脚本自己当 host。
 var player_assembly = null
@@ -35,9 +37,9 @@ var _ledger_backup := ""
 
 
 func _ready() -> void:
-	_fleet_backup = _read_text(Fleet.PATH)
+	_fleet_backup = _read_text(LEGACY_FLEET)
 	_ledger_backup = _read_text(PlayerFleet.PATH)
-	Fleet.clear()
+	PlayerFleet.clear()
 	var bus := EventBusScript.new()
 	var life := LifecycleScript.new()
 	_bake = BakeServiceScript.new(self)
@@ -94,9 +96,9 @@ func _ready() -> void:
 	var npc_recs: Array = get_meta(&"level_load")["npcs"]
 	_check(bool(npc_recs[1].get("captured", false)), "被捕获的记录打了 captured 标记（副本会剔除它）")
 	_check(not bool(npc_recs[0].get("captured", false)), "没捕获的记录不受影响")
-	var doc := _read_fleet()
-	var ships: Array = doc.get("ships", [])
-	_check(ships.size() == 1, "舰队文件里有 1 艘（实际 %d）" % ships.size())
+	# 记录形状直接看 `record()` 交回来的清单（舰队只有一个真源：账本，不再另写 fleet.json）
+	var ships: Array = rec.get("ships", [])
+	_check(ships.size() == 1, "record() 交回 1 艘（实际 %d）" % ships.size())
 	if ships.size() == 1:
 		var s: Dictionary = ships[0]
 		_check(String(s.get("kind", "")) == "npc", "船的种类记成 npc（%s）" % String(s.get("kind", "")))
@@ -112,11 +114,12 @@ func _ready() -> void:
 			"账本里的载具有模块快照（%d 块）" % (v.get("modules", []) as Array).size())
 		_check(bool(PlayerFleet.cruise_of(v)["known"]), "账本里的载具算得出巡航速度")
 
-	# ④ 清空
-	Fleet.clear()
+	# ④ 清空（舰队只有一个真源：账本。旧档 `fleet.json` 不再被写，只作迁移来源）
 	PlayerFleet.clear()
-	_check(Fleet.count() == 0, "clear() 之后内存里的舰队为空")
-	_check((_read_fleet().get("ships", []) as Array).is_empty(), "clear() 之后文件里的舰队为空")
+	_check(PlayerFleet.count() == 0, "clear() 之后账本里没有载具")
+	var ledger = JSON.parse_string(_read_text(PlayerFleet.PATH))
+	_check(ledger is Dictionary and ((ledger as Dictionary).get("vehicles", []) as Array).is_empty(),
+		"clear() 之后账本文件里也没有载具")
 
 	print("[smoke] 失败 %d" % _fail)
 	_restore_fleet()
@@ -125,8 +128,9 @@ func _ready() -> void:
 	get_tree().quit(_fail)
 
 
+## 旧档 `fleet.json` 只是迁移来源：本测试不再写它，但会先把玩家的原文件备份/还原。
 func _restore_fleet() -> void:
-	_restore_text(Fleet.PATH, _fleet_backup)
+	_restore_text(LEGACY_FLEET, _fleet_backup)
 
 
 ## 存档原样写回：备份为空 = 测前本来就没有这个文件，删掉即可。
@@ -149,15 +153,6 @@ func _read_text(path: String) -> String:
 	var text := f.get_as_text()
 	f.close()
 	return text
-
-
-func _read_fleet() -> Dictionary:
-	var f := FileAccess.open(Fleet.PATH, FileAccess.READ)
-	if f == null:
-		return {}
-	var doc = JSON.parse_string(f.get_as_text())
-	f.close()
-	return doc if doc is Dictionary else {}
 
 
 func _check(cond: bool, what: String) -> void:

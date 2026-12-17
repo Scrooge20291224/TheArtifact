@@ -1,4 +1,4 @@
-extends Node2D
+extends "res://engine/view/level_phase.gd"
 
 ## 巡航导弹打击导演（DESIGN §25.14）：从战略地图带计划进关卡后，**唯一**负责这一发的节点。
 ##
@@ -21,23 +21,14 @@ const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const STRATEGY_SCENE := "res://game/scenes/strategy_map.tscn"
 
 const C_AIM := Color(1.0, 0.55, 0.40, 0.95)
-const C_TEXT := Color(1.0, 0.86, 0.66, 0.95)
 const C_TRACK := Color(1.0, 0.62, 0.28, 0.55)
 ## 核辐射区的可见范围（引擎那片 DamageNature 只有特效，这里补一圈实线）
 const C_RAD := Color(0.55, 1.0, 0.45, 0.85)
 const C_RAD_FILL := Color(0.45, 0.95, 0.40, 0.10)
-## 观瞄相机：满偏（鼠标贴边）时的平移速度（px/s）
-const PAN_SPEED := 1100.0
-## 屏幕中心这块死区里不移动（占半宽的一半），免得想点中心目标时镜头一直漂
-const PAN_DEADZONE := 0.12
 ## 打击观测：镜头追弹的跟随强度（每秒收敛比例）
 const FOLLOW_K := 5.0
 
-var host = null
 var mode := StrikePlan.MODE_NONE
-
-## 导演自己的相机（没有玩家载具，所以不挂在任何车上）
-var _cam: Camera2D = null
 
 var _warhead := StrikePlan.WARHEAD_HE
 var _target_world := Vector2.ZERO
@@ -55,23 +46,19 @@ var _impact := Vector2.ZERO
 var _radiation = null
 var _rad_radius := 0.0
 var _time := 0.0
-var _status := ""
-
-var _hud: Label
-var _hud_bg: ColorRect
 
 
+## 先定"这一发是什么"，再交给基座（`_on_setup()` 要靠 mode 分支）。
 func setup(p_host) -> void:
-	host = p_host
 	mode = StrikePlan.mode
 	_warhead = StrikePlan.warhead
 	_target_world = StrikePlan.target_world()
-	_build_hud()
-	# 两种模式都没有玩家载具：接管输入、开火标志当场归零，
-	# 否则"按着左键切场景"会把它留成 true。
-	InputSources.mouse_fire_held = false
+	super.setup(p_host)
+
+
+func _on_setup() -> void:
 	if mode == StrikePlan.MODE_TARGETING:
-		_build_camera(StrikePlan.ARENA_BOUNDS.get_center())
+		build_camera(StrikePlan.ARENA_BOUNDS.get_center())
 		_set_status("观瞄：移动鼠标平移镜头 · 左键设定打击点 · Esc 取消回战略地图")
 		print("[strike] 观瞄模式：格 %d,%d · 弹头 %s → 在关卡里点一个打击点"
 			% [StrikePlan.cell.x, StrikePlan.cell.y, StrikePlan.warhead_label(_warhead)])
@@ -79,7 +66,7 @@ func setup(p_host) -> void:
 	if mode == StrikePlan.MODE_STRIKE:
 		_place_target()
 		_launch()
-		_build_camera(_last_pos)
+		build_camera(_last_pos)
 		_set_status("巡航导弹进场 · 高度 %.0f · Esc 返回战略地图" % _last_altitude)
 
 
@@ -143,7 +130,7 @@ func _handle_strike_input(event: InputEvent) -> void:
 func tick(delta: float) -> void:
 	_time += delta
 	if mode == StrikePlan.MODE_TARGETING:
-		_tick_aim_camera(delta)
+		pan_camera_by_mouse(delta)
 		queue_redraw()
 		return
 	if mode != StrikePlan.MODE_STRIKE:
@@ -151,7 +138,7 @@ func tick(delta: float) -> void:
 	if is_instance_valid(_missile):
 		_last_pos = _missile.global_position
 		_last_altitude = _missile.altitude
-		_follow_camera(_last_pos, delta)
+		follow_camera(_last_pos, delta, FOLLOW_K)
 		_set_status("巡航导弹 · 高度 %.0f · 距目标 %.0f · Esc 返回战略地图" % [
 			_missile.altitude, _last_pos.distance_to(_target_world)])
 		queue_redraw()
@@ -159,7 +146,7 @@ func tick(delta: float) -> void:
 	if not _done:
 		_finish()
 	# 打完镜头停在落点：核辐射圈必须看得见
-	_follow_camera(_impact, delta)
+	follow_camera(_impact, delta, FOLLOW_K)
 	queue_redraw()
 
 
@@ -206,56 +193,10 @@ func _finish() -> void:
 		"命中" if hit else "未命中", StrikePlan.warhead_label(_warhead)])
 
 
-# ---------------------------------------------------------------- 相机
-
-func _build_camera(at: Vector2) -> void:
-	if _cam != null:
-		return
-	_cam = Camera2D.new()
-	_cam.global_position = at
-	add_child(_cam)
-	_cam.enabled = true
-	_cam.make_current()
-
-
-## 观测：镜头追着弹体（没有玩家载具可跟，也就不会出现"镜头锁在出生点"）。
-func _follow_camera(at: Vector2, delta: float) -> void:
-	if _cam == null:
-		return
-	var k := clampf(delta * FOLLOW_K, 0.0, 1.0)
-	_cam.global_position = _cam.global_position.lerp(at, k)
-	var b := StrikePlan.ARENA_BOUNDS
-	var margin := 260.0
-	_cam.global_position = Vector2(
-		clampf(_cam.global_position.x, b.position.x - margin, b.end.x + margin),
-		clampf(_cam.global_position.y, b.position.y - margin, b.end.y + margin))
-
-
-## 观瞄：鼠标离屏幕中心越远，平移越快；回到中心就停。
-func _tick_aim_camera(delta: float) -> void:
-	if _cam == null:
-		return
-	var half := get_viewport_rect().size * 0.5
-	if half.x <= 0.0 or half.y <= 0.0:
-		return
-	var mouse := get_viewport().get_mouse_position()
-	var off := Vector2(
-		_pan_axis(mouse.x - half.x, half.x),
-		_pan_axis(mouse.y - half.y, half.y)).limit_length(1.0)
-	if off == Vector2.ZERO:
-		return
-	var b := StrikePlan.ARENA_BOUNDS
-	_cam.global_position = Vector2(
-		clampf(_cam.global_position.x + off.x * PAN_SPEED * delta, b.position.x, b.end.x),
-		clampf(_cam.global_position.y + off.y * PAN_SPEED * delta, b.position.y, b.end.y))
-
-
-## 把"鼠标离中心的距离"归一成 -1..1：死区内为 0，之后线性放大。
-func _pan_axis(d: float, half: float) -> float:
-	var t: float = clampf(d / half, -1.0, 1.0)
-	if absf(t) <= PAN_DEADZONE:
-		return 0.0
-	return signf(t) * (absf(t) - PAN_DEADZONE) / (1.0 - PAN_DEADZONE)
+# ---------------------------------------------------------------- 相机（基座）
+##
+## 自建相机、贴边平移、追焦都在 `engine/view/level_phase.gd` 里；
+## 这里只剩"追谁、追多快"（`follow_camera(at, delta, FOLLOW_K)`）。
 
 
 func _back_to_strategy(note: String, clear_plan: bool) -> void:
@@ -266,34 +207,12 @@ func _back_to_strategy(note: String, clear_plan: bool) -> void:
 	get_tree().change_scene_to_file(STRATEGY_SCENE)
 
 
-# ---------------------------------------------------------------- 界面
-
-func _build_hud() -> void:
-	var layer := CanvasLayer.new()
-	layer.layer = 4
-	add_child(layer)
-	_hud_bg = ColorRect.new()
-	_hud_bg.color = Color(0.05, 0.06, 0.08, 0.72)
-	layer.add_child(_hud_bg)
-	_hud = Label.new()
-	_hud.add_theme_font_size_override("font_size", 16)
-	_hud.add_theme_color_override("font_color", C_TEXT)
-	layer.add_child(_hud)
-
+# ---------------------------------------------------------------- 界面（基座）
 
 ## 状态行永远带弹头前缀：玩家不该靠猜"刚才打的是核还是常规"。
 func _set_status(text: String) -> void:
-	_status = text
-	if _hud == null:
-		return
-	_hud.text = "【%s】%s" % [StrikePlan.warhead_label(_warhead), text]
-	_hud.add_theme_color_override("font_color",
+	set_hud("【%s】%s" % [StrikePlan.warhead_label(_warhead), text],
 		Color(0.72, 1.0, 0.62) if _warhead == StrikePlan.WARHEAD_NUKE else C_TEXT)
-	var size := _hud.get_minimum_size()
-	var vp := get_viewport_rect().size
-	_hud.position = Vector2((vp.x - size.x) * 0.5, 18.0)
-	_hud_bg.position = _hud.position + Vector2(-10.0, -4.0)
-	_hud_bg.size = size + Vector2(20.0, 8.0)
 
 
 # ---------------------------------------------------------------- 绘制

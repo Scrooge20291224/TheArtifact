@@ -12,27 +12,11 @@ extends RefCounted
 ##     关卡加载器不读它，但排查"这关是从哪来的"时它是唯一的记录。
 
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
+## 地图定义（读 / 校验 / 取地形）归它；这里只负责"按地形造一份关卡副本"。
+const StrategyMapDef = preload("res://engine/strategy/map_def.gd")
 
 ## 生成产物目录（相对 `user://`）。与关卡文件本身解耦：`--level` 仍可指向任意路径。
 const OUT_DIR := "user://strategy/levels"
-
-
-## 格子的地形标签：`zones` 里**后写的区间盖住前面的**（默认区一般写在最前面）。
-static func tag_at(map: Dictionary, cell: Vector2i) -> String:
-	var tag := String(map.get("default_tag", "open"))
-	for z in map.get("zones", []):
-		if z is Dictionary and _zone_has(z, cell):
-			tag = String(z.get("tag", tag))
-	return tag
-
-
-## 标签 → 模板路径。没配模板的标签回落到默认标签的模板（不让某格"无模板可用"）。
-static func template_path(map: Dictionary, tag: String) -> String:
-	var t: Dictionary = map.get("templates", {})
-	var p := String(t.get(tag, ""))
-	if p.is_empty():
-		p = String(t.get(String(map.get("default_tag", "open")), ""))
-	return p
 
 
 ## 这一格对应的关卡文件路径（`user://` 绝对路径，可直接交给 ContentResolver）。
@@ -84,9 +68,9 @@ static func clear_all() -> int:
 ## 返回 `{ok, path, created, tag, template, error}`：
 ##   `created=true`  = 本次新生成（第一次进这一格）；
 ##   `created=false` = 文件早就有了，直接复用（**没有写盘**）。
-static func ensure_level(map: Dictionary, cell: Vector2i) -> Dictionary:
-	var tag := tag_at(map, cell)
-	var tpl := template_path(map, tag)
+static func ensure_level(map: StrategyMapDef, cell: Vector2i) -> Dictionary:
+	var tag := map.tag_at(cell)
+	var tpl := map.template_path(tag)
 	var out := {
 		"ok": false, "path": level_path(cell), "created": false,
 		"tag": tag, "template": tpl, "error": "",
@@ -124,15 +108,3 @@ static func ensure_level(map: Dictionary, cell: Vector2i) -> Dictionary:
 	out["ok"] = true
 	out["created"] = true
 	return out
-
-
-## 区间判定：`rect = [x, y, 宽, 高]`，**单位是格**，左闭右开。
-static func _zone_has(zone: Dictionary, cell: Vector2i) -> bool:
-	var r = zone.get("rect", [])
-	if not (r is Array) or r.size() < 4:
-		return false
-	var x0 := float(r[0])
-	var y0 := float(r[1])
-	var w := float(r[2])
-	var h := float(r[3])
-	return cell.x >= x0 and cell.y >= y0 and cell.x < x0 + w and cell.y < y0 + h

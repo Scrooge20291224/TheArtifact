@@ -792,6 +792,18 @@ func _build_task_label() -> void:
 	layer.add_child(_tip_label)
 
 
+## 关前阶段（空投布场 / 观瞄打击）挂起世界时，内容层把自己的覆盖层收起来
+## （DESIGN §26.12.2）。这是**唯一**对外的挂起钩子：`arena` 不认识 `_intro`，
+## 只认这个方法名——别的关卡只要实现同名方法就会被一起挂起。
+func set_suspended(on: bool) -> void:
+	if not is_instance_valid(_intro):
+		return
+	_intro.visible = not on
+	# 引导层靠"任意键"关掉自己：挂起期间玩家的按键都属于关前阶段，
+	# 不禁用的话 Q/E 第一个键就把教学层吞了。
+	_intro.process_mode = Node.PROCESS_MODE_DISABLED if on else Node.PROCESS_MODE_INHERIT
+
+
 ## 试玩引导：开局铺一层说明，按任意键收起。
 ## 只做在正式关卡里——调试分支一进去就该看到判据文字，不需要这一层。
 ## `_intro_seen` 是静态的：Enter 重开会重建整个关卡，第二次起不再挡屏。

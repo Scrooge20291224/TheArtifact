@@ -11,17 +11,10 @@ extends Control
 
 const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
 const CampaignPlan = preload("res://engine/strategy/campaign_plan.gd")
+## 配色 / 面板 / 标签的跨屏基线（三屏统一，改一处即可）。
+const UITheme = preload("res://engine/view/ui_theme.gd")
 const StrategyMapScene := "res://game/scenes/strategy_map.tscn"
 const ARENA := "res://game/scenes/arena.tscn"
-
-const C_BG := Color(0.055, 0.063, 0.078)
-const C_PANEL := Color(0.10, 0.11, 0.135, 0.96)
-const C_TEXT := Color(0.90, 0.92, 0.96)
-const C_DIM := Color(0.62, 0.66, 0.74)
-const C_OK := Color(0.42, 0.86, 0.52)
-const C_WARN := Color(1.0, 0.76, 0.42)
-const C_BAD := Color(0.96, 0.48, 0.42)
-const C_PICK := Color(0.42, 0.60, 0.95)
 
 var _list: VBoxContainer
 var _summary: Label
@@ -52,25 +45,20 @@ func _unhandled_input(event: InputEvent) -> void:
 # ---------------------------------------------------------------- 界面
 
 func _build_ui() -> void:
-	var bg := ColorRect.new()
-	bg.color = C_BG
-	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
-	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bg.z_index = -2
-	add_child(bg)
+	UITheme.full_bg(self)
 
-	_title = _label(20)
+	_title = UITheme.label(20)
 	add_child(_title)
 
 	var side := PanelContainer.new()
-	side.add_theme_stylebox_override("panel", _panel_style())
+	side.add_theme_stylebox_override("panel", UITheme.panel_style())
 	side.custom_minimum_size = Vector2(330.0, 0.0)
 	add_child(side)
 	_side = side
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", 6)
 	side.add_child(col)
-	var head := _label(14)
+	var head := UITheme.label(14)
 	head.text = "带上哪几台"
 	col.add_child(head)
 	var scroll := ScrollContainer.new()
@@ -83,16 +71,16 @@ func _build_ui() -> void:
 	scroll.add_child(_list)
 
 	var box := PanelContainer.new()
-	box.add_theme_stylebox_override("panel", _panel_style())
+	box.add_theme_stylebox_override("panel", UITheme.panel_style())
 	box.custom_minimum_size = Vector2(340.0, 0.0)
 	add_child(box)
 	var pcol := VBoxContainer.new()
 	pcol.add_theme_constant_override("separation", 8)
 	box.add_child(pcol)
-	var h2 := _label(14)
+	var h2 := UITheme.label(14)
 	h2.text = "编队"
 	pcol.add_child(h2)
-	_summary = _label(13)
+	_summary = UITheme.label(13)
 	_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_summary.custom_minimum_size = Vector2(316.0, 0.0)
 	pcol.add_child(_summary)
@@ -108,31 +96,10 @@ func _build_ui() -> void:
 	pcol.add_child(back)
 	_box = box
 
-	_status = _label(13)
+	_status = UITheme.label(13)
 	_status.modulate = Color(1.0, 0.86, 0.62)
 	add_child(_status)
 	_status.text = "勾选要带的载具 · 至少一台带核心 · 无线载具只能随队 · Esc 返回"
-
-
-func _label(font_size: int) -> Label:
-	var l := Label.new()
-	l.add_theme_font_size_override("font_size", font_size)
-	l.add_theme_color_override("font_color", C_TEXT)
-	return l
-
-
-func _panel_style() -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = C_PANEL
-	sb.corner_radius_top_left = 6
-	sb.corner_radius_top_right = 6
-	sb.corner_radius_bottom_left = 6
-	sb.corner_radius_bottom_right = 6
-	sb.content_margin_left = 10
-	sb.content_margin_right = 10
-	sb.content_margin_top = 8
-	sb.content_margin_bottom = 8
-	return sb
 
 
 func _layout() -> void:
@@ -191,9 +158,9 @@ func _refresh() -> void:
 		b.button_pressed = on
 		b.disabled = not bool(ds["ok"])
 		if bool(ds["paired"]):
-			b.modulate = C_WARN
+			b.modulate = UITheme.WARN
 		elif not bool(ds["ok"]):
-			b.modulate = C_BAD
+			b.modulate = UITheme.BAD
 		b.toggled.connect(_toggle.bind(vid))
 		_list.add_child(b)
 		_btns[vid] = b

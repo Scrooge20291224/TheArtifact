@@ -26,14 +26,16 @@ extends RefCounted
 ## 之后算速度、改模块（§26.6 P5）都只读这份快照，不再依赖场上的装配体。
 
 ## 落盘路径。**新档**从这里读；旧档（`fleet.json`）只在首次加载时**只读**迁移一次。
+const ArenaSpace = preload("res://engine/sim/world/arena_space.gd")
+
 const PATH := "user://strategy/player_fleet.json"
 const LEGACY_PATH := "user://strategy/fleet.json"
 const SCHEMA := 1
 
 ## 巡航速度的时间窗（秒）：从 0 满油门匀加速多久（§26.2）。
 const CRUISE_WINDOW_S := 60.0
-## 一个战术关 = 一格 = 3000 px（墙到墙内沿 ±1500）。
-const PX_PER_CELL := 3000.0
+## 一个战术关 = 一格（长度真源在 `arena_space.gd`）。
+const PX_PER_CELL := ArenaSpace.CELL
 ## 物理标定（都是已有设定的推论，不是新拍的数字）：
 ##   * 1 px = 1 cm = 0.01 m（子弹按 20 mm 弹头长、弹体 2 px，§26.2 绝对尺度锚点）；
 ##   * 1 质量单位 ≈ 1 t：质量 = 面积 × 密度 × MASS_PER_AREA_DENSITY(0.0002) × 0.6，
@@ -572,56 +574,48 @@ static func fleet_fuel_per_cell() -> float:
 
 
 ## 这台车的**包围盒**（装配体局部坐标，AABB）。
-## 进关卡排开用它，而不是外接圆：母舰是 1800×1800 的**空心框**，外接圆半径 1273 px
-## 会把整个 3000 px 场地占满，任何小车都"塞不下"；包围盒才是它真正占的地方。
-## 没有多边形列的老记录退回"按面积当正方形"。
+## 进关卡排开、空投落点判定都用它，而不是外接圆：母舰是 1800×1800 的**空心框**，
+## 外接圆半径 1273 px 会把整个 3000 px 场地占满，任何小车都"塞不下"；
+## 包围盒才是它真正占的地方。没有多边形列的老记录退回"按面积当正方形"。
 static func footprint_box(v: Dictionary) -> Rect2:
 	var lo := Vector2(INF, INF)
 	var hi := Vector2(-INF, -INF)
 	for r in v.get("modules", []):
 		if not (r is Dictionary) or not bool(r.get("alive", true)):
 			continue
-		var poly = r.get("polygon", [])
-		if not (poly is Array) or (poly as Array).is_empty():
+		var pts := _poly_points(r.get("polygon", []))
+		if pts.is_empty():
 			continue
 		var pos: Array = r.get("pos", [0.0, 0.0])
 		var xf := Transform2D(float(r.get("rot", 0.0)),
 			Vector2(float(pos[0]), float(pos[1])))
-		for p in poly:
-			if p is Array and (p as Array).size() >= 2:
-				var q: Vector2 = xf * Vector2(float(p[0]), float(p[1]))
-				lo = lo.min(q)
-				hi = hi.max(q)
+		for p in pts:
+			var q: Vector2 = xf * Vector2(p)
+			lo = lo.min(q)
+			hi = hi.max(q)
 	if not (lo.is_finite() and hi.is_finite()):
 		var side := sqrt(maxf(payload_of(v), 1.0))
 		return Rect2(Vector2(-side, -side) * 0.5, Vector2(side, side))
 	return Rect2(lo, hi - lo)
 
 
-## 这台载具**实例化之后会占的**包围盒（装配体局部 AABB）。
-##
-## 与 `footprint_box()` 的区别：那个函数读记录里的 `polygon` 列，而真实记录里的
-## `polygon` 是**扁平浮点数组**（`[x0,y0,x1,y1,…]`，见 `_row_of`），它只认"点数组"，
-## 于是顶点一个都读不到、一路退化成"按面积当正方形"——巨型载具因此被量小一圈，
-## 落点判定就会出现"看着不重叠、实际压住"。这里直接量出生规格（与 `to_specs` 同一份），
-## 所以和场上真刚体的外形对得上。规格拿不到时退回 `footprint_box()`。
-static func spec_box(v: Dictionary) -> Rect2:
-	var lo := Vector2(INF, INF)
-	var hi := Vector2(-INF, -INF)
-	for s in to_specs(v):
-		if not (s is Dictionary):
-			continue
-		var def = (s as Dictionary).get("def", null)
-		if def == null:
-			continue
-		var xf: Transform2D = (s as Dictionary).get("xform", Transform2D.IDENTITY)
-		for p in def.polygon:
-			var q: Vector2 = xf * p
-			lo = lo.min(q)
-			hi = hi.max(q)
-	if not (lo.is_finite() and hi.is_finite()):
-		return footprint_box(v)
-	return Rect2(lo, hi - lo)
+## 记录里的 `polygon` 列是**扁平浮点数组**（`[x0,y0,x1,y1,…]`，见 `_row_of`）。
+## 老记录 / 手写记录写的是点数组，两种都认——只认一种的话，
+## 真实记录会一个顶点都读不到、整条包围盒退化成"按面积当正方形"。
+static func _poly_points(poly) -> Array:
+	if not (poly is Array) or (poly as Array).is_empty():
+		return []
+	var out: Array = []
+	if (poly as Array)[0] is Array:
+		for p in poly:
+			if p is Array and (p as Array).size() >= 2:
+				out.append(Vector2(float(p[0]), float(p[1])))
+		return out
+	var i := 0
+	while i + 1 < (poly as Array).size():
+		out.append(Vector2(float(poly[i]), float(poly[i + 1])))
+		i += 2
+	return out
 
 
 ## 把一组包围盒排进场界 `bounds`，返回每台的**中心点**（与输入同序）。

@@ -48,7 +48,7 @@ class Runner extends Node:
 			"计划跨场景存活：mode = %s" % StrikePlan.mode)
 		if arena != null:
 			_check(arena.get("player_assembly") == null, "观瞄换场后**没有**玩家载具")
-			_check(arena.get("_strike") != null, "观瞄导演在")
+			_check(arena.get("_phase") != null, "观瞄导演在")
 
 		# ② 在关卡里点目标（直接操作计划，等价于左键点一下之后回图）
 		StrikePlan.set_target(Vector2(0.62, 0.44))
@@ -68,7 +68,7 @@ class Runner extends Node:
 		_check(StrikePlan.mode == StrikePlan.MODE_STRIKE, "这一趟是打击而不是普通进关")
 		if arena != null:
 			_check(arena.get("player_assembly") == null, "观测打击**没有**玩家载具")
-			var strike = arena.get("_strike")
+			var strike = arena.get("_phase")
 			_check(strike != null, "打击导演在")
 			if strike != null:
 				_check(is_instance_valid(strike.get("_cam")), "观测打击自带相机")

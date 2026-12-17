@@ -15,8 +15,10 @@ extends RefCounted
 ## 进关卡时按 `ARENA_BOUNDS` 线性映射成世界坐标。两边用同一张矩形，
 ## 所以"在哪里点的"和"导弹落在哪里"不会错位。
 
-## 战术关的可行场地（边界墙内沿 ±1500，见 maps.json 的 wall_boundary）。
-const ARENA_BOUNDS := Rect2(-1500.0, -1500.0, 3000.0, 3000.0)
+const ArenaSpace = preload("res://engine/sim/world/arena_space.gd")
+
+## 战术关的可行场地（边界墙内沿）。**不要在别处再写一份**——真源在 `arena_space.gd`。
+const ARENA_BOUNDS := ArenaSpace.BOUNDS
 ## 进场点离边界内沿的余量：贴边出生会正好压在边界墙里。
 const ENTRY_INSET := 24.0
 ## 目标点在格内的可落范围：贴边会让导弹正好撞在边界墙上。

@@ -16,6 +16,7 @@ extends Node2D
 const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
 const StrategyMapScene = preload("res://game/scenes/strategy_map.tscn")
 const StrategyMapScript = preload("res://game/scenes/strategy_map.gd")
+const CampaignSave = preload("res://engine/strategy/campaign_save.gd")
 const FleetConfigScene = preload("res://game/scenes/fleet_config.tscn")
 const BakeServiceScript = preload("res://engine/sim/body/bake_service.gd")
 const LifecycleScript = preload("res://engine/sim/rules/lifecycle_service.gd")
@@ -31,7 +32,7 @@ var _bake = null
 func _ready() -> void:
 	_backup[PlayerFleet.PATH] = _read_text(PlayerFleet.PATH)
 	_backup[PlayerFleet.LEGACY_PATH] = _read_text(PlayerFleet.LEGACY_PATH)
-	_backup[StrategyMapScript.AVATAR_PATH] = _read_text(StrategyMapScript.AVATAR_PATH)
+	_backup[CampaignSave.AVATAR_PATH] = _read_text(CampaignSave.AVATAR_PATH)
 	_remove(PlayerFleet.PATH)
 	_remove(PlayerFleet.LEGACY_PATH)
 	PlayerFleet.clear()

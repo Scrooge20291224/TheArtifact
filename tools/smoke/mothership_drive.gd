@@ -20,6 +20,8 @@ const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const CampaignPlan = preload("res://engine/strategy/campaign_plan.gd")
 const StrategyLevelForge = preload("res://engine/strategy/level_forge.gd")
 const Fleet = preload("res://engine/strategy/fleet.gd")
+## 旧档 `fleet.json`（只读迁移来源）：本工装只做备份/还原，不再写它
+const LEGACY_FLEET := "user://strategy/fleet.json"
 const CapsScript = preload("res://game/framework/capabilities.gd")
 
 const TEMPLATE := "res://game/data/strategy/templates/yard.json"
@@ -62,9 +64,8 @@ class PadSource extends InputSource:
 
 
 func _ready() -> void:
-	# 舰队文件是全局存档：先备份，测完原样写回
-	_fleet_backup = _read_text(Fleet.PATH)
-	Fleet.clear()
+	# 旧档 `fleet.json` 只是迁移来源：先备份，测完原样写回
+	_fleet_backup = _read_text(LEGACY_FLEET)
 	print("[smoke] 母舰操舵 · 工程目录 %s" % ProjectSettings.globalize_path("res://"))
 	_path = StrategyLevelForge.level_path(CELL)
 	_make_copy(_path)
@@ -387,13 +388,13 @@ func _finish(arena) -> void:
 	get_tree().quit(_fail)
 
 
-## 舰队文件原样写回（测前没有这个文件就删掉）。
+## 旧档文件原样写回（测前没有这个文件就删掉）。
 func _restore_fleet() -> void:
 	if _fleet_backup.is_empty():
-		if FileAccess.file_exists(Fleet.PATH):
-			DirAccess.remove_absolute(ProjectSettings.globalize_path(Fleet.PATH))
+		if FileAccess.file_exists(LEGACY_FLEET):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(LEGACY_FLEET))
 		return
-	var f := FileAccess.open(Fleet.PATH, FileAccess.WRITE)
+	var f := FileAccess.open(LEGACY_FLEET, FileAccess.WRITE)
 	if f == null:
 		return
 	f.store_string(_fleet_backup)

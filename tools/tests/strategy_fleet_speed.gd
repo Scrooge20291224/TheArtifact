@@ -15,6 +15,8 @@ extends Node2D
 ## 退出码 = 失败条数（0 = 全过）。
 
 const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
+const CampaignSave = preload("res://engine/strategy/campaign_save.gd")
+const StrategyTravel = preload("res://engine/strategy/travel.gd")
 const StrategyMapScene = preload("res://game/scenes/strategy_map.tscn")
 const StrategyMapScript = preload("res://game/scenes/strategy_map.gd")
 
@@ -25,7 +27,7 @@ var _backup := {}
 
 func _ready() -> void:
 	_backup[PlayerFleet.PATH] = _read_text(PlayerFleet.PATH)
-	_backup[StrategyMapScript.AVATAR_PATH] = _read_text(StrategyMapScript.AVATAR_PATH)
+	_backup[CampaignSave.AVATAR_PATH] = _read_text(CampaignSave.AVATAR_PATH)
 
 	# 三台车：快车 1.2 格/秒、慢车 0.2 格/秒、运输船 0.4667 格/秒（甲板 2000）
 	PlayerFleet.clear()
@@ -69,13 +71,50 @@ func _ready() -> void:
 	# 全部运载（把运输船也算进去就没人自己走了）→ 退回步行，不许玩家卡死在地图上
 	PlayerFleet.clear()
 	map._refresh()
-	var walk := maxf(float(map._map.get("move_speed", 2.6)), 0.1)
+	var walk := float(map._map.walk_speed)
 	_check(is_equal_approx(float(map._speed), walk),
 		"没有舰队时退回步行速度 %.2f 格/秒（一步都走不动才是事故）" % walk)
 	_check(String(map._info.text).contains("步行"), "HUD 标成步行：%s" % String(map._info.text))
 
 	map.free()
 	await get_tree().process_frame
+
+	# 旅行规则（C4）：移动 / 扣油 / 跨格判定都在 `StrategyTravel`，场景只管画面
+	PlayerFleet.clear()
+	PlayerFleet.import_ship({"kind": "npc", "npc": "快车", "cell": [98, 98],
+		"modules": [_row(400.0, 100.0, 10000.0, 4000.0, false)]})
+	var rate: float = StrategyTravel.fuel_per_cell()
+	PlayerFleet.add_resource(&"fuel", 10.0 - StrategyTravel.fuel_left())
+	var left0: float = StrategyTravel.fuel_left()
+
+	var s1: Dictionary = StrategyTravel.step(Vector2(5.5, 4.0), Vector2.RIGHT, 1.2, 0.1, 10, 8)
+	_check(bool(s1["ok"]) and is_equal_approx(float(s1["moved"]), 0.12),
+		"走一步：位移 %.3f 格" % float(s1["moved"]))
+	_check(is_equal_approx(float(s1["burnt"]), rate * 0.12),
+		"燃料按轨迹长度扣（%.3f = %.3f/格 × 0.12）" % [float(s1["burnt"]), rate])
+	var c1: Vector2i = s1["cell"]
+	_check(not bool(s1["crossed"]) and c1 == Vector2i(5, 4), "没跨格就不算存档点")
+	_check(is_equal_approx(StrategyTravel.fuel_left(), left0 - float(s1["burnt"])), "桶里扣掉了这一段")
+
+	# 油不够：整步不做，位置原样（不半路停、不回退半格）
+	PlayerFleet.add_resource(&"fuel", -StrategyTravel.fuel_left())
+	var s2: Dictionary = StrategyTravel.step(Vector2(5.5, 4.0), Vector2.RIGHT, 1.2, 0.1, 10, 8)
+	var p2: Vector2 = s2["pos"]
+	_check(not bool(s2["ok"]) and p2 == Vector2(5.5, 4.0) and float(s2["burnt"]) == 0.0,
+		"油不够：原地不动且一滴不烧")
+	_check(String(s2["reason"]).contains("燃料不够"), "油不够要说清原因：%s" % String(s2["reason"]))
+
+	# 跨格 = 存档点；斜走不加速
+	PlayerFleet.add_resource(&"fuel", 100.0)
+	var s3: Dictionary = StrategyTravel.step(Vector2(5.9, 4.0), Vector2.RIGHT, 2.0, 0.1, 10, 8)
+	var c3: Vector2i = s3["cell"]
+	_check(bool(s3["crossed"]) and c3 == Vector2i(6, 4), "跨过格线：cell 变 (6,4)")
+	var s4: Dictionary = StrategyTravel.step(Vector2(1.0, 1.0), Vector2(1.0, 1.0), 2.0, 0.1, 10, 8)
+	_check(is_equal_approx(float(s4["moved"]), 0.2), "斜走位移仍是 0.2 格（不发生斜向加速）")
+	var s5: Dictionary = StrategyTravel.step(Vector2(1.0, 1.0), Vector2.ZERO, 2.0, 0.1, 10, 8)
+	_check(bool(s5["ok"]) and float(s5["moved"]) == 0.0 and float(s5["burnt"]) == 0.0,
+		"没有方向就不动不烧")
+
 	_restore()
 	print("[test] 通过 %d · 失败 %d" % [_pass, _fail])
 	await get_tree().process_frame

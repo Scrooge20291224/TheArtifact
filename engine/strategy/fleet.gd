@@ -1,6 +1,6 @@
 extends RefCounted
 
-## 舰队（DESIGN §25.17）：玩家离开战术图时，**逻辑链上接通的东西都跟着走**。
+## 舰队·**捕获结算**（DESIGN §25.17）：玩家离开战术图时，**逻辑链上接通的东西都跟着走**。
 ##
 ## 判据只有一条，就是引擎自己的归属权（`AssemblyBody.owner_root`）：
 ## 一块模块沿 `connected_by` 上溯、逐边校验导电（`conducts`），最终落到**玩家那颗核心**，
@@ -11,42 +11,18 @@ extends RefCounted
 ##   * 被入侵链路牵着、但没被配对的东西**不算**（入侵只给读条，不改拓扑）。
 ## 链路一断（超距 / 无线模块被打瘫 / 那颗核心死了）就不算——这正是"捕获"该有的物理含义。
 ##
-## 落盘写 `user://strategy/fleet.json`，每条都带一份**关卡文件同形的 placement**：
-## 将来"带着舰队进下一格"只需要把 placement 原样追加到那格的 npcs / hulls 数组里。
+## **本文件不落盘**（§26.1 之后只有一个账本）：舰队资产全在 `PlayerFleet`
+## （`user://strategy/player_fleet.json`），这里只是它的**入库入口**——
+## 判"这一趟谁归玩家"、把这些人抄进账本、再把他们从这一格的副本里剔除。
+## 以前这里还维护一份自己的 `ships` 数组并写 `fleet.json`，于是同一件事有两个真源：
+## 恢复存档后"账本里有、fleet.json 里没有"（或反过来）会互相打脸。
+## 旧 `fleet.json` 由 `PlayerFleet` 做**只读迁移**，本文件再也不碰它。
 ##
 ## 捕获过的装配体还要**从这一格的副本里剔除**（用户在 `host.get_meta("level_load")`
 ## 的记录上打 `captured`，由 `level_state.dump` 跳过），否则下次进同一格它还在原地。
 
 const LevelState = preload("res://engine/strategy/level_state.gd")
-## 舰队账本（§26）：捕获是它的**入库入口**——记完这一格，顺手把同一台车
-## 抄进 `player_fleet.gd`（带模块物理快照，大地图速度要用）。
-## 单向依赖：账本不 preload 本文件（它自己解析这份 json 做迁移），所以不会成环。
 const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
-
-const PATH := "user://strategy/fleet.json"
-
-static var _ships: Array = []
-static var _loaded := false
-
-
-# ---------------------------------------------------------------- 查询
-
-## 舰队清单（深拷贝：调用方改它不会污染内存里的那份）。
-static func ships() -> Array:
-	_ensure()
-	return _ships.duplicate(true)
-
-
-static func count() -> int:
-	_ensure()
-	return _ships.size()
-
-
-## 清空舰队（重置战役进度时用；单独调用也可以，比如"解散舰队"）。
-static func clear() -> void:
-	_ships = []
-	_loaded = true
-	_write()
 
 
 # ---------------------------------------------------------------- 捕获
@@ -73,7 +49,7 @@ static func captured(player_asm) -> Dictionary:
 	return {"ok": true, "reason": "", "core": core, "bodies": bodies}
 
 
-## 把本次捕获的载具记进舰队，并把它们从这一格的副本里剔除。
+## 把本次捕获的载具记进舰队账本，并把它们从这一格的副本里剔除。
 ## 返回 `{ok, reason, count, ships}`。必须在 `level_state.dump` **之前**调用
 ## （`EntryExitNature` 就是在离场那一下先记、再切场景）。
 static func record(host, cell: Vector2i) -> Dictionary:
@@ -88,7 +64,6 @@ static func record(host, cell: Vector2i) -> Dictionary:
 	if bodies.is_empty():
 		return {"ok": true, "reason": "", "count": 0, "ships": []}
 
-	_ensure()
 	var stamp := Time.get_datetime_string_from_system(true)
 	var got: Array = []
 	## 与 `got` 一一对应的活装配体：入库账本时要抄模块快照（含损伤）。
@@ -137,11 +112,8 @@ static func record(host, cell: Vector2i) -> Dictionary:
 			})
 			got_bodies.append(asm)
 	for i in got.size():
-		_ships.append(got[i])
-		# 同一台车同时进账本（§26 P0）：活着的时候抄快照，之后算速度不再依赖场上
+		# 同一台车进账本（§26 P0）：活着的时候抄快照，之后算速度不再依赖场上
 		PlayerFleet.import_ship(got[i], got_bodies[i])
-	if not got.is_empty() and not _write():
-		return {"ok": false, "reason": "舰队写不进 %s" % PATH, "count": 0, "ships": got}
 	return {"ok": true, "reason": "", "count": got.size(), "ships": got}
 
 
@@ -168,47 +140,6 @@ static func release_left(host) -> Array:
 		if PlayerFleet.remove(id):
 			out.append(id)
 	return out
-
-
-# ---------------------------------------------------------------- 落盘
-
-static func _ensure() -> void:
-	if _loaded:
-		return
-	_loaded = true
-	_ships = _read()
-
-
-static func _read() -> Array:
-	if not FileAccess.file_exists(PATH):
-		return []
-	var f := FileAccess.open(PATH, FileAccess.READ)
-	if f == null:
-		return []
-	var text := f.get_as_text()
-	f.close()
-	var doc = JSON.parse_string(text)
-	if not (doc is Dictionary):
-		push_error("[fleet] %s 不是合法 JSON 对象（当作空舰队）" % PATH)
-		return []
-	var arr = doc.get("ships", [])
-	return arr if arr is Array else []
-
-
-static func _write() -> bool:
-	var dir := PATH.get_base_dir()
-	if not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(dir)):
-		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir))
-	var f := FileAccess.open(PATH, FileAccess.WRITE)
-	if f == null:
-		push_error("[fleet] 写不了 %s（错误码 %d）" % [PATH, FileAccess.get_open_error()])
-		return false
-	f.store_string(JSON.stringify({
-		"schema": 1,
-		"ships": _ships,
-	}, "\t", false) + "\n")
-	f.close()
-	return true
 
 
 # ---------------------------------------------------------------- 记录形状

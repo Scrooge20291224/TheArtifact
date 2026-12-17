@@ -10,13 +10,14 @@ extends Node2D
 ##
 ## 用法：godot --headless --path . res://tools/smoke/strategy_lazy.tscn
 
-const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const StrategyGrid = preload("res://engine/strategy/grid.gd")
 const StrategyLevelForge = preload("res://engine/strategy/level_forge.gd")
+const StrategyMapDef = preload("res://engine/strategy/map_def.gd")
 const StrategyMapScene = preload("res://game/scenes/strategy_map.tscn")
 ## 位置是落盘的战役进度（`user://strategy/avatar.json`）：④ 会故意把人挪走，
 ## 所以先把玩家那份备份下来、测完原样写回。
 const StrategyMapScript = preload("res://game/scenes/strategy_map.gd")
+const CampaignSave = preload("res://engine/strategy/campaign_save.gd")
 
 const MAP_PATH := "data/strategy/map.json"
 
@@ -25,15 +26,13 @@ var _avatar_backup := ""
 
 
 func _ready() -> void:
-	var text := ContentResolver.read_text(MAP_PATH)
-	var parsed = JSON.parse_string(text) if not text.is_empty() else null
-	if not (parsed is Dictionary):
-		_check(false, "读不到战略地图 %s" % MAP_PATH)
+	var map := StrategyMapDef.new()
+	if not map.read(MAP_PATH):
+		_check(false, map.error)
 		_finish()
 		return
-	var map: Dictionary = parsed
-	var cols := maxi(int(map.get("cols", 0)), 1)
-	var rows := maxi(int(map.get("rows", 0)), 1)
+	var cols := map.cols
+	var rows := map.rows
 
 	# 挑一格还没有副本的：测"不生成"必须选一块干净的地方，否则玩家存档会干扰结论。
 	var fresh := Vector2i(-1, -1)
@@ -51,12 +50,12 @@ func _ready() -> void:
 		return
 
 	# 备份必须在**实例化之前**：地图一 `_ready` 就会把位置写回盘上。
-	_avatar_backup = _read_text(StrategyMapScript.AVATAR_PATH)
+	_avatar_backup = _read_text(CampaignSave.AVATAR_PATH)
 	# 打开前先按同一套口径算出"会站在哪一格"（读盘位置 → 钳制 → floor），
 	# 并把那份副本的 mtime 记下来。**不能用"5 秒内写过就算刚写"**：别的工装
 	# （campaign_reset 还原存档）会把文件重写一遍、把 mtime 刷新成现在，
 	# 于是连跑两个工装时这条会假红。比 mtime 才是"有没有被这次打开重写"的直接证据。
-	var start_pos := _expected_start(map, cols, rows)
+	var start_pos := _expected_start(map)
 	var start_cell := StrategyGrid.cell_of(start_pos)
 	var start_path := StrategyLevelForge.level_path(start_cell)
 	var start_mtime := _mtime(start_path)
@@ -111,7 +110,7 @@ func _ready() -> void:
 
 
 func _read_pos() -> Vector2:
-	var text := _read_text(StrategyMapScript.AVATAR_PATH)
+	var text := _read_text(CampaignSave.AVATAR_PATH)
 	var doc = JSON.parse_string(text) if not text.is_empty() else null
 	if not (doc is Dictionary):
 		return Vector2.INF
@@ -133,10 +132,10 @@ func _read_text(path: String) -> String:
 ## 把玩家原来那份位置写回去（测前没有就删掉，别留一份"测试留下的"存档）。
 func _restore_avatar() -> void:
 	if _avatar_backup.is_empty():
-		if FileAccess.file_exists(StrategyMapScript.AVATAR_PATH):
-			DirAccess.remove_absolute(ProjectSettings.globalize_path(StrategyMapScript.AVATAR_PATH))
+		if FileAccess.file_exists(CampaignSave.AVATAR_PATH):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(CampaignSave.AVATAR_PATH))
 		return
-	var f := FileAccess.open(StrategyMapScript.AVATAR_PATH, FileAccess.WRITE)
+	var f := FileAccess.open(CampaignSave.AVATAR_PATH, FileAccess.WRITE)
 	if f != null:
 		f.store_string(_avatar_backup)
 		f.close()
@@ -144,12 +143,11 @@ func _restore_avatar() -> void:
 
 ## 打开战略图时会站在哪一格：顺序与 `strategy_map._ready` 完全一致
 ## （盘上的位置 → 出生点 → 钳进地图 → floor）。这里只需要"格"，不需要精确坐标。
-func _expected_start(map: Dictionary, cols: int, rows: int) -> Vector2:
+func _expected_start(map: StrategyMapDef) -> Vector2:
 	var p := _read_pos()
 	if not p.is_finite():
-		var start: Array = map.get("player_start", [0.5, 0.5])
-		p = Vector2(float(start[0]), float(start[1]))
-	return StrategyGrid.clamp_pos(p, cols, rows)
+		p = map.player_start
+	return map.clamp_pos(p)
 
 
 func _mtime(path: String) -> int:
