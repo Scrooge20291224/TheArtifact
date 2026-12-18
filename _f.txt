@@ -1,0 +1,44 @@
+Godot Engine v4.8.stable.steam.6b1d9928d - https://godotengine.org
+
+[test] 富尔顿接线 · 工程目录 C:/Users/Scrooge/Documents/GitHub/TheArtifact/
+[content] data/units/artifact_materials.json ← res://game
+[content] data/units/modules.json ← res://game
+[content] data/forged/带油箱炮塔.json ← user://content
+[test] PASS  打到自己车上不起窗口
+[test] PASS  弹体贴上目标 → 窗口起跳（进度 1.0）
+[test] PASS  窗口进行中再命中不会改吊别台
+[test] PASS  没起窗口时采样是空的
+[test] PASS  窗口内平均速度被记下来（240.0 px/s）
+[test] PASS  进度在推进（0.67）
+[test] PASS  窗口没跑完不会有结算事件
+[test] PASS  脱钩立刻结算（不等窗口跑完）
+[test] PASS  脱钩按 ① 未挂上处理（层 = 1）
+[test] PASS  未挂上不动副本、不标 captured（未挂上）
+[test] PASS  关卡副本里的这条记录原样保留
+[test] PASS  3 层：入库成功（第 1 号种子，id=fulton:hunter_mbt@0,0）
+[test] PASS  3 层：账本里查得到这台车
+[test] PASS  3 层：账本带模块快照（2 块）
+[test] PASS  3 层：副本记录已剔除
+[test] PASS  ③ 带损：血真的被打掉了（202.3 → 195.6）
+[test] PASS  4 层：入库成功（第 2 号种子，id=fulton:hunter_mbt@0,0）
+[test] PASS  4 层：账本里查得到这台车
+[test] PASS  4 层：账本带模块快照（2 块）
+[test] PASS  4 层：副本记录已剔除
+[test] PASS  ① 未挂上：副本记录不动（第 13 号种子）
+[test] PASS  ② 摔毁丢失：剔副本但不进账本（第 42 号种子）
+[test] PASS  扫 399 个种子撞到了第 1 层
+[test] PASS  扫 399 个种子撞到了第 2 层
+[test] PASS  扫 399 个种子撞到了第 3 层
+[test] PASS  扫 399 个种子撞到了第 4 层
+[test] PASS  固定种子 → 结算层可复现（4 / 4）
+[test] PASS  内容表里有富尔顿装置（core:fulton）
+[test] PASS  core:fulton 挂的是富尔顿能力（type = fulton）
+[test] PASS  弹种是抛射体（core:fulton_bomb）
+[test] PASS  参数从内容表读进来（弹速 280 / 冷却 2.50）
+[test] PASS  回收窗口 3.0 s 也从内容表来
+[test] PASS  射程 ≈ 252 px（又慢又近：弹速 × 寿命）
+[test] PASS  内容表里造得出 core:fulton（开火路径才验得下去）
+[test] PASS  装置上挂的确实是 Fulton 能力
+[test] PASS  开火冷却初始无状态（还没 tick 过）
+[test] PASS  闲置时 tick 会转交父类（武器）那条路：冷却状态被建出来
+[test] 通过 37 · 失败 0

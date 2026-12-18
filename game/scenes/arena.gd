@@ -30,6 +30,8 @@ extends Node2D
 ## ============================================================================
 
 const MAP_RANGE := 1200.0
+## 富尔顿结算的四个层（干净到手 / 先打残 / 报废 / 脱钩未成）：只在屏幕提示里用。
+const FultonRules = preload("res://engine/sim/rules/fulton_rules.gd")
 ## 玩家可到达的世界范围：地面是 ±GRID_RANGE(1600)，留 150 余量给视口。
 ## 超出这个范围，跟随玩家的相机会拍到地面之外（清屏色），画面就"没了"。
 const PLAYER_LIMIT := 1450.0
@@ -64,6 +66,8 @@ var combat: CombatService
 
 var controllers: Array = []
 var assemblies: Array = []
+## 富尔顿结算残影（[{pos, text, col, until}]）：纯显示，1.6 秒自清，不参与任何判定。
+var _fulton_flash: Array = []
 ## 本局所有玩家身份（NETPLAY L1）。单机时只有 1 个；本地多 hub 验收时 2 个。
 ## 顺序即加入顺序，hub 0 是"本机主玩家"。
 var hubs: Array = []
@@ -2114,6 +2118,7 @@ func _ready() -> void:
 	if NetSession.mode == NetSession.CLIENT:
 		_net_enter_watch()
 	bus.assembly_destroyed.connect(_on_assembly_destroyed)
+	bus.fulton_resolved.connect(_on_fulton_resolved)
 	if NetSession.mode == NetSession.HOST:
 		# 命令/输入归属：新连接到达时告诉传输层"这个人是谁"（会话层的事）。
 		NetSession.on_arrival = _net_join
@@ -2278,6 +2283,7 @@ func _draw() -> void:
 	if not duels.is_empty() and not _ew_blocked():
 		_draw_duel_bars()
 	_draw_link_arrows()
+	_draw_fulton()
 	if TEST_STAGE == 20 or TEST_STAGE == 22:
 		_draw_grenades()
 		_draw_howitzer()
@@ -2607,6 +2613,101 @@ func _update_hover_layer() -> void:
 
 ## 潜行可视化：撤离点画绿圈；360° 雷达画整圆，扇形雷达画视野锥，锁定后变红。
 ## 这是测试期的读图辅助，正式内容应改成"被发现时才闪一下"。
+## 富尔顿：窗口在跑的时候，在被吊的那台车身上画"鼓起来的气球 + 倒计时环 + 剩余秒数"。
+## **不画装置到目标的连线**——富尔顿是气球回收，弹一贴上，和发射端就没有关系了。
+## 剩余量不在这里另存一份——一律问 `Fulton.progress_of()`（与判定同一份数），
+## 所以画出来的环和真正的结算不可能对不上；窗口一结束，状态被清掉，画的东西自己消失。
+func _draw_fulton() -> void:
+	var font := ThemeDB.fallback_font
+	for a in assemblies:
+		if a == null or not is_instance_valid(a):
+			continue
+		for m in a.modules:
+			var target = m.get_state(&"fulton_target", null)
+			if target == null or not is_instance_valid(target) or target.modules.is_empty():
+				continue
+			var ab = _fulton_of(m)
+			if ab == null:
+				continue
+			var q: Vector2 = target.global_position
+			var k: float = clampf(ab.progress_of(m), 0.0, 1.0)
+			# 越接近结算越亮、气球越鼓：一眼看得出"还在判定"
+			var col := Color(0.86, 0.94, 0.52, 0.45 + 0.45 * (1.0 - k))
+			# **气球就挂在目标身上**：富尔顿是回收气球，弹贴上之后跟发射端已经没关系了，
+			# 所以这里不画"装置→目标"的线（那不是富尔顿，是牵引光束）。
+			var r: float = 7.0 + 11.0 * (1.0 - k)
+			var lift: float = 26.0 + 14.0 * (1.0 - k)
+			var belly := q + Vector2(0.0, -lift - r)
+			# 气球下面的那根短绳：从车顶吊到球底，鼓起来的时候一起升高
+			draw_line(q + Vector2(0.0, -14.0), belly + Vector2(0.0, r),
+				Color(0.92, 0.92, 0.86, 0.55), 1.5)
+			draw_circle(belly, r, Color(0.86, 0.94, 0.52, 0.20))
+			draw_arc(belly, r, 0.0, TAU, 28, col, 2.0)
+			# 倒计时环画在车身上：判定的是这台车，不是气球
+			draw_arc(q, 24.0, -PI * 0.5, -PI * 0.5 + TAU * k, 36, col, 2.5)
+			draw_string(font, q + Vector2(28.0, 4.0),
+				"富尔顿 %.1fs" % (k * ab.window),
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 12, col)
+	# 结算残留：窗口结束后把"成没成"贴在目标上 1.6 秒，别让人猜这一发有没有用
+	var now := Time.get_ticks_msec()
+	for e in _fulton_flash.duplicate():
+		if now >= int(e["until"]):
+			_fulton_flash.erase(e)
+			continue
+		draw_string(font, e["pos"] + Vector2(-42.0, -46.0), String(e["text"]),
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 13, e["col"])
+
+
+## 结算（`bus.fulton_resolved`）：**先入账、再撤场**。
+## 归属唯一入口是 `Fleet.fulton`——它决定这一格该不该收、记成什么（并把车写进玩家舰队）。
+## 入账是立刻发生的，所以哪怕这局输了、重开，这台车也已经属于你了：捕获是既成事实，
+## 不随战局回滚（`level_state.dump` 见到 `captured` 就不再写回这一格）。
+func _on_fulton_resolved(_by, _module, target, result: Dictionary) -> void:
+	if target == null or not is_instance_valid(target):
+		return
+	# 位置必须在 `queue_free()` 之前抄：提示要贴在它原来的位置上
+	var pos: Vector2 = target.global_position
+	var layer := int(result.get("layer", 1))
+	var got: Dictionary = Fleet.fulton(self, target, result)
+	var text := "富尔顿：脱钩未成"
+	var col := Color(0.72, 0.74, 0.78, 0.95)
+	if bool(got.get("claimed", false)):
+		if layer == FultonRules.LAYER_RUIN:
+			text = "富尔顿：收容失败（已损毁）"
+			col = Color(1.0, 0.42, 0.34, 0.98)
+		elif layer == FultonRules.LAYER_DAMAGED:
+			text = "富尔顿：到手（路上挨了打）"
+			col = Color(1.0, 0.72, 0.25, 0.98)
+		else:
+			text = "富尔顿：到手"
+			col = Color(0.55, 0.98, 0.62, 0.98)
+		# 当场撤场：它已经被吊走了，不该还停在原地挨打/挡路
+		assemblies.erase(target)
+		target.queue_free()
+	_fulton_flash.append({"pos": pos, "text": text,
+		"col": col, "until": Time.get_ticks_msec() + 1600})
+
+
+## 这块模块身上挂的富尔顿能力（没有就 null）。视图只读：`progress_of` / `window`
+## 都是判定用的同一份对象，不新建、不缓存。
+func _fulton_of(m):
+	for ab in m.def.abilities:
+		if ab != null and ab.has_method("progress_of"):
+			return ab
+	return null
+
+
+## 场上还有没有富尔顿窗口在跑。视图只读状态，不另存一份。
+func _has_fulton_window() -> bool:
+	for a in assemblies:
+		if a == null or not is_instance_valid(a):
+			continue
+		for m in a.modules:
+			if m.get_state(&"fulton_target", null) != null:
+				return true
+	return false
+
+
 func _draw_stealth() -> void:
 	draw_circle(_stealth_exit, 70.0, Color(0.35, 0.95, 0.55, 0.10))
 	draw_arc(_stealth_exit, 70.0, 0.0, TAU, 48, Color(0.35, 0.95, 0.55, 0.85), 2.0)
@@ -5250,6 +5351,10 @@ func _physics_process(delta: float) -> void:
 	# 否则玩家在找落点时就被敌人先开一轮，载具也还没落地就先挨打。
 	if _world_suspended:
 		return
+	# 富尔顿窗口 / 结算残影期间必须逐帧重画：绳子、倒计时和那行结果要跟着走。
+	# 没有窗口时一行都不重画（`_draw` 的成本只在这种时刻付）。
+	if _has_fulton_window() or not _fulton_flash.is_empty():
+		queue_redraw()
 	_perf_t0 = Time.get_ticks_usec()
 	for c in controllers:
 		c.tick(delta)

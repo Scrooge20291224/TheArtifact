@@ -142,6 +142,10 @@ class Fulton extends Weapon:
 	func tick(body, module, delta: float) -> void:
 		var target = module.get_state(&"fulton_target", null)
 		if target == null:
+			# 没在吊东西时它**仍然是一门武器**：冷却递减、扳机按下就发射，全部走父类那条路。
+			# （漏了这一步就会"啥也射不出来"——本类只重写了"窗口里怎么算账"，
+			#   发射本身是 `Weapon.tick` 的职责，必须显式转交。）
+			super.tick(body, module, delta)
 			return
 		if not is_instance_valid(target) or target.modules.is_empty():
 			_cancel(module)

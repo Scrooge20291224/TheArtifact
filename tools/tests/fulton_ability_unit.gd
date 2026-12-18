@@ -1,4 +1,4 @@
-extends Node2D
+﻿extends Node2D
 
 ## 【测试工装 · 不属于引擎】富尔顿回收装置接线（IDEAS §5A）。
 ##
@@ -59,12 +59,39 @@ func _ready() -> void:
 	_t_leash()
 	_t_routing()
 	_t_content()
+	_t_fires()
 
 	print("[test] 通过 %d · 失败 %d" % [_pass, _fail])
 	PlayerFleet.clear()
 	_restore_ledger()
 	await get_tree().process_frame
 	get_tree().quit(_fail)
+
+
+## 用户 2026-12-18 实测「富尔顿装置啥也没射出来」：`Fulton.tick()` 整个重写了武器 tick，
+## 却没把"发射"转交回父类，装置于是永远不会被扳机触发（只有窗口结算那半边活着）。
+## 这里钉住：**没在吊东西时它仍然按武器走**——父类 tick 第一步就是递减 `fire_cd`，
+## 所以跑一次 tick 之后这个状态必须被建出来（漏了转交就还是 null）。
+func _t_fires() -> void:
+	var def: ModuleDef = ModuleDefs.get_module(&"core:fulton")
+	_ok(def != null, "内容表里造得出 core:fulton（开火路径才验得下去）")
+	if def == null:
+		return
+	var body = _bake.spawn_component([{"def": def, "xform": Transform2D.IDENTITY}])
+	var m = body.modules[0]
+	var ab = null
+	for a in m.def.abilities:
+		if a is AbilitiesScript.Fulton:
+			ab = a
+	_ok(ab != null, "装置上挂的确实是 Fulton 能力")
+	if ab == null:
+		body.queue_free()
+		return
+	_ok(m.get_state(&"fire_cd", null) == null, "开火冷却初始无状态（还没 tick 过）")
+	ab.tick(body, m, STEP)
+	_ok(m.get_state(&"fire_cd", null) != null,
+		"闲置时 tick 会转交父类（武器）那条路：冷却状态被建出来")
+	body.queue_free()
 
 
 ## 收到结算：走舰队账本的入库口。`claimed = true` 时车已经不属于这一格，
