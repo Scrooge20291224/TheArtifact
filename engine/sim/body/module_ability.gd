@@ -70,3 +70,54 @@ func on_click(_body, _module, _hit) -> bool:
 ## world_point 是点击处的世界坐标。返回 true 表示这条命令被消费了。
 func on_command_click(_body, _module, _world_point: Vector2) -> bool:
 	return false
+
+
+# ---------------------------------------------------------------- 伤害账本回调
+#
+# 血量只有一个写入者（`LifecycleService`），所以"谁打了谁、打了多少"也只在那里算一次。
+# 需要按战果记账的能力（目前只有 `LearningAI`）实现下面两条即可，
+# **不要**自己在 `tick` 里逐帧比对 hp：那会多出一份基线状态，最后一下打瘫时还必然漏记。
+
+## 自己这块模块的血量变了。`delta_hp` 带符号：负数 = 掉了多少，正数 = 补回多少；
+## `reason` 是伤害类别（`Types.DMG_*`）或 `&"repair"`；`by_module` 是打它的那一块（修复时为 null）。
+func on_hp_changed(_body, _module, _delta_hp: float, _reason: StringName, _by_module) -> void:
+	pass
+
+
+## 自己这块模块对别人造成了 `amount` 的实伤（已经扣掉对方的溢出部分）。
+func on_damage_dealt(_body, _module, _target_module, _amount: float, _reason: StringName) -> void:
+	pass
+
+
+# ---------------------------------------------------------------- 弹体命中回调
+#
+# **只由抛射体的撞击结算调用**，而且只在"正面打上"（impact）时调用——蹭开（ricochet）
+# 与穿透（pierce）不算打上。归属用的是同一条 `striker_of()`：命中事件与伤害归属
+# 天然是同一个"谁打中了谁"，所以不需要第二条通道。
+#
+# 与 `on_damage_dealt` 的分工：那条只在**真掉血**时来（战果记账用），
+# 这一条不要求造成任何伤害（富尔顿弹头几乎打不动东西，但贴上了就该算抓住）。
+
+## 自己这块模块发射的弹体正面打中了 `target_module` 所在的车。
+func on_hit(_body, _module, _target_module, _kind: StringName) -> void:
+	pass
+
+
+# ---------------------------------------------------------------- 跨关状态
+#
+# 模块实例上的 `state_data` 混着两种东西：**场上临时量**（富尔顿窗口进度、采样累加器）
+# 与**永久量**（学习型 AI 的经验 / 解锁 / 形态 / 加成）。哪些算永久只有能力自己知道，
+# 所以由能力自己声明，账本只搬它给出来的那份字典——账本不认识任何具体能力。
+#
+# 两个回调都带 `assembly`：有些状态是**相对整车**的（"原生体是哪几块"），只给一块模块讲不清。
+
+## 要跨关保存的状态。键用 `String`（JSON 里没有 StringName），值必须可 JSON 化。
+## 默认什么都不存：一次性状态归这一类，不需要任何人来清理。
+func persistent_state(_module, _assembly) -> Dictionary:
+	return {}
+
+
+## 把账本里的状态装回模块。`data` 的形状与 `persistent_state` 返回值一致（已过一遍 JSON）。
+## 调用时机在整车的模块都建好之后，所以这里可以按 `assembly` 反查别的模块。
+func restore_state(_module, _data: Dictionary, _assembly) -> void:
+	pass

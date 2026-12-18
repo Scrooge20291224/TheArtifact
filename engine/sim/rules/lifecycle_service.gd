@@ -18,7 +18,7 @@ func _bake():
 	return bake_ref.get_ref() if bake_ref != null else null
 
 
-func damage(assembly, module, amount: float, kind: StringName = Types.DMG_KINETIC) -> void:
+func damage(assembly, module, amount: float, kind: StringName = Types.DMG_KINETIC, by_module = null) -> void:
 	if not is_instance_valid(assembly) or module == null:
 		return
 	if module.state == Types.State.DESTROYED or amount <= 0.0:
@@ -26,18 +26,49 @@ func damage(assembly, module, amount: float, kind: StringName = Types.DMG_KINETI
 	# 船体件自己结算结构伤害（墙变地板 / 地板怕炸不怕撞，§25.11 ③）。
 	# 返回 true = 已经处理完，不再走通用的两段血量。
 	if module.absorb_structural_damage(assembly, amount, kind):
+		# 它内部怎么折算不归这里管，按**送进去的剂量**记账（名义值）
+		_settle(assembly, module, amount, kind, by_module)
 		return
 	if module.state == Types.State.WRECK or module.state == Types.State.DISABLED:
 		# 第二段血量：残骸/被禁用的核心被打到耐久归零才真正消失
+		var take: float = minf(amount, module.wreck_hp)
 		module.wreck_hp -= amount
 		if module.wreck_hp <= 0.0:
 			module.wreck_hp = 0.0
 			_destroy_module(assembly, module)
+		_settle(assembly, module, take, kind, by_module)
 		return
+	var dealt: float = minf(amount, module.hp)
 	module.hp -= amount
 	if module.hp <= 0.0:
 		module.hp = 0.0
 		_wreck(assembly, module)
+	_settle(assembly, module, dealt, kind, by_module)
+
+
+## 血量结算的收尾：把"谁打了谁、打了多少"同时告诉**双方**的能力。
+##
+## 只在这里通知一次，而不是让子弹 / 爆炸 / 碾压 / 富尔顿各通知各的——
+## 记账口径只有一份，将来加第五种伤害来源也不会漏记。
+## `amount` 是**实伤**（已扣掉对方的溢出部分），所以"打残骸"不会刷出全额经验。
+func _settle(assembly, target, amount: float, kind: StringName, by_module) -> void:
+	if amount <= 0.0 or target == null:
+		return
+	_notify_hp(assembly, target, -amount, kind, by_module)
+	if by_module == null or not is_instance_valid(by_module) or by_module == target:
+		return
+	var by_body = by_module.assembly
+	for ab in by_module.def.abilities:
+		ab.on_damage_dealt(by_body, by_module, target, amount, kind)
+
+
+## 血量变动的唯一出口（受击为负、修复为正）。加一种新的血量写法时，
+## 请走这里，而不是在别处再抄一遍 `for ab in def.abilities`。
+func _notify_hp(assembly, module, delta_hp: float, reason: StringName, by_module) -> void:
+	if delta_hp == 0.0 or module == null:
+		return
+	for ab in module.def.abilities:
+		ab.on_hp_changed(assembly, module, delta_hp, reason, by_module)
 
 
 ## EMP 干扰：只累加干扰条，**不改血量**。与伤害是两条独立通道——
@@ -132,10 +163,12 @@ func repair(assembly, module) -> bool:
 		return false
 	if module.state != Types.State.WRECK:
 		return false
+	var back: float = maxf(float(module.def.hp) - float(module.hp), 0.0)
 	module.state = Types.State.ACTIVE
 	module.hp = module.def.hp
 	module.wreck_hp = module.def.hp_wreck if module.def.hp_wreck > 0.0 else module.def.hp * 2.0
 	assembly.refresh_after_damage()
+	_notify_hp(assembly, module, back, &"repair", null)
 	return true
 
 
@@ -162,4 +195,5 @@ func repair_partial(assembly, module, hp_amount: float) -> float:
 	# 这里有功能血量 = 能干活：**打瘫的**和**带伤没瘫的**一视同仁
 	module.state = Types.State.ACTIVE
 	assembly.refresh_after_damage()
+	_notify_hp(assembly, module, give, &"repair", null)
 	return give

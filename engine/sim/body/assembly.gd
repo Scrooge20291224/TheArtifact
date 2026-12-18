@@ -438,6 +438,10 @@ var is_ballistic := false
 ## 抛射体的"己方"判据：这一发子弹不伤**写入者是 ignore_core** 的模块。
 ## 不豁免整块刚体——强制对接后敌我同体，整块豁免会让焊上来的东西变成无敌。
 var ignore_core = null
+## 抛射体的**伤害归属**：这一发打出来的伤害算谁的模块（开枪的那一块）。
+## 没有它的话，被子弹打中的一方只知道"被一颗弹头撞了"——而弹头在命中那一帧就没了，
+## 战果会记到一个已经消失的模块上。只在抛射体上有值，普通装配体为 null（= 算自己）。
+var damage_source = null
 var projectile_lifetime := 0.0
 var min_speed := 0.0
 var ricochet_limit_deg := 0.0
@@ -723,11 +727,20 @@ func signal_source(m):
 ## 开火豁免包：`{body, core}`，己方 = **这门武器自己的写入者**，不是整块刚体的控制核心。
 ## 夺过来的炮挂在玩家的逻辑树上、物理上却仍与敌车同体；若按刚体核心豁免，
 ## 原车那些"不归我"的模块会被当成己方而完全免疫（现象是"夺了炮却打不动原车"）。
+## `module` 顺带把"开枪的是哪一块"交出去：弹体命中时它就是这份伤害的归属（`damage_source`）。
 func fire_ignore(m) -> Dictionary:
 	var c = signal_source(m)
 	if c == null:
 		c = control_core()
-	return {"body": self, "core": c}
+	return {"body": self, "core": c, "module": m}
+
+
+## 这一下伤害算谁的模块。抛射体把开枪的那一块记在 `damage_source` 上，
+## 所以战果归枪不归弹头；普通接触（不需要归属）直接返回接触的那一块自己。
+func striker_of(m):
+	if damage_source != null and is_instance_valid(damage_source):
+		return damage_source
+	return m
 
 
 ## 沿 connected_by 上溯，找到这块模块的根核心（主人）。导电边才会被穿过：
@@ -1969,12 +1982,22 @@ func _resolve_impacts() -> void:
 				and e.get("break_other") != null:
 			o.lifecycle.break_module(o, e["break_other"])
 		if collision_damage_enabled and e["my_damage"] > 0.0 and lifecycle != null:
-			lifecycle.damage(self, e["my_module"], e["my_damage"])
+			lifecycle.damage(self, e["my_module"], e["my_damage"], Types.DMG_KINETIC,
+				o.striker_of(e["other_module"]))
 		# 上面可能已经把本体重烘焙（甚至析构），对方仍要独立结算
 		if collision_damage_enabled and is_instance_valid(o) and e["other_damage"] > 0.0 and o.lifecycle != null:
-			o.lifecycle.damage(o, e["other_module"], e["other_damage"])
+			o.lifecycle.damage(o, e["other_module"], e["other_damage"], Types.DMG_KINETIC,
+				striker_of(e["my_module"]))
 		if collision_damage_enabled and e["emp"] > 0.0 and is_instance_valid(o) and o.lifecycle != null:
 			o.lifecycle.jam(o, e["other_module"], e["emp"])
+		# 弹体正面命中：把"谁打中了谁"交给开枪那块模块的能力（富尔顿靠它在弹头贴上时起窗口）。
+		# 与伤害归属同一条 `striker_of()`：这一条**不要求造成伤害**——慢而轻的弹头
+		# 常常打不掉血，但贴上了就是贴上了。蹭开 / 穿透不算打上。
+		if is_ballistic and e["kind"] == "impact":
+			var shooter = striker_of(e["my_module"])
+			if shooter != null and is_instance_valid(shooter) and shooter.def != null:
+				for ab in shooter.def.abilities:
+					ab.on_hit(shooter.assembly, shooter, e["other_module"], e["kind"])
 		if is_queued_for_deletion() or not is_instance_valid(o):
 			continue
 		if e["kind"] == "ricochet":
@@ -2257,7 +2280,7 @@ func _detonate() -> void:
 		var parent := get_parent()
 		if parent != null and is_instance_valid(parent):
 			var def: ModuleDef = modules[0].def
-			DamageNature.explosion(
+			var d = DamageNature.explosion(
 				parent,
 				global_position,
 				def.explode_radius,
@@ -2267,6 +2290,9 @@ func _detonate() -> void:
 				altitude >= Types.H_AIR,
 				def.explode_impulse
 			)
+			# 爆炸的伤害同样归开枪的那一块（弹体已经要没了，不归它）
+			if d != null:
+				d.source_module = striker_of(modules[0])
 	_destroy_self()
 
 

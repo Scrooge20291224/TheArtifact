@@ -1280,9 +1280,10 @@ func _t_content_resolver() -> void:
 func _t_content_manifest() -> void:
 	var m: Dictionary = ContentManifest.build(&"dock_demo")
 	var names: PackedStringArray = ContentManifest.names(m)
-	_ok(names.size() == 7, "清单覆盖 7 个内容文件（当前 %d）" % names.size())
+	_ok(names.size() == 8, "清单覆盖 8 个内容文件（当前 %d）" % names.size())
 	for want in ["data/levels.json", "data/world/maps.json", "data/units/npcs.json", "data/units/vehicles.json",
-			"data/units/modules.json", "data/units/artifact_materials.json", "data/world/nature_materials.json"]:
+			"data/units/modules.json", "data/units/evolutions.json",
+			"data/units/artifact_materials.json", "data/world/nature_materials.json"]:
 		_ok(names.has(want), "清单含 %s" % want)
 	var all_draw := true
 	var size_ok := true

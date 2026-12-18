@@ -36,6 +36,9 @@ func spawn_bullet(
 	if ignored_assembly is Dictionary:
 		owner_body = ignored_assembly.get("body")
 		owner_core = ignored_assembly.get("core")
+		# 这一发的伤害归属：开枪的那块模块。命中时弹头自己已经没了，
+		# 战果只能记到枪上（`AssemblyBody.striker_of` 就是这么读的）。
+		asm.damage_source = ignored_assembly.get("module", null)
 	elif ignored_assembly != null and is_instance_valid(ignored_assembly):
 		owner_body = ignored_assembly
 		owner_core = ignored_assembly.control_core()

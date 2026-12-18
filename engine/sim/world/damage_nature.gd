@@ -25,8 +25,10 @@ var lifetime := 0.0
 var interval := 0.1
 ## 排除的装配体（发射者自己）
 var owner_assembly = null
-## 来源：模块还在、还活跃，这片区域才继续存在（激光用）
+	# 来源：模块还在、还活跃，这片区域才继续存在（激光用）
 var source_body = null
+## 来源模块。两个用途，同一条事实：激光用它做"还在开火吗"的存活判据，
+## 爆炸用它记**伤害归属**（打出去的那块枪，在 `_detonate` 里从弹体抄过来）。
 var source_module = null
 var lifecycle = null
 var color := Color(1.0, 0.55, 0.2, 0.22)
@@ -207,7 +209,8 @@ func _physics_tick(delta: float) -> void:
 				plan.append([b, m, dps * dt * frac])
 	for e in plan:
 		# 范围伤害：地板/船体对它的豁免与动能不同（§25.11 ③），所以要带类别。
-		lifecycle.damage(e[0], e[1], e[2], Types.DMG_AREA)
+		# 归属一并带下去：激光/炮弹打出来的伤害记在发光/开枪的那块模块上。
+		lifecycle.damage(e[0], e[1], e[2], Types.DMG_AREA, source_module)
 
 
 ## 某块模块这一跳能吃到的剂量份额（0..1）。

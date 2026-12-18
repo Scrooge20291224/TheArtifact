@@ -3,13 +3,15 @@ extends RefCounted
 
 ## 敌方载具 Prefab（模板库）。
 ##
-## 一份 prefab = **一张『模块 id + 相对位姿』清单**：
+## 一份 prefab = **一张『模块 id + 接在谁的哪个口上』清单**：
 ##   车体（核心）+ 左右侧裙 + 首上装甲 + 尾部引擎舱 + 炮塔底座
 ## 模块本体（形状、材料、推进器、能力）写在 `content/data/modules.json`；
-## 这里只决定"焊在哪、朝哪、这台车自己的涂装与炮塔参数"（`content/data/vehicles.json`）。
+## 这里只决定"谁接谁的口、朝哪、这台车自己的涂装与炮塔参数"（`content/data/vehicles.json`）。
 ##
-## 装配规则因此不再在代码里：贴边、压住车头、炮塔压车体，这些位置全都是 JSON 里的 `pos`。
-## 本文件只做三件事：读表、校验、把清单变成 `bake.spawn_component` 能吃的 specs。
+## **位姿不写坐标**：每条只写 `mate`（`to` / `self` / `other`），位置与旋转由
+## `ModuleDef.mated_xform` 现算（端口点重合、法线相反）。出厂构建与装配间、与游戏内对接
+## 走的是同一套端口判据（DESIGN §26.14.8）——手写 `pos` 那种"两块叠一点点也算装上"的
+## 写法在格式上就不成立了；`overrides.polygon` 换壳之后端口跟着轮廓走，位姿自动跟上。
 ##
 ## 炮塔模块**只有底座一个 Artifact**：模块本身不转、不算碰撞；
 ## 视觉上的炮管旋转只是 `module.turret_vis` 驱动的一条动画（`AssemblyBody._draw`），
@@ -134,14 +136,49 @@ static func _validate(e: Dictionary) -> String:
 			return "role=%s 只支持 hull / turret" % role
 	if hulls != 1:
 		return "必须正好有一个 role=hull 的模块（现在是 %d 个）" % hulls
+	return _validate_mates(e, mods)
+
+
+## 出厂模板的连接判据只有一条：**端口对端口**（与装配间加装、与游戏内对接同一套口，
+## 见 DESIGN §26.14.8）。所以每条（车体自己除外）都必须写 `mate`，一个口只能接一次。
+## 没有口、口写错、口被接两次，都在这里当场报——**不静默降级成"贴上了就算装上"**。
+static func _validate_mates(e: Dictionary, mods: Array) -> String:
+	var vid := String(e.get("id", ""))
+	var defs := _defs(mods, vid, -1)
+	if defs.is_empty():
+		return "有模块造不出来"
+	var used: Dictionary = {}
+	for i in mods.size():
+		var m: Dictionary = mods[i]
+		var mate = m.get("mate", null)
+		var is_hull := String(m.get("role", "")) == "hull"
+		if not (mate is Dictionary) or int(mate.get("to", -1)) < 0:
+			if is_hull:
+				continue
+			return "第 %d 条（%s）没写 mate：出厂模板必须端口对端口" \
+				% [i, String(m.get("module", ""))]
+		var to := int(mate.get("to", -1))
+		if to < 0 or to >= mods.size() or to == i:
+			return "第 %d 条的 mate.to=%d 越界（共 %d 条）" % [i, to, mods.size()]
+		var mine := StringName(String(mate.get("self", "")))
+		var other := StringName(String(mate.get("other", "")))
+		if (defs[i] as ModuleDef).port(mine) == null:
+			return "第 %d 条（%s）没有 %s 口" % [i, String(m.get("module", "")), String(mine)]
+		if (defs[to] as ModuleDef).port(other) == null:
+			return "第 %d 条（%s）没有 %s 口" \
+				% [to, String((mods[to] as Dictionary).get("module", "")), String(other)]
+		for key in ["%d:%s" % [i, String(mine)], "%d:%s" % [to, String(other)]]:
+			if used.has(key):
+				return "端口 %s 被接了两次（端口 1:1）" % key
+			used[key] = true
 	return ""
 
 
-static func _build(e: Dictionary, faction: int) -> Dictionary:
-	var specs: Array = []
-	var hull_index := -1
-	var turret_index := -1
-	for m in e.get("modules", []):
+## 逐条造 ModuleDef（含 overrides）。任何一条造不出来，整台车作废：
+## 宁可少一台车，也不要半辆车。faction = -1 时不改炮塔开火归属（校验用）。
+static func _defs(mods: Array, vid: String, faction: int) -> Array:
+	var out: Array = []
+	for m in mods:
 		var entry: Dictionary = m
 		var ov = entry.get("overrides", {})
 		if not (ov is Dictionary):
@@ -150,16 +187,71 @@ static func _build(e: Dictionary, faction: int) -> Dictionary:
 			StringName(String(entry.get("module", ""))), ov, faction)
 		if def == null:
 			push_error("[prefab] %s 的模块 %s 造不出来，整车跳过"
-				% [String(e.get("id", "")), String(entry.get("module", ""))])
-			return {}
-		var pos := _vec2(entry.get("pos", []), Vector2.ZERO)
-		var rot := deg_to_rad(float(entry.get("rot", 0.0)))
-		var role := String(entry.get("role", ""))
+				% [vid, String(entry.get("module", ""))])
+			return []
+		out.append(def)
+	return out
+
+
+## 把 `mate` 拓扑解成每条模块在装配体里的位姿。车体（根）摆在原点，其余全部榫接出来。
+## 顺序不要求：反复扫，直到没有新进展（父件可能排在子件后面，例如玩家车的炮在首上前）。
+## 任何一条解不出来 = 这台车的清单坏了，返回 [] 让调用方整台跳过。
+static func _layout(entries: Array, defs: Array, vid: String) -> Array:
+	var xforms: Array = []
+	xforms.resize(defs.size())
+	for i in defs.size():
+		xforms[i] = null
+		if String((entries[i] as Dictionary).get("role", "")) == "hull":
+			xforms[i] = Transform2D.IDENTITY
+	for _pass in defs.size():
+		var progress := false
+		for i in defs.size():
+			if xforms[i] != null:
+				continue
+			var mate = (entries[i] as Dictionary).get("mate", {})
+			if not (mate is Dictionary):
+				continue
+			var to := int(mate.get("to", -1))
+			if to < 0 or to >= defs.size() or xforms[to] == null:
+				continue
+			var self_port = (defs[i] as ModuleDef).port(StringName(String(mate.get("self", ""))))
+			var other_port = (defs[to] as ModuleDef).port(StringName(String(mate.get("other", ""))))
+			if self_port == null or other_port == null:
+				continue
+			var parent: Transform2D = xforms[to]
+			xforms[i] = ModuleDef.mated_xform(self_port,
+				parent * other_port.pos, other_port.normal.rotated(parent.get_rotation()))
+			progress = true
+		if not progress:
+			break
+	for i in defs.size():
+		if xforms[i] == null:
+			push_error("[prefab] %s 的第 %d 条（%s）接不上：mate 缺失或父件不存在"
+				% [vid, i, String((entries[i] as Dictionary).get("module", ""))])
+			return []
+	return xforms
+
+
+static func _build(e: Dictionary, faction: int) -> Dictionary:
+	var vid := String(e.get("id", ""))
+	var entries: Array = e.get("modules", [])
+	var defs := _defs(entries, vid, faction)
+	if defs.is_empty():
+		return {}
+	var xforms := _layout(entries, defs, vid)
+	if xforms.is_empty():
+		return {}
+	var specs: Array = []
+	var hull_index := -1
+	var turret_index := -1
+	for i in defs.size():
+		var role := String((entries[i] as Dictionary).get("role", ""))
 		if role == "hull":
 			hull_index = specs.size()
 		elif role == "turret":
 			turret_index = specs.size()
-		specs.append({"def": def, "xform": Transform2D(rot, pos), "faction": faction})
+		specs.append({"def": defs[i], "xform": xforms[i], "faction": faction,
+			"mate": (entries[i] as Dictionary).get("mate", null)})
 	var ai: Dictionary = (e.get("ai", {}) as Dictionary).duplicate()
 	ai["vision"] = float(ai.get("vision", 1300.0))
 	ai["stop"] = float(ai.get("stop", 320.0))
@@ -174,10 +266,3 @@ static func _build(e: Dictionary, faction: int) -> Dictionary:
 		"vision": float(e.get("vision", 0.0)),
 		"wiring": wiring if wiring is Array else [],
 	}
-
-
-## [x, y] → Vector2；缺项或格式不对就用兜底值。
-static func _vec2(raw, fallback: Vector2) -> Vector2:
-	if raw is Array and raw.size() >= 2:
-		return Vector2(float(raw[0]), float(raw[1]))
-	return fallback

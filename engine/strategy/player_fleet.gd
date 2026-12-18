@@ -49,18 +49,34 @@ const FUEL_JOULES_PER_UNIT := 1.0e7
 ## 初始燃料桶（新档 / 重置战役）。用户还没给绝对值，先按"够玩家车跑约 130 格"设。
 const STARTER_FUEL := 500.0
 ## 资源桶的键（顺序即界面顺序）。
-const RES_KINDS := [&"materials", &"parts", &"modules", &"ammo", &"fuel"]
+## **不再有 `modules` 桶**（2026-12-18）：模块是**物件**不是标量，单独存 `_stock`（id → 件数）。
+## 留一个"总件数"在这里只会变成第二份真相——装上去以后它该不该减？没人答得上来。
+const RES_KINDS := [&"materials", &"parts", &"ammo", &"fuel"]
 
 const Mothership = preload("res://game/prefabs/mothership.gd")
 const Vehicles = preload("res://game/prefabs/vehicles.gd")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
+## 资源代价的唯一定价口（修理 / 生产都问它，见 DESIGN §25.11 ⑤）。
+const CostModel = preload("res://engine/sim/rules/cost_model.gd")
+## 模块身份键（`def@x,y`）。账本的行配对与"原生体是哪几块"共用同一条，见 `key_of`。
+const EvolutionRulesScript = preload("res://engine/sim/rules/evolution_rules.gd")
 ## 模块表（`modules.json`）：账本里"出厂清单里没有的模块"（加装件 / 改装件）靠它按 id 重建。
 const ModuleDefs = preload("res://game/prefabs/module_defs.gd")
+## 进化形态表（`evolutions.json`）与学习型 AI 的读取口。
+## 账本不认识具体形态：它只问"这台车现在是什么形态 / 这一形态能长成哪几种"。
+const Evolutions = preload("res://game/prefabs/evolutions.gd")
+const AbilitiesScript = preload("res://engine/sim/body/abilities.gd")
+## 材质的显示名（进化界面写"缺 装甲 1"而不是"缺 armor 1"）。
+const Materials = preload("res://game/prefabs/artifact_materials.gd")
 
 const NPC_PATH := "data/units/npcs.json"
 
 static var _vehicles: Array = []
 static var _res: Dictionary = {}
+## 模块库存（用户 2026-12-18 定）：**账本里唯一一份"我有哪些件"的记录**。
+## 键 = 模块 id（带命名空间），值 = 件数；0 件不留键。
+## 不记镜像轴：镜像件是运行时派生（§23.8），翻哪个轴在装上那一刻由插座法线算。
+static var _stock: Dictionary = {}
 static var _loaded := false
 ## 初始载具发过没有。**只发一次**：玩家把车全丢了不会白送第二台；
 ## `clear()`（重置战役）会把它复位。
@@ -116,12 +132,194 @@ static func add_resource(kind: StringName, delta: float, save := true) -> Dictio
 	return {"ok": true, "reason": "", "value": float(_res[String(kind)])}
 
 
+# ---------------------------------------------------------------- 模块库存与生产（§26.13）
+
+## 库存拷贝（id → 件数）。界面只读它，改库存必须走 `add_module_stock` / `take_module_stock`。
+static func module_stock() -> Dictionary:
+	_ensure()
+	return _stock.duplicate()
+
+
+static func stock_count(id: StringName) -> int:
+	_ensure()
+	return int(_stock.get(String(ModuleDefs.qualify(id)), 0))
+
+
+## 库存加/减件数。`n` 为负就是取件；取不出就**整笔不做**（与 `add_resource` 同一条：
+## 不静默截断，让调用方拿到原因）。
+static func add_module_stock(id: StringName, n := 1, save := true) -> Dictionary:
+	_ensure()
+	var key := String(ModuleDefs.qualify(id))
+	if not ModuleDefs.has(key):
+		return {"ok": false, "reason": "没有登记模块 %s" % key, "count": 0}
+	var delta := int(n)
+	var cur := int(_stock.get(key, 0))
+	var next := cur + delta
+	if next < 0:
+		return {"ok": false, "reason": "%s 库存只有 %d 件，取不出 %d 件" % [key, cur, -delta],
+			"count": cur}
+	if next == 0:
+		_stock.erase(key)
+	else:
+		_stock[key] = next
+	if save:
+		_write()
+	return {"ok": true, "reason": "", "count": next}
+
+
+static func take_module_stock(id: StringName, n := 1, save := true) -> Dictionary:
+	return add_module_stock(id, -int(n), save)
+
+
+## 生产 `n` 件模块 → 进库存。`DEBUG_UNLIMITED` 打开时**照常报代价、不真扣**（与修理一致）。
+##
+## 代价只问 `CostModel`（面积 × 材质），这里不写死任何数字。先查后扣：任一种资源不够就整笔不做。
+## 拒绝弹种：弹种是打出去的消耗品（`ammo` 桶），不是能装到车上的件。
+static func produce_module(id: StringName, n := 1) -> Dictionary:
+	_ensure()
+	var key := StringName(ModuleDefs.qualify(id))
+	var def = ModuleDefs.get_module(key)
+	if def == null:
+		return {"ok": false, "reason": "没有登记模块 %s" % String(key), "cost": {}}
+	if def.ballistic:
+		return {"ok": false, "reason": "%s 是弹种，不进模块库存（弹药走 ammo 桶）" % String(key),
+			"cost": {}}
+	var count := maxi(int(n), 1)
+	var cost := CostModel.kind_costs_of(CostModel.OP_PRODUCE,
+		{"area": def.area(), "material": String(def.material)})
+	for k in cost.keys():
+		cost[k] = int(cost[k]) * count
+	if not CostModel.DEBUG_UNLIMITED:
+		for k in cost.keys():
+			if float(_res.get(k, 0.0)) < float(cost[k]):
+				return {"ok": false, "reason": "缺 %s %d（现有 %.0f）" % [
+					k, int(cost[k]), float(_res.get(k, 0.0))], "cost": cost}
+		for k in cost.keys():
+			add_resource(StringName(k), -float(cost[k]), false)
+	add_module_stock(key, count, false)
+	_write()
+	return {"ok": true, "reason": "", "cost": cost, "count": stock_count(key)}
+
+
+## 一件模块的**生产报价**（界面显示用，不扣钱）。
+static func produce_quote(id: StringName) -> Dictionary:
+	var def = ModuleDefs.get_module(StringName(ModuleDefs.qualify(id)))
+	if def == null:
+		return {"ok": false, "reason": "没有登记模块 %s" % String(id), "cost": {}}
+	return {"ok": true, "reason": "", "cost": CostModel.kind_costs_of(
+		CostModel.OP_PRODUCE, {"area": def.area(), "material": String(def.material)})}
+
+
+## 新建一台载具：**从一颗核心起步**（用户 2026-12-18 定）。
+## 账本里只写这一行核心，其余件在装配间里往上加（`set_rows`）。
+## `name` 空 = 自动起名「新建载具#n」；重名自动加后缀，不静默覆盖。
+static func create_vehicle(name: String, core_id: StringName) -> Dictionary:
+	_ensure()
+	var key := StringName(ModuleDefs.qualify(core_id))
+	var def = ModuleDefs.get_module(key)
+	if def == null:
+		return {"ok": false, "reason": "没有登记模块 %s" % String(key), "id": ""}
+	if not def.is_core:
+		return {"ok": false, "reason": "%s 不是核心件：新载具必须从一颗核心起步"
+			% ModuleDefs.label(key), "id": ""}
+	def.apply_physical_model()
+	var id := _unique_vehicle_id(name)
+	_vehicles.append({
+		"id": id,
+		"kind": "npc",
+		"base": "",
+		"npc": "",
+		"blueprint": "",
+		"cell": [0, 0],
+		"recorded_at": Time.get_datetime_string_from_system(true),
+		"placement": {},
+		"carrier": "",
+		"modules": [_row_of(def, Transform2D.IDENTITY, def.no_collision, true)],
+		"built": true,
+	})
+	_write()
+	return {"ok": true, "reason": "", "id": id}
+
+
+## 新载具的 id：名字原样用（玩家看得懂），重名加 `#2`、`#3`…
+static func _unique_vehicle_id(name: String) -> String:
+	var base := name.strip_edges()
+	if base.is_empty():
+		base = "新建载具"
+	var id := base
+	var n := 2
+	while not find(id).is_empty():
+		id = "%s#%d" % [base, n]
+		n += 1
+	return id
+
+
+## 用一组模块行**整体替换**一台载具的构成（装配间加装 / 拆除的提交口，§26.13）。
+##
+## 为什么整份替换而不是"加一块 / 减一块"：装配间改的是同一个列表，提交时那份列表就是
+## 新的真相；逐块打补丁会多出一套"哪一块是新增的"状态，而分裂 / 重建都只认整份行。
+## 行里的字段原样保留（`spec` / `hp` / `disabled` / `ai`），这里只保证三件事：
+##   ① 每一行都能按 id 查回模块；② 带核的那块排第一位（与 `as_prefab` 同口径）；
+## ③ 至少有一行（空列表 = 把车拆没了，拒绝）。
+static func set_rows(id: String, rows: Array) -> Dictionary:
+	_ensure()
+	var rec := find(id)
+	if rec.is_empty():
+		return {"ok": false, "reason": "舰队里没有 %s" % id, "modules": 0}
+	if not (rows is Array) or (rows as Array).is_empty():
+		return {"ok": false, "reason": "至少留一块模块（空列表等于把车拆没了）", "modules": 0}
+	var kept: Array = []
+	for r in rows:
+		if not (r is Dictionary):
+			return {"ok": false, "reason": "模块行必须是对象", "modules": 0}
+		var did := String((r as Dictionary).get("def", ""))
+		if not ModuleDefs.has(StringName(did)):
+			return {"ok": false, "reason": "引用了没登记的模块 %s" % did, "modules": 0}
+		kept.append((r as Dictionary).duplicate(true))
+	var core_at := -1
+	for i in kept.size():
+		if bool((kept[i] as Dictionary).get("core", false)):
+			core_at = i
+			break
+	if core_at > 0:
+		var c = kept[core_at]
+		kept.remove_at(core_at)
+		kept.insert(0, c)
+	rec["modules"] = kept
+	rec["recorded_at"] = Time.get_datetime_string_from_system(true)
+	rec.erase("needs_measure")
+	_write()
+	return {"ok": true, "reason": "", "modules": kept.size()}
+
+
+## 对接的账本那一半：把 `other_id` 整台并进 `keep_id`（模块行由调用方按端口配对算好）。
+## 对方那条记录删除，被它运载的载具解除搭载（`remove` 里已经做了）。
+## 与 `split_record` 正好相反：那边是"一台 → 两台"，这里是"两台 → 一台"。
+static func merge_records(keep_id: String, other_id: String, rows: Array) -> Dictionary:
+	_ensure()
+	if keep_id == other_id:
+		return {"ok": false, "reason": "不能和自己对接", "id": ""}
+	if find(keep_id).is_empty():
+		return {"ok": false, "reason": "舰队里没有 %s" % keep_id, "id": ""}
+	if find(other_id).is_empty():
+		return {"ok": false, "reason": "舰队里没有 %s" % other_id, "id": ""}
+	var r := set_rows(keep_id, rows)
+	if not bool(r["ok"]):
+		return {"ok": false, "reason": String(r["reason"]), "id": ""}
+	remove(other_id)
+	return {"ok": true, "reason": "", "id": keep_id, "modules": int(r["modules"])}
+
+
 # ---------------------------------------------------------------- 物理量（纯函数）
 
 ## 一台载具的物理汇总（全是**存活模块**的口径，destroyed 不算）。
 ##
 ## 摩擦权威与 `AssemblyBody._rebuild_friction` 同口径：
 ## 有抓地模块时取最大抓地，一个都没有就用兜底摩擦；然后乘所有模块的 `grip_scale`。
+##
+## 随机进化的**永久加成**（§4.14，`variant_bonus`）在这里乘上派生量：账本里的推力、
+## 摩擦都是"从模块定义算出来的"，所以加成就地乘一次即可，绝不写回 `ModuleDef`
+## （定义被多个实例共享，写回去会串成一份）。加成本身原样带在 `bonus` 里给界面用。
 static func stats(v: Dictionary) -> Dictionary:
 	var mass := 0.0
 	var thrust := 0.0
@@ -148,9 +346,12 @@ static func stats(v: Dictionary) -> Dictionary:
 			cores += 1
 		if bool(r.get("wireless", false)):
 			wireless += 1
+	var bonus := _bonus_of_rows(v)
 	return {
 		"mass": mass,
-		"thrust": thrust,
+		# 推力是唯一能直接落在账本量上的加成项（质量不在加成池里：变重是惩罚）。
+		# 装甲 / 耐久 / 火力 / 视野的加成不在这里乘——它们只在战斗里的施加点生效。
+		"thrust": thrust * float(bonus.get("thrust", 1.0)),
 		"friction": (grip if grip > 0.0 else fallback) * scale,
 		"payload": payload,
 		"deck_area": deck,
@@ -159,7 +360,21 @@ static func stats(v: Dictionary) -> Dictionary:
 		"cores": cores,
 		# 活无线模块数：无核但能遥控的载具（母舰、无人机）靠它出击（§26.12）。
 		"wireless": wireless,
+		# 随机进化的永久加成（`{属性: 倍率}`，定向进化为空）。界面直接显示它。
+		"bonus": bonus,
 	}
+
+
+## 随机进化的永久加成（§4.14）。整台车只有一份：它挂在带学习型 AI 的那一行上，
+## 不是每块模块各乘一遍（否则进化过的车会按模块数被放大）。
+static func _bonus_of_rows(v: Dictionary) -> Dictionary:
+	for r in v.get("modules", []):
+		if not (r is Dictionary) or not bool(r.get("alive", true)):
+			continue
+		var ai = (r as Dictionary).get("ai", null)
+		if ai is Dictionary and (ai as Dictionary).get("variant_bonus") is Dictionary:
+			return (ai as Dictionary)["variant_bonus"]
+	return {}
 
 
 ## 这台车有没有活核（能产生控制权的那颗）。§26.10：到手 ≠ 能开。
@@ -514,6 +729,11 @@ static func snapshot_modules(asm, with_health := false) -> Array:
 		# 打瘫的模块照样是车上的一件东西（`disabled`），只是不产生机制。
 		# 把它写成 `is_active()` 会让 `to_specs` 把残骸当成"已经打没"直接跳过。
 		var row := _row_of(m.def, m.local_xform, m.is_passable(), true)
+		# 能力自己的跨关状态（目前只有带 `LearningAI` 的块会给出非空字典）。
+		# 账本不认识任何具体能力：它只问一遍"你要存什么"，把结果原样写进行里。
+		var ai := _persist_of(m, asm)
+		if not ai.is_empty():
+			row["ai"] = ai
 		if with_health:
 			row["hp"] = float(m.hp)
 			row["st"] = state
@@ -540,7 +760,8 @@ static func snapshot_modules(asm, with_health := false) -> Array:
 ##   * 每行都按 `hp` 还原**功能血量**——回港不补，所以缺口会一直带下去，直到花钱修满；
 ##   * `disabled` 行落成 WRECK（可修、画暗）；
 ##   * **结构血量**默认按定义补满（回港即满）；只有关卡副本的无主载具会带 `wk`，那时按它还原；
-##   * `alive = false` 的行直接跳过（永久没了）。
+##   * `alive = false` 的行直接跳过（永久没了）；
+##   * 行里的 `ai`（能力自己声明的跨关状态）在第二遍还原（见下）。
 static func apply_rows(asm, rows: Array) -> void:
 	if not is_instance_valid(asm) or rows.is_empty():
 		return
@@ -551,6 +772,7 @@ static func apply_rows(asm, rows: Array) -> void:
 		index[_row_key(r)] = r
 	if index.is_empty():
 		return
+	var pairs: Array = []
 	for m in asm.modules:
 		if m == null or m.def == null:
 			continue
@@ -560,6 +782,7 @@ static func apply_rows(asm, rows: Array) -> void:
 		# 结构血量：账本不存它 = 回港自动补满；带 `wk` 的（关卡副本）按它还原
 		var full_wreck: float = m.def.hp_wreck if m.def.hp_wreck > 0.0 else m.def.hp * 2.0
 		m.wreck_hp = float(r.get("wk", full_wreck))
+		pairs.append([m, r])
 		if bool(r.get("disabled", false)):
 			# 打瘫 / 被拿下：功能停摆但件还在（`_module_draw_color` 会画成暗色）
 			m.state = int(Types.State.WRECK)
@@ -571,17 +794,25 @@ static func apply_rows(asm, rows: Array) -> void:
 			m.state = int(r["st"])
 		if r.has("wk"):
 			m.wreck_hp = maxf(float(r["wk"]), 0.0)
+	# 能力状态放在**第二遍**：还原原生体清单要按整车的块反查，所以得等所有行都落完。
+	for pair in pairs:
+		var m = pair[0]
+		var r: Dictionary = pair[1]
+		var ai = r.get("ai", null)
+		if not (ai is Dictionary) or (ai as Dictionary).is_empty():
+			continue
+		for ab in m.def.abilities:
+			ab.restore_state(m, ai, asm)
 
 
 ## 行 / 模块的配对键：定义 id + 局部原点（取整到 0.1 px，够区分同型件的不同位置）。
 static func _row_key(r: Dictionary) -> String:
-	var pos: Array = r.get("pos", [0.0, 0.0])
-	return "%s@%.1f,%.1f" % [String(r.get("def", "")), float(pos[0]), float(pos[1])]
+	return EvolutionRulesScript.key_of(
+		StringName(String(r.get("def", ""))), _row_xform(r))
 
 
 static func _module_key(m) -> String:
-	var o: Vector2 = m.local_xform.origin
-	return "%s@%.1f,%.1f" % [String(m.def.id), o.x, o.y]
+	return EvolutionRulesScript.key_of(m.def.id, m.local_xform)
 
 
 ## 把记录摊成 `vehicles.json` 的 prefab 形状（`specs` / `wiring` / `hull_index` / 可选 `vision`），
@@ -860,6 +1091,7 @@ static func ensure_starter(prefab := "player_demo", cell := Vector2i.ZERO) -> Di
 static func clear() -> void:
 	_vehicles = []
 	_res = _default_res()
+	_stock = {}
 	_starter_given = false
 	_loaded = true
 	_write()
@@ -929,7 +1161,249 @@ static func _shifted_placement(placement) -> Dictionary:
 	return out
 
 
+# ---------------------------------------------------------------- 进化（养成型无人机）
+
+## 这台载具**现在是什么形态**。真源只有一处：带 `LearningAI` 的那一行上写的 `form`；
+## 没进化过时它是空的 → 退回记录里的 `base`。
+## 形态 id 与载具 prefab id 同名（初型 = `drone_v1`），所以不需要第二张对照表。
+static func current_form_of(rec: Dictionary) -> String:
+	for r in rec.get("modules", []):
+		if not (r is Dictionary):
+			continue
+		var ai = (r as Dictionary).get("ai", null)
+		if not (ai is Dictionary):
+			continue
+		var f := String((ai as Dictionary).get("form", ""))
+		if not f.is_empty():
+			return f
+	return String(rec.get("base", ""))
+
+
+## 进化选项（**账本口径**，不建装配体）：当前形态能长成哪几种、各自还缺什么。
+##
+## 返回 `{ok, reason, form, form_label, materials, branches, random}`：
+##   branches[i] = `{id, label, specialty, requires, missing, ready, reason}`
+##   random      = `{ready, forms, bonus}`——只给"有几种可能"，**不给会变成哪一种**（§4.13）。
+##
+## 素材判定与执行进化同一份（`EvolutionRules.missing_materials`），差别只在行从哪来：
+## 这里读账本行（`def` 是 id、材质在 `material` 列），执行时读活装配体行。
+static func evolve_options(id: String) -> Dictionary:
+	_ensure()
+	var nope := {"ok": false, "reason": "", "form": "", "form_label": "",
+		"materials": {}, "branches": [], "random": {"ready": false, "forms": [],
+		"labels": [], "bonus": 0.0}}
+	var rec := find(id)
+	if rec.is_empty():
+		nope["reason"] = "舰队里没有 %s" % id
+		return nope
+	var form := current_form_of(rec)
+	if form.is_empty():
+		nope["reason"] = "%s 没有形态记录（不是养成型载具）" % id
+		return nope
+	nope["form"] = form
+	nope["form_label"] = Evolutions.label(StringName(form))
+	var branches: Array = Evolutions.branches_of(StringName(form))
+	if branches.is_empty():
+		nope["reason"] = "形态「%s」没有进化分支（只进不退：这条线走到头了）" % nope["form_label"]
+		return nope
+	var counts := ext_material_counts(rec)
+	var out: Array = []
+	var ready_forms: Array = []
+	var ready_labels: Array = []
+	for b in branches:
+		var miss: Dictionary = EvolutionRulesScript.missing_materials(b, counts)
+		var ready: bool = (miss as Dictionary).is_empty()
+		if ready:
+			ready_forms.append(String(b["form"]))
+			ready_labels.append(String(b["label"]))
+		out.append({
+			"id": String(b["id"]),
+			"label": String(b["label"]),
+			"specialty": (b["specialty"] as Array).duplicate(),
+			"requires": (b["requires"] as Dictionary).duplicate(),
+			"missing": miss,
+			"ready": ready,
+			"reason": "" if ready else "缺 %s" % _materials_text(miss),
+		})
+	return {"ok": true, "reason": "", "form": form,
+		"form_label": String(nope["form_label"]), "materials": counts,
+		"branches": out,
+		"random": {"ready": not ready_forms.is_empty(), "forms": ready_forms,
+			"labels": ready_labels, "bonus": EvolutionRulesScript.BONUS_BUDGET}}
+
+
+## 外挂件的材质计数（账本口径）。原生体不算"玩家交出去的代价"，
+## 判据与执行进化时同一条：带 `LearningAI` 的那一行记着原生体的身份键清单
+## （`ai.native_uids`，见 `LearningAI.persistent_state`）；没记过 = 只有它自己。
+static func ext_material_counts(rec: Dictionary) -> Dictionary:
+	var rows: Array = rec.get("modules", [])
+	var native := {}
+	var ai_row := -1
+	for i in rows.size():
+		if not (rows[i] is Dictionary) or not bool((rows[i] as Dictionary).get("alive", true)):
+			continue
+		var ai = (rows[i] as Dictionary).get("ai", null)
+		if not (ai is Dictionary):
+			continue
+		ai_row = i
+		var keys = (ai as Dictionary).get("native_uids", [])
+		if keys is Array:
+			for k in keys:
+				native[String(k)] = true
+		break
+	var out := {}
+	for i in rows.size():
+		if not (rows[i] is Dictionary):
+			continue
+		var r: Dictionary = rows[i]
+		if not bool(r.get("alive", true)):
+			continue
+		if ai_row >= 0:
+			var is_native: bool = native.has(_row_key(r))
+			if i == ai_row and native.is_empty():
+				# 还没进化过：原生体清单没有落盘，默认就是学习主体自己
+				is_native = true
+			if is_native:
+				continue
+		var mat := String(r.get("material", ""))
+		if mat.is_empty():
+			continue
+		out[StringName(mat)] = int(out.get(StringName(mat), 0)) + 1
+	return out
+
+
+## 执行进化（`bake.evolve` + 账本回写）。
+##
+## `branch_id`：
+##   * 空 或 `"random"` → 在**已满足素材条件**的分支里随机抽一条，并给新形态带一份
+##     永久加成（§4.13：定向 100% 基准 / 随机 1.1~1.2×，§4.14 的算法在 `EvolutionRules`）；
+##   * 具体分支 id → 定向进化，不带加成。
+##
+## `rng` 只为测试与回放留口：传同一个种子就得到同一次随机（联机对局不需要，各端各自算）。
+##
+## 返回 `{ok, reason, branch, form, random, bonus, consumed, result, ledger}`。
+static func evolve(id: String, body, bake, branch_id := "", rng = null) -> Dictionary:
+	if not is_instance_valid(body) or bake == null:
+		return {"ok": false, "reason": "没有装配体或烘焙服务", "branch": "", "form": ""}
+	_ensure()
+	var rec := find(id)
+	if rec.is_empty():
+		return {"ok": false, "reason": "舰队里没有 %s" % id, "branch": "", "form": ""}
+	var entry: Dictionary = AbilitiesScript.LearningAI.of(body.modules)
+	if entry.is_empty():
+		return {"ok": false, "reason": "这台车上没有学习型 AI：只有养成型载具能进化",
+			"branch": "", "form": ""}
+	var ai = entry["ability"]
+	var ai_mod = entry["module"]
+	var form := String(ai_mod.get_state(ai.form_key, ""))
+	if form.is_empty():
+		form = String(rec.get("base", ""))
+	var branches: Array = Evolutions.branches_of(StringName(form))
+	if branches.is_empty():
+		return {"ok": false, "reason": "形态「%s」没有进化分支"
+			% Evolutions.label(StringName(form)), "branch": "", "form": form}
+	# 行与素材池：原生体 = 学习型 AI 自己记的那一份（没记过 = 只有它自己）
+	var rows: Array = []
+	for m in body.modules:
+		rows.append({"def": m.def, "xform": m.local_xform, "uid": m.uid})
+	var natives: Array = ai.native_uids_of(ai_mod)
+	var ext: Array = []
+	for i in rows.size():
+		if not natives.has(int(rows[i]["uid"])):
+			ext.append(i)
+	var ready_idx: Array = EvolutionRulesScript.branches_ready(branches, rows, ext)
+	var random := branch_id.is_empty() or branch_id == "random"
+	var gen = rng if rng is RandomNumberGenerator else null
+	if gen == null:
+		gen = RandomNumberGenerator.new()
+		gen.randomize()
+	var pick := -1
+	if random:
+		if ready_idx.is_empty():
+			return {"ok": false, "reason": "没有满足素材条件的分支：先在车上挂够素材件",
+				"branch": "", "form": form}
+		pick = int(ready_idx[gen.randi_range(0, ready_idx.size() - 1)])
+	else:
+		for i in branches.size():
+			if String((branches[i] as Dictionary).get("id", "")) == branch_id:
+				pick = i
+				break
+		if pick < 0:
+			return {"ok": false, "reason": "没有这个分支：%s" % branch_id,
+				"branch": "", "form": form}
+		if not ready_idx.has(pick):
+			var counts := EvolutionRulesScript.material_counts(rows, ext)
+			var miss: Dictionary = EvolutionRulesScript.missing_materials(branches[pick], counts)
+			return {"ok": false, "reason": "素材不够，拒绝进化（缺 %s）" % _materials_text(miss),
+				"branch": branch_id, "form": form}
+	var branch: Dictionary = branches[pick]
+	var target := String(branch["form"])
+	# `consume_of` 给的是**行下标**（它按 uid 排序挑件），`bake.evolve` 要的是 **uid**：
+	# 两者只在"这一局刚生成"时偶然相等，直接传会吃错件（吃成谁全看 uid 计数器走到哪）。
+	var eat_rows: Array = EvolutionRulesScript.consume_of(branch, rows, ext)
+	var consume: Array = []
+	for i in eat_rows:
+		consume.append(int(rows[int(i)]["uid"]))
+	if not (branch["requires"] as Dictionary).is_empty() and consume.is_empty():
+		return {"ok": false, "reason": "素材件不够，拒绝进化（绝不部分吸收）",
+			"branch": String(branch["id"]), "form": form}
+	var faction: int = Types.Faction.PLAYER
+	if body.controller_module != null:
+		faction = int(body.controller_module.faction)
+	var form_rows: Array = Evolutions.rows(StringName(target), faction)
+	if form_rows.is_empty():
+		return {"ok": false, "reason": "形态「%s」造不出来（内容表缺件）"
+			% Evolutions.label(StringName(target)), "branch": String(branch["id"]), "form": form}
+	var bonus := {}
+	if random:
+		bonus = EvolutionRulesScript.variant_bonus(branch["specialty"], gen)
+	var res: Dictionary = bake.evolve(body, {
+		"native_uids": natives,
+		"form": form_rows,
+		"consume": consume,
+		"form_id": target,
+		"variant_bonus": bonus,
+	})
+	if not bool(res.get("ok", false)):
+		return {"ok": false, "reason": String(res.get("reason", "")),
+			"branch": String(branch["id"]), "form": form}
+	# 账本当场回写：下一关 / 装配间再看到的就是进化后的这台车（含形态与加成）
+	var ledger: Dictionary = resync(id, body)
+	return {"ok": true, "reason": "", "branch": String(branch["id"]), "form": target,
+		"form_label": Evolutions.label(StringName(target)),
+		"random": random, "bonus": bonus, "consumed": int(res.get("consumed", 0)),
+		"result": res, "ledger": ledger}
+
+
+## 材质的显示名（界面写"装甲"而不是"armor"）。
+static func material_label(mat) -> String:
+	return Materials.label(StringName(String(mat)))
+
+
+## 一份 `{material: 件数}` 的中文说法（"装甲 1 · 武器 2"）。
+static func _materials_text(miss: Dictionary) -> String:
+	var parts := PackedStringArray()
+	for mat in miss.keys():
+		parts.append("%s %d" % [Materials.label(StringName(mat)), int(miss[mat])])
+	return " · ".join(parts)
+
+
 # ---------------------------------------------------------------- 模块行
+
+## 一块模块上**能力声明的跨关状态**（`ModuleAbility.persistent_state`）。
+##
+## 账本不列任何具体能力的字段：它只挨个问一遍"你要存什么"，把返回的字典合在一行里。
+## 于是新增一个带永久状态的能力（学习、进化、以后的科技）不需要改账本，
+## 而富尔顿这种**纯场上临时量**的能力默认返回空字典，一个字节都不写。
+static func _persist_of(m, asm) -> Dictionary:
+	var out := {}
+	for ab in m.def.abilities:
+		var st = ab.persistent_state(m, asm)
+		if st is Dictionary:
+			for k in (st as Dictionary).keys():
+				out[String(k)] = (st as Dictionary)[k]
+	return out
+
 
 ## 一行模块：结构量（area / mass / 抓地）与"活着没"。
 ## `passable` 是**实例**语义（船体墙被打穿后就地变地板），所以问实例不问定义。
@@ -939,7 +1413,7 @@ static func _row_of(def: ModuleDef, xform: Transform2D, passable: bool, alive: b
 	for p in def.polygon:
 		poly.append(p.x)
 		poly.append(p.y)
-	return {
+	var out := {
 		"def": String(def.id),
 		# 出生规格下标：在 `Mothership.build_specs` / `Vehicles.get_prefab` 那份清单里的位置。
 		# 装配间实例化（§26.12）靠它把**真定义**取回来——推进器、端口、装进墙里的炮都在定义上；
@@ -963,6 +1437,11 @@ static func _row_of(def: ModuleDef, xform: Transform2D, passable: bool, alive: b
 		# 无线能力：`bank_size > 0` 就是无线模块（tx/rx 槽）。无核的载具靠它出击（§26.12）。
 		"wireless": def.bank_size > 0,
 	}
+	# 镜像件只记轴（§23.8）：多边形已经翻过、定义不落盘，重建时按这个轴现场派生。
+	# 不记的话，装到车底 / 右舷的那件重建回来会翻回原样（端口、炮管跟着错位）。
+	if not String(def.mirror_axis).is_empty():
+		out["mirror"] = String(def.mirror_axis)
+	return out
 
 
 ## 满油门直行时这块模块出多少推力（牛顿）。
@@ -1078,6 +1557,10 @@ static func instantiate(bake, id: String) -> AssemblyBody:
 ## 出生规格清单（与入库时 `_rows_from_specs` 用的是**同一个顺序**，所以 `spec` 下标可比）。
 ## 查不到返回空数组——这时实例化只能走兜底定义。
 static func _source_specs(kind: String, base: String) -> Array:
+	# 没有出生模板的载具（装配间新建 / 纯手工拼的）没有规格清单：
+	# 直接走 `_fallback_spec` 按内容表重建，不去载具表里查空 id（查询会报"未知载具"）。
+	if base.strip_edges().is_empty():
+		return []
 	if kind == "hull":
 		var lay: Dictionary = Mothership.blueprint(StringName(base))
 		if lay.is_empty():
@@ -1097,6 +1580,10 @@ static func _source_specs(kind: String, base: String) -> Array:
 
 
 static func _spec_for_row(r: Dictionary, source: Array, used: Dictionary) -> Dictionary:
+	# 镜像件：出生规格里那份定义是**未翻面的原件**，不能拿来顶替（会翻回去、端口错位）。
+	# 镜像只记轴，按轴重新派生一份完整定义。
+	if not String(ModuleDefs.mirror_axis_of(r.get("mirror", false))).is_empty():
+		return _fallback_spec(r)
 	var idx := int(r.get("spec", -1))
 	if idx >= 0 and idx < source.size() and not used.has(idx):
 		var sp = source[idx]
@@ -1136,8 +1623,9 @@ static func _spec_for_row(r: Dictionary, source: Array, used: Dictionary) -> Dic
 ## 配置界面里看着还在，实际进关卡却打不了（用户 2026-12-17 报的"近防炮画不出来"同一个根）。
 static func _fallback_spec(r: Dictionary) -> Dictionary:
 	var id := StringName(String(r.get("def", "")))
+	var mirror := ModuleDefs.mirror_axis_of(r.get("mirror", false))
 	if not String(id).is_empty() and ModuleDefs.has(id):
-		var full := ModuleDefs.get_module(id, {}, int(r.get("faction", -1)))
+		var full := ModuleDefs.get_module(id, {}, int(r.get("faction", -1)), mirror)
 		if full != null:
 			return {"def": full}
 	var d := ModuleDef.new()
@@ -1160,6 +1648,23 @@ static func _fallback_spec(r: Dictionary) -> Dictionary:
 	# 兜底件丢了这一位，看起来合法的接缝会被判成"没核"。
 	d.is_core = bool(r.get("core", false))
 	return {"def": d}
+
+
+## 一行记录 → 一份**只给界面摆件用**的模块定义（形状 / 端口 / 推进器都在）。
+## 与重建同一条优先级（内容表含镜像轴 → 行里抄下的形状），但**不造物理**：
+## 装配间画的是"这辆车现在长什么样"，真装配体仍由 `to_specs` + `instantiate` 造。
+static func module_def_of_row(r: Dictionary, faction := -1) -> ModuleDef:
+	if not (r is Dictionary):
+		return null
+	var row: Dictionary = (r as Dictionary).duplicate(true)
+	if faction >= 0:
+		row["faction"] = faction
+	return _fallback_spec(row).get("def")
+
+
+## 造一行记录（新件 / 拆分出来的件）。装配间不该自己拼行字段——那是账本的口径。
+static func make_row(def: ModuleDef, xform: Transform2D) -> Dictionary:
+	return _row_of(def, xform, def.no_collision, true)
 
 
 ## 行里的位姿（装配体局部坐标）。
@@ -1204,6 +1709,7 @@ static func _ensure() -> void:
 	_loaded = true
 	_vehicles = []
 	_res = _default_res()
+	_stock = {}
 	_starter_given = false
 	var doc := _read_json(PATH)
 	if doc.is_empty():
@@ -1212,6 +1718,13 @@ static func _ensure() -> void:
 	var arr = doc.get("vehicles", [])
 	_vehicles = arr if arr is Array else []
 	_starter_given = bool(doc.get("starter_given", false))
+	# 模块库存：老档没有这一项就是空库存（不按资源桶猜——那个桶已经废弃）
+	var stock = doc.get("module_stock", {})
+	if stock is Dictionary:
+		for k in (stock as Dictionary).keys():
+			var n := int((stock as Dictionary)[k])
+			if n > 0:
+				_stock[String(k)] = n
 	# 老档没有 `fuel_scale`：按蓝图补上（母舰是 0.01，其它 1.0），否则老档里的母舰会按 1 倍烧油。
 	for v in _vehicles:
 		if v is Dictionary and not (v as Dictionary).has("fuel_scale"):
@@ -1279,6 +1792,7 @@ static func _write() -> bool:
 	f.store_string(JSON.stringify({
 		"schema": SCHEMA,
 		"resources": _res,
+		"module_stock": _stock,
 		"vehicles": _vehicles,
 		"starter_given": _starter_given,
 	}, "\t", false) + "\n")

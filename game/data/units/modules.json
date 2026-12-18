@@ -38,6 +38,65 @@
 			}
 		},
 		{
+			"id": "core:fulton_bomb",
+			"label": "富尔顿弹头",
+			"comment": "回收装置的弹头：又轻又慢、射程很近（280 px/s × 0.9 s ≈ 250 px）。它不靠伤害干活——质量与血量都极小，撞上了也打不掉血，抓住是**贴上去**这件事本身（详见 abilities.gd 的 on_hit）。",
+			"draw": {
+				"polygon": [[-4, -3], [4, -3], [4, 3], [-4, 3]],
+				"color": [0.86, 0.94, 0.52]
+			},
+			"sim": {
+				"mass": 0.02,
+				"armor": 20.0,
+				"hp": 0.5,
+				"grip_scale": 0.0,
+				"ballistic": true,
+				"projectile_lifetime": 0.9,
+				"min_speed": 40.0
+			}
+		},
+		{
+			"id": "core:fulton",
+			"label": "富尔顿回收装置",
+			"material": "machine",
+			"comment": "第三捕获通道（与强制对接、电子战并列）：打出一枚又慢又近的弹头，贴到哪台车就给它起 3 秒回收窗口，窗口内它挣扎得越凶，最后吊回来的成功率越高。装置本身是武器（Fulton extends Weapon），所以开火/冷却/后坐全部复用同一条路。",
+			"mount": {
+				"ports": [
+					{"id": "front", "angle": 0},
+					{"id": "rear", "angle": 180},
+					{"id": "top", "angle": -90},
+					{"id": "bottom", "angle": 90}
+				]
+			},
+			"draw": {
+				"polygon": [[-14, -10], [10, -10], [14, -4], [14, 6], [8, 10], [-14, 10]],
+				"color": [0.78, 0.86, 0.42]
+			},
+			"sim": {
+				"abilities": [
+					{
+						"type": "fulton",
+						"bullet": "core:fulton_bomb",
+						"cooldown": 2.5,
+						"bullet_speed": 280.0,
+						"spread_deg": 0.0,
+						"muzzle_offset": [18, 0],
+						"window": 3.0,
+						"leash_px": 560.0
+					}
+				]
+			},
+			"wiring": {
+				"inputs": [
+					{"id": "trigger", "semantic": "fire"}
+				],
+				"outputs": [
+					{"id": "damaged", "semantic": "damaged"},
+					{"id": "destroyed", "semantic": "destroyed"}
+				]
+			}
+		},
+		{
 			"id": "core:shell_heavy",
 			"label": "穿甲弹",
 			"draw": {
@@ -290,10 +349,13 @@
 			"id": "core:skirt",
 			"label": "侧裙",
 			"material": "armor",
+			"comment": "四个面都能挂。front/rear 是它自己的首尾；**挂到车体两侧用的是 top/bottom**（长边贴着车体侧面），少了这两个口，侧裙就装不上车。",
 			"mount": {
 				"ports": [
 					{"id": "front", "angle": 0},
-					{"id": "rear", "angle": 180}
+					{"id": "rear", "angle": 180},
+					{"id": "top", "angle": -90},
+					{"id": "bottom", "angle": 90}
 				]
 			},
 			"draw": {
@@ -469,6 +531,76 @@
 					{"id": "cw", "semantic": "steer", "shape": "level"},
 					{"id": "ccw", "semantic": "steer", "shape": "level"}
 				]
+			}
+		},
+		{
+			"id": "core:drone_hull",
+			"label": "无人机核心（初型）",
+			"base": "core:demo_hull",
+			"material": "composite",
+			"comment": "养成型无人机的原生体（构想见 docs/IDEAS.md §4.8）。物理照抄玩家车体（抓地/推进/差速转向一个不改），只把材料换成陶瓷复合（更轻）并挂上 learning_ai：经验/形态/随机加成全部存在这块模块自己的 state_data 里，所以无人机不需要第二套身份系统——它就是一块会学习的核心。材质换成 composite 会让质量、装甲、血量一起按面积重算（apply_physical_model），进攻/防御的差异全从这一处长出来。",
+			"draw": {
+				"polygon": [[-28, -13], [20, -13], [30, -6], [30, 6], [20, 13], [-28, 13]],
+				"color": [0.72, 0.80, 0.86]
+			},
+			"sim": {
+				"abilities": [
+					{"type": "learning_ai"}
+				]
+			}
+		},
+		{
+			"id": "core:drone_hull_scout",
+			"label": "无人机核心（侦察型）",
+			"base": "core:drone_hull",
+			"comment": "进化分支·侦察：壳拉长压矮（迎弹面积小、质量轻），自带一部雷达。端口 id 与初型完全一致（只进不退），所以玩家挂上去的件进化后按口原样回到车上。",
+			"draw": {
+				"polygon": [[-36, -11], [26, -11], [38, -4], [38, 4], [26, 11], [-36, 11]],
+				"color": [0.60, 0.86, 0.78]
+			},
+			"sim": {
+				"abilities": [
+					{"type": "radar"}
+				]
+			}
+		},
+		{
+			"id": "core:drone_hull_assault",
+			"label": "无人机核心（突击型）",
+			"base": "core:drone_hull",
+			"comment": "进化分支·突击：机械材质、壳变厚，自带一门自动炮塔（turret_mount 只推进画出来的炮管，本体不转）。它吃掉的是玩家交出去的武器件，所以炮是'长'在核心上的，不是另挂一块。",
+			"draw": {
+				"polygon": [[-30, -14], [18, -14], [34, -2], [34, 2], [18, 14], [-30, 14]],
+				"color": [0.86, 0.62, 0.42],
+				"barrel_len": 18.0,
+				"barrel_width": 6.0
+			},
+			"sim": {
+				"abilities": [
+					{
+						"type": "turret_ai",
+						"turret_mount": true,
+						"turret_rate_deg": 380.0,
+						"use_radar": false,
+						"bullet": "core:bullet",
+						"bullet_speed": 950.0,
+						"fire_interval": 0.45,
+						"range_max": 620.0,
+						"aim_tolerance_deg": 3.0,
+						"spread_deg": 1.0
+					}
+				]
+			}
+		},
+		{
+			"id": "core:drone_hull_heavy",
+			"label": "无人机核心（重装型）",
+			"base": "core:drone_hull",
+			"material": "armor",
+			"comment": "进化分支·重装：装甲钢 + 更大的壳，质量/血量/抗性一起上来，代价是自己变慢。没有新能力——重装型的性格全在物理量上（材质密度 × 面积）。",
+			"draw": {
+				"polygon": [[-40, -19], [22, -19], [34, -9], [34, 9], [22, 19], [-40, 19]],
+				"color": [0.52, 0.56, 0.62]
 			}
 		},
 		{
@@ -730,6 +862,12 @@
 			"label": "车尾近防塔",
 			"material": "weapon",
 			"comment": "自动拦截塔：近防炮 + 只认榴弹的火控。不扫雷达（不看阵营/视野），只抓飞行中的榴弹弹体，转到就开火。自动连发不制造噪声。探测范围要大于拦截弹射程：先看见、先转头，才有时间打。",
+			"mount": {
+				"ports": [
+					{"id": "base", "angle": 0},
+					{"id": "rear", "angle": 180}
+				]
+			},
 			"draw": {
 				"polygon": [[-13, -13], [13, -13], [13, 13], [-13, 13]],
 				"color": [0.50, 0.90, 0.80],
@@ -772,7 +910,15 @@
 			"id": "core:wl1_link",
 			"label": "无线模块",
 			"material": "electric",
-			"comment": "通信件：质量故意做小，否则会把宿主质心拉偏，让本来对称的推进器出现净力矩。没有接地能力（grip 与 fallback_grip 都是 0），不该给悬浮件兜底摩擦。bank_size > 0 只表示这是一块无线模块。",
+			"comment": "通信件：质量故意做小，否则会把宿主质心拉偏，让本来对称的推进器出现净力矩。没有接地能力（grip 与 fallback_grip 都是 0），不该给悬浮件兜底摩擦。bank_size > 0 只表示这是一块无线模块。四个面都有口：它要能被装到车上、也能被拆下来（以前没有 mount，只能靠出厂时偷偷补一块，装配间里根本看不到它）。",
+			"mount": {
+				"ports": [
+					{"id": "front", "angle": 0},
+					{"id": "rear", "angle": 180},
+					{"id": "top", "angle": -90},
+					{"id": "bottom", "angle": 90}
+				]
+			},
 			"draw": {
 				"polygon": [[-12, -10], [12, -10], [12, 10], [-12, 10]],
 				"color": [0.55, 0.85, 0.55]

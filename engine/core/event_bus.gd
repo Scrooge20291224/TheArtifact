@@ -16,3 +16,8 @@ signal assembly_spawned(assembly)
 ## v_altitude 是榴弹的出膛竖直速度（普通弹为 0）：高度不走 2D 物理，
 ## 只能在这里作为一条附加参数交给弹体。
 signal bullet_requested(pos, dir, speed, def, faction, ignored, v_altitude)
+## 富尔顿回收结算完成（`Abilities.Fulton`）：`result` 是 `FultonRules.resolve()` 的返回值。
+## 广播而不是直接写账本，理由与 `bullet_requested` 相同——引擎不认识"舰队账本"，
+## 归属/入库由接收方（`engine/strategy/fleet.gd`）走同一条路。
+## `by` 是发起方的装配体，`target` 是结算时那台目标（可能已经被打散，只剩含核心的那段）。
+signal fulton_resolved(by, module, target, result)

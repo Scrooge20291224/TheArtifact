@@ -3067,16 +3067,10 @@ func _make_player_assembly(def: ModuleDef, pos: Vector2, rot: float, builtin_wir
 		_vision_radius = float(prefab.get("vision", VISION_RADIUS))
 		_base_vision_radius = _vision_radius
 		specs[hull_index]["def"].input_group = &"player"
-		# 配装来的车不一定带无线（出厂清单与玩家自己的装配都没有），但 §25.17 的
-		# "进船坞、和舰桥配对、把母舰开走"必须有它。没有就补一块，位置贴着车尾外侧；
-		# 已经在清单里的（玩家自己装了）原样不动，绝不重复装。
-		var has_wl := false
-		for s in specs:
-			if (s["def"] as ModuleDef).bank_size > 0:
-				has_wl = true
-				break
-		if builtin_wireless and not has_wl:
-			specs.append(_player_wireless_spec(specs[hull_index]))
+		# **不往清单里偷加模块**（用户 2026-12-18：「这玩意我装配间看不到就不应该有」）：
+		# 玩家车就是装配间 / 出厂模板里那台车，多一块少一块都必须能在装配间看见。
+		# 无线模块要让车能配对开船，就写进出厂清单（`player_demo` 车尾近防塔的 rear 口上），
+		# 或者玩家自己在装配间装一块——不再由 arena 凭空补。
 	else:
 		specs.append({
 			"def": def,

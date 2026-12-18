@@ -301,6 +301,9 @@ static func _patch_ability(d: ModuleDef, v) -> void:
 static func _ability_type(ab) -> StringName:
 	if ab is Abilities.TurretAI:
 		return &"turret_ai"
+	# 富尔顿也是武器（`Fulton extends Weapon`），所以必须排在 Weapon 前面
+	if ab is Abilities.Fulton:
+		return &"fulton"
 	if ab is Abilities.Weapon:
 		return &"weapon"
 	if ab is Abilities.Howitzer:
@@ -342,6 +345,8 @@ static func _new_ability(t: StringName):
 			return Abilities.Hacker.new()
 		&"capture":
 			return Abilities.Capture.new()
+		&"fulton":
+			return Abilities.Fulton.new()
 		&"boarding_ai":
 			return Abilities.BoardingAI.new()
 		&"gait":
@@ -382,6 +387,8 @@ static func _new_ability(t: StringName):
 			return Abilities.Goto.new()
 		&"oscillate":
 			return Abilities.Oscillate.new()
+		&"learning_ai":
+			return Abilities.LearningAI.new()
 	push_error("[module] 未知能力类型 type=%s（已跳过）" % String(t))
 	return null
 

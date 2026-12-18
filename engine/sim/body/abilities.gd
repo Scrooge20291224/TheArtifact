@@ -4,6 +4,12 @@ extends RefCounted
 ## 具体能力实现。都只依赖传进来的 body 与 module，自身不持有外部引用，
 ## 所以模块被解除、重新对接、跨烘焙都不会让能力失效。
 
+## 富尔顿的结算规则表。用 preload 而不是全局类名：新文件在 headless 首次运行时
+## 可能还不在 `.godot/global_script_class_cache.cfg` 里。
+const FultonRulesScript = preload("res://engine/sim/rules/fulton_rules.gd")
+## 模块身份键（跨存档稳定）。原生体清单落盘时用它，理由见 `EvolutionRules.key_of`。
+const EvolutionRulesScript = preload("res://engine/sim/rules/evolution_rules.gd")
+
 
 ## 推进器也是一种能力：把模块自带的推进器规格登记给装配体。
 ## 装配体统一收集后再做混控与施力，这样"能推"和"能放技能"走同一套通道。
@@ -61,7 +67,504 @@ class Capture extends ModuleAbility:
 		self_driven = true
 
 
-## 登舰 AI 的参数牌：行为在 `game._foe_boarding_step` 里（它才看得到场上所有装配体），
+## 富尔顿回收装置（构想见 `docs/IDEAS.md` §5A）：**并列于强制对接与电子战**的第三条捕获通道。
+##
+## 它是一件**武器**：发射一枚又慢又近又轻的富尔顿弹头（弹种在内容层，`bullet_def`），
+## 弹头正面贴上谁，就给谁起回收窗口。所以它继承 `Weapon`——开火、炮口、冷却、后坐
+## 全都复用同一条路，没有任何"富尔顿专用发射逻辑"。
+##
+## 它只做三件事，其余全在别处：
+##   1. 起窗口：`on_hit` 收到"自己打出的弹体贴上了某块模块"→ 挂上那台车；
+##   2. 采样窗口：逐帧累计目标的速度 / 加速度 / 角速度，并盯着"还在不在绳子上"；
+##   3. 到点结算：把窗口汇总成一份 ctx 交给 `FultonRules.resolve()`，按结果施加损伤，
+##      再把结果广播出去（`bus.fulton_resolved`）。
+##
+## **归属不在这里发生**：和武器只广播 `bullet_requested` 是同一个分工——
+## 引擎不知道"账本"是什么，捕获由接收方走同一条入库路（`engine/strategy/fleet.gd`）。
+##
+## 它**不新增任何状态机**：进度、采样、目标全在模块实例的 `state_data` 里，
+## 模块被打掉/被禁用就自动停摆，不需要额外的清理分支；也没有"失能"flag——
+## 结算需要的每一条输入都是场上现成的物理量。
+class Fulton extends Weapon:
+	## 回收窗口（秒）。窗口内目标的一切挣扎都会折算进结算。
+	var window := 3.0
+	## 绳长：窗口内目标跑出这个距离就算脱钩（按"未挂上"处理，什么都没发生）
+	var leash_px := 560.0
+	## 结算种子。留 0 = 每次现场抽；测试把它预置成定值即可复现同一份结果。
+	var seed_key: StringName = &"fulton_seed"
+
+	func _init() -> void:
+		# 它是"打一发就吊"的装置，不吃驾驶输入；焊进别人车里也照常为它的主人工作
+		self_driven = true
+		# 回收装置不是速射武器：默认冷却按"一次回收"给，弹速按"贼慢"给。
+		# 这两个数只是**出厂默认**，内容层的 `cooldown` / `bullet_speed` 照样能改。
+		cooldown = 2.0
+		bullet_speed = 280.0
+
+	## 窗口还剩多少秒（0 = 没有窗口在跑）。HUD 与探针只读这里，不猜状态。
+	func progress_of(module) -> float:
+		if module == null or module.get_state(&"fulton_target", null) == null:
+			return 0.0
+		return maxf(0.0, float(module.get_state(&"fulton_t", 0.0))) / maxf(window, 0.01)
+
+	## 自己打出的弹体**正面贴上**了另一块模块 → 给那台车起窗口。
+	##
+	## 只认这一条入口：发射是 `Weapon._shoot`，命中是引擎的撞击结算（`on_hit`），
+	## 于是"抓住"就是一件物理事实，不需要射线、范围框或按键。
+	## 一个装置同时只吊一台：窗口还在跑时后续命中一律不管。
+	func on_hit(_body, module, target_module, _kind: StringName) -> void:
+		if module == null or target_module == null:
+			return
+		var target = target_module.assembly
+		if target == null or not is_instance_valid(target) or target.modules.is_empty():
+			return
+		if target == module.assembly:
+			return
+		# 归属不是自己的才吊（配对过来 / 焊上来 / 被夺过来的都按引擎自己的归属判据排除）
+		var my_core = module.assembly.control_core() if module.assembly != null else null
+		if my_core != null and _owned_by(target, my_core):
+			return
+		if module.get_state(&"fulton_target", null) != null:
+			return
+		_attach(module, target)
+
+	## 起窗口：目标、剩余时间、采样累加器全部初始化在同一处。
+	func _attach(module, target) -> void:
+		module.set_state(&"fulton_target", target)
+		module.set_state(&"fulton_t", window)
+		module.set_state(&"fulton_n", 0)
+		module.set_state(&"fulton_v", 0.0)
+		module.set_state(&"fulton_a", 0.0)
+		module.set_state(&"fulton_w", 0.0)
+		# 加速度用"上一帧速度"差分，所以第一帧的基线必须现在取
+		module.set_state(&"fulton_lastv", target.linear_velocity)
+
+	func tick(body, module, delta: float) -> void:
+		var target = module.get_state(&"fulton_target", null)
+		if target == null:
+			return
+		if not is_instance_valid(target) or target.modules.is_empty():
+			_cancel(module)
+			return
+		# 采样：挣扎是**过程中**的量，所以哪怕最后没挂上也照采（它就是"它挣得多凶"）
+		var v: Vector2 = target.linear_velocity
+		var last: Vector2 = module.get_state(&"fulton_lastv", v)
+		var n: int = int(module.get_state(&"fulton_n", 0)) + 1
+		module.set_state(&"fulton_n", n)
+		module.set_state(&"fulton_lastv", v)
+		module.set_state(&"fulton_v",
+			float(module.get_state(&"fulton_v", 0.0)) + v.length())
+		module.set_state(&"fulton_a",
+			float(module.get_state(&"fulton_a", 0.0)) + (v - last).length() / maxf(delta, 0.0001))
+		module.set_state(&"fulton_w",
+			float(module.get_state(&"fulton_w", 0.0)) + absf(target.angular_velocity))
+
+		var left: float = float(module.get_state(&"fulton_t", 0.0)) - delta
+		if left > 0.0:
+			module.set_state(&"fulton_t", left)
+			# 跑出绳长 = 脱钩：窗口**中途**被打断，按"未挂上"处理
+			if _distance(body, module, target) > leash_px:
+				_settle(body, module, target, false)
+			return
+		_settle(body, module, target, true)
+
+	# ------------------------------------------------------------ 结算
+
+	func _settle(body, module, target, attached: bool) -> Dictionary:
+		_cancel(module)
+		var mods: Array = target.modules.duplicate()
+		var n: int = maxi(int(module.get_state(&"fulton_n", 1)), 1)
+		var core = null
+		for m in mods:
+			if m.def.is_core and m.state != Types.State.DESTROYED:
+				core = m
+				break
+		var seed_v := int(module.get_state(seed_key, 0))
+		if seed_v == 0:
+			seed_v = randi()
+		var res: Dictionary = FultonRulesScript.resolve({
+			"speed": float(module.get_state(&"fulton_v", 0.0)) / float(n),
+			"accel": float(module.get_state(&"fulton_a", 0.0)) / float(n),
+			"spin": float(module.get_state(&"fulton_w", 0.0)) / float(n),
+			"hp": _hp_ratio_of(mods),
+			"jam": _jam_of(mods),
+			"threat_raw": _threat_raw_of(mods),
+			"fuel": _fuel_of(mods),
+			"core_live": core != null,
+			"core_active": core != null and core.is_active(),
+			"modules": _rows_of(mods),
+			"attached": attached,
+			"seed": seed_v,
+		})
+		var layer := int(res["layer"])
+		if attached and layer == FultonRulesScript.LAYER_DAMAGED:
+			_apply_damage(body, target, mods, res["damage"])
+		if body != null and body.bus != null:
+			body.bus.fulton_resolved.emit(body, module, target, res)
+		return res
+
+	## 施加损伤。**两段血量分开打**：`lifecycle.damage()` 只管当前那一段，
+	## 一口气把总量打下去会跳过结构段（功能血归零那一下只到 WRECK 为止）。
+	func _apply_damage(body, target, mods: Array, plan: Array) -> void:
+		if body == null or body.lifecycle == null or plan.is_empty():
+			return
+		var before := {}
+		for b in AssemblyBody._all_bodies:
+			before[b] = true
+		for row in plan:
+			var i := int(row["index"])
+			if i < 0 or i >= mods.size():
+				continue
+			var hp_loss := float(row["hp_loss"])
+			var wk_loss := float(row["wreck_loss"])
+			if hp_loss > 0.0:
+				body.lifecycle.damage(target, mods[i], hp_loss)
+			if wk_loss > 0.0:
+				body.lifecycle.damage(target, mods[i], wk_loss)
+		_discard_splits(target, before)
+
+	## 析构后重算连通分量，**只保留含核心的那一段**（§5A.6）：
+	## 被隔断的非核心子图整段丢弃——它们已经不是这台车的一部分，
+	## 也不该留在场上变成白捡的零件。
+	## 判据用"本次结算新生出来的刚体"，不猜哪一块是核心：分裂是烘焙干的活，这里只收尾。
+	func _discard_splits(target, before: Dictionary) -> void:
+		for b in AssemblyBody._all_bodies.duplicate():
+			if b == target or before.has(b) or not is_instance_valid(b):
+				continue
+			if b.modules.is_empty():
+				continue
+			b.queue_free()
+
+	# ------------------------------------------------------------ 采集
+
+	## 最新一帧的原始量（HUD / 探针用）：窗口内的平均值与进度。
+	func sample_of(module) -> Dictionary:
+		var n: int = maxi(int(module.get_state(&"fulton_n", 0)), 1)
+		return {
+			"progress": progress_of(module),
+			"speed": float(module.get_state(&"fulton_v", 0.0)) / float(n),
+			"accel": float(module.get_state(&"fulton_a", 0.0)) / float(n),
+			"spin": float(module.get_state(&"fulton_w", 0.0)) / float(n),
+		}
+
+	## 面积加权完好度：大件的话语权本来就比小件大。
+	static func _hp_ratio_of(mods: Array) -> float:
+		var acc := 0.0
+		var area := 0.0
+		for m in mods:
+			if m.state == Types.State.DESTROYED:
+				continue
+			var a: float = maxf(m.def.area(), 0.0001)
+			acc += m.hp_ratio() * a
+			area += a
+		return acc / area if area > 0.0 else 0.0
+
+	## 面积加权 EMP 干扰条：结算那一刻还带着干扰的模块越多，富尔顿越顺。
+	static func _jam_of(mods: Array) -> float:
+		var acc := 0.0
+		var area := 0.0
+		for m in mods:
+			if m.state == Types.State.DESTROYED:
+				continue
+			var a: float = maxf(m.def.area(), 0.0001)
+			acc += clampf(m.jam, 0.0, 1.0) * a
+			area += a
+		return acc / area if area > 0.0 else 0.0
+
+	## 动力余量：油箱按容量加权平均；没有油箱的载具按满油算（缺省不惩罚）。
+	static func _fuel_of(mods: Array) -> float:
+		var left := 0.0
+		var cap := 0.0
+		for m in mods:
+			if m.def.fuel_seconds <= 0.0:
+				continue
+			left += maxf(m.fuel, 0.0)
+			cap += m.def.fuel_seconds
+		return clampf(left / cap, 0.0, 1.0) if cap > 0.0 else 1.0
+
+	## 威胁度原值 = Σ(射速 × 射程)。射程取"弹速 × 弹体寿命"，
+	## 全部读 `Weapon` 自己已有的字段，不另建一张武器表。
+	static func _threat_raw_of(mods: Array) -> float:
+		var total := 0.0
+		for m in mods:
+			if m.state == Types.State.DESTROYED:
+				continue
+			for ab in m.def.abilities:
+				if not (ab is Weapon):
+					continue
+				var rate: float = 1.0 / maxf(ab.cooldown, 0.02)
+				var life: float = 1.5
+				var bdef = ab.current_bullet()
+				if bdef != null and bdef.projectile_lifetime > 0.0:
+					life = bdef.projectile_lifetime
+				total += rate * ab.bullet_speed * life
+		return total
+
+	## `FultonRules.damage_plan()` 的输入行。顺序 = `body.modules` 的顺序，
+	## 因为清单里的 index 就是拿它当坐标系的。
+	static func _rows_of(mods: Array) -> Array:
+		var rows: Array = []
+		for m in mods:
+			rows.append({
+				"material": m.def.material,
+				"core": m.def.is_core,
+				"hp": float(m.hp),
+				"hp_max": float(m.hp_max),
+				"wreck_hp": float(m.wreck_hp),
+				"wreck_max": float(m.def.hp_wreck) if m.def.hp_wreck > 0.0
+					else float(m.def.hp) * 2.0,
+			})
+		return rows
+
+	# ------------------------------------------------------------ 归属
+
+	## "这台车是不是我这边管的"。完全按引擎自己的归属判据（`owner_root`）算，
+	## 不新造"敌方"标记——于是配对过来的、焊上来的、被电子战夺过来的，全都自动排除。
+	static func _owned_by(b, core) -> bool:
+		for m in b.modules:
+			if b.owner_root(m) == core:
+				return true
+		return false
+
+	static func _distance(body, module, target) -> float:
+		var from: Vector2 = body.global_transform * module.centroid_local()
+		return from.distance_to(target.global_transform * target.center_of_mass)
+
+	## 放弃窗口。只清"这一次挂上"的进度，不动别的状态。
+	static func _cancel(module) -> void:
+		module.set_state(&"fulton_target", null)
+		module.set_state(&"fulton_t", 0.0)
+
+
+## 学习型 AI（构想见 `docs/IDEAS.md` §4.8）：把"打仗"本身记成经验。
+##
+## 它不新增任何战斗状态，只记账，每条来源都对应一个已经存在的物理事实：
+##   * 自己掉血   → 受击经验（`on_hp_changed` 负数）；
+##   * 自己回血   → 被修复经验（`on_hp_changed` 正数）；
+##   * 打别人掉血 → 战果经验（`on_damage_dealt`）。
+##
+## 前两条**不是**逐帧比对 hp：血量只有一个写入者（`LifecycleService.damage/repair*`），
+## 它在写完的那一帧就把实伤差值送过来。于是最后一下被打瘫不会漏记、
+## 也不会因为 tick 顺序把一次修复记成两半。
+##
+## 总经验是**唯一**真源：等级、"还差多少升下一级"全部现算（多算少记），
+## 所以解锁科技树只花经验、不花等级，两者永远对得上。
+class LearningAI extends ModuleAbility:
+	## 经验的折算口径：都按"占出厂功能血量的比例"给分。
+	## 于是大件挨半天与小件被秒杀同价，也不会因为谁血厚谁刷分快。
+	var xp_taken := 12.0
+	var xp_repaired := 6.0
+	var xp_dealt := 12.0
+	## 等级门槛（累计经验）。等级 = 走过的门槛数；只进不退（§4.10）。
+	var level_xp: Array = [0.0, 12.0, 30.0, 60.0, 100.0, 150.0]
+	## 状态键。经验存在**模块实例**上，所以随模块跨烘焙、跨对接、跨铁匠铺存活。
+	var xp_key: StringName = &"xp"
+	var unlocked_key: StringName = &"xp_unlocked"
+	## 原生体的模块 uid 清单（§4.9）。**没有记录过就只算自己**——
+	## 最初的形态本来就是"一个模块"，于是这一条在单模块阶段零记账，
+	## 只有进化过一次才需要写下来。
+	var native_key: StringName = &"native_uids"
+	## 进化形态 id（没进化过为空）。
+	var form_key: StringName = &"form"
+	## 随机进化的永久加成 `{属性: 倍率}`（§4.14），定向进化为空。
+	var bonus_key: StringName = &"variant_bonus"
+
+	func _init() -> void:
+		# 焊进别人车里也照常为它的主人学习：它不是"吃你输入"的装置
+		self_driven = true
+
+	func xp_of(module) -> float:
+		return float(module.get_state(xp_key, 0.0)) if module != null else 0.0
+
+	## 等级由总经验现算：没有第二份"等级"要同步。
+	func level_of(module) -> int:
+		var xp := xp_of(module)
+		var lv := 0
+		for i in level_xp.size():
+			if xp >= float(level_xp[i]):
+				lv = i
+		return lv
+
+	## 升到下一级还差多少经验（已是最高级时返回 0）。
+	func xp_to_next(module) -> float:
+		var lv := level_of(module)
+		if lv + 1 >= level_xp.size():
+			return 0.0
+		return maxf(float(level_xp[lv + 1]) - xp_of(module), 0.0)
+
+	func unlocked_of(module) -> Array:
+		return module.get_state(unlocked_key, [])
+
+	## 花经验解锁一件（科技树的节点，见 §4.8）。经验不够返回 false 且不扣分。
+	## 查重两种形状都认：内存里是 `StringName`，从账本读回来的那一份是 `String`。
+	func unlock(module, what: StringName, cost: float) -> bool:
+		var bag: Array = unlocked_of(module)
+		if bag.has(what) or bag.has(String(what)) or xp_of(module) < cost:
+			return false
+		module.set_state(xp_key, xp_of(module) - cost)
+		bag.append(what)
+		module.set_state(unlocked_key, bag)
+		return true
+
+	## 直接给经验（投送奖励、调试这类外部入口）。正常战果走下面两条回调。
+	func gain(module, amount: float) -> void:
+		if module == null or amount <= 0.0:
+			return
+		module.set_state(xp_key, xp_of(module) + amount)
+
+	## 自己掉血 / 回血：同一个出口，方向由符号决定。
+	func on_hp_changed(_body, module, delta_hp: float, _reason: StringName, _by_module) -> void:
+		if module == null or module.state == Types.State.DESTROYED:
+			return
+		var full: float = maxf(float(module.hp_max), 0.0001)
+		if delta_hp < 0.0:
+			gain(module, -delta_hp / full * xp_taken)
+		elif delta_hp > 0.0:
+			gain(module, delta_hp / full * xp_repaired)
+
+	## 战果：按对方的出厂血量折算，所以"打残骸"（实伤很小）几乎不刷分。
+	func on_damage_dealt(_body, module, target_module, amount: float, _reason: StringName) -> void:
+		if module == null or target_module == null or amount <= 0.0:
+			return
+		gain(module, amount / maxf(float(target_module.hp_max), 0.0001) * xp_dealt)
+
+	## 装配体上所有带学习型 AI 的 `{ability, module}`。
+	## 账本（跨关存经验）、进化、HUD 都用这一处找法，免得各写一遍遍历。
+	static func find_in(assembly) -> Array:
+		var out: Array = []
+		if assembly == null:
+			return out
+		for m in assembly.modules:
+			var hit := of_module(m)
+			if not hit.is_empty():
+				out.append(hit)
+		return out
+
+
+	## 单块模块上的学习型 AI（没有就返回空字典）。
+	static func of_module(module) -> Dictionary:
+		if module == null:
+			return {}
+		for ab in module.def.abilities:
+			if ab is LearningAI:
+				return {"ability": ab, "module": module}
+		return {}
+
+
+	## 一组模块里"学习的主体"——进化时经验/解锁/形态跟着它搬到新形态对应的那一块去。
+	static func of(modules: Array) -> Dictionary:
+		for m in modules:
+			var hit := of_module(m)
+			if not hit.is_empty():
+				return hit
+		return {}
+
+
+	## 原生体的 uid 清单。默认 = 只有自己（最初的单模块形态）。
+	func native_uids_of(module) -> Array:
+		var v = module.get_state(native_key, [])
+		if v is Array and not (v as Array).is_empty():
+			return v
+		return [module.uid]
+
+
+	## 原生体在**整车**里的身份键清单（`EvolutionRules.key_of`）。
+	## 落盘只写这个形状：uid 是运行期计数器，重开一局就重排，存了也认不回来。
+	## 找不到对应的块（这一局已经被打没 / 被拆走）就跳过，全跳空则退回"只有自己"。
+	func native_keys_of(module, assembly) -> Array:
+		var self_key := EvolutionRulesScript.key_of(module.def.id, module.local_xform)
+		if assembly == null:
+			return [self_key]
+		var want := {}
+		for u in native_uids_of(module):
+			want[int(u)] = true
+		var out: Array = []
+		for m in assembly.modules:
+			if m != null and m.def != null and want.has(int(m.uid)):
+				out.append(EvolutionRulesScript.key_of(m.def.id, m.local_xform))
+		return out if not out.is_empty() else [self_key]
+
+
+	## 进化后重记原生体与形态（只有进化那一步会写）。
+	func set_native(module, uids: Array, form_id: StringName = &"") -> void:
+		module.set_state(native_key, uids.duplicate())
+		if not String(form_id).is_empty():
+			module.set_state(form_key, form_id)
+
+
+	# ------------------------------------------------------------ 落盘 / 还原
+
+	## 随机进化的永久加成 `{StringName: 倍率}`。
+	## 账本里键是 `String`（JSON 没有 StringName），读到的地方一律经过这里，
+	## 于是"内存里的键"和"盘上的键"不会形成两种形状。
+	func bonus_of(module) -> Dictionary:
+		var raw = module.get_state(bonus_key, {}) if module != null else {}
+		var out := {}
+		if raw is Dictionary:
+			for k in (raw as Dictionary).keys():
+				out[StringName(String(k))] = float(raw[k])
+		return out
+
+
+	## 要跨关保存的四样：经验 / 解锁 / 形态 / 加成，外加进化过的原生体清单。
+	## 原生体只在**不是"只有自己"**时才写——默认形态的键清单每次读都现算，
+	## 写下来反而会在"换了更大的车、自己那块挪了位置"之后变成过期数据。
+	func persistent_state(module, assembly) -> Dictionary:
+		var out := {
+			String(xp_key): xp_of(module),
+			String(unlocked_key): _as_strings(unlocked_of(module)),
+			String(form_key): String(module.get_state(form_key, "")),
+		}
+		var bonus := bonus_of(module)
+		if not bonus.is_empty():
+			var flat := {}
+			for k in bonus.keys():
+				flat[String(k)] = float(bonus[k])
+			out[String(bonus_key)] = flat
+		var keys := native_keys_of(module, assembly)
+		if keys.size() > 1 or String(keys[0]) != EvolutionRulesScript.key_of(
+				module.def.id, module.local_xform):
+			out[String(native_key)] = keys
+		return out
+
+
+	## 还原。原生体清单按 `assembly` 里的块**现查回 uid**——这样它在每局都是对的，
+	## 不需要账本去记"哪块是哪块"。查不到任何一块时保持空 = 只有自己。
+	func restore_state(module, data: Dictionary, assembly) -> void:
+		if data.has(String(xp_key)):
+			module.set_state(xp_key, float(data[String(xp_key)]))
+		if data.has(String(unlocked_key)):
+			var bag = data[String(unlocked_key)]
+			module.set_state(unlocked_key, _as_strings(bag if bag is Array else []))
+		if data.has(String(form_key)):
+			module.set_state(form_key, StringName(String(data[String(form_key)])))
+		if data.has(String(bonus_key)):
+			var b = data[String(bonus_key)]
+			if b is Dictionary and not (b as Dictionary).is_empty():
+				module.set_state(bonus_key, (b as Dictionary).duplicate())
+		if not data.has(String(native_key)) or assembly == null:
+			return
+		var want := {}
+		for k in data[String(native_key)]:
+			want[String(k)] = true
+		var uids: Array = []
+		for m in assembly.modules:
+			if m != null and m.def != null \
+					and want.has(EvolutionRulesScript.key_of(m.def.id, m.local_xform)):
+				uids.append(m.uid)
+		if not uids.is_empty():
+			module.set_state(native_key, uids)
+
+
+	static func _as_strings(bag: Array) -> Array:
+		var out: Array = []
+		for x in bag:
+			out.append(String(x))
+		return out
+
+
+
+
 ## 这个能力只说明"这台车会主动来焊你，并按 tap_hz 敲你的核心"。
 ## 之所以放在模块上而不是写死成敌人类型：把它打掉/打瘫，登舰行为就没了。
 ## [冻结] 敌方登舰：AI 自己开过来强焊到目标上，反过来敲核心。
@@ -193,7 +696,7 @@ class Crush extends ModuleAbility:
 				continue
 			body.crush_cooldown[key] = interval
 			var effective: float = maxf(1.0, power - target.def.armor)
-			body.lifecycle.damage(target_asm, target, effective)
+			body.lifecycle.damage(target_asm, target, effective, Types.DMG_KINETIC, module)
 
 
 ## 武器：模块上的枪。开火是能力，所以枪跟着模块走——

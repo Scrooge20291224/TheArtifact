@@ -29,6 +29,10 @@ const F_MAP := "data/world/maps.json"
 const F_NPCS := "data/units/npcs.json"
 const F_VEHICLES := "data/units/vehicles.json"
 const F_MODULES := "data/units/modules.json"
+## 进化形态表（`evolutions.json`）：养成型无人机的形态与分支。谁引用它不由关卡决定
+## （是 `PlayerFleet` 在装配间里读的），所以像玩家车一样**永远算进清单**——
+## 客户端少了这份文件，"进化"按钮按下去就没反应。
+const F_EVOLUTIONS := "data/units/evolutions.json"
 ## 船体蓝图表（母舰/大型载具）：关卡里的 `hulls` 引它（§25.11）。
 const F_MOTHERSHIP := "data/units/hulls.json"
 const F_ARTIFACT_MAT := "data/units/artifact_materials.json"
@@ -45,6 +49,7 @@ const KINDS := {
 	F_NPCS: "draw",
 	F_VEHICLES: "draw",
 	F_MODULES: "draw",
+	F_EVOLUTIONS: "draw",
 	F_ARTIFACT_MAT: "draw",
 	F_NATURE_MAT: "draw",
 }
@@ -126,6 +131,8 @@ static func build(level_id: StringName) -> Dictionary:
 		_walk_npcs(ctx, e.get("npcs", []), root)
 		_walk_hulls(ctx, e.get("hulls", []), root)
 		_walk_vehicle(ctx, PLAYER_VEHICLE, root)
+	# 形态表与关卡无关（装配间里才会读），但它决定"进化"能不能用，所以永远带上
+	_json(ctx, F_EVOLUTIONS, root)
 	return _result(ctx, StringName(lid))
 
 

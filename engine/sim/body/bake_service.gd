@@ -1,4 +1,4 @@
-class_name BakeService
+﻿class_name BakeService
 extends RefCounted
 
 ## 烘焙服务。输入是"一个连通分量"的模块清单，产出一个 AssemblyBody。
@@ -12,6 +12,13 @@ const HullArtifactScript = preload("res://engine/sim/body/hull_artifact.gd")
 const HullGunMountScript = preload("res://engine/sim/body/hull_gun_mount.gd")
 ## 绘制层级表：装配体的层号只在这里读一次（见文件头）。
 const DrawLayers = preload("res://engine/view/draw_layers.gd")
+## 进化算法（端口聚合 / 兼容性 / 挂件重吸附 / 素材吸收 / 随机加成）全在纯函数里。
+## 用 preload 而不是全局类名：headless 首次运行时新文件还没有类缓存。
+const EvolutionRulesScript = preload("res://engine/sim/rules/evolution_rules.gd")
+## 找"学习的主体"要问能力表（`Abilities.LearningAI.of`）。
+const AbilitiesScript = preload("res://engine/sim/body/abilities.gd")
+## "多边形贴住"判据（相交 / 间距 ≤ 1 px）：与装配界面共用同一份。
+const PolyTouch = preload("res://engine/sim/body/poly_touch.gd")
 
 var host: Node
 var bus = null
@@ -44,10 +51,11 @@ func make_module(def: ModuleDef, faction := Types.Faction.NEUTRAL) -> ArtifactMo
 
 
 ## specs: [{ "def": ModuleDef, "xform": Transform2D, "faction": int,
-##           "forward": Vector2, "contain": ModuleDef }]
+##           "forward": Vector2, "contain": ModuleDef, "mate": Dictionary }]
 ## `forward` 可选：炮基座的正向（装配体局部）。**必须早于 `contain` 生效**——
 ## 被装件的位姿是按基座正向对齐的。
 ## `contain` 可选：船体墙里装的那一件（DESIGN §25.11 ④⑦）。
+## `mate` 可选：`{to, self, other}`，这一块接在哪个下标的哪个口上（端口对端口建 links）。
 func spawn_component(specs: Array) -> AssemblyBody:
 	var body := AssemblyBody.new()
 	body.nature = nature
@@ -84,7 +92,9 @@ func spawn_component(specs: Array) -> AssemblyBody:
 	# **构建即对接**：一次 spawn 出多块，等于把这几块当场焊成一台车。
 	# 对接会留下 links（物理邻接），构建也必须留——否则它们在逻辑上是各自独立的树
 	# （根的 parent = null），配对/接管/信号全都上溯不到同一个根。
-	if mods.size() > 1:
+	# 判据与装配间、与游戏内对接同一条：**端口对端口**。specs 里带了 `mate` 就照表接，
+	# 没带（母舰网格、工装夹具这类"按坐标摆好"的老内容）才回退几何判定。
+	if mods.size() > 1 and not _link_mates(body, specs):
 		_link_touching(body)
 	for m in mods:
 		if bus != null:
@@ -92,10 +102,62 @@ func spawn_component(specs: Array) -> AssemblyBody:
 	return body
 
 
-## 把同刚体内**物理相邻**的模块两两连成 links。
-## 判定用几何而不是"调用方记得连哪两条"：多边形相交，或最小间距 ≤ 1px
-## （真正对接是边贴边，交集为空但间距为 0，所以必须补距离判据）。
-## 这不是启发式补丁，而是"对接产生 link"这条规则在构建期的同一件事。
+## 按 specs 里的 `mate` 表建 links：`mate = {"to": 下标, "self": 自己的口, "other": 对方的口}`。
+## 有这块表 = 这台车"哪两块接在一起"是数据说了算，不再靠几何碰上了去猜；
+## 出厂模板（`vehicles.json`）与玩家的 build 文件都走这条路。
+## 返回 false = 这一批 specs 一条 mate 都没写，交给调用方回退到几何判定。
+func _link_mates(body: AssemblyBody, specs: Array) -> bool:
+	var declared := false
+	for spec in specs:
+		if spec is Dictionary and spec.get("mate", null) is Dictionary \
+				and int((spec["mate"] as Dictionary).get("to", -1)) >= 0:
+			declared = true
+			break
+	if not declared:
+		return false
+	var mods: Array = body.modules
+	var added := false
+	for i in specs.size():
+		var mate = (specs[i] as Dictionary).get("mate", null)
+		if not (mate is Dictionary):
+			continue
+		var to := int(mate.get("to", -1))
+		if to < 0 or to >= mods.size() or to == i:
+			continue
+		if _linked(mods[i], mods[to]):
+			continue
+		mods[i].links.append(weakref(mods[to]))
+		mods[to].links.append(weakref(mods[i]))
+		added = true
+	if added:
+		body.refresh_links()
+	# 老内容（账本行、母舰网格——按坐标摆好、本来就没有 mate 的那种）对**没写 mate 的块**
+	# 回退几何判定；出厂模板与 build 文件在数据校验那一步就不许漏 mate，走不到这里。
+	for i in mods.size():
+		if not mods[i].links.is_empty():
+			continue
+		for j in mods.size():
+			if i == j or _linked(mods[i], mods[j]):
+				continue
+			if not _polys_touch(mods[i], mods[j]):
+				continue
+			mods[i].links.append(weakref(mods[j]))
+			mods[j].links.append(weakref(mods[i]))
+			added = true
+	if added:
+		body.refresh_links()
+	# 彻底接不上的那块当场报：多块装配体里出现孤立件属于数据错误，
+	# 不能让它悄悄变成"车上有几个不听使唤的件"。
+	for i in mods.size():
+		if mods[i].links.is_empty():
+			push_error("装配体第 %d 块 [%s] 没有接上任何端口（specs 缺 mate，几何上也不挨着）"
+				% [i, String(mods[i].def.id)])
+	return true
+
+
+## 把同刚体内**几何上挨着**的模块两两连成 links（相交，或最小间距 ≤ 1px）。
+## **这是回退路径**：只在 specs 没写 `mate` 时用（母舰网格、工装夹具这类按坐标摆好的老内容）。
+## 出厂模板与 build 文件都走 `_link_mates`（端口对端口），不再靠"碰上了就算焊上"。
 func _link_touching(body: AssemblyBody) -> void:
 	var mods: Array = body.modules
 	var added := false
@@ -130,32 +192,8 @@ func _module_poly(m) -> PackedVector2Array:
 
 
 func _polys_touch(a, b) -> bool:
-	var pa: PackedVector2Array = _module_poly(a)
-	var pb: PackedVector2Array = _module_poly(b)
-	if pa.size() < 3 or pb.size() < 3:
-		return false
-	if not Geometry2D.intersect_polygons(pa, pb).is_empty():
-		return true
-	return _poly_distance(pa, pb) <= 1.0
-
-
-## 两个凸多边形的最小间距（顶点对边逐条求距离；顶点数很少，够用）。
-func _poly_distance(pa: PackedVector2Array, pb: PackedVector2Array) -> float:
-	var best := INF
-	for i in pa.size():
-		best = minf(best, _point_poly_distance(pa[i], pb))
-	for j in pb.size():
-		best = minf(best, _point_poly_distance(pb[j], pa))
-	return best
-
-
-func _point_poly_distance(p: Vector2, poly: PackedVector2Array) -> float:
-	var best := INF
-	var n := poly.size()
-	for i in n:
-		var q: Vector2 = Geometry2D.get_closest_point_to_segment(p, poly[i], poly[(i + 1) % n])
-		best = minf(best, p.distance_to(q))
-	return best
+	# 判据只有一份：`PolyTouch`（装配界面也用同一份，否则"界面能贴、进场散架"）
+	return PolyTouch.polys_touch(_module_poly(a), _module_poly(b))
 
 
 func _has_active_core(body) -> bool:
@@ -352,6 +390,180 @@ func merge(host_body, other_body, forced := false, initiator = null, emp_dock :=
 		# 挂到这个锚点下，而不是核心——打爆它才能让被夺模块失锚、按 A4 自愈抢回。
 		host_body.capture_anchor = seam.get("host_module")
 	return true
+
+
+## 进化（构想见 `docs/IDEAS.md` §4.9~§4.13）：把**原生体**就地换成新形态，
+## 外挂件按端口 id 重新吸附，素材件被吸收，"学习的主体"连经验一起搬到新形态。
+##
+## `plan`：
+##   native_uids   : 原生体的模块 uid（就是 `LearningAI.native_uids_of()`）
+##   form          : 新形态 `[{def, xform}]`（装配体局部系，与现有模块同一个坐标系）
+##   consume       : 被吸收的素材件 uid（`EvolutionRules.consume_of` 算出来）
+##   form_id       : 形态 id，写进学习型 AI 的状态
+##   variant_bonus : 随机进化的加成表（§4.14），一并写进同一个状态
+##
+## 返回 `{ok, reason, natives, kept, consumed, attachments, orphans, state}`。
+##
+## 为什么在这里做而不是在账本里做：这跟 `merge` 是同一种事——**刚体的模块集合变了**。
+## 拆装、重连、重烘焙全走已有那几条路（`_unlink` / `_link_touching` / `bake`），
+## 所以进化出来的车与"一开始就摆成这样的车"没有任何区别，不需要第二套装配逻辑。
+func evolve(body, plan: Dictionary) -> Dictionary:
+	var res := {"ok": false, "reason": "", "natives": 0, "kept": 0, "consumed": 0,
+		"attachments": [], "orphans": [], "state": {}}
+	if not is_instance_valid(body) or body.modules.is_empty():
+		res["reason"] = "没有装配体"
+		return res
+	var form: Array = plan.get("form", [])
+	if form.is_empty():
+		res["reason"] = "新形态是空的"
+		return res
+	var native_uids: Array = plan.get("native_uids", [])
+	if native_uids.is_empty():
+		res["reason"] = "没有指定原生体"
+		return res
+	var consume_uids: Array = plan.get("consume", [])
+
+	# 现有模块分三类：原生体（要换）/ 素材（被吃掉）/ 挂件（保留并重吸附）
+	var rows: Array = []
+	var native_rows: Array = []
+	var natives: Array = []
+	var absorbed: Array = []
+	var kept: Array = []
+	for m in body.modules:
+		var row := {"def": m.def, "xform": m.local_xform, "uid": m.uid}
+		rows.append(row)
+		if native_uids.has(m.uid):
+			native_rows.append(row)
+			natives.append(m)
+		elif consume_uids.has(m.uid):
+			absorbed.append(m)
+		else:
+			kept.append(m)
+	if natives.is_empty():
+		res["reason"] = "原生体模块一个都不在（uid 对不上）"
+		return res
+
+	# ① 兼容性（只进不退，§4.10）：旧原生体的**外部**端口必须全部出现在新形态上。
+	#    外部口由几何现算（被同组另一块盖住的口是内部口），所以换壳后中间那对口自动消失。
+	var old_ports: Dictionary = EvolutionRulesScript.ports_of(native_rows)
+	if not bool(old_ports["ok"]):
+		res["reason"] = "旧形态端口重名：%s" % str(old_ports["dups"])
+		return res
+	var new_ports: Dictionary = EvolutionRulesScript.ports_of(form)
+	if not bool(new_ports["ok"]):
+		res["reason"] = "新形态端口重名：%s" % str(new_ports["dups"])
+		return res
+	var missing: Array = EvolutionRulesScript.missing_ports(old_ports["ports"], new_ports["ports"])
+	if not missing.is_empty():
+		res["reason"] = "新形态缺端口：%s" % str(missing)
+		return res
+
+	# ② 挂件重吸附：贴在旧口上的件，按新口的位置+法线摆回去（姿态跟着法线转）
+	var kept_rows: Array = []
+	for m in kept:
+		kept_rows.append({"def": m.def, "xform": m.local_xform, "uid": m.uid})
+	var att: Array = EvolutionRulesScript.attachments_of(
+		kept_rows, old_ports["ports"], range(kept_rows.size()))
+	var moved: Array = []
+	var orphans: Array = []
+	for a in att:
+		var pid := String(a["port"])
+		var m = kept[int(a["row"])]
+		if pid.is_empty() or not new_ports["ports"].has(pid):
+			orphans.append(m)  # 没贴在原生体上：位置不动，只报告
+			continue
+		m.local_xform = EvolutionRulesScript.reattach_xform(
+			old_ports["ports"][pid], new_ports["ports"][pid], m.local_xform)
+		moved.append(m)
+
+	# ③ 造新原生体
+	var faction: int = Types.Faction.NEUTRAL
+	if body.controller_module != null:
+		faction = body.controller_module.faction
+	var fresh: Array = []
+	for row in form:
+		var def: ModuleDef = row.get("def", null)
+		if def == null:
+			continue
+		var m = make_module(def, faction)
+		m.local_xform = row.get("xform", Transform2D.IDENTITY)
+		fresh.append(m)
+	if fresh.is_empty():
+		res["reason"] = "新形态没能造出任何模块"
+		return res
+
+	# ④ 学习的主体搬家：经验 / 解锁 / 原生体清单 / 形态 / 随机加成 全在 `state_data` 里，
+	#    所以这里只搬一个字典。旧的有、新的没有 = 这个新形态会丢等级，属于形态数据错误。
+	var old_ai: Dictionary = AbilitiesScript.LearningAI.of(natives)
+	var new_ai: Dictionary = AbilitiesScript.LearningAI.of(fresh)
+	if not old_ai.is_empty() and new_ai.is_empty():
+		res["reason"] = "新形态没有带 LearningAI 的模块（会丢失经验）"
+		return res
+	if not new_ai.is_empty():
+		var heir = new_ai["module"]
+		heir.state_data = (old_ai["module"] as ArtifactModule).state_data.duplicate(true)
+		var native_list: Array = []
+		for m in fresh:
+			native_list.append(m.uid)
+		new_ai["ability"].set_native(
+			heir, native_list, StringName(String(plan.get("form_id", ""))))
+		var bonus = plan.get("variant_bonus", {})
+		if bonus is Dictionary and not (bonus as Dictionary).is_empty():
+			heir.set_state(new_ai["ability"].bonus_key, (bonus as Dictionary).duplicate())
+
+	# ⑤ 拆旧：先断连接边（`_unlink` 会顺带清掉对面的反向引用），再摘归属
+	for m in natives + absorbed:
+		_unlink(m)
+		m.links.clear()
+		m.assembly = null
+		m.connected_by = null
+	# 保留件的邻接全作废：新几何由 `_link_touching` 重算（"构建即对接"同一条规则）
+	for m in kept:
+		m.links.clear()
+	var mods: Array = []
+	mods.append_array(fresh)
+	mods.append_array(kept)
+	# 指向已拆模块的逻辑父边要清掉（跨刚体的显式边——无线配对/夺取——原样保留）
+	var alive := {}
+	for m in mods:
+		alive[m] = true
+	for m in kept:
+		var p = m.connected_by
+		if p == null or not is_instance_valid(p):
+			m.connected_by = null
+		elif not alive.has(p) and p.assembly == body:
+			m.connected_by = null
+	# 控制核心被换掉了：把登记重新指到新形态的核心上（否则车还在，却"没有控制源"）
+	if natives.has(body.controller_module):
+		body.controller_module = _core_of(fresh)
+	if natives.has(body.capture_anchor):
+		body.capture_anchor = null
+
+	body.modules = mods
+	_link_touching(body)
+	# 形状与质心在同一帧被改写，与 `merge` 同理给一段速度护栏：
+	# 新形态若与地面/墙体有重叠，解算器会回敬一个巨大的分离冲量（现象是"进化即被甩飞"）
+	body.dock_guard_speed = maxf(body.linear_velocity.length(), 80.0) + 80.0
+	body.dock_guard_spin = 4.0
+	body.dock_guard_frames = 45
+	body.bake(mods)
+
+	res["ok"] = true
+	res["natives"] = fresh.size()
+	res["kept"] = kept.size()
+	res["consumed"] = absorbed.size()
+	res["attachments"] = moved
+	res["orphans"] = orphans
+	res["state"] = new_ai["module"].state_data if not new_ai.is_empty() else {}
+	return res
+
+
+## 一组模块里的第一个活核心（进化后重新登记控制核心用）。
+func _core_of(mods: Array):
+	for m in mods:
+		if m.def.is_core and m.is_live():
+			return m
+	return null
 
 
 ## 某模块在世界系下的位置 / 速度 / 自转。

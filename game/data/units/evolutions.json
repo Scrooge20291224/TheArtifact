@@ -1,0 +1,50 @@
+{
+	"schema": 1,
+	"comment": "进化形态表（构想见 docs/IDEAS.md §4.9~§4.14）。forms = 一种形态的**原生体模块清单**（模块 id + 相对位姿，坐标系就是装配体局部系）；trees = 从某个形态出发的分支表，每条分支只写『长成谁 + 吃哪些素材』。形态 id 与载具表里的 prefab id 同名（初型 = drone_v1），于是账本里的 `base` 就是当前形态，不需要第二张对照表。requires 的键是材质 id（modules.json 的 material），件数只在**外挂件**里数——原生体自己的件不是玩家交出去的代价。specialty 给随机进化用（§4.14：专精必选 + 总额 12%）。",
+	"forms": [
+		{
+			"id": "drone_v1",
+			"label": "初型",
+			"specialty": [],
+			"comment": "出厂形态：只有核心。车首那个楔形件在 prefab 里是**外挂件**，进化时按 front 口重新吸附回新形态。",
+			"modules": [
+				{"module": "core:drone_hull", "pos": [0, 0]}
+			]
+		},
+		{
+			"id": "drone_scout",
+			"label": "侦察型",
+			"specialty": ["vision", "mobility"],
+			"modules": [
+				{"module": "core:drone_hull_scout", "pos": [0, 0]}
+			]
+		},
+		{
+			"id": "drone_assault",
+			"label": "突击型",
+			"specialty": ["firepower"],
+			"modules": [
+				{"module": "core:drone_hull_assault", "pos": [0, 0]}
+			]
+		},
+		{
+			"id": "drone_heavy",
+			"label": "重装型",
+			"specialty": ["armor", "durability"],
+			"modules": [
+				{"module": "core:drone_hull_heavy", "pos": [0, 0]}
+			]
+		}
+	],
+	"trees": [
+		{
+			"from": "drone_v1",
+			"comment": "三条分支各看一种材质：挂电子件 → 侦察、交两件武器 → 突击、交两块装甲 → 重装。素材件整条吸收（不够一件都不吃）。",
+			"branches": [
+				{"form": "drone_scout", "requires": {"electric": 1}},
+				{"form": "drone_assault", "requires": {"weapon": 2}},
+				{"form": "drone_heavy", "requires": {"armor": 2}}
+			]
+		}
+	]
+}

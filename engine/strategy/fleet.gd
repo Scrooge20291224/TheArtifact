@@ -24,6 +24,9 @@ extends RefCounted
 const LevelState = preload("res://engine/strategy/level_state.gd")
 const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
 const CampaignPlan = preload("res://engine/strategy/campaign_plan.gd")
+## 结果层号只有一个出处（`fulton_rules.gd`），这里只引用、不复制数字。
+## 用 preload 而不是全局类名，理由同 `abilities.gd`：headless 首次运行时新文件还没有类缓存。
+const FultonRulesScript = preload("res://engine/sim/rules/fulton_rules.gd")
 
 
 # ---------------------------------------------------------------- 捕获
@@ -165,6 +168,107 @@ static func record_player(host) -> String:
 	return String(ids[0])
 
 
+## 富尔顿回收入库（第三条捕获通道，构想见 `docs/IDEAS.md` §5A）。
+##
+## 与 `record()` 的分工：那条是"**离场时**按逻辑链结算"，这条是"**当场把一台车吊走**"。
+## 归属在收容完成那一刻就发生了，所以它不经过 `owner_root` 判据；
+## 但**入库口径完全一致**：同一种 placement 形状、同一个 `PlayerFleet.import_ship()`、
+## 同一个 `captured` 剔除标记——于是下一步（回舰队 / 再出击 / 装配间）根本分不出
+## 这台车是"焊回来的"还是"吊回来的"。
+##
+## 结果层决定去向（层号见 `FultonRules`）：
+##   ① 未挂上 → 什么都不发生（场上那台车照旧，也不动副本）；
+##   ② 摔毁丢失 → **彻底没了**：从这一格的副本里剔掉，但**不进账本**；
+##   ③ 带损 / ④ 完好 → 剔掉副本 + 进账本（模块快照带着损伤）。
+##
+## 返回 `{ok, reason, layer, id, claimed}`。`claimed = true` 表示"这台车已经不属于这一格了"，
+## 调用方负责把它从场上删掉（`fleet.gd` 只管记录，不碰场景）。
+static func fulton(host, target, result: Dictionary) -> Dictionary:
+	var layer := int(result.get("layer", 0))
+	var out := {"ok": false, "reason": "", "layer": layer, "id": "", "claimed": false}
+	if layer <= 0:
+		out["reason"] = "没有结算结果"
+		return out
+	if layer <= FultonRulesScript.LAYER_MISS:
+		out["reason"] = "未挂上"
+		return out
+	if not is_instance_valid(target) or target.modules.is_empty():
+		out["reason"] = "目标已经不在场上"
+		return out
+	var hit := _record_of(host, target)
+	if hit.is_empty():
+		out["reason"] = "这台车不是这一关摆出来的（没有可回写的记录）"
+		return out
+	var rec: Dictionary = hit["rec"]
+	var key := String(hit["key"])
+	var base_placement: Dictionary = {}
+	if rec.get("placement", null) is Dictionary:
+		base_placement = rec["placement"]
+	if key == "loose":
+		# 与 `record()` 同一口径：随队带进来的车没有关卡模板，得补一份"它是什么"
+		base_placement = {
+			"kind": String(rec.get("kind", "npc")),
+			"base": String(rec.get("base", "")),
+			"npc": String(rec.get("npc", "")),
+			"blueprint": String(rec.get("blueprint", "")),
+		}
+	var placement := _placement_of(target, base_placement)
+	if placement.is_empty():
+		out["reason"] = "记不出 placement"
+		return out
+	# 归属发生：从这一格的副本里剔除（`level_state.dump` 见到这条就不写回）
+	rec["captured"] = true
+	out["claimed"] = true
+	var cell := CampaignPlan.cell
+	if cell.x < 0 or cell.y < 0:
+		cell = Vector2i.ZERO
+	var kind := "npc" if key == "npcs" else "hull"
+	if key == "loose":
+		kind = String(rec.get("kind", "npc"))
+	var base: String = String(rec.get("npc", "")) if kind == "npc" else String(rec.get("blueprint", ""))
+	var id := String(rec.get("fleet_id", ""))
+	if id.is_empty():
+		id = "fulton:%s@%d,%d" % [base, cell.x, cell.y]
+	out["id"] = id
+	if layer == FultonRulesScript.LAYER_RUIN:
+		# ② 拖回去的路上摔烂了：副本里剔掉（否则下次它还在原地），账本里不留
+		out["ok"] = true
+		out["reason"] = "收容失败，目标已损毁"
+		return out
+	var ship := {
+		"id": id,
+		"kind": kind,
+		"npc": String(rec.get("npc", "")),
+		"blueprint": String(rec.get("blueprint", "")),
+		"cell": [cell.x, cell.y],
+		"recorded_at": Time.get_datetime_string_from_system(true),
+		"placement": placement,
+	}
+	# 已经在账本里的（随队带出来的那台又吊了回来）：刷新模块快照，不新增一条
+	if PlayerFleet.find(id).is_empty():
+		PlayerFleet.import_ship(ship, target)
+	else:
+		PlayerFleet.resync(id, target)
+	out["ok"] = true
+	return out
+
+
+## 在 `level_load` 的三类记录里找出"这条记录对应的是哪台刚体"。
+## 返回 `{rec, key}`；找不到返回空字典（内容层中途自己生成的载具就属于这一类）。
+static func _record_of(host, asm) -> Dictionary:
+	var res = host.get_meta(&"level_load", null)
+	if not (res is Dictionary):
+		return {}
+	for key in ["npcs", "hulls", "loose"]:
+		for rec in (res as Dictionary).get(key, []):
+			if not (rec is Dictionary):
+				continue
+			if (rec as Dictionary).get("asm", null) == asm:
+				return {"rec": rec, "key": key}
+	return {}
+
+
+## 结果层号（与 `FultonRules` 一致）：本文件不复制数字，只引用枚举。
 # ---------------------------------------------------------------- 记录形状
 
 ## 一条"能直接塞回关卡文件"的 placement：位置/朝向/损伤/已析构模块。

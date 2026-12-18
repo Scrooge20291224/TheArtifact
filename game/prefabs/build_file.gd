@@ -162,6 +162,11 @@ static func load_build(name: String, faction: int = Types.Faction.PLAYER) -> Dic
 	for i in mods.size():
 		if i != hull_index:
 			order.append(i)
+	# `mate.to` 写的是 JSON 数组里的下标；车体被提到第一位之后下标全变了，
+	# 这里换一张表再往下传（不然端口对端口的 links 会接到错的块上）。
+	var new_of: Dictionary = {}
+	for k in order.size():
+		new_of[order[k]] = k
 	var specs: Array = []
 	var turret_index := -1
 	var out_hull := -1
@@ -179,7 +184,16 @@ static func load_build(name: String, faction: int = Types.Faction.PLAYER) -> Dic
 			out_hull = specs.size()
 		elif role == "turret":
 			turret_index = specs.size()
-		specs.append({"def": def, "xform": Transform2D(rot, pos), "faction": faction})
+		var mate = m.get("mate", null)
+		var mate_out = null
+		if mate is Dictionary and int((mate as Dictionary).get("to", -1)) >= 0:
+			mate_out = {
+				"to": int(new_of.get(int((mate as Dictionary)["to"]), -1)),
+				"self": (mate as Dictionary).get("self", ""),
+				"other": (mate as Dictionary).get("other", ""),
+			}
+		specs.append({"def": def, "xform": Transform2D(rot, pos), "faction": faction,
+			"mate": mate_out})
 	if out_hull < 0:
 		push_error("[build] %s 没有车体（role=hull），整台车跳过" % rel_path(name))
 		return {}

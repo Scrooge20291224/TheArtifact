@@ -17,6 +17,8 @@ extends Control
 ## 还没做：重叠提示、撤销。
 
 const ModuleDefs = preload("res://game/prefabs/module_defs.gd")
+## 装配模型（§23.4）：托盘件怎么摆、怎么吸附，与装配间（§26.13）共用同一份。
+const BuildPlan = preload("res://game/prefabs/build_plan.gd")
 ## 产出与回读都走它（DESIGN §23.9）：装配台只负责"这辆车现在长什么样"，
 ## 文件格式、校验、写盘全在那一处，进场时读的是同一份代码。
 const BuildFile = preload("res://game/prefabs/build_file.gd")
@@ -33,13 +35,10 @@ const ZOOM_MAX := 3.0
 const CORE_ID := &"core:demo_hull"
 
 var _center := Vector2.ZERO
-## 已装好的模块：{uid, def, xform, parent(uid), self_port, parent_port}
-var _placed: Array = []
-## 手上正拖着的模块：{def, xform, grab(局部抓取点), mirrored, snap}
+## 摆好的件全在模型里（`{def, xform, row, fixed}`）；端口占用由几何算，不再另存表。
+var _plan := BuildPlan.new()
+## 手上正拖着的模块：{def, xform, grab(局部抓取点), mirror, snap}
 var _held: Dictionary = {}
-## 端口占用："uid:端口id" → true。**连接只认这个表**，不看几何。
-var _used: Dictionary = {}
-var _next_uid := 1
 var _hint: Label
 var _mouse := Vector2.ZERO
 ## 导出：载具名与结果提示（成功显示真实路径，失败显示原因）
@@ -160,29 +159,24 @@ func _on_export() -> void:
 
 
 ## 把当前车写成 `data/builds/<名字>.json`。"" = 成功，否则是给人看的原因。
-## 顺序就是 `_placed` 的顺序（车体永远第一）：`mate.to` 用的正是这个下标。
+## 顺序就是 `_plan.items` 的顺序（车体永远第一）：`mate.to` 用的正是这个下标。
 ## 位置写**最终位姿**（吸附已经解好的），`mate` 另记一份端口配对供 1:1 校验。
 func _export_json(name: String) -> String:
-	var index_of := {}
-	for i in _placed.size():
-		index_of[int(_placed[i].uid)] = i
+	# 端口配对由模型几何推出来（§23.4），不用在放置时另记一份
+	var mate_of := {}
+	for m in _plan.mates():
+		mate_of[int(m["b"])] = {"to": int(m["a"]), "self": String(m["b_port"]),
+			"other": String(m["a_port"])}
 	var mods: Array = []
-	for it in _placed:
-		var mate := {"to": -1, "self": "", "other": ""}
-		var parent := int(it.parent)
-		if parent >= 0 and index_of.has(parent):
-			mate = {
-				"to": int(index_of[parent]),
-				"self": String(it.self_port),
-				"other": String(it.parent_port),
-			}
+	for i in _plan.items.size():
+		var it: Dictionary = _plan.items[i]
 		mods.append({
 			"module": String(it.def.id),
 			"role": _role_of(it),
 			"mirror": _mirror_value(it.def),
 			"pos": [snappedf(it.xform.origin.x, 0.01), snappedf(it.xform.origin.y, 0.01)],
 			"rot": snappedf(rad_to_deg(it.xform.get_rotation()), 0.01),
-			"mate": mate,
+			"mate": mate_of.get(i, {"to": -1, "self": "", "other": ""}),
 		})
 	var data := {
 		"schema": BuildFile.SCHEMA,
@@ -226,11 +220,8 @@ func _place_core() -> void:
 	if d == null:
 		push_error("[garage] 基准车体 %s 造不出来" % String(CORE_ID))
 		return
-	_placed.append({
-		"uid": _next_uid, "def": d, "xform": Transform2D(0.0, Vector2.ZERO),
-		"parent": -1, "self_port": "", "parent_port": "", "fixed": true,
-	})
-	_next_uid += 1
+	# 基准车体固定不动：`fixed = true` 的件抓不起来
+	_plan.add(d, Transform2D(0.0, Vector2.ZERO), {}, true)
 
 
 ## 托盘点一下：模块从鼠标位置开始跟着走（还没落位）。
@@ -246,103 +237,38 @@ func _spawn(id: StringName) -> void:
 	queue_redraw()
 
 
-## 左键按下：从车上"拿下来"（先释放它占的两个端口，再变成手上的模块）。
+## 左键按下：从车上"拿下来"（几何上不再重合，端口自然就空出来了）。
 func _grab_at(pos: Vector2) -> void:
 	if not _held.is_empty():
 		return
-	for i in range(_placed.size() - 1, -1, -1):
-		var it: Dictionary = _placed[i]
-		if bool(it.get("fixed", false)):
-			continue  # 基准车体固定不动，抓不起来
-		var local: Vector2 = it.xform.affine_inverse() * _to_local(pos)
-		if not Geometry2D.is_point_in_polygon(local, it.def.polygon):
-			continue
-		_release_links(it)
-		_placed.remove_at(i)
-		_held = {
-			"def": it.def, "xform": it.xform, "grab": local,
-			"mirror": it.def.mirror_axis,
-		}
-		_update_held()
-		queue_redraw()
+	var i := _plan.index_at(_to_local(pos))
+	if i < 0:
 		return
+	var it: Dictionary = _plan.items[i]
+	var local: Vector2 = (it.xform as Transform2D).affine_inverse() * _to_local(pos)
+	_plan.remove_at(i)
+	_held = {
+		"def": it.def, "xform": it.xform, "grab": local,
+		"mirror": it.def.mirror_axis,
+	}
+	_update_held()
+	queue_redraw()
 
 
-## 断开一块模块的所有连接：自己那两个端口、以及"挂在我身上"的子件（子件不跟着消失，
-## 就地留在屏幕上，父引用清空——它们还在，只是不再焊着）。
-func _release_links(it: Dictionary) -> void:
-	if not String(it.self_port).is_empty():
-		_used.erase("%d:%s" % [int(it.uid), String(it.self_port)])
-	if int(it.parent) >= 0:
-		_used.erase("%d:%s" % [int(it.parent), String(it.parent_port)])
-	for other in _placed:
-		if int(other.parent) != int(it.uid):
-			continue
-		_used.erase("%d:%s" % [int(other.uid), String(other.self_port)])
-		other.parent = -1
-		other.self_port = ""
-		other.parent_port = ""
-
-
-func _free_ports() -> Array:
-	var out: Array = []
-	for it in _placed:
-		for p in it.def.ports:
-			if _used.has("%d:%s" % [int(it.uid), String(p.id)]):
-				continue
-			out.append({
-				"uid": int(it.uid), "id": String(p.id),
-				"pos": it.xform * p.pos,
-				"normal": p.normal.rotated(it.xform.get_rotation()),
-			})
-	return out
-
-
-## 拖拽过程中算一次吸附。判据分两步，为的是"吸到你指的那个插座，用的是你转到前面的那张脸"：
-##   ① 先用**鼠标**挑空闲端口（超过 SNAP_DIST 不吸）——所以指着车尾不会跳到车头；
-##   ② 再用**离那个插座最近**的自身端口去插——转一下模块，贴上去的面就跟着换。
-## 第二步如果也按鼠标挑，端口到光标的距离几乎一样（抓着模块中心），就会永远用同一个面。
+## 拖拽过程中算一次吸附。判据在 `BuildPlan.snap`（与装配间共用同一份）：
+## 先按鼠标挑空闲端口，再用离插座最近的自身端口去插；镜像轴由插座法线算（§23.8）。
 func _update_held() -> void:
 	if _held.is_empty():
 		return
-	var m := _to_local(_mouse)
-	var target: Dictionary = {}
-	var best_d := SNAP_DIST
-	for f in _free_ports():
-		var d: float = m.distance_to(f.pos)
-		if d < best_d:
-			best_d = d
-			target = f
-	if target.is_empty():
+	var snap: Dictionary = _plan.snap(_held.def, _held.xform, _to_local(_mouse),
+		BuildPlan.SNAP_DIST, _held.get("mirror", &""))
+	if snap.is_empty():
 		_held.erase("snap")
 		return
-	var p = null
-	var pd := INF
-	for cand in _held.def.ports:
-		var dist: float = (_held.xform * cand.pos).distance_to(Vector2(target.pos))
-		if dist < pd:
-			pd = dist
-			p = cand
-	if p == null:
-		_held.erase("snap")
-		return
-	# 镜像件：**翻哪个轴不让玩家记**，由插座法线算（§23.8）——
-	# 挂到车顶那对插座和车底那对，正确答案正好相反，背下来不如算出来。
-	var mir := StringName(_held.get("mirror", &""))
-	if not String(mir).is_empty():
-		var ax := ModuleDefs.upright_axis(_held.def.id, p.id, Vector2(target.normal))
-		if not String(ax).is_empty() and ax != mir:
-			var nd = ModuleDefs.get_module(_held.def.id, {}, -1, ax)
-			var np = nd.port(p.id) if nd != null else null
-			if np != null:
-				_held.def = nd
-				_held["mirror"] = ax
-				p = np
-	# 法线相反、端口点重合：公式在 ModuleDef 那一侧（与以后的自动拼装共用一份）
-	_held["snap"] = {
-		"parent": int(target.uid), "parent_port": String(target.id), "self_port": String(p.id),
-		"xform": ModuleDef.mated_xform(p, target.pos, target.normal),
-	}
+	# 镜像件换定义时就地换（`snap` 已经把轴算好并挑出该用的那份定义）
+	_held.def = snap["def"]
+	_held["mirror"] = snap["mirror"]
+	_held["snap"] = snap
 
 
 ## 松开左键：吸附上了就落位，否则丢掉（拖到空白处松手 = 取消）。
@@ -354,15 +280,7 @@ func _drop() -> void:
 		_held = {}
 		queue_redraw()
 		return
-	var uid := _next_uid
-	_next_uid += 1
-	_placed.append({
-		"uid": uid, "def": _held.def, "xform": snap["xform"],
-		"parent": int(snap["parent"]), "self_port": String(snap["self_port"]),
-		"parent_port": String(snap["parent_port"]),
-	})
-	_used["%d:%s" % [uid, String(snap["self_port"])]] = true
-	_used["%d:%s" % [int(snap["parent"]), String(snap["parent_port"])]] = true
+	_plan.add(_held.def, snap["xform"])
 	_held = {}
 	queue_redraw()
 
@@ -370,9 +288,7 @@ func _drop() -> void:
 func _rotate_held(deg: float) -> void:
 	if _held.is_empty():
 		return
-	var xf: Transform2D = _held.xform
-	# Transform2D 没有可写的 rotation 属性，绕自身原点转就重造一个
-	_held.xform = Transform2D(xf.get_rotation() + deg_to_rad(deg), xf.origin)
+	_held.xform = BuildPlan.rotated(_held.xform, deg)
 	_update_held()
 	queue_redraw()
 
@@ -447,7 +363,7 @@ func _draw() -> void:
 	draw_circle(_center, 3.0, Color(0.55, 0.65, 0.75, 0.8))
 	draw_arc(_center, SNAP_DIST * _zoom, 0.0, TAU, 48, Color(0.5, 0.6, 0.7, 0.10), 1.0)
 
-	for it in _placed:
+	for it in _plan.items:
 		_draw_module(it.def, it.xform, 1.0)
 
 	if not _held.is_empty():
@@ -458,10 +374,10 @@ func _draw() -> void:
 			draw_circle(_center + (xf * p.pos) * _zoom, 3.0, Color(1.0, 0.82, 0.25, 0.9))
 
 	# 空闲端口：绿点 + 朝外短线（短线就是法线，玩家看不见也得让调试看得见）
-	for f in _free_ports():
-		var at: Vector2 = _center + f.pos * _zoom
+	for f in _plan.free_ports():
+		var at: Vector2 = _center + (f["pos"] as Vector2) * _zoom
 		draw_circle(at, 3.5, Color(0.35, 0.9, 0.55, 0.9))
-		draw_line(at, at + f.normal * 12.0, Color(0.35, 0.9, 0.55, 0.6), 1.5)
+		draw_line(at, at + (f["normal"] as Vector2) * 12.0, Color(0.35, 0.9, 0.55, 0.6), 1.5)
 
 
 func _draw_module(d, xf: Transform2D, alpha: float) -> void:
