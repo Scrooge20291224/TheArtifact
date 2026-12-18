@@ -22,6 +22,8 @@ var wreck_hp := 0.0
 ## 存在模块实例上而不是能力上：油箱被打爆 = 这块模块的油跟着没了，
 ## 不需要任何"把油从能力里摘出来"的清理逻辑。
 var fuel := 0.0
+## 出处标签：这块模块是谁造的 / 这一发是谁打的（弹体归属用）。
+## **它不是敌我识别**——IFF 只在核心上成立，见 `iff()`。
 var faction := Types.Faction.NEUTRAL
 var assembly = null
 ## 逻辑父指针（§16 唯一事实源，F4）：非核心指向它的逻辑父模块；核心为 null（无父）。
@@ -172,6 +174,14 @@ func is_wreck() -> bool:
 
 func has_active_core() -> bool:
 	return def.is_core and is_live()
+
+
+## 敌我识别（IFF）：**只有活着的核心模块带阵营**，其它模块一律中立。
+## 用户 2026-12-19 定：全场能"认敌"的只有核心，所以无核装配体（纯无人机 / 散件 / 残骸）
+## 谁都恨不起来。判"这台车是不是敌对"不在这里，在 `AssemblyBody.is_hostile_to()`——
+## 那里按逻辑链路的根算，无线僚机会因此继承遥控端核心的 IFF。
+func iff() -> int:
+	return faction if def.is_core and is_live() else Types.Faction.NEUTRAL
 
 
 func centroid_local() -> Vector2:

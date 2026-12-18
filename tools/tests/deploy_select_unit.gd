@@ -4,9 +4,9 @@ extends Node2D
 ##
 ## 测的是"选人 + 编队检查"这一层，判据仍全在 `player_fleet.deploy_plan()`：
 ##   * 战略图上的进关入口指的是这个场景（不是直接进 ARENA）；
-##   * 舰队里的载具都列出来，不能出击的那台按钮直接禁用；
-##   * 默认带上能带的所有台；取消带核那台 → 出击键灰掉并写明原因；
-##   * 选中的顺序是"带核的在前"（第一台 = 玩家主控车）。
+##   * 列表分队长（★ 单选，有活核的车才能点）/ 僚机（勾选，必须有活无线模块）；
+##   * 默认：第一台带核的当队长 + 所有能当僚机的勾上；"只能当队长"的第二台默认不勾、勾不上；
+##   * 队长的车排第一（`deploy_ids[0]` = 玩家主控车）。
 ##
 ## 用法：godot --headless --path . --quit-after 1200 res://tools/tests/deploy_select_unit.tscn
 ## 退出码 = 失败条数（0 = 全过）。会动真实存档：先备份、测完写回。
@@ -19,6 +19,7 @@ const DeploySelectScene = preload("res://game/scenes/deploy_select.tscn")
 const ID_SOLO := "npc:带核@3,3"
 const ID_PAIRED := "npc:随队@3,4"
 const ID_BARE := "npc:裸块@3,5"
+const ID_CORE2 := "npc:二核@3,6"
 
 var _pass := 0
 var _fail := 0
@@ -34,11 +35,13 @@ func _ready() -> void:
 
 	_t_entry()
 	PlayerFleet.import_ship({"kind": "npc", "npc": "带核", "cell": [3, 3],
-		"modules": [_row({"core": true})]})
+		"modules": [_row({"core": true, "wireless": true})]})
 	PlayerFleet.import_ship({"kind": "npc", "npc": "随队", "cell": [3, 4],
 		"modules": [_row({"wireless": true})]})
 	PlayerFleet.import_ship({"kind": "npc", "npc": "裸块", "cell": [3, 5],
 		"modules": [_row({})]})
+	PlayerFleet.import_ship({"kind": "npc", "npc": "二核", "cell": [3, 6],
+		"modules": [_row({"core": true})]})
 
 	await _t_scene()
 	await _t_toggle()
@@ -65,24 +68,30 @@ func _t_scene() -> void:
 	for i in 3:
 		await get_tree().process_frame
 	_check(String(sv._title.text).contains("2,3"), "标题写明目标格（%s）" % sv._title.text)
-	var buttons: Array = sv._list.get_children()
-	_check(buttons.size() == 3, "三台载具都列出来（%d）" % buttons.size())
+	var rows: Array = sv._list.get_children()
+	_check(rows.size() == 4, "四台载具都列出来（%d）" % rows.size())
+	var toggles: Array = []
+	for r in rows:
+		for c in (r as Node).get_children():
+			if c is Button and (c as Button).toggle_mode:
+				toggles.append(c)
+	_check(toggles.size() == 4, "每台一个勾选框（%d）" % toggles.size())
 	var disabled := 0
-	for b in buttons:
-		if b is Button and b.disabled:
+	for b in toggles:
+		if (b as Button).disabled:
 			disabled += 1
-	_check(disabled == 1, "只有裸块那台被禁用（%d）" % disabled)
-	_check(not sv._go.disabled, "默认编队（带核 + 随队）可以出击")
+	_check(disabled == 3, "只有带无线的随队车能勾（队长 / 二核 / 裸块都禁用，%d）" % disabled)
+	_check(not sv._go.disabled, "默认编队（队长 + 随队）可以出击")
 	_check(String(sv._summary.text).contains("可以出击"), "摘要写明可以出击（%s）"
 		% sv._summary.text)
-	_check(String(sv._summary.text).contains("随队"), "摘要分出随队台数（%s）"
+	_check(String(sv._summary.text).contains("队长"), "摘要标出队长（%s）"
 		% sv._summary.text)
-	# 选中顺序：带核的排第一（它进场当玩家主控车）
+	_check(String(sv._summary.text).contains("僚机：1 台"), "摘要分出僚机台数（%s）"
+		% sv._summary.text)
+	# 默认队长 = 第一台带核的；它排第一（进场当玩家主控车）
+	_check(String(sv._leader) == ID_SOLO, "默认队长是第一台带核的（%s）" % sv._leader)
 	var ids: Array = sv._selected()
-	_check(ids.size() == 2, "默认选中 2 台（%d）" % ids.size())
-	if ids.size() == 2:
-		_check(String(ids[0]) == ID_SOLO, "第一台是带核的（%s）" % str(ids[0]))
-		_check(String(ids[1]) == ID_PAIRED, "第二台是随队的（%s）" % str(ids[1]))
+	_check(ids == [ID_SOLO, ID_PAIRED], "默认编队 = 队长 + 随队（%s）" % str(ids))
 	sv.queue_free()
 	await get_tree().process_frame
 
@@ -92,16 +101,35 @@ func _t_toggle() -> void:
 	add_child(sv)
 	for i in 3:
 		await get_tree().process_frame
-	# 取消带核那台 → 只剩无线随队 → 不许出击
-	sv._toggle(false, ID_SOLO)
-	_check(sv._go.disabled, "没有带核的载具时出击键灰掉")
-	_check(String(sv._summary.text).contains("没有带核心的载具"), "原因写清没带核心（%s）"
+	# 队长只能是有活核的车
+	sv._pick_leader(ID_PAIRED)
+	_check(String(sv._leader) == ID_SOLO, "没核的随队车点不成队长（%s）" % sv._leader)
+	# 换成"带核但没无线"的队长 → 遥控链路没了，僚机一台都带不了
+	sv._pick_leader(ID_CORE2)
+	_check(String(sv._leader) == ID_CORE2, "点 ☆ 换队长（%s）" % sv._leader)
+	_check(sv._selected() == [ID_CORE2], "队长没无线时僚机自动掉队（%s）" % str(sv._selected()))
+	_check(not sv._go.disabled, "队长单飞仍然可以出击")
+	_check(String(sv._summary.text).contains("队长没有无线模块"), "摘要写明队长没链路（%s）"
 		% sv._summary.text)
-	# 无力载具单独也带不走
-	sv._toggle(true, ID_SOLO)
-	_check(not sv._go.disabled, "重新带上带核的那台 → 又能出击")
-	var plan: Dictionary = PlayerFleet.deploy_plan([ID_PAIRED])
-	_check(not bool(plan["ok"]), "只有无线载具的编队被拒")
+	# 换回带链路的队长 → 随队车又能带
+	sv._pick_leader(ID_SOLO)
+	_check(sv._selected() == [ID_SOLO, ID_PAIRED], "换回带链路的队长后僚机回来（%s）"
+		% str(sv._selected()))
+	# 取消随队 → 只剩队长单飞，仍然合法
+	sv._toggle(false, ID_PAIRED)
+	_check(not sv._go.disabled, "只有队长一台也能出击")
+	_check(sv._selected() == [ID_SOLO], "取消僚机后只剩队长（%s）" % str(sv._selected()))
+	# 没核当不了队长；带核的车当不了僚机；队长没链路带不了僚机
+	var plan: Dictionary = PlayerFleet.deploy_plan(ID_PAIRED, [])
+	_check(not bool(plan["ok"]), "没有核心的车当不了队长")
+	var plan_two_cores: Dictionary = PlayerFleet.deploy_plan(ID_SOLO, [ID_CORE2])
+	_check(not bool(plan_two_cores["ok"]), "带核的车不能当僚机")
+	_check(String(plan_two_cores["reason"]).contains("当不了僚机"),
+		"原因写明当不了僚机（%s）" % String(plan_two_cores["reason"]))
+	var plan_linkless: Dictionary = PlayerFleet.deploy_plan(ID_CORE2, [ID_PAIRED])
+	_check(not bool(plan_linkless["ok"]), "队长没无线模块时带不了僚机")
+	_check(String(plan_linkless["reason"]).contains("队长没有无线模块"),
+		"原因写明队长没链路（%s）" % String(plan_linkless["reason"]))
 	# 主控车用的 prefab：带核那块必须排第一（arena 用 modules[0] 当控制器）
 	var pref: Dictionary = PlayerFleet.as_prefab(ID_SOLO)
 	_check(not pref.is_empty(), "带核的载具能摊成 prefab")

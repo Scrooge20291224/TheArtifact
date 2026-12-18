@@ -317,8 +317,10 @@ func _t_split_record() -> void:
 
 # ---------------------------------------------------------------- ④ 出击资格（与分裂无关）
 
-## 三档（用户 2026-12-17 定，§26.12）：
-##   有核 → 能单独出击；无核有无线 → 只能随队（编队里得有带核的）；都没有 → 不能出击。
+## 角色（用户 2026-12-18 定，§26.12）：
+##   队长（玩家亲自驾驶，唯一）= 有活核，**不管有没有无线**；
+##   僚机（无人）= **无核** + 有活无线模块（有核的车自己就是控制根，不能被配对）；
+##   队长身上还得有无线模块，僚机才带得出去（遥控链路挂在队长上）；都没有 → 不能出击。
 ## 另外"能不能开动"（进舰队速度）只看核或无线，两样有一个就行。
 func _t_deploy_rules() -> void:
 	PlayerFleet.clear()
@@ -331,29 +333,64 @@ func _t_deploy_rules() -> void:
 		"modules": [_row_simple({"wireless": true})]})
 	PlayerFleet.import_ship({"kind": "npc", "npc": "无人机", "cell": [8, 10],
 		"modules": [_row_simple({})]})
+	# 带核 + 带无线的车：核让它当队长，无线只是队长的遥控链路——它**仍然当不了僚机**
+	var id_both := "npc:有人遥控车@8,12"
+	PlayerFleet.import_ship({"kind": "npc", "npc": "有人遥控车", "cell": [8, 12],
+		"modules": [_row_simple({"core": true, "wireless": true})]})
 
 	var d_solo: Dictionary = PlayerFleet.deploy_state(PlayerFleet.find(id_solo))
 	var d_paired: Dictionary = PlayerFleet.deploy_state(PlayerFleet.find(id_paired))
 	var d_bare: Dictionary = PlayerFleet.deploy_state(PlayerFleet.find(id_bare))
-	_check(bool(d_solo["solo"]) and bool(d_solo["ok"]), "有活核 → 能单独出击")
-	_check(bool(d_paired["paired"]) and bool(d_paired["ok"]) and not bool(d_paired["solo"]),
-		"无核有无线 → 只能随队出击")
+	var d_both: Dictionary = PlayerFleet.deploy_state(PlayerFleet.find(id_both))
+	_check(bool(d_solo["leader"]) and bool(d_solo["ok"]), "有活核 → 能当队长")
+	_check(not bool(d_solo["escort"]), "没无线 → 当不了僚机（只能被玩家开）")
+	_check(bool(d_paired["escort"]) and bool(d_paired["ok"]) and not bool(d_paired["leader"]),
+		"无核有无线 → 能当僚机")
 	_check(not bool(d_bare["ok"]), "无核无无线 → 不能出击")
-	_check(String(d_bare["reason"]).contains("不能出击"), "给出了不能出击的原因")
+	_check(String(d_bare["reason"]).contains("队长"), "给出了不能出击的原因")
+	_check(bool(d_both["leader"]) and not bool(d_both["escort"]),
+		"有核的车不能被遥控配对：带无线也当不了僚机")
+	_check(String(d_both["reason"]).contains("有核心"), "原因写明它只能当队长（%s）"
+		% String(d_both["reason"]))
 
-	# 编队：没有带核的不能带无线的；带了就放行；裸块一台都不能带
-	var plan_alone: Dictionary = PlayerFleet.deploy_plan([id_paired])
-	_check(not bool(plan_alone["ok"]), "只带无线载具 → 拒绝（不能单独出击）")
-	_check(String(plan_alone["reason"]).contains("没有带核心的载具"),
-		"原因写明编队里没核心（%s）" % String(plan_alone["reason"]))
-	var plan_ok: Dictionary = PlayerFleet.deploy_plan([id_solo, id_paired])
-	_check(bool(plan_ok["ok"]), "带一台有核的 + 无线载具 → 放行")
-	_check((plan_ok["solo"] as Array) == [id_solo] and (plan_ok["paired"] as Array) == [id_paired],
-		"编队分档正确（solo %s / paired %s）" % [str(plan_ok["solo"]), str(plan_ok["paired"])])
-	var plan_bare: Dictionary = PlayerFleet.deploy_plan([id_solo, id_bare])
+	# 编队：只带无线载具（没队长）→ 拒；队长 + 僚机 → 放行；裸块 / 带核的车当僚机 → 拒
+	var plan_alone: Dictionary = PlayerFleet.deploy_plan("", [id_paired])
+	_check(not bool(plan_alone["ok"]), "没队长 → 拒绝")
+	_check(String(plan_alone["reason"]).contains("队长"),
+		"原因写明缺队长（%s）" % String(plan_alone["reason"]))
+	var plan_no_core: Dictionary = PlayerFleet.deploy_plan(id_paired, [])
+	_check(not bool(plan_no_core["ok"]), "无线车当不了队长（没核）")
+	var plan_ok: Dictionary = PlayerFleet.deploy_plan(id_both, [id_paired])
+	_check(bool(plan_ok["ok"]), "带链路的队长 + 僚机 → 放行")
+	_check(String(plan_ok["leader"]) == id_both and (plan_ok["escorts"] as Array) == [id_paired],
+		"编队分角色正确（队长 %s / 僚机 %s）" % [String(plan_ok["leader"]),
+			str(plan_ok["escorts"])])
+	_check((plan_ok["ids"] as Array) == [id_both, id_paired], "出击顺序队长在前（%s）"
+		% str(plan_ok["ids"]))
+	# 队长身上没无线 → 一台僚机都带不了（遥控链路在队长上）
+	var plan_leader_linkless: Dictionary = PlayerFleet.deploy_plan(id_solo, [id_paired])
+	_check(not bool(plan_leader_linkless["ok"]), "队长没无线模块 → 带不了僚机")
+	_check(String(plan_leader_linkless["reason"]).contains("队长没有无线模块"),
+		"原因写明队长没链路（%s）" % String(plan_leader_linkless["reason"]))
+	# 队长自己不算僚机（重复 id 被吞掉）
+	var plan_two_cores: Dictionary = PlayerFleet.deploy_plan(id_solo, [id_solo])
+	_check(bool(plan_two_cores["ok"]) and (plan_two_cores["escorts"] as Array).is_empty(),
+		"队长自己不算僚机（重复 id 被吞掉）")
+	# **核心修正**：带核的第二台车不能当僚机（它自己就是控制根）
+	var id_solo2 := "npc:有人车2@8,11"
+	PlayerFleet.import_ship({"kind": "npc", "npc": "有人车2", "cell": [8, 11],
+		"modules": [_row_simple({"core": true})]})
+	var plan_two_cores2: Dictionary = PlayerFleet.deploy_plan(id_both, [id_solo2])
+	_check(not bool(plan_two_cores2["ok"]), "带核的车不能当僚机一起出击")
+	_check(String(plan_two_cores2["reason"]).contains("当不了僚机"),
+		"原因写明当不了僚机（%s）" % String(plan_two_cores2["reason"]))
+	var plan_bare: Dictionary = PlayerFleet.deploy_plan(id_both, [id_bare])
 	_check(not bool(plan_bare["ok"]), "裸块不能带")
-	_check(not (PlayerFleet.deploy_plan([id_solo, "npc:不存在@0,0"]) as Dictionary)["ok"],
+	_check(not (PlayerFleet.deploy_plan(id_both, ["npc:不存在@0,0"]) as Dictionary)["ok"],
 		"舰队里没有的 id 也不能带")
+	# 默认队长优先选"带无线的队长"，否则僚机默认就带不出去
+	_check(String(PlayerFleet.default_leader()) == id_both,
+		"默认队长优先带无线的（%s）" % PlayerFleet.default_leader())
 
 	# 舰队速度：无线载具开得动（参与），裸块不参与
 	var c: Dictionary = PlayerFleet.fleet_cruise()
@@ -375,7 +412,7 @@ func _t_starter() -> void:
 	_check(id == "npc:player_demo@3,4", "id 带出生格（%s）" % id)
 	var v: Dictionary = PlayerFleet.find(id)
 	_check(not v.is_empty(), "初始载具在账本里")
-	_check(bool(PlayerFleet.deploy_state(v)["solo"]), "初始载具带核心，能单独出击")
+	_check(bool(PlayerFleet.deploy_state(v)["leader"]), "初始载具带核心，能当队长")
 	var rows: Array = v.get("modules", [])
 	_check(rows.size() > 0, "初始载具有模块快照（%d 块）" % rows.size())
 	var missing := 0

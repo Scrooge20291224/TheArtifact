@@ -515,7 +515,8 @@ func _refresh_assembly_ui() -> void:
 	if _dock_btn != null:
 		_dock_btn.disabled = not has or _plan != null
 	if _dock_confirm != null:
-		_dock_confirm.disabled = not _dock.get("rows", []).is_empty()
+		# 有预演好的模块行才让按（曾经写反：准备好反而被禁用，等于"对接设置完就按不动"）
+		_dock_confirm.disabled = (_dock.get("rows", []) as Array).is_empty()
 	if _mode_label != null and _plan == null and _dock.is_empty():
 		_mode_label.text = "生产 → 进库存 → 点库存里的件拖着装 · 对接 = 把另一台整车接到空闲端口上"
 
@@ -651,34 +652,36 @@ func _refresh_list() -> void:
 	var all: Array = PlayerFleet.vehicles()
 	_empty.visible = all.is_empty()
 	_empty.text = "舰队里还没有载具"
-	var solo := 0
-	var paired := 0
+	var lead := 0
+	var escort := 0
 	var blocked := 0
 	for v in all:
 		var vid := String((v as Dictionary).get("id", ""))
 		var st: Dictionary = PlayerFleet.stats(v)
 		var ds: Dictionary = PlayerFleet.deploy_state(v)
-		if bool(ds["solo"]):
-			solo += 1
-		elif bool(ds["paired"]):
-			paired += 1
-		else:
+		if bool(ds["leader"]):
+			lead += 1
+		if bool(ds["escort"]):
+			escort += 1
+		if not bool(ds["ok"]):
 			blocked += 1
 		var cr: Dictionary = PlayerFleet.cruise_of(v)
 		var speed := "∞" if not bool(cr["known"]) else "%.2f 格/秒" % float(cr["cells_per_s"])
 		var tag := "核 %d" % int(st["cores"])
 		if int(st["wireless"]) > 0:
 			tag += " · 无线 %d" % int(st["wireless"])
-		# 出击分三档（§26.12）：有核=能单独走；无核有无线=只能随队；都没有=打感叹号。
-		# **都不影响分裂**，所以只改文案，不禁用这一行。
-		if bool(ds["paired"]):
-			tag += " · ⚠ 只能随队（要跟一台带核心的）"
-		elif not bool(ds["ok"]):
-			tag = "⚠ 不能出击（无核也无无线）"
-		# 搭载状态（§26.3）：被装的那台跟着运输载具走，自己不用能开
+		# 出击角色（§26.12）：有核 = 能当队长（玩家驾驶，一趟只能一台）；
+		# 有无线 = 能当僚机；都没有 = 打感叹号。**都不影响分裂**，所以只改文案，不禁用这一行。
 		var carrier := String((v as Dictionary).get("carrier", ""))
-		if not carrier.is_empty():
-			tag += " · 搭载于 %s" % carrier
+		if bool(ds["carried"]):
+			tag += " · 搭载于 %s（跟着它出击）" % carrier
+		elif bool(ds["leader"]):
+			# 有核 = 只能当队长（带核的车自己就是控制根，不能被遥控配对）；原因写在 deploy_state 里
+			tag += " · ⚠ " + String(ds["reason"])
+		elif bool(ds["escort"]):
+			tag += " · ⚠ 只能当僚机（没核心）"
+		else:
+			tag = "⚠ 不能出击（无核也无无线）"
 		var b := Button.new()
 		b.text = "%s\n%d 块 · %s · %s" % [vid, (v.get("modules", []) as Array).size(), tag, speed]
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -689,12 +692,12 @@ func _refresh_list() -> void:
 			b.modulate = UITheme.PICK
 		elif not bool(ds["ok"]):
 			b.modulate = Color(1.0, 0.78, 0.72)
-		elif bool(ds["paired"]):
+		elif not bool(ds["escort"]):
 			b.modulate = Color(1.0, 0.90, 0.72)
 		_list.add_child(b)
 	if _head != null:
-		_head.text = "舰队 · %d 台（可单飞 %d / 只能随队 %d / 不能出击 %d）" % [
-			all.size(), solo, paired, blocked]
+		_head.text = "舰队 · %d 台（能当队长 %d / 能当僚机 %d / 不能出击 %d）" % [
+			all.size(), lead, escort, blocked]
 
 
 # ---------------------------------------------------------------- 选车与实例化
@@ -1203,8 +1206,10 @@ func _confirm_split() -> void:
 	var ds: Dictionary = PlayerFleet.deploy_state(PlayerFleet.find(String(ids[1])))
 	if not bool(ds["ok"]):
 		msg += " ｜ ⚠ 它不能出击：%s" % String(ds["reason"])
-	elif bool(ds["paired"]):
-		msg += " ｜ ⚠ 它没有核心，只能随一台带核心的载具出击"
+	elif bool(ds["leader"]):
+		msg += " ｜ ⚠ 它只能当队长：%s" % String(ds["reason"])
+	elif not bool(ds["leader"]):
+		msg += " ｜ ⚠ 它没有核心：只能当僚机（要跟一台带核的队长一起出击）"
 	_say(msg)
 
 
@@ -1321,7 +1326,7 @@ func _enter_install() -> void:
 	_refresh_assembly_ui()
 	_preview_label.text = "正在改装：提交前不落盘"
 	_refresh_install_hint()
-	_say("加装中：左键点车上模块=拆下（回库存）· 按住拖=挪位置 · 点库存件=拿起 · 提交才写账本")
+	_say("加装中：左键点车上模块=拆下（回库存）· 按住拖=挪位置 · 点库存件=拿起 · 提交才写账本\n拆到一块不剩 = 整台车退役（非核心件回收、核心销毁，载具移出舰队）")
 	queue_redraw()
 
 
@@ -1462,43 +1467,84 @@ func _hold_from_stock(id: String) -> void:
 
 ## 从车上抓起一块（左键点住）——几何上不再重合，端口自然空出来。
 ## `from_stock = false` + `press`：松手时用来区分"点一下（拆下）"与"拖开（挪位置）"。
+## `last` = 抓起后这台车一块不剩 → 松手时回收这块、并把载具从舰队移除（见 `_recycle_vehicle_with`）。
 func _grab_at_point(screen: Vector2) -> void:
 	if _plan == null:
 		return
 	var i: int = _plan.index_at(_plan_point(screen))
 	if i < 0:
 		return
-	if _plan.items.size() <= 1:
-		_say("最后一块不能拆——拆完就不是一台车了")
-		return
 	var it: Dictionary = _plan.items[i]
 	var local: Vector2 = (it.xform as Transform2D).affine_inverse() * _plan_point(screen)
 	_plan.remove_at(i)
 	_held = {"def": it.def, "xform": it.xform, "grab": local, "mirror": it.def.mirror_axis,
-		"from_stock": false, "press": screen}
+		"from_stock": false, "press": screen, "last": (_plan.items as Array).is_empty()}
 	_update_held()
 	queue_redraw()
 
 
 ## 右键点车上的一块 = 直接拆下（不用拖）。拆下的件立刻回库存，并当场刷新列表。
+## 拆到一块不剩时整台车退役（最后一块回收 / 核心销毁，见 `_recycle_vehicle_with`）。
 func _detach_at(screen: Vector2) -> void:
 	if _plan == null:
 		return
 	var i: int = _plan.index_at(_plan_point(screen))
 	if i < 0:
 		return
-	if _plan.items.size() <= 1:
-		_say("最后一块不能拆——拆完就不是一台车了")
-		return
 	var it: Dictionary = _plan.items[i]
 	_plan.remove_at(i)
-	var back: Dictionary = PlayerFleet.add_module_stock(it.def.id, 1, false)
-	PlayerFleet.save()
+	if (_plan.items as Array).is_empty():
+		_recycle_vehicle_with(it.def)
+		return
+	var back: Dictionary = _return_or_destroy(it.def)
 	_refresh_stock()
-	_say("已拆下 %s（回库存，库存 %d 件）" % [
-		ModuleDefs.label(it.def.id), int(back.get("count", 0))])
+	if bool(back["core"]):
+		_say("已拆下核心 %s：当场销毁（核心不进库存）——车上还剩 %d 块"
+			% [ModuleDefs.label(it.def.id), (_plan.items as Array).size()])
+	else:
+		_say("已拆下 %s（回库存，库存 %d 件）" % [
+			ModuleDefs.label(it.def.id), int(back.get("count", 0))])
 	_refresh_install_hint()
 	queue_redraw()
+
+
+## 拆下来的件去哪（用户 2026-12-19 定）：**核心一律当场销毁**——核是"谁在开这台车"的根，
+## 不流通（回收一堆核等于白送驾驶权）；其它模块回收进库存。
+## 载具**不因丢核而消失**：只有模块数归零才算这台车退役（见 `_recycle_vehicle_with`）。
+## 返回 `{core: bool, count: int}`（`count` = 回收后的库存件数）。
+func _return_or_destroy(def) -> Dictionary:
+	if def != null and bool(def.is_core):
+		return {"core": true, "count": 0}
+	if def == null:
+		return {"core": false, "count": 0}
+	var back: Dictionary = PlayerFleet.add_module_stock(def.id, 1, false)
+	PlayerFleet.save()
+	return {"core": false, "count": int(back.get("count", 0))}
+
+
+## 最后一块离开车身 = 这台车不再是一台载具（用户 2026-12-18 定，不再有"最后一块不能拆"的特例）：
+##   * **核心件直接销毁**——核心是"这台车是谁"的根，核不流通（回收一堆核 = 白送驾驶权）；
+##   * 其它模块**回收进库存**；
+##   * 整台载具从舰队移除（`PlayerFleet.remove` 会顺带把搭载它的货卸下），界面回到"没选车"。
+func _recycle_vehicle_with(def) -> void:
+	var id := _id
+	var is_core: bool = def != null and bool(def.is_core)
+	var label := "—"
+	if def != null:
+		label = ModuleDefs.label(def.id)
+	var g: Dictionary = _return_or_destroy(def)
+	var stocked := int(g.get("count", 0))
+	PlayerFleet.remove(id)   # 自己落盘
+	_plan = null
+	_held = {}
+	_install_rows = []
+	_refresh_stock()
+	_select("")
+	_refresh_stock()
+	if is_core:
+		_say("最后一块是核心 %s：已销毁（核不回收）｜%s 已从舰队移除" % [label, id])
+	else:
+		_say("最后一块 %s 已回收（库存 %d 件）｜%s 已从舰队移除" % [label, stocked, id])
 
 
 ## 手上的件跟着鼠标走，并算一次吸附（判据在 `BuildPlan.snap`，与车库共用）。
@@ -1530,16 +1576,30 @@ func _drop_held(force_discard := false) -> void:
 		_refresh_install_hint()
 		queue_redraw()
 		return
+	# 手上这最后一块一松手，车身就一块不剩了 → 整台车退役（件回收 / 核心销毁 + 移出舰队）
+	if bool(_held.get("last", false)):
+		_recycle_vehicle_with(_held.def)
+		return
 	# 没吸上端口就没装上：**接触不算对接**（对接必须有裸露在外的接口）。
+	# 从库存拿起来的件放不回去 → 退回库存；**从车上拆下来的核心 → 当场销毁**，其它 → 回库存。
 	var was_stock := bool(_held.get("from_stock", false))
-	var back: Dictionary = PlayerFleet.add_module_stock(_held.def.id, 1, false)
-	PlayerFleet.save()
+	var left: int = (_plan.items as Array).size()
+	var g: Dictionary
+	if was_stock:
+		var back: Dictionary = PlayerFleet.add_module_stock(_held.def.id, 1, false)
+		PlayerFleet.save()
+		g = {"core": false, "count": int(back.get("count", 0))}
+	else:
+		g = _return_or_destroy(_held.def)
 	_refresh_stock()
 	if was_stock:
-		_say("放不上去：没对准接口（已退回库存 %d 件）" % int(back.get("count", 0)))
+		_say("放不上去：没对准接口（已退回库存 %d 件）" % int(g.get("count", 0)))
+	elif bool(g["core"]):
+		_say("已拆下核心 %s：当场销毁（核心不进库存）——车上还剩 %d 块"
+			% [ModuleDefs.label(_held.def.id), left])
 	else:
 		_say("已拆下 %s（回库存，库存 %d 件）" % [
-			ModuleDefs.label(_held.def.id), int(back.get("count", 0))])
+			ModuleDefs.label(_held.def.id), int(g.get("count", 0))])
 	_held = {}
 	_refresh_install_hint()
 	queue_redraw()

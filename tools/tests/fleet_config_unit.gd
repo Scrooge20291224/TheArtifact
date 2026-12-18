@@ -48,6 +48,7 @@ func _ready() -> void:
 	await _t_empty_scene()
 	await _t_split_flow()
 	await _t_carrier()
+	await _t_scrap_last()
 
 	PlayerFleet.clear()
 	_restore()
@@ -76,7 +77,7 @@ func _t_entry_button() -> void:
 	if PlayerFleet.count() == 1:
 		var sid := String((PlayerFleet.vehicles()[0] as Dictionary).get("id", ""))
 		_check(sid.begins_with("npc:player_demo@"), "初始载具是玩家默认车（%s）" % sid)
-		_check(bool(PlayerFleet.deploy_state(PlayerFleet.find(sid))["solo"]), "初始载具能单独出击")
+		_check(bool(PlayerFleet.deploy_state(PlayerFleet.find(sid))["leader"]), "初始载具能当队长")
 	PlayerFleet.clear()
 	await get_tree().process_frame
 
@@ -176,8 +177,8 @@ func _t_split_flow() -> void:
 	var main: Dictionary = PlayerFleet.find(id)
 	var sub: Dictionary = PlayerFleet.find(id + "#2")
 	_check(PlayerFleet.has_core(main) and PlayerFleet.has_core(sub), "两台都有活核")
-	_check(bool(PlayerFleet.deploy_state(main)["solo"]) and bool(PlayerFleet.deploy_state(sub)["solo"]),
-		"两台都能单独出击")
+	_check(bool(PlayerFleet.deploy_state(main)["leader"]) and bool(PlayerFleet.deploy_state(sub)["leader"]),
+		"两台都能当队长")
 	_check((main.get("modules", []) as Array).size()
 		+ (sub.get("modules", []) as Array).size() == 4, "两台加起来还是 4 块")
 	_check(is_instance_valid(sv._body), "分裂后重新实例化了主块")
@@ -245,6 +246,113 @@ func _t_carrier() -> void:
 	_check(String(sv._status.text).contains("装不上"), "给出了装不上的原因（%s）" % sv._status.text)
 	sv.queue_free()
 	await get_tree().process_frame
+
+
+# ---------------------------------------------------------------- ④ 拆到一块不剩 = 整台车退役
+
+## 用户 2026-12-18 定：车上只剩一块时，把这一块拖出去松手（或右键拆下）——
+##   * **核心件直接销毁**（核不流通，不进库存）；
+##   * 非核心件**回收进库存**；
+##   * 两种都把整台载具从舰队移除，界面回到"没选车"。
+## 旧行为是"最后一块不能拆"，现在不设这个特例。
+func _t_scrap_last() -> void:
+	PlayerFleet.clear()
+	var sv = FleetConfigScene.instantiate()
+	add_child(sv)
+	for i in 3:
+		await get_tree().process_frame
+
+	# ① 只剩一块**核心**：拖出去松手 → 销毁（库存不变）+ 载具移除
+	var r: Dictionary = PlayerFleet.create_vehicle("最后一块核心", &"core:demo_hull")
+	_check(bool(r["ok"]), "造出一台只有核心的车（%s）" % String(r["reason"]))
+	var core_id := String(r["id"])
+	var core_stock := PlayerFleet.stock_count(&"core:demo_hull")
+	sv._select(core_id)
+	await get_tree().process_frame
+	sv._enter_install()
+	await get_tree().process_frame
+	_check(sv._plan != null and sv._plan.items.size() == 1, "只有一块时也能进加装模式")
+	sv._grab_at_point(_plan_point_of(sv, 0))
+	_check(not sv._held.is_empty(), "最后一块能抓起来（不再拦「最后一块不能拆」）")
+	_check(bool(sv._held.get("last", false)), "抓住的就是最后一块（last=true）")
+	sv._drop_held()
+	await get_tree().process_frame
+	_check(PlayerFleet.find(core_id).is_empty(), "松手后载具从舰队移除")
+	_check(PlayerFleet.stock_count(&"core:demo_hull") == core_stock,
+		"核心被销毁、没有回库存（库存 %d）" % PlayerFleet.stock_count(&"core:demo_hull"))
+	_check(String(sv._id).is_empty(), "界面回到「没选车」（%s）" % sv._id)
+
+	# ② 只剩一块**非核心**：右键拆下 → 回收进库存 + 载具移除
+	var id2 := "npc:只剩裙板@7,7"
+	PlayerFleet.import_ship({"kind": "npc", "npc": "只剩裙板", "cell": [7, 7],
+		"modules": [{"def": "core:demo_skirt", "pos": [0.0, 0.0], "rot": 0.0,
+			"area": 300.0, "mass": 1.0, "alive": true, "core": false, "wireless": false}]})
+	_check(not PlayerFleet.find(id2).is_empty(), "单块非核心载具入账")
+	var skirt_stock := PlayerFleet.stock_count(&"core:demo_skirt")
+	sv._select(id2)
+	await get_tree().process_frame
+	sv._enter_install()
+	await get_tree().process_frame
+	if sv._plan != null and sv._plan.items.size() == 1:
+		sv._detach_at(_plan_point_of(sv, 0))
+		await get_tree().process_frame
+		_check(PlayerFleet.find(id2).is_empty(), "右键拆最后一块 → 载具移除")
+		_check(PlayerFleet.stock_count(&"core:demo_skirt") == skirt_stock + 1,
+			"非核心件回收进库存（%d → %d）" % [skirt_stock,
+				PlayerFleet.stock_count(&"core:demo_skirt")])
+	else:
+		_check(false, "单块非核心载具进不了加装模式")
+
+	# ③ 车上还剩别的块时拆核心：**核心当场销毁、载具留下**（这就是"做纯无人机"的正路：
+	#    核心 + 无线 → 把核心拿掉 → 纯无人机；载具只在模块数归零时才消失）
+	var id3 := "npc:待改无人机@9,9"
+	PlayerFleet.import_ship({"kind": "npc", "npc": "待改无人机", "cell": [9, 9],
+		"modules": [
+			{"def": "core:demo_hull", "pos": [0.0, 0.0], "rot": 0.0, "area": 400.0,
+				"mass": 5.0, "alive": true, "core": true, "wireless": false},
+			{"def": "core:demo_skirt", "pos": [0.0, -30.0], "rot": 0.0, "area": 300.0,
+				"mass": 1.0, "alive": true, "core": false, "wireless": false}]})
+	_check(not PlayerFleet.find(id3).is_empty(), "两块的载具入账（核心 + 裙板）")
+	var hull_stock := PlayerFleet.stock_count(&"core:demo_hull")
+	sv._select(id3)
+	await get_tree().process_frame
+	sv._enter_install()
+	await get_tree().process_frame
+	var core_at := -1
+	if sv._plan != null:
+		for i in sv._plan.items.size():
+			if bool(sv._plan.items[i].def.is_core):
+				core_at = i
+				break
+	if core_at >= 0 and sv._plan.items.size() == 2:
+		sv._detach_at(_plan_point_of(sv, core_at))
+		await get_tree().process_frame
+		_check(not PlayerFleet.find(id3).is_empty(), "拆掉核心后载具仍在舰队（只剩 1 块）")
+		_check(PlayerFleet.stock_count(&"core:demo_hull") == hull_stock,
+			"核心当场销毁、没进库存（库存 %d）" % PlayerFleet.stock_count(&"core:demo_hull"))
+		_check(sv._plan != null and sv._plan.items.size() == 1, "工作构图上只剩 1 块")
+		# 提交后账本里确实是一台"没有核心"的载具 = 纯无人机（有无线模块时就是僚机）
+		sv._commit_install()
+		await get_tree().process_frame
+		var drone: Dictionary = PlayerFleet.find(id3)
+		var rows3: Array = drone.get("modules", [])
+		_check(rows3.size() == 1 and not bool((rows3[0] as Dictionary).get("core", false)),
+			"提交后是纯无人机（%d 块、无核）" % rows3.size())
+	else:
+		_check(false, "两块载具进加装模式后找不到核心")
+	sv.queue_free()
+	await get_tree().process_frame
+
+
+## 工作构图里第 i 块的中心在**屏幕**上的位置（抓取与右键都吃屏幕坐标）。
+func _plan_point_of(sv, i: int) -> Vector2:
+	var it = sv._plan.items[i]
+	var pts: PackedVector2Array = it.def.polygon
+	var c := Vector2.ZERO
+	for q in pts:
+		c += q
+	c /= float(maxi(pts.size(), 1))
+	return sv._stage.transform * ((it.xform as Transform2D) * c)
 
 
 ## 一行模块快照（`area` 决定载荷；`passable` 决定它能不能当甲板）。

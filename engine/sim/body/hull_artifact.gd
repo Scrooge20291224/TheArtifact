@@ -92,6 +92,11 @@ func _sync_contain() -> void:
 		return
 	contain.assembly = assembly
 	contain.local_xform = Transform2D(forward_local().angle(), local_xform.origin)
+	# 逻辑上它挂在宿主下面：被装件不在 `modules` 里（不参与动力学与烘焙），
+	# `_rebuild_connected_by` 也不会碰它，所以父指针要在这里自己写。
+	# 这样结构闸（§25.18：链路根是不是活核）问它时，它跟着宿主一起回答——
+	# 母舰炮塔这类"代理能力"才不会因为"没有父 = 游离件"被停掉。
+	contain.connected_by = self
 
 
 ## 代理 Contain 的能力：只有**墙形态**才有功能，破成地板后能力随形态一起消失

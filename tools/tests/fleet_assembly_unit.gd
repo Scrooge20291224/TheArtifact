@@ -180,7 +180,7 @@ func _t_create_vehicle() -> void:
 		_check(bool((rows[0] as Dictionary).get("core", false)), "那一块就是核心")
 		_check(float((rows[0] as Dictionary).get("mass", 0.0)) > 0.0,
 			"行里有物理量（质量 %.3f）" % float((rows[0] as Dictionary).get("mass", 0.0)))
-	_check(bool(PlayerFleet.deploy_state(rec)["solo"]), "带核的新载具能单独出击")
+	_check(bool(PlayerFleet.deploy_state(rec)["leader"]), "带核的新载具能当队长")
 
 	var again: Dictionary = PlayerFleet.create_vehicle("测试车", &"core:demo_hull")
 	_check(String(again["id"]) == "测试车#2", "重名自动加后缀（%s）" % String(again["id"]))
@@ -503,6 +503,16 @@ func _t_ui_flow() -> void:
 	_check(sv._plan == null, "取消后回到普通视图")
 	if is_instance_valid(sv._body):
 		_check(sv._body.visible, "取消后真装配体重新可见")
+
+	# ⑦ 「确认对接」的可用状态跟预演走（曾经写反：预演好了反而被禁用 = 对接设置完按不动）
+	_check(sv._dock_confirm.disabled, "没有对接预演时「确认对接」灰着")
+	sv._dock = {"other": "npc:别的车@0,0", "rows": [{"def": "core:demo_skirt"}], "slot": {}}
+	sv._refresh_assembly_ui()
+	_check(not sv._dock_confirm.disabled, "预演就绪后「确认对接」可点")
+	sv._cancel_dock(true)
+	await get_tree().process_frame
+	_check(sv._dock_confirm.disabled, "取消对接后「确认对接」又灰回去")
+
 	sv.queue_free()
 	await get_tree().process_frame
 

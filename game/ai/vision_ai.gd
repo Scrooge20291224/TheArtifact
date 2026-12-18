@@ -17,8 +17,11 @@ const PerceptionScript = preload("res://engine/sim/rules/perception.gd")
 
 ## 自己开的这台车
 var self_assembly = null
-## 要追的目标（通常是玩家装配体）
+## 当前追的目标：每帧按 **IFF** 现选（不再是"玩家装配体"这个固定值）。
+## 判据只有一条——对方身上有逻辑链路根是活核、且与我敌对的模块（`AssemblyBody.is_hostile_to`）。
 var target = null
+## 我方 IFF：从自己的链路根现算（无核无人机由遥控端决定）。
+var mine := Types.Faction.NEUTRAL
 ## 场上 Nature 阻挡块的世界矩形。墙是静态的，开局灌一次就够。
 var nature_rects: Array = []
 
@@ -66,10 +69,11 @@ var los_clear := false
 var _timer := 0.0
 
 
-## 接上墙表与目标。`rects` 传 `game.nature_rects()`（世界坐标矩形）。
-func setup(body, tgt, rects: Array) -> void:
+## 接上墙表。`rects` 传 `game.nature_rects()`（世界坐标矩形）。
+## `_tgt` 保留只为不改调用点：目标**不再由外部指定**，每帧按 IFF 从场上现选
+## （用户 2026-12-19：NPC 不是"看到玩家就打"，而是看到**敌对 IFF**的装配体才打）。
+func setup(body, _tgt, rects: Array) -> void:
 	self_assembly = body
-	target = tgt
 	nature_rects = rects
 	perception = PerceptionScript.new()
 	var segs: Array = []
@@ -80,15 +84,17 @@ func setup(body, tgt, rects: Array) -> void:
 
 func poll(delta: float) -> InputFrame:
 	var f := InputFrame.new()
-	if not is_instance_valid(self_assembly) or not is_instance_valid(target):
+	if not is_instance_valid(self_assembly):
 		return f
 	_timer -= delta
 	if _timer <= 0.0:
 		_timer = recheck
 		_perceive()
+	# 看不见就不动：没有巡逻、没有记忆追踪——这个场景要验的就是这条边界
+	if not is_instance_valid(target):
+		return f
 	var to_target: Vector2 = target.global_position - self_assembly.global_position
 	last_dist = to_target.length()
-	# 看不见就不动：没有巡逻、没有记忆追踪——这个场景要验的就是这条边界
 	if not sees_target or last_dist < 0.001:
 		return f
 	var err := angle_difference(self_assembly.get_control_forward().angle(), to_target.angle())
@@ -110,14 +116,33 @@ func poll(delta: float) -> InputFrame:
 func _perceive() -> void:
 	eye_now = self_assembly.global_transform * self_assembly.center_of_mass
 	var facing: Vector2 = self_assembly.get_control_forward()
-	if is_instance_valid(target):
-		los_to = target.global_transform * target.center_of_mass
-		los_clear = not perception.line_blocked(eye_now, los_to)
-		sees_target = perception.sees_point(eye_now, facing, los_to, radius, back_ratio, curve)
-	else:
+	mine = self_assembly.own_iff()
+	# 目标 = 视野内**最近的敌对装配体**。玩家身份不再特殊：谁身上有敌对 IFF 的核心根就追谁，
+	# 中立 / 无核无人机 / 残骸一律不进候选（`is_hostile_to` 已经把这些都排除）。
+	var best = null
+	var best_d := INF
+	for other in AssemblyBody._all_bodies.duplicate():
+		if other == self_assembly or not is_instance_valid(other) or other.is_ballistic:
+			continue
+		if not other.controlled or not other.is_hostile_to(mine):
+			continue
+		var p: Vector2 = other.global_transform * other.center_of_mass
+		var d: float = eye_now.distance_to(p)
+		if d >= best_d or d > radius:
+			continue
+		if not perception.sees_point(eye_now, facing, p, radius, back_ratio, curve):
+			continue
+		best = other
+		best_d = d
+	target = best
+	if best == null:
 		los_to = eye_now
 		los_clear = false
 		sees_target = false
+	else:
+		los_to = best.global_transform * best.center_of_mass
+		los_clear = not perception.line_blocked(eye_now, los_to)
+		sees_target = true
 	# 炮塔跟随同一条"看见/看不见"的开关：车头看到哪，炮塔才允许打哪。
 	for t in turrets:
 		if t != null:

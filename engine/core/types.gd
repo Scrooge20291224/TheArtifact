@@ -37,6 +37,13 @@ enum Faction {
 	NEUTRAL,
 }
 
+## 敌我识别（IFF）关系，写在一个地方，索敌 / AI 全部读这里。
+## 只有 Player 与 Hostile 互相敌对；Neutral 谁都不打，谁也不打它（用户 2026-12-19 定）。
+## 注意这**不是**"阵营不等即敌"：中立与任何人都不是敌人——所有旧的二元比较都要换成这一条。
+static func hostile(a: int, b: int) -> bool:
+	return (a == Faction.PLAYER and b == Faction.HOSTILE) \
+		or (a == Faction.HOSTILE and b == Faction.PLAYER)
+
 # 物理层位掩码（碰撞层 1/2/3/4）
 const LAYER_NATURE := 1
 const LAYER_ARTIFACT := 2

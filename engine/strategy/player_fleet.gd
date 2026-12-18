@@ -394,7 +394,7 @@ static func _has_drive_columns(v: Dictionary) -> bool:
 
 
 ## 这台车**能不能被开动**（= 算不算进舰队巡航速度）：活核（有人驾驶）或活无线模块（遥控）。
-## 与"能不能出击"分开：无线载具开得动，但不能**单独**出击（见 `deploy_state`）。
+## 与"能不能出击"分开：无线载具开得动，但只能当僚机（要跟队长一起走，见 `deploy_state`）。
 static func can_move(v: Dictionary) -> bool:
 	if not _has_drive_columns(v):
 		return true
@@ -402,72 +402,134 @@ static func can_move(v: Dictionary) -> bool:
 	return int(st["cores"]) > 0 or int(st["wireless"]) > 0
 
 
-## 出击资格，三档（用户 2026-12-17 定，DESIGN §26.12）：
-##   solo    = 有活核 → 可以**单独**出击；
-##   paired  = 无核但有活无线模块 → 只能**随队**：本次编队里必须至少一台 solo。
-##             登场时**不预先连接**，玩家进关后自己配对（§16 U）；
-##   blocked = 两样都没有 → 不能出击，改装补一颗核或一块无线模块才能用。
+## 出击资格：编队只有两种角色（用户 2026-12-18 定，DESIGN §26.12）：
+##   **队长** = 玩家**亲自驾驶**的那台 → 必须有活核（控制根）。整趟出击**只能有一台**。
+##   **僚机** = 无人驾驶、靠无线链路遥控 → 必须**没有活核**、且**有活无线模块**
+##             （`wireless`，即 bank_size > 0 的那种，如 `core:wl1_link`）。
+##             带核的车自己就是一台控制根，**不能再被配对**（一个核心只能有一个操控者），
+##             所以"有核"直接把它从僚机里划掉——只能当队长。
+## 两样都没有 = 开不动也连不上，不能出击。
 ##
-## 返回 `{solo, paired, ok, reason}`。`ok` 只表示"这台车本身能带出去（单独或随队）"，
-## 编队层面够不够还要看 `deploy_plan()`。
+## 返回 `{leader, escort, carried, ok, reason}`。`ok` 只表示"这台车有资格上飞机"，
+## 编队层面配不配得齐看 `deploy_plan()`。
 static func deploy_state(v: Dictionary) -> Dictionary:
-	# 被运输载具装着（§26.3）：它能出击——跟着运输载具走，不需要自己有核或无线。
-	# 这一条必须早于下面的判据，否则"装上去的裸块"会被判成不能出击，搭载就白设了。
+	# 被运输载具装着（§26.3）：它是货——跟着运输载具走，不需要自己有核或无线，
+	# 也不占队长位。这一条必须早于下面的判据，否则"装上去的裸块"会被判成不能出击。
 	var carrier := String(v.get("carrier", ""))
 	if not carrier.is_empty():
-		return {"solo": false, "paired": true, "carried": true, "ok": true,
+		return {"leader": false, "escort": false, "carried": true, "ok": true,
 			"reason": "由 %s 运载，跟着它出击" % carrier}
 	if not _has_drive_columns(v):
-		# 老快照：不知道有没有核，不拦（放行当作带核心）
-		return {"solo": true, "paired": false, "carried": false, "ok": true, "reason": ""}
+		# 老快照：不知道有没有核/无线，不拦（放行当作带核，能当队长）
+		return {"leader": true, "escort": false, "carried": false, "ok": true, "reason": ""}
 	var st := stats(v)
-	var solo := int(st["cores"]) > 0
-	var paired := (not solo) and int(st["wireless"]) > 0
-	var out := {"solo": solo, "paired": paired, "carried": false, "ok": solo or paired,
-		"reason": ""}
+	var cores := int(st["cores"])
+	var wireless := int(st["wireless"]) > 0
+	var leader := cores > 0
+	# 有核 = 自带操控者，不能被遥控配对 → 当不了僚机（用户 2026-12-18 第二次修订）
+	var escort := (cores == 0) and wireless
+	var out := {"leader": leader, "escort": escort, "carried": false,
+		"ok": leader or escort, "reason": ""}
 	if not bool(out["ok"]):
-		out["reason"] = "没有活核、也没有活无线模块：不能出击（改装时补一颗核或一块无线模块）"
-	elif paired:
-		out["reason"] = "没有核心，只能随一台带核心的载具出击（登场后自己配对）"
+		out["reason"] = "没有活核也没有活无线模块：开不动、也连不上（补一颗核当队长，或补一块无线模块当僚机）"
+	elif leader and wireless:
+		out["reason"] = "有核心：只能当队长（带核的车自己就是控制根，不能被遥控配对）"
+	elif leader:
+		out["reason"] = "有核心、没无线：只能当队长（玩家驾驶，一趟只能有一台）"
+	else:
+		out["reason"] = "没有核心：只能当僚机（要跟一台带核的队长一起出击）"
 	return out
 
 
-## 编队检查：`ids` = 本次想带出去的载具。规则三句：
-##   ① 至少一台 solo（带核心）——无线载具不能单独出击；
-##   ② paired 的跟着走，登场时**不预连**，进关后自己配对；
-##   ③ blocked 的一台都不能带。
-## 返回 `{ok, reason, solo, paired, blocked, missing}`。
-static func deploy_plan(ids: Array) -> Dictionary:
+## 这台车身上有没有**活的无线模块**（遥控链路 / 配对源）。老快照没有这两列 → 当作有（不拦）。
+static func has_wireless(v: Dictionary) -> bool:
+	if not _has_drive_columns(v):
+		return true
+	return int(stats(v)["wireless"]) > 0
+
+
+## 默认队长：优先"带活核 + 有无线模块"的那台（这样僚机才带得出去），
+## 没有就退回第一台带活核的。都没有返回 ""。界面拿它当初始选中；**不写任何状态**。
+static func default_leader() -> String:
 	_ensure()
-	var solo: Array = []
-	var paired: Array = []
+	var fallback := ""
+	for v in vehicles():
+		if not bool(deploy_state(v)["leader"]):
+			continue
+		if fallback.is_empty():
+			fallback = String((v as Dictionary).get("id", ""))
+		if has_wireless(v):
+			return String((v as Dictionary).get("id", ""))
+	return fallback
+
+
+## 编队检查（队长 / 僚机）：`leader` = 队长 id，`escorts` = 僚机 id 列表。四条规则：
+##   ① 队长唯一，且必须带活核（玩家亲自驾驶的那台）；
+##   ② 僚机必须**无核**且有活无线模块（带核的不能被配对；进关不预连，玩家自己配对，§16 U）；
+##   ③ 队长身上必须有无线模块——遥控链路挂在队长上，没链路就**一台僚机都带不了**；
+##   ④ 被运载的货跟着走，不需要自己有核/无线。
+## 返回 `{ok, reason, leader, escorts, blocked, missing, ids}`，
+## `ids` = `[leader] + escorts`（顺序即进场顺序：arena 拿 `deploy_ids[0]` 当玩家主控车）。
+static func deploy_plan(leader: String, escorts: Array = []) -> Dictionary:
+	_ensure()
+	var out := {"ok": false, "reason": "", "leader": "", "escorts": [], "blocked": [],
+		"missing": [], "ids": []}
 	var blocked: Array = []
+	var blocked_why: Array = []
 	var missing: Array = []
-	for raw in ids:
+	var lid := String(leader)
+	if lid.is_empty():
+		out["reason"] = "没指定队长：队长 = 玩家亲自驾驶的那台，必须带活核"
+	else:
+		var lv: Dictionary = find(lid)
+		if lv.is_empty():
+			missing.append(lid)
+		else:
+			var ls: Dictionary = deploy_state(lv)
+			if bool(ls["leader"]):
+				out["leader"] = lid
+				(out["ids"] as Array).append(lid)
+			else:
+				blocked.append(lid)
+				blocked_why.append("%s 当不了队长（%s）" % [lid, String(ls["reason"])])
+	# 队长身上没无线 = 没有遥控链路：僚机一律带不了（原因比"某台当不了僚机"更根本，先判）
+	var linkless := false
+	if not String(out["leader"]).is_empty():
+		linkless = not has_wireless(find(String(out["leader"])))
+	for raw in escorts:
 		var id := String(raw)
+		if id == lid:
+			continue   # 队长自己不出现在僚机里（它已经在上面的位子上）
 		var v := find(id)
 		if v.is_empty():
 			missing.append(id)
 			continue
 		var st := deploy_state(v)
-		if bool(st["solo"]):
-			solo.append(id)
-		elif bool(st["paired"]):
-			paired.append(id)
+		if linkless:
+			blocked.append(id)
+			continue
+		if bool(st["escort"]) or bool(st["carried"]):
+			(out["escorts"] as Array).append(id)
+			(out["ids"] as Array).append(id)
 		else:
 			blocked.append(id)
-	var out := {"ok": false, "reason": "", "solo": solo, "paired": paired,
-		"blocked": blocked, "missing": missing}
+			blocked_why.append("%s 当不了僚机（%s）" % [id, String(st["reason"])])
+	out["blocked"] = blocked
+	out["missing"] = missing
 	if not missing.is_empty():
 		out["reason"] = "舰队里没有：%s" % ", ".join(missing)
 		return out
+	if linkless and not blocked.is_empty():
+		out["reason"] = "队长没有无线模块：带不了僚机（遥控链路挂在队长身上，去装配间补一块）"
+		return out
 	if not blocked.is_empty():
-		out["reason"] = "%s 没有核也没有无线模块，不能出击" % ", ".join(blocked)
+		out["reason"] = "；".join(blocked_why)
 		return out
-	if solo.is_empty():
-		out["reason"] = "编队里没有带核心的载具：无线载具不能单独出击"
-		return out
+	if String(out["leader"]).is_empty():
+		return out   # 原因上面已经写好（没指定队长）
 	out["ok"] = true
+	out["reason"] = "队长 %s · 僚机 %d 台" % [String(out["leader"]),
+		(out["escorts"] as Array).size()]
 	return out
 
 

@@ -763,6 +763,66 @@ func owner_root(m):
 	return null
 
 
+# ---------------------------------------------------------------- 敌我识别（IFF，用户 2026-12-19 定）
+#
+# 规则原话：「NPC 会不会攻击一台装配体，看它是否**含有**一块模块，满足：
+#   该模块所属逻辑链路的根模块 Parent = 根模块自身，且那个根模块的 IFF 是敌对。」
+#
+# 落地：本仓库的根不自引用（RefCounted 自引用会泄漏），根 = `connected_by` 为空的模块，
+# 所以"根模块 Parent = 自己"就是"沿 connected_by 上溯到顶"。上溯必须逐边导电，
+# 与 `owner_root` 同一条路——这样无线僚机的根会跨刚体落到遥控端的核心上。
+# 只有核心带 IFF（`ArtifactModule.iff()`），无核装配体因此恒中立。
+
+## 一块模块所属逻辑链路的根（沿 connected_by 上溯，穿导电边）。
+## 返回的模块就是"Parent = 自己"的那个：活核，或断链后的游离根（无线模块 / 散件 / 残骸）。
+static func chain_root(m):
+	if m == null or not is_instance_valid(m):
+		return null
+	var cur = m
+	var guard := 0
+	while guard < 256:
+		guard += 1
+		var p = cur.connected_by
+		if p == null or not is_instance_valid(p):
+			return cur
+		var a = cur.assembly
+		# 边不导电（EMP 打断 / 无线超距 / 父已失效）= 链在这里断，它自己就是根。
+		if a == null or not a.conducts(cur, p):
+			return cur
+		cur = p
+	return cur
+
+
+## 一块模块的 IFF：所属链路根是活核 → 它的阵营；否则中立（无主）。
+## 无线僚机因此自动继承遥控端核心的 IFF——链路本身就是它的根。
+static func iff_of(m) -> int:
+	var r = chain_root(m)
+	return r.iff() if is_instance_valid(r) else Types.Faction.NEUTRAL
+
+
+## 本体自称的 IFF（"我是哪边"）：有控制核心就取它；无核无人机取链路上游的根。
+## NPC 的追击 AI 用它当"我方"去筛目标。
+func own_iff() -> int:
+	var c = control_core()
+	if c != null:
+		return c.iff()
+	for m in modules:
+		if m.is_live():
+			return iff_of(m)
+	return Types.Faction.NEUTRAL
+
+
+## 本体是否与给定 IFF 敌对：本体内**任一块**模块的链路根是活核、且与 `mine` 敌对。
+## 无核装配体（纯无人机没配对、散件、残骸）= 没有 IFF = 谁都恨不起来。
+func is_hostile_to(mine: int) -> bool:
+	for m in modules:
+		if not m.is_live():
+			continue
+		if Types.hostile(iff_of(m), mine):
+			return true
+	return false
+
+
 ## 逻辑边 u → p 是否导电（§16.2）：两端都没被 EMP 打满，且物理上还连通。
 ## 同刚体 = 同一物理分量（一块 RigidBody2D 就是一个分量）直接导通；
 ## 跨刚体 = 活着的无线配对（双向 peer 互指、在半径内）。
@@ -1444,8 +1504,8 @@ func _pick(acc: Dictionary, seen: Dictionary, semantic: StringName, fallback: fl
 
 
 func _port_value(m, p, raw: InputFrame) -> float:
-	# 玩家显式关掉的模块（§25.18）：连"被接线接管"的口也一起停——开关就是开关。
-	if halted_modules.has(m.uid):
+	# 结构开关 + 玩家显式关掉的模块（§25.18）：连"被接线接管"的口也一起停——开关就是开关。
+	if not module_enabled(m):
 		return 0.0
 	var ov = signal_overrides.get(_override_key(m, p.id))
 	if ov != null:
@@ -1542,6 +1602,33 @@ func set_module_halted(uid: int, on: bool) -> void:
 
 func module_halted(uid: int) -> bool:
 	return halted_modules.has(uid)
+
+
+## 结构闸（派生，不掺玩家开关）：逻辑链路的根必须是**活核**，根用并查集口径（`_tree_root`，
+## 沿 connected_by 上溯到顶，不看导电）。根是核 = 这个东西有人在控制和操作。
+## 游离体（散件、刚拆下来的件、没配对的无核无人机、核被打残的残骸）→ false：
+## **里面的一切都不工作**——推进、雷达、车尾近防塔这些"自己会动"的部件也一样，
+## 因为它们不靠输入、只靠能力自己 tick（用户 2026-12-19：任意游离体未配对时不许工作）。
+func structural_live(m) -> bool:
+	if not is_instance_valid(m):
+		return false
+	# 弹体不是"游离体"：它本身就是一颗独立飞行物（无核、靠自己飞），
+	# 走的就是炮弹逻辑——智能炮弹同理，不该被这道闸停掉。
+	if m.def.ballistic:
+		return true
+	var r = _tree_root(m)
+	return r != null and r.def.is_core and r.is_live()
+
+
+## 这块模块现在是否"开"（用户 2026-12-19 定）：结构闸 + 玩家显式开关。
+## 游离件（根不是核）一律关闭；对接成车后根变成核 → 自动全部开启，不存"已开启"状态。
+## 玩家显式关掉的（`halted_modules`）仍然保持关闭——开关是玩家的动作，引擎不替玩家清。
+func module_enabled(m) -> bool:
+	if not is_instance_valid(m) or not modules.has(m):
+		return false
+	if halted_modules.has(int(m.uid)):
+		return false
+	return structural_live(m)
 
 
 ## 整车一起关/开——"停车/熄火"那一个显式动作（信号面板与驻车键都走这里）。
@@ -2395,8 +2482,17 @@ func step_physics(delta: float) -> void:
 	# 能力按帧推进（冷却等），并刷新能力带来的抓地乘数。
 	# 干扰条打满的模块整条能力链停摆——不需要给每种能力单独写"被打瘫"的特例，
 	# 因为能力唯一的入口就是这里（外加推力/触发/点击三个派发口）。
+	# 结构闸同一处落地：游离体（链路根不是活核）的模块**一条能力都不跑**——
+	# 近防塔 / 雷达 / 伺服这些不读输入、自己会动的部件，靠的就是这一道闸。
+	# **弹体例外**：抛射体本来就没有核，它要靠自己的能力飞（导弹制导）与落点逻辑。
+	# 这也是无人机的第二条合法形态（用户 2026-12-19）：不带遥控的无人机要么自带核心 = NPC，
+	# 要么走炮弹逻辑当"智能炮弹"——后者本来就没有核，不该被这道闸停掉；
+	# 两条都不占的无核机体就该是死物。
 	for e in abilities:
 		if not e["module"].is_active():
+			continue
+		# 弹体在 structural_live 里直接放行（大炮逻辑），这里只管"游离体"。
+		if not structural_live(e["module"]):
 			continue
 		e["ability"].tick(self, e["module"], delta)
 	_apply_ability_friction()

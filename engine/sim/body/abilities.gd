@@ -767,9 +767,9 @@ class Weapon extends ModuleAbility:
 		var xf: Transform2D = body.global_transform * module.local_xform
 		var muzzle: Vector2 = xf * muzzle_offset
 		var forward: Vector2 = xf.basis_xform(Vector2.RIGHT).normalized()
-		var faction := Types.Faction.NEUTRAL
-		if body.controller_module != null:
-			faction = body.controller_module.faction
+		# 弹体归属 = 这块炮所属逻辑链路根的 IFF：无核无人机的炮跟着遥控端走，
+		# 近防塔才能分清"我的弹"和"飞向我的弹"。
+		var faction: int = AssemblyBody.iff_of(module)
 		# 只有真的打出去了才进冷却、才算"开火有声"：
 		# 榴弹炮在炮管前方没有目标时会拒绝发射（空放不该上膛）。
 		if not _shoot(body, module, muzzle, forward, bdef, faction):
@@ -1302,13 +1302,16 @@ class Radar extends ModuleAbility:
 		if _scan_cd > 0.0:
 			return
 		_scan_cd = scan_interval
-		locked_module = Radar.scan_for(body, module.faction, scan_radius, noise_window)
+		locked_module = Radar.scan_for(body, module, scan_radius, noise_window)
 
 	## 扫描本体：按形状查询找候选，再用射线看墙。
 	## 抽成静态函数，是为了让"集成在炮台里"的探测复用同一套判定，
 	## 而不是给炮台再写一份视野逻辑。
+	## 敌我判定交给装配体那条唯一规则（`is_hostile_to`）：只看对方逻辑链路的根有没有
+	## 敌对 IFF 的核心——不含敌对核心的（中立、无核无人机、残骸）一律不打。
 	## half_angle_deg = 180 表示全向；小于 180 时只认朝向内的目标（扇形）。
-	static func scan_for(body, faction: int, radius: float, noise_window: float, half_angle_deg: float = 180.0):
+	static func scan_for(body, module, radius: float, noise_window: float, half_angle_deg: float = 180.0):
+		var mine: int = AssemblyBody.iff_of(module)
 		var origin: Vector2 = body.global_transform * body.center_of_mass
 		var forward: Vector2 = body.get_control_forward()
 		var cone := deg_to_rad(half_angle_deg)
@@ -1329,8 +1332,10 @@ class Radar extends ModuleAbility:
 			# 无核残骸、散件、护盾不参与探测：锁上它们只会让炮台对着一块铁发呆
 			if not asm.controlled:
 				continue
+			if not asm.is_hostile_to(mine):
+				continue
 			for m in asm.modules:
-				if not m.is_active() or m.faction == faction:
+				if not m.is_active():
 					continue
 				var p: Vector2 = asm.global_transform * m.centroid_local()
 				var d := origin.distance_to(p)
@@ -2082,7 +2087,7 @@ class TurretAI extends ModuleAbility:
 			_scan_cd = maxf(_scan_cd - delta, 0.0)
 			if _scan_cd <= 0.0:
 				_scan_cd = scan_interval
-				var found = _find_incoming(body, module.faction, scan_radius)
+				var found = _find_incoming(body, body.own_iff(), scan_radius)
 				if found != null:
 					_proj = found
 				elif not is_instance_valid(_proj):
@@ -2100,7 +2105,7 @@ class TurretAI extends ModuleAbility:
 			if _scan_cd <= 0.0:
 				_scan_cd = scan_interval
 				_locked = Radar.scan_for(
-					body, module.faction, scan_radius, noise_window, scan_half_angle_deg
+					body, module, scan_radius, noise_window, scan_half_angle_deg
 				)
 			aim = _locked_point(body)
 		elif target != null and is_instance_valid(target):

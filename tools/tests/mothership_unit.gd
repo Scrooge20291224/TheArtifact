@@ -121,12 +121,15 @@ func _t_contain_proxies_ability() -> void:
 
 	var asm = _bake.spawn_component([
 		{"def": _wall_def(Vector2(200.0, 80.0)), "contain": turret},
+		# 2026-12-19 起"游离体不工作"（§25.18 结构闸）：能力要跑，链路根必须是一颗活核，
+		# 所以这里补一颗核把这块墙变成"一台车"，与真实母舰（舰桥核心）同形。
+		{"def": _core_def(), "xform": Transform2D(0.0, Vector2(120.0, 0.0))},
 	])
 	await get_tree().physics_frame
 	var wall = asm.modules[0]
-	_ok(asm.modules.size() == 1, "被装件不进 modules（不计质量、不随船运动）")
+	_ok(asm.modules.size() == 2, "被装件不进 modules（墙 + 核两块，被装件不在里面）")
 	_ok(asm.mass < 100.0, "被装件的质量没进母舰（%.2f）" % asm.mass)
-	_ok(_shape_count(asm) == 1, "只有墙自己生成碰撞形状")
+	_ok(_shape_count(asm) == 2, "只有墙和核自己生成碰撞形状")
 	var entry = _find_ability(asm, counter)
 	_ok(entry != null and entry["module"].def == turret, "墙代理出了被装件自己的能力")
 	_ok(entry != null and entry["module"].local_xform == wall.local_xform,
@@ -150,6 +153,7 @@ func _t_gun_mount_forward() -> void:
 	cannon.abilities.append(probe)
 
 	# 外装甲贴在船的上侧：基座正向朝上（-Y）。
+	# 同样补一颗核：游离体（没有活核根）的能力整条不跑（§25.18 结构闸）。
 	var asm = _bake.spawn_component([
 		{
 			"def": _gun_mount_def(Vector2(160.0, 80.0)),
@@ -157,6 +161,7 @@ func _t_gun_mount_forward() -> void:
 			"forward": Vector2.UP,
 			"contain": cannon,
 		},
+		{"def": _core_def(), "xform": Transform2D(0.0, Vector2(100.0, -860.0))},
 	])
 	await get_tree().physics_frame
 	var mount = asm.modules[0]
@@ -186,6 +191,17 @@ func _wall_def(wh: Vector2) -> ModuleDef:
 	d.no_collision = false
 	d.polygon = ModuleDef.make_rect(wh.x, wh.y)
 	d.material = ModuleDef.MAT_ARMOR
+	return d
+
+
+## 测试用的核：只为把"一块墙"变成"一台车"（§25.18 结构闸：链路根必须是活核）。
+func _core_def() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"test:hull_core"
+	d.polygon = ModuleDef.make_rect(40.0, 40.0)
+	d.mass = 1.0
+	d.hp = 50.0
+	d.is_core = true
 	return d
 
 

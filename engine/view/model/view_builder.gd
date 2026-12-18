@@ -73,8 +73,9 @@ static func _build_signal_rows(v, tree: Array) -> void:
 				"source": String(e["source"]),
 				"state": String(e["state"]),
 				"default_label": String(e["default_label"]),
-				# 模块开关（§25.18）：面板上的 ⏻ 读它；关掉 = 这块模块的全部输入读 0
-				"enabled": not body.module_halted(int(m.uid)),
+				# 模块开关（§25.18）：面板上的 ⏻ 读它；关掉 = 这块模块的全部输入读 0。
+				# 2026-12-19 起是派生的：游离件（链路根不是活核）一律显示为关，成车后自动变开。
+				"enabled": body.module_enabled(m),
 			})
 		for e in rep["outputs"]:
 			var m = e["module"]
