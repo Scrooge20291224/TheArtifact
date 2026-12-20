@@ -10,10 +10,15 @@ extends RefCounted
 class Layer:
 	var id: StringName = &""
 	var priority := 0
-	## 这三个属性用 null 表示"本层不表达该属性"，查询时被跳过
+	## 这些属性用 null 表示"本层不表达该属性"，查询时被跳过
 	var blocking = null
 	var friction_multiplier = null
 	var damage_dps = null
+	## 地形高度：与 blocking/friction 平级的通用属性（地形三块的地基）。
+	## 数值 = 该区域地面高度；null = 本层不表达高度（查询时跳过）。
+	## 两种形态：常数（float/int）= 台地/矮台/墙；Dictionary = 斜坡描述（见 _ramp_height）。
+	## 用 Variant 承载两种形态，解析集中在 height_at，查询方不关心是谁提供的。
+	var height = null
 	var area := PackedVector2Array()
 
 	func covers(p: Vector2) -> bool:
@@ -65,3 +70,39 @@ func blocking_at(p: Vector2) -> bool:
 func damage_dps_at(p: Vector2) -> float:
 	var layer := _top_layer_with(p, "damage_dps")
 	return 0.0 if layer == null else float(layer.damage_dps)
+
+
+## 地形高度查询 `terrain_height_at(p)`：该点地面高度。
+## 没有任何层表达高度 → 0.0（平地退化，保证旧关卡零回归）。
+## 这是地形三块的唯一原语：移动/观察/射击都读它。
+func height_at(p: Vector2) -> float:
+	var layer := _top_layer_with(p, "height")
+	if layer == null:
+		return 0.0
+	var h = layer.height
+	# 常数高度（台地/矮台/墙）
+	if h is float or h is int:
+		return float(h)
+	# 斜坡：t=clamp(dot(p−a,dir)/L,0,1)，高度=t·H（DESIGN §754-762，闭式解无采样）
+	if h is Dictionary:
+		return _ramp_height(h, p)
+	return 0.0
+
+
+## 斜坡高度闭式解。dir 需为单位向量；L<=0 / 字段缺失视为无效斜坡，退化平地。
+## 解析集中在这里：移动/观察/射击永远只调 height_at，不各自解释斜坡数据。
+func _ramp_height(r: Dictionary, p: Vector2) -> float:
+	if String(r.get("kind", "")) != "ramp":
+		return 0.0
+	var a_arr: Array = r.get("a", [])
+	var d_arr: Array = r.get("dir", [])
+	if a_arr.size() < 2 or d_arr.size() < 2:
+		return 0.0
+	var a := Vector2(float(a_arr[0]), float(a_arr[1]))
+	var d := Vector2(float(d_arr[0]), float(d_arr[1]))
+	var L := float(r.get("L", 0.0))
+	var H := float(r.get("H", 0.0))
+	if L <= 0.0:
+		return 0.0
+	var t := clampf((p - a).dot(d) / L, 0.0, 1.0)
+	return t * H

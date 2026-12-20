@@ -59,6 +59,8 @@ const SAFE_RADIUS := 120.0
 
 var bus: EventBus
 var nature: NatureStack
+var _terrain_view  # TerrainView：地形高度视觉层（RefCounted，不进场景树）
+var _terrain_probe  # TerrainProbe：鼠标处高度读数（CanvasLayer，F9 切换）
 var players: Players
 var bake: BakeService
 var lifecycle: LifecycleService
@@ -250,6 +252,9 @@ const Fleet = preload("res://engine/strategy/fleet.gd")
 const FleetSpawn = preload("res://engine/strategy/fleet_spawn.gd")
 ## 绘制层级表：地面之上的先后顺序只由它决定（见 `engine/view/draw_layers.gd`）。
 const DrawLayers = preload("res://engine/view/draw_layers.gd")
+## 地形高度视觉层：只读 nature.height_at(p)，把高度画成色带/等高线/崖线。
+const TerrainViewScript = preload("res://engine/view/terrain_view.gd")
+const TerrainProbeScript = preload("res://engine/view/terrain_probe.gd")
 ## 玩家视野半径（黑幕）：概念示例关由载具模板（`vehicles.json` 的 `player_demo.vision`）决定，
 ## 其余阶段沿用默认值。放变量里是因为它现在是**内容**，不是机制。
 var _vision_radius := VISION_RADIUS
@@ -2108,6 +2113,10 @@ func _ready() -> void:
 	# 摆场会触发内容加载（关卡/载具/模块/材质），这里汇总一次"内容从哪儿来的"：
 	# 外部同名文件优先，看这几行就知道这一局用的是外置内容还是 pck 内置。
 	ContentResolver.report()
+	# 关卡已摆完：让地形视觉层丢弃首次可能采到的空缓存，下一绘制帧按最终 nature 重采样。
+	if _terrain_view != null:
+		_terrain_view.invalidate()
+		queue_redraw()
 	# 战略打击（DESIGN §25.14）：只有从战略地图带着计划进来才存在。
 	# 关卡已经摆好（墙/出生点/敌人都在），导弹才有东西可撞、目标点才有意义。
 	# 联机观看端不跑：它只是服务器快照的投影，本地没有真实弹体可言。
@@ -2131,6 +2140,7 @@ func _ready() -> void:
 func _build_services() -> void:
 	bus = EventBus.new()
 	nature = NatureStack.new()
+	_terrain_view = TerrainViewScript.new()
 	players = Players.new()
 
 	lifecycle = LifecycleService.new()
@@ -2265,6 +2275,10 @@ func _draw_ground() -> void:
 ## 没有它，空旷场地里判断不了"转向有没有转正、横移是不是真的垂直、走直线会不会歪"。
 func _draw() -> void:
 	_draw_ground()
+	# 地形高度视觉：贴在地面之上、网格之下。只读 height_at，平地关卡零开销。
+	# 采样缓存首次绘制时建立；关卡加载/地形变动后由调用方 invalidate()。
+	if _terrain_view != null and nature != null:
+		_terrain_view.draw_into(self, nature)
 	var minor := Color(1.0, 1.0, 1.0, 0.06)
 	var major := Color(0.45, 0.75, 1.0, 0.18)
 	var x := -GRID_RANGE
@@ -3280,6 +3294,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			# 墙是深灰色的，被黑幕罩住时和"没画"几乎分不出来。
 			_fog_debug_off = not _fog_debug_off
 			_hint = "黑幕已关闭（调试）" if _fog_debug_off else "黑幕已恢复"
+		KEY_F9:
+			# 地形高度数值探针：鼠标指向任意点实时读 height_at(p)。默认开启。
+			if _terrain_probe != null:
+				_terrain_probe.toggle()
+				_hint = "地形探针已开（F9 关）" if _terrain_probe.is_enabled() else "地形探针已关（F9 开）"
 		KEY_F:
 			if _dock_blocked():
 				_hint = "对接已由内容层屏蔽（当前 demo 不提供；引擎保留）"
@@ -5093,6 +5112,11 @@ func _build_hud() -> void:
 	back.offset_bottom = -16.0
 	back.pressed.connect(_ask_back_to_menu)
 	layer.add_child(back)
+	# 地形高度数值探针：鼠标指向任意点 → 实时读 height_at(p)。默认开启，F9 切换。
+	# 只消费 nature.height_at 一个原语，不改规则；给手工验证用（看不到命令行）。
+	_terrain_probe = TerrainProbeScript.new()
+	add_child(_terrain_probe)
+	_terrain_probe.setup(nature)
 	_update_hud()
 
 

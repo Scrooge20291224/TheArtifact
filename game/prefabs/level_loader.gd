@@ -30,6 +30,9 @@ const VehiclePrefabsScript = preload("res://game/prefabs/vehicles.gd")
 const MothershipScript = preload("res://game/prefabs/mothership.gd")
 const VisionAIScript = preload("res://game/ai/vision_ai.gd")
 const NatureMarkerScript = preload("res://engine/sim/world/nature_marker.gd")
+## 地形高度层（DESIGN §754-762）：关卡 region 带 height 字段时填进 NatureStack。
+## 加载器只负责"把数据放进层里"，不解释斜坡语义——解析集中在 height_at。
+const NatureStackScript = preload("res://engine/sim/world/nature_stack.gd")
 ## 玩家出生点标记：**只有位置**。生不生成玩家、生成后拆不拆，是引擎的事。
 const PlayerSpawnNatureScript = preload("res://game/prefabs/player_spawn_nature.gd")
 ## 事件区的注册表（DESIGN §25.13）：数据里写 `kind=event, event=<id>`，这里决定建哪个子类。
@@ -439,6 +442,21 @@ static func _build_map(host, map_id: String, inline_regions = null) -> Dictionar
 		if rect.size.x <= 0.0 or rect.size.y <= 0.0:
 			push_error("[level] %s 第 %d 块区域的 rect 必须给正尺寸（跳过）" % [label, i])
 			continue
+		# 地形高度：region 带 height 字段 → 填一层进 NatureStack（填数据，非改规则）。
+		# 常数=台地/墙；Dictionary=斜坡描述。加载器不解释语义，交给 height_at 统一查询。
+		if r.has("height") and host.nature != null:
+			var hlayer := NatureStackScript.Layer.new()
+			hlayer.id = StringName("height_%d" % i)
+			hlayer.priority = 5  # 在 plain(0) 之上、wall(10) 之下
+			hlayer.height = r.get("height")
+			var hpoly := PackedVector2Array([
+				rect.position,
+				Vector2(rect.end.x, rect.position.y),
+				rect.end,
+				Vector2(rect.position.x, rect.end.y),
+			])
+			hlayer.area = hpoly
+			host.nature.add_layer(hlayer)
 		match NatureMaterialsScript.kind(mat):
 			&"wall":
 				var blocker = host._add_wall(rect.get_center(), rect.size,
