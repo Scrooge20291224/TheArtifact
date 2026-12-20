@@ -2194,9 +2194,9 @@ func _spawn_nature() -> void:
 ## 加一道墙：静态碰撞体 + Nature 阻挡层。阻挡靠碰撞体，效果靠层描述。
 ## 加一堵墙。`armor` 决定子弹能不能打穿：默认 20，给场地边界传一个大值就是"无敌墙"。
 ## `hp` > 0 = 可破坏墙（爆炸能炸塌）；默认 0，脚本摆的墙保持不可破坏。
-func _add_wall(center: Vector2, size: Vector2, armor := 20.0, hp := 0.0) -> NatureBlocker:
+func _add_wall(center: Vector2, size: Vector2, armor := 20.0, hp := 0.0, max_height := 0.0) -> NatureBlocker:
 	var blocker := NatureBlocker.new()
-	blocker.setup(Rect2(center - size * 0.5, size), armor, hp)
+	blocker.setup(Rect2(center - size * 0.5, size), armor, hp, max_height)
 	add_child(blocker)
 	# 地形压在甲板之上、载具之下（层级表）：运输舰开过墙时，墙不会被甲板盖掉。
 	DrawLayers.apply(blocker, DrawLayers.NATURE)
@@ -2210,6 +2210,14 @@ func _add_wall(center: Vector2, size: Vector2, armor := 20.0, hp := 0.0) -> Natu
 	for p in blocker.polygon():
 		poly.append(p + center)
 	wall_layer.area = poly
+	# 墙有高度（DESIGN §760）：与 blocking 同一层挂 height，受击掉血时同步刷新。
+	# max_height=0 的墙不表达高度（普通边界墙），height_at 仍返回 0，行为零变化。
+	if max_height > 0.0:
+		wall_layer.height = blocker.current_height()
+		blocker.height_changed.connect(func(new_h: float) -> void:
+			wall_layer.height = new_h
+			if _terrain_view != null:
+				_terrain_view.invalidate())
 	nature.add_layer(wall_layer)
 	blocker.set_meta(&"nature_layer", wall_layer)
 	blocker.set_meta(&"wall_center", center)
@@ -2223,6 +2231,9 @@ func _on_wall_destroyed(blocker) -> void:
 	var layer = blocker.get_meta(&"nature_layer", null)
 	if layer != null:
 		nature.remove_layer(layer)
+		# 墙塌 = 高度层被摘掉，色带缓存必须跟着失效，否则洞的位置留假高度
+		if _terrain_view != null:
+			_terrain_view.invalidate()
 	_wall_centers.erase(blocker.get_meta(&"wall_center", blocker.position))
 	print("[nature] 可破坏墙被炸塌：%s" % str(blocker.get_meta(&"wall_center", blocker.position)))
 

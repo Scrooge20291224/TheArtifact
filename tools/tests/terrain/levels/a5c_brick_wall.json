@@ -1,0 +1,16 @@
+{
+  "comment": "A5c 手工验证关：墙砖网格化。中间一面可破坏墙（材质 wall，hp=160/块，height=40 满高），region 带 brick=40 → 加载时切成 2×10=20 块 40×40 的砖。开炮打墙：打中哪块只扣哪块的血，塌一块留一个洞（色带上出现缺口、实体上出现可通行的洞），相邻砖血量不受影响。把一整列砖全打塌就能从洞里开过去。加载方式 -- --level res://tools/tests/terrain/levels/a5c_brick_wall.json，或 lobby 填路径。鼠标探针（F9）读墙高：活砖读 40.00（满血），残砖按血量比例读数，塌砖读 0.00。",
+  "id": "a5c_brick_wall",
+  "mode": "free",
+  "map": "a5c_brick_wall",
+  "regions": [
+    {"material": "wall_boundary", "rect": [-1600, -1200, 3200, 40]},
+    {"material": "wall_boundary", "rect": [-1600, 1160, 3200, 40]},
+    {"material": "wall_boundary", "rect": [-1600, -1160, 40, 2320]},
+    {"material": "wall_boundary", "rect": [1560, -1160, 40, 2320]},
+    {"material": "ground", "rect": [-1600, -1200, 3200, 2400]},
+    {"material": "player_spawn", "rect": [-560, -160, 40, 40]},
+    {"material": "wall", "rect": [-30, -200, 60, 400], "height": 40, "brick": 40}
+  ],
+  "npcs": []
+}

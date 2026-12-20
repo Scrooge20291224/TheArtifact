@@ -53,20 +53,40 @@ func _ready() -> void:
 		arena.lifecycle.destroy(victim)
 	var walls: Dictionary = res.get("wall_bodies", {})
 	var fallen_index := -1
-	var fallen = null
+	var fallen_bricks: Array = []
 	for i in walls.keys():
-		if is_instance_valid(walls[i]) and walls[i].destructible():
+		# 墙砖网格化后 wall_bodies[i] 是砖块数组（未网格化是单体），两种都认
+		var rec = walls[i]
+		var list: Array = rec if rec is Array else [rec]
+		var destructible := false
+		for b in list:
+			if is_instance_valid(b) and b.destructible():
+				destructible = true
+				break
+		if destructible:
 			fallen_index = int(i)
-			fallen = walls[i]
+			fallen_bricks = list
 			break
-	_check(fallen != null, "地图里有可破坏墙（区域 #%d）" % fallen_index)
-	if fallen != null:
-		# 走真实路径：一次带冲量的爆炸（和巡航导弹同一条 DamageNature）应该把墙炸塌
-		DamageNature.explosion(arena, fallen.global_position, 200.0, 900.0, 0.2,
-			arena.lifecycle, false, 500.0)
-		for i in 3:
-			await get_tree().physics_frame
-		_check(not is_instance_valid(fallen) or fallen.hp <= 0.0, "爆炸把可破坏墙炸塌了")
+	_check(fallen_index >= 0, "地图里有可破坏墙（区域 #%d）" % fallen_index)
+	if fallen_index >= 0:
+		# 走真实路径：一次带冲量的爆炸（和巡航导弹同一条 DamageNature）伤墙。
+		# 砖块语义下区域 = 多块砖，**全塌才删区域**——所以对准每块活砖逐发补炸。
+		for wave in 8:
+			var alive := false
+			for b in fallen_bricks:
+				if is_instance_valid(b) and b.destructible() and float(b.hp) > 0.0:
+					alive = true
+					DamageNature.explosion(arena, b.global_position, 120.0, 900.0, 0.2,
+						arena.lifecycle, false, 500.0)
+			if not alive:
+				break
+			for i in 3:
+				await get_tree().physics_frame
+		var still_alive := false
+		for b in fallen_bricks:
+			if is_instance_valid(b) and not (b.destructible() and float(b.hp) <= 0.0):
+				still_alive = true
+		_check(not still_alive, "爆炸把可破坏墙（全部砖块）炸塌了")
 	await get_tree().physics_frame
 
 	# ③ 离开战术图：释放场景 → `_exit_tree` 应把状态写回副本
@@ -98,12 +118,20 @@ func _ready() -> void:
 	var hp_ok := true
 	var checked := 0
 	for key in saved_hp.keys():
-		var body = (res2.get("wall_bodies", {}) as Dictionary).get(int(key), null)
-		if body == null:
+		var rec = (res2.get("wall_bodies", {}) as Dictionary).get(int(key), null)
+		if rec == null:
 			continue
-		checked += 1
-		if absf(float(body.hp) - float(saved_hp[key])) > 0.5:
-			hp_ok = false
+		# 墙砖语义：存档值是砖块血量数组，按序号对位恢复；记 0 的砖已塌，不比
+		var list: Array = rec if rec is Array else [rec]
+		var vals: Array = saved_hp[key] if saved_hp[key] is Array else [saved_hp[key]]
+		for idx in mini(list.size(), vals.size()):
+			var b = list[idx]
+			var h := float(vals[idx])
+			if h <= 0.0 or not is_instance_valid(b):
+				continue
+			checked += 1
+			if absf(float(b.hp) - h) > 0.5:
+				hp_ok = false
 	_check(checked > 0 and hp_ok, "残墙耐久按存档恢复（验了 %d 面）" % checked)
 	again.free()
 	await get_tree().process_frame

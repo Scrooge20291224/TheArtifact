@@ -194,9 +194,12 @@ func _wall_centre(arena) -> Vector2:
 	var inner := Rect2(Vector2(-1200.0, -1200.0), Vector2(2400.0, 2400.0))
 	var bodies: Dictionary = res.get("wall_bodies", {})
 	for key in bodies.keys():
-		var b = bodies[key]
-		if is_instance_valid(b) and inner.has_point(b.global_position):
-			return b.global_position
+		# 墙砖网格化后 wall_bodies[i] 是砖块数组；未网格化的墙是单体，两种都认
+		var rec = bodies[key]
+		var list: Array = rec if rec is Array else [rec]
+		for b in list:
+			if is_instance_valid(b) and inner.has_point(b.global_position):
+				return b.global_position
 	return Vector2.INF
 
 

@@ -9,6 +9,7 @@ extends Node2D
 
 ## 用 preload 而非全局类名：新文件首次 headless 运行时还不在 class cache 里。
 const TerrainRules = preload("res://engine/sim/rules/terrain_rules.gd")
+const ImpactRules = preload("res://engine/sim/rules/impact_rules.gd")
 const CASES_DIR := "res://tools/tests/terrain/cases/"
 ## 高度断言容差：dot 连乘有 1e-6 级浮点累积（如 0.6/0.8 不精确），1e-4 远小于任何有意义的高差
 const EPS := 1e-4
@@ -22,6 +23,10 @@ func _ready() -> void:
 	_scene_a1()
 	_scene_a2()
 	_scene_a3()
+	_scene_a4()
+	_scene_a5()
+	_scene_a5b()
+	_scene_a5c()
 	print("[terrain] 通过 %d · 失败 %d" % [_pass, _fail])
 	await get_tree().process_frame
 	get_tree().quit(_fail)
@@ -122,6 +127,119 @@ func _scene_a3() -> void:
 		_ok(absf(got - expect) < EPS,
 			"%s @(%s,%s) → %s（期望 %s）"
 				% [String(c.get("name", "?")), str(p.x), str(p.y), str(got), str(expect)])
+
+
+## 批A·场景4：台地/矮台常数高度。
+## 常数分支在 A1 的 height_at 里已实现（h is float/int → return float(h)），
+## 本场景把"整块同高、与坐标无关"固化为断言（防回归），预期天然全绿。
+func _scene_a4() -> void:
+	var doc := _read_cases("a4_plateau")
+	if doc.is_empty():
+		return
+	var stack := _build_stack(doc)
+	for c in doc.get("cases", []):
+		if not (c is Dictionary):
+			continue
+		var arr: Array = c.get("p", [])
+		if arr.size() < 2:
+			continue
+		var p := Vector2(float(arr[0]), float(arr[1]))
+		var expect := float(c.get("expect", 0.0))
+		var got := TerrainRules.height_at(stack, p)
+		_ok(absf(got - expect) < EPS,
+			"%s @(%s,%s) → %s（期望 %s）"
+				% [String(c.get("name", "?")), str(p.x), str(p.y), str(got), str(expect)])
+
+
+## 批A·场景5：墙高按血量。可损墙 = max_height×hp/max_hp，摧毁=0，不可破坏墙恒满高。
+func _scene_a5() -> void:
+	var doc := _read_cases("a5_wall_hp")
+	if doc.is_empty():
+		return
+	for c in doc.get("cases", []):
+		if not (c is Dictionary):
+			continue
+		var max_h := float(c.get("max_height", 0.0))
+		var hp := float(c.get("hp", 0.0))
+		var max_hp := float(c.get("max_hp", 0.0))
+		var expect := float(c.get("expect", 0.0))
+		var got := TerrainRules.wall_height_at(max_h, hp, max_hp)
+		_ok(absf(got - expect) < EPS,
+			"%s → %s（期望 %s）"
+				% [String(c.get("name", "?")), str(got), str(expect)])
+
+
+## 批A·场景5b：子弹撞可破坏墙的伤害口径（§6.2 撞击口径，墙按无限质量）。
+## 复用 ImpactRules.split 的同一公式：墙质量无限 → 约化质量=弹质量，
+## 墙承担份额 = 总伤害 × 弹装甲/(弹装甲+墙装甲)。
+## 三种结局：impact 满额 / pierce 满额（子弹自己豁免）/ ricochet 法向×scale。
+func _scene_a5b() -> void:
+	var doc := _read_cases("a5b_wall_impact")
+	if doc.is_empty():
+		return
+	for c in doc.get("cases", []):
+		if not (c is Dictionary):
+			continue
+		var mass := float(c.get("mass", 0.0))
+		var bullet_armor := float(c.get("bullet_armor", 0.0))
+		var wall_armor := float(c.get("wall_armor", 0.0))
+		var v_rel := float(c.get("v_rel", 0.0))
+		var kind := String(c.get("kind", "impact"))
+		var scale := float(c.get("ricochet_scale", 0.5))
+		var expect := float(c.get("expect", 0.0))
+		var got := ImpactRules.wall_impact_damage(mass, bullet_armor, wall_armor, v_rel, kind, scale)
+		_ok(absf(got - expect) < EPS,
+			"%s → %s（期望 %s）"
+				% [String(c.get("name", "?")), str(got), str(expect)])
+
+
+## 批A·场景5c：墙砖网格化（用户 2026-12-20 定）。
+## 把一面墙区域切成等大砖块：向上取整、锚定左上角、行优先（先 x 后 y）。
+## 打中一块只扣那块砖的血，塌一块留一个洞。期望值抄自用户原话的例子。
+func _scene_a5c() -> void:
+	var doc := _read_cases("a5c_bricks")
+	if doc.is_empty():
+		return
+	for c in doc.get("cases", []):
+		if not (c is Dictionary):
+			continue
+		var ra: Array = c.get("rect", [])
+		if ra.size() < 4:
+			continue
+		var rect := Rect2(float(ra[0]), float(ra[1]), float(ra[2]), float(ra[3]))
+		var cell := float(c.get("cell", 0.0))
+		var bricks: Array = TerrainRules.wall_bricks(rect, cell)
+		_ok(bricks.size() == int(c.get("expect_count", 0)),
+			"%s：块数 %d（期望 %d）"
+				% [String(c.get("name", "?")), bricks.size(), int(c.get("expect_count", 0))])
+		# 块数对不齐就不用逐块比了（后续断言只会重复报错）
+		if bricks.size() != int(c.get("expect_count", 0)):
+			continue
+		if c.has("expect_rects"):
+			var want: Array = c.get("expect_rects", [])
+			for k in mini(want.size(), bricks.size()):
+				var wa: Array = want[k]
+				var want_r := Rect2(float(wa[0]), float(wa[1]), float(wa[2]), float(wa[3]))
+				var got_r: Rect2 = bricks[k]
+				_ok(absf(got_r.position.x - want_r.position.x) < EPS
+					and absf(got_r.position.y - want_r.position.y) < EPS
+					and absf(got_r.size.x - want_r.size.x) < EPS
+					and absf(got_r.size.y - want_r.size.y) < EPS,
+					"%s：砖#%d = %s（期望 %s）"
+						% [String(c.get("name", "?")), k, str(got_r), str(want_r)])
+		if c.has("expect_order_first3"):
+			var want3: Array = c.get("expect_order_first3", [])
+			for k in mini(want3.size(), bricks.size()):
+				var wa: Array = want3[k]
+				var got_r: Rect2 = bricks[k]
+				_ok(absf(got_r.position.x - float(wa[0])) < EPS
+					and absf(got_r.position.y - float(wa[1])) < EPS
+					and absf(got_r.size.x - float(wa[2])) < EPS
+					and absf(got_r.size.y - float(wa[3])) < EPS,
+					"%s：顺序砖#%d = (%s,%s,%s,%s)（期望 %s）"
+						% [String(c.get("name", "?")), k, str(got_r.position.x),
+							str(got_r.position.y), str(got_r.size.x), str(got_r.size.y),
+							str(wa)])
 
 
 func _ok(cond: bool, what: String) -> void:

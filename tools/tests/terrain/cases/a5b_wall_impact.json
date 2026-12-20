@@ -1,0 +1,44 @@
+{
+  "name": "A5b · 子弹撞击可破坏墙的伤害口径",
+  "source": "DESIGN §434/§459/§427：总伤害=K·½·μ·v_rel²，墙按无限质量(μ=弹质量)，按装甲反比分摊；K=0.0012 / MIN_SPEED=40（impact_rules.gd）",
+  "params": "DemoDefs.bullet: mass=0.02, armor=30, speed=950；墙 armor=20",
+  "note": "期望值由判据公式算出，非实测抄帧；ricochet 的 v_rel 传法向分量",
+  "cases": [
+    {
+      "name": "正面命中·满速 v=950",
+      "mass": 0.02, "bullet_armor": 30, "wall_armor": 20,
+      "v_rel": 950, "kind": "impact", "ricochet_scale": 0.5,
+      "expect": 6.498
+    },
+    {
+      "name": "贯穿·满速（目标照常吃满额伤害）",
+      "mass": 0.02, "bullet_armor": 30, "wall_armor": 20,
+      "v_rel": 950, "kind": "pierce", "ricochet_scale": 0.5,
+      "expect": 6.498
+    },
+    {
+      "name": "跳弹·法向 v_n=200 再 ×0.5",
+      "mass": 0.02, "bullet_armor": 30, "wall_armor": 20,
+      "v_rel": 200, "kind": "ricochet", "ricochet_scale": 0.5,
+      "expect": 0.144
+    },
+    {
+      "name": "低速蹭 v=30 < MIN_SPEED=40 → 0",
+      "mass": 0.02, "bullet_armor": 30, "wall_armor": 20,
+      "v_rel": 30, "kind": "impact", "ricochet_scale": 0.5,
+      "expect": 0.0
+    },
+    {
+      "name": "厚甲墙 armor=80（软弹打不动，份额小）",
+      "mass": 0.02, "bullet_armor": 30, "wall_armor": 80,
+      "v_rel": 950, "kind": "impact", "ricochet_scale": 0.5,
+      "expect": 2.953636
+    },
+    {
+      "name": "硬芯弹 armor=80（把大部分伤害打进墙）",
+      "mass": 0.02, "bullet_armor": 80, "wall_armor": 20,
+      "v_rel": 950, "kind": "impact", "ricochet_scale": 0.5,
+      "expect": 8.664
+    }
+  ]
+}

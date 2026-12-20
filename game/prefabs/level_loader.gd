@@ -33,6 +33,7 @@ const NatureMarkerScript = preload("res://engine/sim/world/nature_marker.gd")
 ## 地形高度层（DESIGN §754-762）：关卡 region 带 height 字段时填进 NatureStack。
 ## 加载器只负责"把数据放进层里"，不解释斜坡语义——解析集中在 height_at。
 const NatureStackScript = preload("res://engine/sim/world/nature_stack.gd")
+const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
 ## 玩家出生点标记：**只有位置**。生不生成玩家、生成后拆不拆，是引擎的事。
 const PlayerSpawnNatureScript = preload("res://game/prefabs/player_spawn_nature.gd")
 ## 事件区的注册表（DESIGN §25.13）：数据里写 `kind=event, event=<id>`，这里决定建哪个子类。
@@ -443,8 +444,11 @@ static func _build_map(host, map_id: String, inline_regions = null) -> Dictionar
 			push_error("[level] %s 第 %d 块区域的 rect 必须给正尺寸（跳过）" % [label, i])
 			continue
 		# 地形高度：region 带 height 字段 → 填一层进 NatureStack（填数据，非改规则）。
-		# 常数=台地/墙；Dictionary=斜坡描述。加载器不解释语义，交给 height_at 统一查询。
-		if r.has("height") and host.nature != null:
+		# 常数=台地；Dictionary=斜坡描述。加载器不解释语义，交给 height_at 统一查询。
+		# 墙(kind=wall)例外：墙高由 _add_wall 挂在自己的 blocking 层上（priority 10，
+		# 且随血量缩放），这里不再重复建常数层，否则墙塌了还会留一个假高度。
+		var is_wall := NatureMaterialsScript.kind(mat) == &"wall"
+		if r.has("height") and host.nature != null and not is_wall:
 			var hlayer := NatureStackScript.Layer.new()
 			hlayer.id = StringName("height_%d" % i)
 			hlayer.priority = 5  # 在 plain(0) 之上、wall(10) 之下
@@ -459,16 +463,32 @@ static func _build_map(host, map_id: String, inline_regions = null) -> Dictionar
 			host.nature.add_layer(hlayer)
 		match NatureMaterialsScript.kind(mat):
 			&"wall":
-				var blocker = host._add_wall(rect.get_center(), rect.size,
-					NatureMaterialsScript.armor(mat), NatureMaterialsScript.hp(mat))
-				# 区域索引：持久化时靠它判断"这面墙还在不在"（塌了就从副本里删掉这条区域）
-				if blocker != null:
+				# 墙高填数据：region 的 height 字段 = 墙满高（DESIGN §760）。
+				# 没写 height 的墙 max_height=0 → 只挡不占高度维度，行为零变化。
+				var wall_max_h := float(r.get("height", 0.0)) if r.has("height") else 0.0
+				var wall_armor := NatureMaterialsScript.armor(mat)
+				var wall_hp := NatureMaterialsScript.hp(mat)
+				# 墙砖网格化（用户 2026-12-20 定）：可破坏墙切成等大砖块——
+				# 打中一块只扣那块砖的血，塌一块留一个洞，整墙不消失。
+				# region 的 brick 字段 = 砖块边长（不写默认 40px，0 = 关闭网格化）。
+				# 不可破坏墙（hp<=0，如边界墙）没有"打洞"概念，保持整块不切。
+				var brick_cell := float(r.get("brick", 40.0)) if wall_hp > 0.0 else 0.0
+				var brick_rects: Array = TerrainRulesScript.wall_bricks(rect, brick_cell)
+				var brick_bodies: Array = []
+				for br in brick_rects:
+					var blocker = host._add_wall(br.get_center(), br.size,
+						wall_armor, wall_hp, wall_max_h)
+					if blocker == null:
+						continue
+					# 区域索引：持久化时靠它判断"这面墙还在不在"（wall_bodies[i]
+					# 现在是砖块数组，全塌才从副本里删掉这条区域）
 					blocker.set_meta(&"region", i)
-					out["wall_bodies"][i] = blocker
-				# 地图外沿：允许驶出地图的大型载具（§25.17）要和它免碰撞，这里单独记一份
-				if blocker != null and NatureMaterialsScript.is_boundary(mat):
-					blocker.set_meta(&"boundary", true)
-					out["boundary_bodies"].append(blocker)
+					brick_bodies.append(blocker)
+					# 地图外沿：允许驶出地图的大型载具（§25.17）要和它免碰撞
+					if NatureMaterialsScript.is_boundary(mat):
+						blocker.set_meta(&"boundary", true)
+						out["boundary_bodies"].append(blocker)
+				out["wall_bodies"][i] = brick_bodies
 				out["walls"] = int(out["walls"]) + 1
 			&"low_obstacle":
 				host._add_low_obstacle(rect.get_center(), rect.size)
@@ -513,17 +533,33 @@ static func _build_map(host, map_id: String, inline_regions = null) -> Dictionar
 	return out
 
 
-## 恢复还活着的可破坏墙的剩余耐久（`wall_hp`：区域索引 → 血量）。
+## 恢复还活着的可破坏墙的剩余耐久。
+## 存档两种格式都认：旧 = 单值（区域 → hp）；新（墙砖网格化）= 砖块血量数组，
+## 按砖序号对位恢复，记 0 的砖不复活（洞保住）。砖序号由 wall_bricks 的
+## 行优先切法保证确定——同一区域重切结果一致，所以能按位对上。
 static func _restore_wall_hp(out: Dictionary, lv: Dictionary) -> void:
 	var raw = lv.get("wall_hp", {})
 	if not (raw is Dictionary):
 		return
 	for key in raw.keys():
-		var body = out["wall_bodies"].get(int(key), null)
-		if not is_instance_valid(body) or not body.destructible():
+		var rec = out["wall_bodies"].get(int(key), null)
+		if rec == null:
 			continue
-		body.hp = clampf(float(raw[key]), 1.0, body.max_hp)
-		body.queue_redraw()
+		var val = raw[key]
+		if rec is Array:
+			if not (val is Array):
+				continue
+			for idx in mini(rec.size(), (val as Array).size()):
+				var b = rec[idx]
+				var h := float(val[idx])
+				if is_instance_valid(b) and b.destructible() and h > 0.0:
+					b.hp = clampf(h, 1.0, b.max_hp)
+					b.queue_redraw()
+		else:
+			if not is_instance_valid(rec) or not rec.destructible():
+				continue
+			rec.hp = clampf(float(val), 1.0, rec.max_hp)
+			rec.queue_redraw()
 
 
 ## 恢复"已经触发过"的事件。撤离点**不算**：它是离场出口，

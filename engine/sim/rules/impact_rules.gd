@@ -38,6 +38,31 @@ static func impulse_vs_static(mass: float, v_n: float) -> float:
 	return mass * maxf(v_n, 0.0)
 
 
+## 抛射体撞"可破坏墙"的伤害（DESIGN §443 解除对可破坏墙的约束后新增）。
+## 复用本文件 split 的同一口径，不新增伤害公式：墙按无限质量 → 约化质量 μ = 弹质量，
+## 墙担份额 = 总伤害 × 弹装甲/(弹装甲+墙装甲)（硬芯弹把伤害打进墙，与撞 Artifact 一致）。
+## 三种结局：impact 满额 / pierce 满额（子弹自己豁免，见 §530）/ ricochet 法向分量×scale（§520）。
+## 注意：无敌墙（max_hp<=0）不该被算——调用方（assembly）负责只在 NatureBlocker.destructible() 时调它。
+static func wall_impact_damage(
+	mass: float,
+	bullet_armor: float,
+	wall_armor: float,
+	v_rel: float,
+	kind: String = "impact",
+	ricochet_scale: float = 0.5
+) -> float:
+	if v_rel < MIN_SPEED:
+		return 0.0
+	# 墙无限质量：μ = mass_a·∞/(mass_a+∞) = mass_a
+	var total := K * 0.5 * mass * v_rel * v_rel
+	var sum_armor := maxf(bullet_armor + wall_armor, 1.0)
+	var wall_share := total * bullet_armor / sum_armor
+	# 跳弹：调用方传入的 v_rel 已是法向分量，这里再乘伤害缩放（§520）
+	if kind == "ricochet":
+		wall_share *= ricochet_scale
+	return wall_share
+
+
 ## 双方各承担多少。
 ## armor_a 是 a 的装甲，a 的份额 = b 的装甲 / 双方装甲和 —— 所以软的一方扛大头。
 ## 返回 { "total": 总伤害, "a": a 承担, "b": b 承担 }

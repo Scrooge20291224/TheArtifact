@@ -61,11 +61,22 @@ static func dump(host) -> Dictionary:
 		# （同一帧内离开战术图就会遇到后者）。两种都从地形快照里删掉。
 		# 注意先看 `has(i)`：被释放的 Object 引用和 `null` 比较是相等的，
 		# 用 `body != null` 判断会把"这面墙没了"当成"这条区域本来就没墙"。
+		# 墙砖网格化（用户 2026-12-20 定）：wall_bodies[i] 是砖块数组——
+		# **全部砖塌**才算塌（还有活砖就保留区域：洞的语义是"部分没了、墙还立着"）。
+		# 单体（未网格化墙）走原语义。
 		if bodies.has(i):
-			var body = bodies[i]
-			var gone := not is_instance_valid(body)
-			if not gone and body.destructible() and float(body.hp) <= 0.0:
-				gone = true
+			var rec = bodies[i]
+			var gone := true
+			if rec is Array:
+				for b in rec:
+					if is_instance_valid(b) and not (b.destructible() and float(b.hp) <= 0.0):
+						gone = false
+						break
+			else:
+				var body = rec
+				gone = not is_instance_valid(body)
+				if not gone and body.destructible() and float(body.hp) <= 0.0:
+					gone = true
 			if gone:
 				fallen += 1
 				continue
@@ -100,16 +111,31 @@ static func dump(host) -> Dictionary:
 
 # ---------------------------------------------------------------- 收集
 
-## 还活着的可破坏墙的剩余血量（区域索引 → hp）。不可破坏的墙不写（它们不会变）。
+## 还活着的可破坏墙的剩余血量（区域索引 → hp 或砖块血量数组）。
+## 不可破坏的墙不写（它们不会变）。砖块数组按**砖序号**存——塌了的砖记 0，
+## 重进后那块砖不复活（洞保住）；只要还有活砖就写整条（顺序由 wall_bricks 保证确定）。
 static func _wall_hp(bodies: Dictionary, remap: Dictionary) -> Dictionary:
 	var out := {}
 	for old in bodies.keys():
-		var body = bodies[old]
-		if not is_instance_valid(body) or not remap.has(old):
+		var rec = bodies[old]
+		if not remap.has(old):
 			continue
-		if not body.destructible() or float(body.hp) <= 0.0:
-			continue
-		out[str(remap[old])] = body.hp
+		if rec is Array:
+			var hps: Array = []
+			var any_alive := false
+			for b in rec:
+				var h := 0.0
+				if is_instance_valid(b) and b.destructible() and float(b.hp) > 0.0:
+					h = float(b.hp)
+					any_alive = true
+				hps.append(h)
+			if any_alive:
+				out[str(remap[old])] = hps
+		else:
+			var body = rec
+			if not is_instance_valid(body) or not body.destructible() or float(body.hp) <= 0.0:
+				continue
+			out[str(remap[old])] = body.hp
 	return out
 
 

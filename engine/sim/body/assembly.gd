@@ -1842,26 +1842,39 @@ func _register_wall_break(wall: CollisionObject2D, wall_shape: int, local_shape:
 		_pending_impacts.append({"kind": "break_wall", "other": wall, "module": module})
 
 
-## 抛射体撞静态体：墙不会受伤，只决定子弹的结局。
+## 抛射体撞静态体：决定子弹的结局；若墙可破坏，同时按撞击口径记一次墙伤害。
+## 无敌墙（max_hp<=0）不记伤害——§443 对 Nature 的豁免对它仍然成立，
+## 只有 A5 之后出现的"可破坏墙"才解除这条豁免（DESIGN §533 的"目前不可摧毁"已过期）。
 func _register_wall_hit(wall: CollisionObject2D, wall_shape: int) -> void:
 	var normal := _face_normal_at(wall, wall_shape, global_position)
 	if normal == Vector2.ZERO:
 		return
 	var v_pre := _prev_velocity
 	var kind := "destroy"
+	var module = modules[0] if not modules.is_empty() else null
+	var wall_armor := 20.0
+	if wall is NatureBlocker:
+		wall_armor = (wall as NatureBlocker).armor
 	if ricochet_limit_deg > 0.0 and _grazing_angle(v_pre, normal) <= ricochet_limit_deg:
 		kind = "ricochet"
 	elif pierce_ratio > 0.0:
-		var wall_armor := 20.0
-		if wall is NatureBlocker:
-			wall_armor = (wall as NatureBlocker).armor
-		var module = modules[0] if not modules.is_empty() else null
 		if module != null and module.def.armor >= wall_armor * pierce_ratio:
 			kind = "pierce"
+	# 可破坏墙：撞击伤害走 §6.2 同一口径（ImpactRules.wall_impact_damage），不新增公式。
+	# 跳弹只用法向速度分量参与结算（§520）；贯穿与正面命中用入射全速。
+	var wall_damage := 0.0
+	if module != null and wall is NatureBlocker \
+			and (wall as NatureBlocker).destructible():
+		var v_rel := v_pre.length()
+		if kind == "ricochet":
+			v_rel = absf(v_pre.dot(normal))
+		wall_damage = ImpactRules.wall_impact_damage(
+			mass, module.def.armor, wall_armor, v_rel, kind, ricochet_damage_scale)
 	_pending_impacts.append({
 		"kind": kind + "_wall",
 		"other": wall,
 		"normal": normal,
+		"wall_damage": wall_damage,
 	})
 
 
@@ -1872,6 +1885,20 @@ func _on_body_shape_exited(_rid: RID, other: Node, _other_shape: int, local_shap
 	if module == null:
 		return
 	_crush_contacts.erase(crush_key(other, module))
+
+
+## 把子弹撞墙的撞击伤害打到可破坏墙上。
+## 无敌墙（max_hp<=0）与已摧毁墙由 NatureBlocker.take_damage 自己忽略，这里不重复判。
+## 走 collision_damage_enabled 开关：调试模式屏蔽伤害时，这也不该扣血。
+func _apply_wall_impact_damage(e: Dictionary) -> void:
+	if not collision_damage_enabled:
+		return
+	var amount := float(e.get("wall_damage", 0.0))
+	if amount <= 0.0:
+		return
+	var wall = e.get("other")
+	if wall is NatureBlocker and is_instance_valid(wall):
+		(wall as NatureBlocker).take_damage(amount)
 
 
 ## 进入接触时判断"这条边能不能碾"：只有本模块带 Crush 能力才登记。
@@ -2036,17 +2063,22 @@ func _resolve_impacts() -> void:
 				lifecycle.break_module(self, e["module"])
 			continue
 		if e["kind"] == "ricochet_wall":
+			_apply_wall_impact_damage(e)
 			_ricochet_off(e["normal"])
 			continue
 		if e["kind"] == "pierce_wall":
+			_apply_wall_impact_damage(e)
 			add_collision_exception_with(e["other"])
 			linear_velocity = _prev_velocity * pierce_speed_keep
 			continue
 		if e["kind"] == "destroy_wall":
+			# 撞击伤害先打（§443 对可破坏墙解除豁免）；无敌墙由 take_damage 自己忽略。
+			_apply_wall_impact_damage(e)
 			# 调试模式只屏蔽伤害：整块析构也属于碰撞后果，一并跳过
 			if collision_damage_enabled:
 				# 带战斗部的弹撞墙不是"消失"，是撞在墙上炸开——贴墙开炮的惩罚就从这里来。
 				# 判据是"有没有爆炸半径"，不是"有没有高度"：退化直射的平射弹也应该炸。
+				# 用户 12-20 拍板：榴弹撞击伤害 + 引爆伤害叠加（墙掉血更快，是有意选择）。
 				if _explodes():
 					_detonate()
 				else:

@@ -1,0 +1,19 @@
+{
+	"schema": 1,
+	"comment": "A4 手工验证关：一块常数高度 30 的台地，region 覆盖 x∈[-300,300] y∈[-300,300]。台地内部任意点高度恒 30（探针读数不随鼠标移动变化），台地边缘有崖线（30→0 突变）。加载方式 -- --level res://tools/tests/terrain/levels/a4_plateau.json，或 lobby 填路径。看什么：色带是一整块均匀暖色（不是渐变），等高线只在台地边缘；用鼠标探针在台地内多点读数都是 30.00，出来变 0.00。A 批未接移动判据，开车过边缘无碰撞/速度差异（B 批）。",
+	"id": "a4_plateau",
+	"label": "A4 · 台地常数高度",
+	"map": "a4_plateau",
+	"mode": "freeplay",
+	"regions": [
+		{"material": "ground", "rect": [-1200, -900, 2400, 1800]},
+		{"material": "wall_boundary", "rect": [-1200, -900, 2400, 40]},
+		{"material": "wall_boundary", "rect": [-1200, 860, 2400, 40]},
+		{"material": "wall_boundary", "rect": [-1200, -900, 40, 1800]},
+		{"material": "wall_boundary", "rect": [1160, -900, 40, 1800]},
+		{"material": "ground", "rect": [-300, -300, 600, 600],
+		 "height": 30.0},
+		{"material": "player_spawn", "rect": [-700, -120, 240, 240]}
+	],
+	"npcs": []
+}
