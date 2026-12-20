@@ -32,6 +32,7 @@ extends Node2D
 const MAP_RANGE := 1200.0
 ## 富尔顿结算的四个层（干净到手 / 先打残 / 报废 / 脱钩未成）：只在屏幕提示里用。
 const FultonRules = preload("res://engine/sim/rules/fulton_rules.gd")
+const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
 ## 玩家可到达的世界范围：地面是 ±GRID_RANGE(1600)，留 150 余量给视口。
 ## 超出这个范围，跟随玩家的相机会拍到地面之外（清屏色），画面就"没了"。
 const PLAYER_LIMIT := 1450.0
@@ -2288,8 +2289,8 @@ func _draw() -> void:
 	_draw_ground()
 	# 地形高度视觉：贴在地面之上、网格之下。只读 height_at，平地关卡零开销。
 	# 采样缓存首次绘制时建立；关卡加载/地形变动后由调用方 invalidate()。
-	if _terrain_view != null and nature != null:
-		_terrain_view.draw_into(self, nature)
+	if _terrain_view != null and nature != null and OS.get_environment("TERRAIN_OFF") != "1":
+		_terrain_view.draw_into(self, nature)  # 【临时排查开关 TERRAIN_OFF，排查完删】
 	var minor := Color(1.0, 1.0, 1.0, 0.06)
 	var major := Color(0.45, 0.75, 1.0, 0.18)
 	var x := -GRID_RANGE
@@ -4857,13 +4858,15 @@ func _update_player_vision(delta: float) -> void:
 	_fog.enabled = true
 
 
-## 把场景里的 NatureBlocker 矩形灌成"遮挡线段表"。
+## 把场景里的 NatureBlocker 归并成"遮挡线段表"。
+## 视线不逐矩形灌边：矩形先归并连通分量，每分量只灌**包络多边形**的轮廓——
+## 砖墙分量内部的砖缝根本不进遮挡表，擦缝射线没有漏光机会（TerrainRules.rect_envelopes）。
 ## 用解析求交取代逐射线物理查询：成本从"每条射线一次物理查询"降到"射线 × 线段"的乘法，
 ## 这是这套视野能跑快的根本原因（见 `Perception.segments`）。
 func _refresh_occluders() -> void:
 	if _perception == null:
 		return
-	_perception.set_segments(_segments_from_rects(nature_rects()))
+	_perception.set_segments(TerrainRulesScript.rect_envelopes(nature_rects()))
 	# 墙表变了（墙被打掉/新增），黑幕必须重算一次，不能等玩家移动
 	_fog_ready = false
 

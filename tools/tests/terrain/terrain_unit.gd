@@ -240,6 +240,60 @@ func _scene_a5c() -> void:
 						% [String(c.get("name", "?")), k, str(got_r.position.x),
 							str(got_r.position.y), str(got_r.size.x), str(got_r.size.y),
 							str(wa)])
+	# 重叠模式（A5c 补充，用户 2026-12-20 定："砖贴紧一点，视线别从砖缝漏"）：
+	# overlap>0 时块数、顺序、默认行为都不变，只是每块四边外扩 overlap，
+	# 相邻砖相互压住——贴边砖之间的零宽缝是视线端点射线漏光的来源。
+	var seam_rect := Rect2(100, 100, 45, 45)
+	var tight: Array = TerrainRules.wall_bricks(seam_rect, 20.0)
+	var overlapped: Array = TerrainRules.wall_bricks(seam_rect, 20.0, 2.0)
+	_ok(tight.size() == overlapped.size() and tight.size() == 9,
+		"A5c 重叠：块数不变（3×3=9 → %d）" % overlapped.size())
+	if tight.size() == overlapped.size() and tight.size() == 9:
+		_ok((overlapped[0] as Rect2).end.x > (overlapped[1] as Rect2).position.x + EPS,
+			"A5c 重叠：相邻砖横向相互压住")
+		_ok((overlapped[0] as Rect2).end.y > (overlapped[3] as Rect2).position.y + EPS,
+			"A5c 重叠：相邻砖纵向相互压住")
+		_ok((overlapped[0] as Rect2).position.x < (tight[0] as Rect2).position.x - EPS
+			and (overlapped[0] as Rect2).position.y < (tight[0] as Rect2).position.y - EPS
+			and absf((overlapped[0] as Rect2).size.x - ((tight[0] as Rect2).size.x + 4.0)) < EPS,
+			"A5c 重叠：每块四边外扩 overlap（首砖 20×20 → 24×24）")
+
+	# A5d（用户 2026-12-20 定）：矩形连通分量 → 每分量只灌包络轮廓线段。
+	# 视线不看离散砖——分量内部砖缝根本不进遮挡表，缝角从几何上消灭。
+	# 单矩形：包络 = 自身 4 条边
+	var single: Array = TerrainRules.rect_envelopes([Rect2(0, 0, 40, 40)])
+	_ok(single.size() == 4, "A5d 包络：单矩形 = 4 条边（实际 %d）" % single.size())
+	# 贴边两砖：1 分量，包络 = 大矩形 4 条边（共享边不进表）
+	var pair: Array = TerrainRules.rect_envelopes([
+		Rect2(0, 0, 40, 40), Rect2(40, 0, 40, 40)])
+	_ok(pair.size() == 4, "A5d 包络：贴边 2×1 = 4 条边（实际 %d）" % pair.size())
+	# 重叠两砖（砖块 overlap 2px 的物理形态）：同样 1 分量 4 条边
+	var pair_ov: Array = TerrainRules.rect_envelopes([
+		Rect2(0, 0, 42, 42), Rect2(40, 0, 42, 42)])
+	_ok(pair_ov.size() == 4, "A5d 包络：重叠 2 砖 = 4 条边（实际 %d）" % pair_ov.size())
+	# L 形 3 砖：凹包络 6 条边
+	var ell: Array = TerrainRules.rect_envelopes([
+		Rect2(0, 0, 40, 40), Rect2(40, 0, 40, 40), Rect2(0, 40, 40, 40)])
+	_ok(ell.size() == 6, "A5d 包络：L 形 3 砖 = 凹包络 6 条边（实际 %d）" % ell.size())
+	# 2×2 满阵：大正方形 4 条边
+	var quad: Array = TerrainRules.rect_envelopes([
+		Rect2(0, 0, 40, 40), Rect2(40, 0, 40, 40),
+		Rect2(0, 40, 40, 40), Rect2(40, 40, 40, 40)])
+	_ok(quad.size() == 4, "A5d 包络：2×2 满阵 = 4 条边（实际 %d）" % quad.size())
+	# 分离两砖：2 分量共 8 条边
+	var sep: Array = TerrainRules.rect_envelopes([
+		Rect2(0, 0, 40, 40), Rect2(100, 0, 40, 40)])
+	_ok(sep.size() == 8, "A5d 包络：分离 2 砖 = 2 分量 8 条边（实际 %d）" % sep.size())
+	# 3×1 打掉中间：墙断成两截 = 2 分量各 4 条边（用户原话的场景）
+	var split: Array = TerrainRules.rect_envelopes([
+		Rect2(0, 0, 40, 40), Rect2(80, 0, 40, 40)])
+	_ok(split.size() == 8, "A5d 包络：3×1 缺中砖（断成两截）= 8 条边（实际 %d）" % split.size())
+	# 段数守恒：任何输入包络段数 ≤ 砖数×4（防止退化回逐砖灌边）
+	var many: Array = TerrainRules.wall_bricks(Rect2(-30, -200, 60, 400), 40.0, 2.0)
+	var env: Array = TerrainRules.rect_envelopes(many)
+	_ok(env.size() == 4 and many.size() == 20,
+		"A5d 包络：a5c 实墙 20 砖 → 1 分量 4 条边（实际 %d，砖 %d）"
+			% [env.size(), many.size()])
 
 
 func _ok(cond: bool, what: String) -> void:

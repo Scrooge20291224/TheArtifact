@@ -35,10 +35,14 @@ static func wall_height_at(max_height: float, hp: float, max_hp: float) -> float
 ##   * 锚定 rect 左上角、每块整 cell 大小——footprint 允许略大于原区域
 ##     （用户原例：厚3长6、格5 → 两块5×5，footprint 5×10）；
 ##   * 行优先（外层 y 行、内层 x 列）：砖序号确定，持久化按序号对位恢复；
-##   * cell<=0 → 整墙一块（向后兼容：不写 brick 字段的墙按 0 处理时的退化路径）。
-## 纯函数、无状态：加载器消费它把 region 变成 N 个 NatureBlocker，
-## 血量/装甲/高度/摧毁信号全部复用墙体既有能力，无新规则。
-static func wall_bricks(rect: Rect2, cell: float) -> Array:
+##   * cell<=0 → 整墙一块（向后兼容：不写 brick 字段的墙按 0 处理时的退化路径）；
+##   * overlap：每块砖四边外扩的像素数（默认 0 = 贴边）。
+##     贴边砖在相邻砖之间留下零宽缝，视线解析求交（Perception）里
+##     擦着缝角投出的端点射线会因浮点同时擦过两块砖的边界而漏光——
+##     少量重叠让相邻砖互相压住，缝在碰撞/视线/黑幕三个消费端一起闭合。
+##     外扩量只需盖住端点射线的横向偏移（ε=0.0006 rad × 1500 射程 ≈ 0.9px），
+##     2px 足够，且被墙体 3px 黑描边完全吞掉，肉眼无感。
+static func wall_bricks(rect: Rect2, cell: float, overlap := 0.0) -> Array:
 	var c := maxf(cell, 0.0)
 	if c <= 0.0:
 		return [rect]
@@ -48,5 +52,76 @@ static func wall_bricks(rect: Rect2, cell: float) -> Array:
 	for row in rows:
 		for col in cols:
 			out.append(Rect2(rect.position + Vector2(float(col) * c, float(row) * c),
-				Vector2(c, c)))
+				Vector2(c, c)).grow(maxf(overlap, 0.0)))
 	return out
+
+
+## 矩形集合 → 连通分量 → 每分量一个包络轮廓（线段表），视线遮挡专用。
+##
+## 为什么视线不能逐矩形灌边（用户 2026-12-20 定）：砖块化墙体每砖 4 条边，
+## 分量内部全是缝角，擦缝射线有漏光机会；同一连通分量的砖归并成一个
+## **并集多边形**，视线只看包络——分量内部砖缝根本不进遮挡表，
+## 缝角从几何上消灭，重叠/贴边与否都不再影响视线。
+## 连通判定：矩形相交或贴边（容差 1px，grows 后 intersects 对贴边返回 true）。
+## 塌砖后剩余砖按同一规则重算：墙被打断成两截 = 两个分量各自包络；
+## 打出一个洞 = 凹包络，洞缘自然成为新的遮挡边界。
+## 不可破坏整墙（单矩形）天然是自己的包络；纯函数、无状态。
+static func rect_envelopes(rects: Array) -> Array:
+	var remaining: Array = rects.duplicate()
+	var out: Array = []
+	while remaining.size() > 0:
+		var comp: Array = [remaining.pop_front()]
+		# 吸收所有与分量相交/贴边的矩形，直到不再增长
+		var changed := true
+		while changed:
+			changed = false
+			var i := 0
+			while i < remaining.size():
+				var r: Rect2 = remaining[i]
+				var touching := false
+				for cr in comp:
+					if r.grow(1.0).intersects(cr):
+						touching = true
+						break
+				if touching:
+					comp.append(remaining.pop_at(i))
+					changed = true
+				else:
+					i += 1
+		out.append_array(_outline_segments(comp))
+	return out
+
+
+## 分量内矩形的并集多边形 → 轮廓线段 [[a, b], ...]。
+## 逐矩形 merge_polygons：有面积交则归并进当前包络（凹形自动正确），
+## 无面积交（贴边/分离）保持各自。轮廓 = 多边形相邻顶点连线，
+## Perception 的线段求交不挑方向与分组。
+static func _outline_segments(comp: Array) -> Array:
+	var polys: Array = []
+	for r in comp:
+		var rp: PackedVector2Array = _rect_poly(r)
+		var kept: Array = []
+		for pg in polys:
+			var m := Geometry2D.merge_polygons(pg, rp)
+			if m.size() == 1:
+				rp = m[0]  # 并入当前包络，继续吸收后续矩形
+			else:
+				kept.append(pg)
+		kept.append(rp)
+		polys = kept
+	var out: Array = []
+	for pg in polys:
+		var poly: PackedVector2Array = pg
+		var n := poly.size()
+		for i in n:
+			out.append([poly[i], poly[(i + 1) % n]])
+	return out
+
+
+static func _rect_poly(r: Rect2) -> PackedVector2Array:
+	return PackedVector2Array([
+		r.position,
+		Vector2(r.end.x, r.position.y),
+		r.end,
+		Vector2(r.position.x, r.end.y),
+	])

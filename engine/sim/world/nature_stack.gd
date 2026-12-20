@@ -72,6 +72,19 @@ func damage_dps_at(p: Vector2) -> float:
 	return 0.0 if layer == null else float(layer.damage_dps)
 
 
+## 表达高度的层列表（精确 area + height 原始描述）。
+## 消费者（地形视觉层）用它把色带/崖线贴住真实区域边界——
+## 采样网格与区域边界天然不对齐，整格涂色会把墙体色带涂出墙外
+## （2026-12-20 "砖缝漏光"实锤）。返回层对象本身；消费者只读 area，
+## 高度值一律走 height_at，不在本查询外解释斜坡/常数语义。
+func height_layers() -> Array:
+	var out: Array = []
+	for layer in _layers:
+		if layer.height != null and not layer.area.is_empty():
+			out.append(layer)
+	return out
+
+
 ## 地形高度查询 `terrain_height_at(p)`：该点地面高度。
 ## 没有任何层表达高度 → 0.0（平地退化，保证旧关卡零回归）。
 ## 这是地形三块的唯一原语：移动/观察/射击都读它。

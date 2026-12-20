@@ -20,6 +20,10 @@ const NPC_PATH := "data/units/npcs.json"
 const LEVEL_PATH := "data/levels.json"
 ## 单关文件目录：`data/levels/<id>.json`，整个文件就是一关（不套 levels 数组）。
 const LEVEL_DIR := "data/levels"
+## 墙砖重叠量（用户 2026-12-20 定："砖贴紧一点，视线别从砖缝漏"）：
+## 贴边砖之间是零宽缝，视线端点射线擦缝角会漏光；相邻砖互相压 2px 后缝闭合。
+## 量级依据与视觉影响见 TerrainRules.wall_bricks 注释。
+const BRICK_OVERLAP := 2.0
 
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const ContentManifestScript = preload("res://game/framework/content_manifest.gd")
@@ -473,7 +477,8 @@ static func _build_map(host, map_id: String, inline_regions = null) -> Dictionar
 				# region 的 brick 字段 = 砖块边长（不写默认 40px，0 = 关闭网格化）。
 				# 不可破坏墙（hp<=0，如边界墙）没有"打洞"概念，保持整块不切。
 				var brick_cell := float(r.get("brick", 40.0)) if wall_hp > 0.0 else 0.0
-				var brick_rects: Array = TerrainRulesScript.wall_bricks(rect, brick_cell)
+				var brick_rects: Array = TerrainRulesScript.wall_bricks(
+					rect, brick_cell, BRICK_OVERLAP)
 				var brick_bodies: Array = []
 				for br in brick_rects:
 					var blocker = host._add_wall(br.get_center(), br.size,
