@@ -27,6 +27,7 @@ func _ready() -> void:
 	_scene_a5()
 	_scene_a5b()
 	_scene_a5c()
+	_scene_a6()
 	print("[terrain] 通过 %d · 失败 %d" % [_pass, _fail])
 	await get_tree().process_frame
 	get_tree().quit(_fail)
@@ -72,6 +73,8 @@ func _scene_a1() -> void:
 
 ## 从场景表里的 nature.layers 造 NatureStack（A2 起通用；A1 用不到自然退化）。
 ## 高度字段：float/int = 常数；Dictionary = 斜坡描述，原样交给 height_at 解析。
+## area：[x, y, w, h] 矩形（A6 起支持多层区域重叠）；
+## friction_multiplier：摩擦倍率（A6 独立覆盖判据用）。
 func _build_stack(doc: Dictionary) -> NatureStack:
 	var stack := NatureStack.new()
 	var layers: Array = doc.get("nature", {}).get("layers", [])
@@ -83,6 +86,14 @@ func _build_stack(doc: Dictionary) -> NatureStack:
 		layer.priority = int(lc.get("priority", 0))
 		if lc.has("height"):
 			layer.height = lc.get("height")
+		if lc.has("friction_multiplier"):
+			layer.friction_multiplier = float(lc.get("friction_multiplier"))
+		var ar: Array = lc.get("area", [])
+		if ar.size() == 4:
+			var r := Rect2(float(ar[0]), float(ar[1]), float(ar[2]), float(ar[3]))
+			layer.area = PackedVector2Array([
+				r.position, Vector2(r.end.x, r.position.y),
+				r.end, Vector2(r.position.x, r.end.y)])
 		stack.add_layer(layer)
 	return stack
 
@@ -294,6 +305,39 @@ func _scene_a5c() -> void:
 	_ok(env.size() == 4 and many.size() == 20,
 		"A5d 包络：a5c 实墙 20 砖 → 1 分量 4 条边（实际 %d，砖 %d）"
 			% [env.size(), many.size()])
+
+
+## 批A·场景6：多层 nature 叠加取顶层（复用 NatureStack 独立覆盖机制，无新规则）。
+## 两个判据：height 取最上层表达者；摩擦等顶层未表达的属性下探到下层。
+func _scene_a6() -> void:
+	var doc := _read_cases("a6_overlay")
+	if doc.is_empty():
+		return
+	var stack := _build_stack(doc)
+	for c in doc.get("cases", []):
+		if not (c is Dictionary):
+			continue
+		var arr: Array = c.get("p", [])
+		if arr.size() < 2:
+			continue
+		var p := Vector2(float(arr[0]), float(arr[1]))
+		var expect := float(c.get("expect", 0.0))
+		var got := TerrainRules.height_at(stack, p)
+		_ok(absf(got - expect) < EPS,
+			"%s @(%s,%s) → %s（期望 %s）"
+				% [String(c.get("name", "?")), str(p.x), str(p.y), str(got), str(expect)])
+	for c in doc.get("friction_cases", []):
+		if not (c is Dictionary):
+			continue
+		var arr: Array = c.get("p", [])
+		if arr.size() < 2:
+			continue
+		var p := Vector2(float(arr[0]), float(arr[1]))
+		var expect := float(c.get("expect", 1.0))
+		var got: float = stack.friction_multiplier_at(p)
+		_ok(absf(got - expect) < EPS,
+			"%s @(%s,%s) → %s（期望 %s）"
+				% [String(c.get("name", "?")), str(p.x), str(p.y), str(got), str(expect)])
 
 
 func _ok(cond: bool, what: String) -> void:

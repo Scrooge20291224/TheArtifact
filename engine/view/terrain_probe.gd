@@ -71,9 +71,12 @@ func _process(_delta: float) -> void:
 		return
 	var p := get_global_mouse_position()
 	var h := 0.0
+	var mu := 1.0
 	if _nature != null:
 		h = _nature.height_at(p)
+		mu = _nature.friction_multiplier_at(p)
 	_label.text = "地形探针 · 鼠标世界坐标\n" \
 		+ "x=%d  y=%d\n" % [int(round(p.x)), int(round(p.y))] \
-		+ "高度 height_at = %.2f" % h
+		+ "高度 height_at = %.2f\n" % h \
+		+ "摩擦 friction = %.2f" % mu
 	_position_panel()

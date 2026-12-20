@@ -455,8 +455,16 @@ static func _build_map(host, map_id: String, inline_regions = null) -> Dictionar
 		if r.has("height") and host.nature != null and not is_wall:
 			var hlayer := NatureStackScript.Layer.new()
 			hlayer.id = StringName("height_%d" % i)
-			hlayer.priority = 5  # 在 plain(0) 之上、wall(10) 之下
+			# priority：多层高度区域重叠时谁盖谁（A6，用户 2026-12-20）。
+			# 不写默认 5（在 plain(0) 之上、wall(10) 之下，与旧行为一致）；
+			# 嵌套/重叠的两块高地用显式 priority 决定覆盖顺序，大者优先。
+			hlayer.priority = int(r.get("priority", 5))
 			hlayer.height = r.get("height")
+			# 摩擦倍率（A6 补，用户反馈"没感觉有区别"实锤手工关没配摩擦数据）：
+			# 与 height 平级的 region 属性。不写 = 本层不表达摩擦（查询下探到下层），
+			# 不会因为一块高地盖在上面就把下层的摩擦掩盖掉。
+			if r.has("friction_multiplier"):
+				hlayer.friction_multiplier = float(r.get("friction_multiplier"))
 			var hpoly := PackedVector2Array([
 				rect.position,
 				Vector2(rect.end.x, rect.position.y),
