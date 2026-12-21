@@ -26,9 +26,35 @@ class Layer:
 	## 地形高度层是静态的，不随砖块摧毁而消失，引用生命周期与关卡同长。
 	var body: StaticBody2D = null
 
+	## area 的包围盒（懒算一次）。area 只在加载/构造期赋值，之后只读，
+	## 缓存安全；宽相位剔除的地基——每条视线射线、每次点查询都先过它，
+	## 不沾边的层连 is_point_in_polygon 都不用碰（2026-12-21 性能批）。
+	var _aabb := Rect2()
+	var _aabb_done := false
+
+	func aabb() -> Rect2:
+		if not _aabb_done:
+			if area.is_empty():
+				_aabb = Rect2()
+			else:
+				var lo := area[0]
+				var hi := lo
+				for i in range(1, area.size()):
+					var v := area[i]
+					lo = lo.min(v)
+					hi = hi.max(v)
+				_aabb = Rect2(lo, hi - lo)
+			_aabb_done = true
+		return _aabb
+
 	func covers(p: Vector2) -> bool:
 		if area.is_empty():
 			return true
+		# AABB 快筛：p 连包围盒（外扩边界带）都不沾 → 必不覆盖。
+		# 大地图上绝大多数点查询与绝大多数层无关，这一条先把
+		# is_point_in_polygon + 逐边距离检查整个跳掉。
+		if not aabb().grow(BORDER_EPS).has_point(p):
+			return false
 		if Geometry2D.is_point_in_polygon(p, area):
 			return true
 		return _on_border(p)

@@ -35,6 +35,13 @@ var segments: Array = []
 var _sa := PackedVector2Array()
 var _sb := PackedVector2Array()
 var _sv := PackedVector2Array()
+## 每段的包围盒（预计算，宽相位快筛）：射线求交循环先按
+## "射线包围盒 × 段包围盒"剪掉不相交的段，再进解析求交——
+## 边界墙/长墙离射线方向很远时整个内层循环变成一次比较（2026-12-21 性能批）。
+var _sminx := PackedFloat32Array()
+var _sminy := PackedFloat32Array()
+var _smaxx := PackedFloat32Array()
+var _smaxy := PackedFloat32Array()
 
 
 func _init(p_space: PhysicsDirectSpaceState2D = null) -> void:
@@ -43,19 +50,27 @@ func _init(p_space: PhysicsDirectSpaceState2D = null) -> void:
 
 
 ## 用一组世界坐标线段（`[a, b]`）替换解析遮挡表。墙增删后由上层重新灌一次。
-## 灌进三条并行打包数组，热循环里不再碰嵌套 Array。
+## 灌进并行打包数组，热循环里不再碰嵌套 Array。
 func set_segments(list: Array) -> void:
 	segments = list
 	var n := list.size()
 	_sa.resize(n)
 	_sb.resize(n)
 	_sv.resize(n)
+	_sminx.resize(n)
+	_sminy.resize(n)
+	_smaxx.resize(n)
+	_smaxy.resize(n)
 	for i in n:
 		var a: Vector2 = list[i][0]
 		var b: Vector2 = list[i][1]
 		_sa[i] = a
 		_sb[i] = b
 		_sv[i] = b - a
+		_sminx[i] = minf(a.x, b.x)
+		_sminy[i] = minf(a.y, b.y)
+		_smaxx[i] = maxf(a.x, b.x)
+		_smaxy[i] = maxf(a.y, b.y)
 
 
 ## 由矩形生成 4 条边界线段（墙、甲板这类轴对齐块）。上层刷新时调一次。
@@ -160,9 +175,26 @@ func polygon(
 			reach = radius * (back_ratio + (1.0 - back_ratio) * pow((1.0 + cos_t) * 0.5, curve))
 		var best := reach
 		if use_segments:
+			# 射线包围盒（原点 → 原点+dir×best）：先做"段盒 × 射线盒"宽相位快筛，
+			# 方向相反/远处的段一次比较就跳掉，不再逐段进解析求交。
+			var rx0 := ox
+			var ry0 := oy
+			var rx1 := ox + dx * reach
+			var ry1 := oy + dy * reach
+			if rx1 < rx0:
+				var tmp := rx0
+				rx0 = rx1
+				rx1 = tmp
+			if ry1 < ry0:
+				var tmpy := ry0
+				ry0 = ry1
+				ry1 = tmpy
 			# 解析求交，**内联**：这里是全帧最热的循环，
 			# 每次调用一个函数、每次取嵌套数组都会付 GDScript 的装箱与调用开销。
 			for k in nseg:
+				if _sminx[k] > rx1 or _smaxx[k] < rx0 \
+						or _sminy[k] > ry1 or _smaxy[k] < ry0:
+					continue
 				var v2 := _sv[k]
 				var den := dx * v2.y - dy * v2.x
 				if absf(den) < 0.000001:

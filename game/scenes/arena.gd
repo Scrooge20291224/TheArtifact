@@ -4806,7 +4806,11 @@ var _fog_facing := Vector2.ZERO
 var _fog_ready := false
 ## 黑幕按 30Hz 更新（每两帧一次）。一帧全屏填充的开销远大于它带来的信息量，
 ## 而 60fps 下每步边界只挪 2~3px，肉眼看不出来。
+## **自适应预算（2026-12-21 性能批，业界 cap-recompute-budget 同款）**：
+## 上次"算多边形"超过预算时自动降低更新频率（30→20→15Hz），
+## 算得快就恢复 30Hz——复杂关卡不拖帧，简单关卡不牺牲手感。
 var _fog_tick := 0
+var _fog_div := 2
 
 
 func _update_player_vision(delta: float) -> void:
@@ -4831,9 +4835,9 @@ func _update_player_vision(delta: float) -> void:
 	# 没有墙的场地（段的表为空）才会走物理回退，这时才需要空间状态
 	if _perception.segments.is_empty():
 		_perception.space = get_world_2d().direct_space_state
-	# 30Hz 更新：奇数帧直接沿用上一帧的黑幕，省下一整屏填充
+	# 自适应频率：奇数帧沿用上一帧的黑幕（间隔由上次计算耗时决定）
 	_fog_tick += 1
-	if _fog_ready and _fog_tick % 2 != 0:
+	if _fog_ready and _fog_tick % _fog_div != 0:
 		_fog.enabled = true
 		return
 	var eye: Vector2 = car.global_transform * car.center_of_mass
@@ -4849,7 +4853,10 @@ func _update_player_vision(delta: float) -> void:
 		# 悬浮 > 机甲 > 履带 = 轮式——底盘类型直接决定黑幕能越过哪些遮挡。
 		var player_eye: float = TerrainRulesScript.chassis_eye(car.chassis)
 		_fog.poly = _perception.polygon(eye, _vision_radius, facing, 0.2, 1.5, player_eye)
-		_prof_poly_usec += Time.get_ticks_usec() - t0
+		var poly_us := Time.get_ticks_usec() - t0
+		_prof_poly_usec += poly_us
+		# 自适应预算：>2.5ms 降到 20Hz，>4ms 降到 15Hz；算得快就回到 30Hz。
+		_fog_div = 2 if poly_us < 2500 else (3 if poly_us < 4000 else 4)
 		_fog.eye = eye
 		# 暴露挖洞（2026-12-21，用户定义）：敌车车心在阴影里、但车顶高出遮挡面
 		# 被看见（los_ok 到对方车顶高度）→ 在其外接圆处从黑幕挖一块亮区——

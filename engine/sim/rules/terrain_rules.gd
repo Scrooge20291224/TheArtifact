@@ -204,6 +204,24 @@ static func los_ok(nature, a: Vector2, b: Vector2,
 	return los_block_t(nature, a, b, eye_a, eye_b) < 0.0
 
 
+## 宽相位（broad-phase）层筛选：返回 area 包围盒与线段包围盒相交的
+## 高度层。业界视野/光照优化同款第一步——先按包围盒剪掉"几何上根本
+## 碰不到"的遮挡物，窄相位（逐边求交 + is_point_in_polygon）只对剩下
+## 的层做。保守测试：段盒沾层盒才通过，不漏任何真相交。
+## 层的 AABB 由 NatureStack.Layer.aabb() 缓存（area 加载期定型，只读）。
+static func _layers_touching(nature, a: Vector2, b: Vector2) -> Array:
+	var out: Array = []
+	var lo := a.min(b)
+	var hi := a.max(b)
+	for layer in nature.height_layers():
+		var ab: Rect2 = layer.aabb()
+		if ab.position.x > hi.x or ab.end.x < lo.x \
+				or ab.position.y > hi.y or ab.end.y < lo.y:
+			continue
+		out.append(layer)
+	return out
+
+
 ## 玩家黑幕的地表可见距离（2026-12-21 二修，用户"台上台下视野差距很大"）：
 ## 沿 dir 前进，返回地表可见的最远距离——第一个"看不到该处地面"的位置，
 ## 没有失效点则返回 reach。与 los_ok（单位眼高判据）的分工：黑幕问的是
@@ -229,23 +247,36 @@ static func los_ground_reach(nature, a: Vector2, dir: Vector2, reach: float,
 		eye_a := EYE_H) -> float:
 	if reach < NEAR_SIGHT:
 		return reach
-	var eye_a_h := height_at(nature, a) + eye_a
 	var b := a + dir * reach
-	var ts: Array = [0.0, 1.0]
-	for layer in nature.height_layers():
-		ts.append_array(_segment_poly_ts(a, b, layer.area))
-		ts.append_array(_ramp_internal_ts(layer, a, b))
+	# 宽相位剔除（2026-12-21 性能批，业界 broad-phase 同款）：
+	# 每条射线先拿"段包围盒 × 层 AABB"筛一遍，不沾边的层连分段求交都
+	# 不进——平地射线（占多数）整条没有分段点，走快路径直接返回 reach。
+	# AABB 相交是保守测试：段包围盒沾层盒才做窄相位，不会漏。
+	var layers := _layers_touching(nature, a, b)
+	if layers.is_empty():
+		return reach
+	var eye_a_h := height_at(nature, a) + eye_a
+	var ts := PackedFloat32Array()
+	ts.append(0.0)
+	ts.append(1.0)
+	for layer in layers:
+		_segment_poly_ts(ts, a, b, layer.area)
+		_ramp_internal_ts(ts, layer, a, b)
 	ts.sort()
-	var uniq: Array = []
-	for t in ts:
-		var tv := float(t)
-		if uniq.is_empty() or absf(tv - float(uniq[uniq.size() - 1])) > 1e-6:
-			uniq.append(tv)
 	var m := 0.0
 	var has_m := false
 	var fail_t := -1.0
 	var fail_h0 := 0.0
-	for i in uniq.size() - 1:
+	# 有序数组上原地去重（前移写回），不再为去重建第二个数组。
+	var uniq := ts
+	var w := 0
+	for i in uniq.size():
+		var tv := uniq[i]
+		if w == 0 or absf(tv - uniq[w - 1]) > 1e-6:
+			uniq[w] = tv
+			w += 1
+	uniq.resize(w)
+	for i in w - 1:
 		var t0: float = uniq[i]
 		var t1: float = uniq[i + 1]
 		if t1 - t0 < 1e-6:
@@ -303,22 +334,31 @@ static func los_block_t(nature, a: Vector2, b: Vector2,
 		eye_a := EYE_H, eye_b := EYE_H) -> float:
 	if a.distance_to(b) < NEAR_SIGHT:
 		return -1.0
+	# 宽相位剔除（与 los_ground_reach 同款，见彼处注释）。
+	var layers := _layers_touching(nature, a, b)
+	if layers.is_empty():
+		return -1.0
 	var eye_a_h := height_at(nature, a) + eye_a
 	var eye_b_h := height_at(nature, b) + eye_b
-	var ts: Array = [0.0, 1.0]
-	for layer in nature.height_layers():
-		ts.append_array(_segment_poly_ts(a, b, layer.area))
-		ts.append_array(_ramp_internal_ts(layer, a, b))
+	var ts := PackedFloat32Array()
+	ts.append(0.0)
+	ts.append(1.0)
+	for layer in layers:
+		_segment_poly_ts(ts, a, b, layer.area)
+		_ramp_internal_ts(ts, layer, a, b)
 	ts.sort()
-	var uniq: Array = []
-	for t in ts:
-		var tv := float(t)
-		if uniq.is_empty() or absf(tv - float(uniq[uniq.size() - 1])) > 1e-6:
-			uniq.append(tv)
+	# 有序数组原地去重（前移写回），不建第二个数组。
+	var w := 0
+	for i in ts.size():
+		var tv := ts[i]
+		if w == 0 or absf(tv - ts[w - 1]) > 1e-6:
+			ts[w] = tv
+			w += 1
+	ts.resize(w)
 	var best := -1.0
-	for i in uniq.size() - 1:
-		var t0: float = uniq[i]
-		var t1: float = uniq[i + 1]
+	for i in w - 1:
+		var t0: float = ts[i]
+		var t1: float = ts[i + 1]
 		if t1 - t0 < 1e-6:
 			continue
 		# 段归属由段中点决定，端点高度向所属层取闭式解（不被邻层
@@ -345,9 +385,10 @@ static func los_block_t(nature, a: Vector2, b: Vector2,
 
 ## 视线线段与层 area 多边形相交的参数集合（升序去重）。
 ## 端点在多边形内补 t=0/1；逐边求交转 t。相邻边共享顶点的重复交点去重。
-static func _segment_poly_ts(a: Vector2, b: Vector2,
-		poly: PackedVector2Array) -> Array:
-	var ts: Array = []
+## （性能批）改为**追加进调用方的 PackedFloat32Array**：排序与去重统一在
+## 调用方做（扫线本来就要一次全排序），每层不再各建一个临时数组。
+static func _segment_poly_ts(ts: PackedFloat32Array, a: Vector2, b: Vector2,
+		poly: PackedVector2Array) -> void:
 	if Geometry2D.is_point_in_polygon(a, poly):
 		ts.append(0.0)
 	if Geometry2D.is_point_in_polygon(b, poly):
@@ -361,12 +402,6 @@ static func _segment_poly_ts(a: Vector2, b: Vector2,
 				a, b, poly[i], poly[(i + 1) % n])
 			if hit != null:
 				ts.append(clampf((Vector2(hit) - a).dot(ab) / denom, 0.0, 1.0))
-	ts.sort()
-	var out: Array = []
-	for t in ts:
-		if out.is_empty() or absf(float(t) - float(out[out.size() - 1])) > 1e-6:
-			out.append(t)
-	return out
 
 
 ## 斜坡层的内部折线（clamp 激活线）作为附加分段点。横向过渡带的脊线
@@ -376,22 +411,23 @@ static func _segment_poly_ts(a: Vector2, b: Vector2,
 ## （2026-12-21 用户"整个斜坡都可见了"实锤）。多加分段只会让端点比较
 ## 更精确，不会更错：段内剖面更接近线性，高度值永远走 height_at。
 ## 折线与多边形边重合时产生重复 τ，由调用方的去重吸收。
-static func _ramp_internal_ts(layer, a: Vector2, b: Vector2) -> Array:
+## （性能批）签名与 _segment_poly_ts 同款：追加进调用方的数组。
+static func _ramp_internal_ts(ts: PackedFloat32Array, layer, a: Vector2,
+		b: Vector2) -> void:
 	var h = layer.height
 	if not (h is Dictionary):
-		return []
+		return
 	var r: Dictionary = h
 	if String(r.get("kind", "")) != "ramp":
-		return []
+		return
 	var a_arr: Array = r.get("a", [])
 	var d_arr: Array = r.get("dir", [])
 	if a_arr.size() < 2 or d_arr.size() < 2:
-		return []
+		return
 	var o := Vector2(float(a_arr[0]), float(a_arr[1]))
 	var d := Vector2(float(d_arr[0]), float(d_arr[1]))
 	var L := float(r.get("L", 0.0))
 	var w := float(r.get("side_falloff", 0.0))
-	var out: Array = []
 	var ab := b - a
 	# 纵向 t=0/1 线（多数关卡与多边形边重合，重复 τ 由去重吸收）
 	var den_d := ab.dot(d)
@@ -400,7 +436,7 @@ static func _ramp_internal_ts(layer, a: Vector2, b: Vector2) -> Array:
 		for c in [0.0, L]:
 			var tau: float = (c - base) / den_d
 			if tau > 1e-6 and tau < 1.0 - 1e-6:
-				out.append(tau)
+				ts.append(tau)
 	# 横向过渡带折线：w < 半宽 → 走廊两条 f=1 边缘；w ≥ 半宽 → 两带交叠的中线
 	if w > 0.0 and not layer.area.is_empty():
 		var n := Vector2(-d.y, d.x)
@@ -421,8 +457,8 @@ static func _ramp_internal_ts(layer, a: Vector2, b: Vector2) -> Array:
 			for c in lines:
 				var tau2: float = (c - base_n) / den_n
 				if tau2 > 1e-6 and tau2 < 1.0 - 1e-6:
-					out.append(tau2)
-	return out
+					ts.append(tau2)
+	return
 
 
 ## ---- 首触状态机（B6，DESIGN §764-778；2026-12-21 用户设计修正）----
