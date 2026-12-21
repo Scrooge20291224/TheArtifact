@@ -1,0 +1,28 @@
+{
+	"schema": 1,
+	"id": "b1_delta_table",
+	"title": "批B·场景1：首触 Δ 档位表",
+	"note": "抄自 DESIGN §766-771：Δ = nature 高度(接触点) − terrain_height_at(车心)，按每档高度 tier_height 量化为档位（floor）。档位 0/1/2 → 通过，速度系数 ×1.0/×0.75/×0.5；档位 ≥3 → 过不去（碰撞照常生效）。tier_height 是待拍数值（DESIGN §810），纯函数参数化：调用方/关卡可配，本表用 60px 演示（外圈高地 60=1 档、内圈台地 120=2 档、墙 40 不足 1 档）。",
+	"tier_height": 60.0,
+	"tier_cases": [
+		{"name": "平地首触 Δ=0 → 档 0", "delta_h": 0.0, "expect_tier": 0},
+		{"name": "1 档高差（如 60）→ 档 1", "delta_h": 60.0, "expect_tier": 1},
+		{"name": "1.5 档高度（90）向下取整 → 档 1", "delta_h": 90.0, "expect_tier": 1},
+		{"name": "2 档高差（120）→ 档 2", "delta_h": 120.0, "expect_tier": 2},
+		{"name": "2.9 档高度（174）仍 → 档 2", "delta_h": 174.0, "expect_tier": 2},
+		{"name": "3 档高差（180）→ 档 3 过不去", "delta_h": 180.0, "expect_tier": 3},
+		{"name": "远超 3 档（400 → 实际量化 6 档，判据层过不去）", "delta_h": 400.0, "expect_tier": 6},
+		{"name": "负高差（下坡接触）→ 档 0", "delta_h": -40.0, "expect_tier": 0}
+	],
+	"factor_cases": [
+		{"name": "档 0 → ×1.0", "tier": 0, "expect": 1.0},
+		{"name": "档 1 → ×0.75", "tier": 1, "expect": 0.75},
+		{"name": "档 2 → ×0.5", "tier": 2, "expect": 0.5},
+		{"name": "档 3 → 挡由 B6 碰撞负责，系数不偷油门（×1.0）", "tier": 3, "expect": 1.0},
+		{"name": "档 7（越界兜底）→ 同上（×1.0）", "tier": 7, "expect": 1.0}
+	],
+	"passable_cases": [
+		{"name": "档 2 可过", "tier": 2, "expect": true},
+		{"name": "档 3 不可过（碰撞生效）", "tier": 3, "expect": false}
+	]
+}

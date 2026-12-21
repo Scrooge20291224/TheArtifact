@@ -262,6 +262,22 @@ static func chassis_scale(c: StringName) -> float:
 	return 1.0
 
 
+## 跌落伤害减免（B5，DESIGN §786-788）：悬浮 0 / 步行 ×0.5 / 履带 ×0.75 / 轮式 ×1.0。
+## 与通行系数（chassis_scale）是两张表：悬浮通行不吃亏但跌落完全免疫，
+## 轮式通行最差跌落也最疼。未知底盘保守取 1.0（全额伤害）。
+static func chassis_fall_factor(c: StringName) -> float:
+	match c:
+		CHASSIS_HOVER:
+			return 0.0
+		CHASSIS_WALKER:
+			return 0.5
+		CHASSIS_TRACK:
+			return 0.75
+		CHASSIS_WHEEL:
+			return 1.0
+	return 1.0
+
+
 ## HUD 用的中文名。系数写在一起，读屏就能核对"这一档到底多少"。
 static func chassis_name(c: StringName) -> String:
 	match c:

@@ -1,0 +1,18 @@
+{
+  "comment": "B3 手工验证关：底盘 × Δ（DESIGN §806：Δ 表 4 行 × 悬浮/非悬浮）。台阶布局与 b1 相同（西边三块并排 60/120/180）。验证方法：先用普通底盘车（轮/履/步）开过去复测 B1 手感不变（60→×0.75、120→×0.5、180 推不动）；再换一辆悬浮底盘车——60 和 120 台阶应完全无减速（悬浮恒 ×1.0，不进速度衰减列），但 180 台阶照样推不动（悬浮不是免疫，≥3 档仍挡）。需要装配台造一辆带悬浮底盘模块的车。",
+  "id": "b3_chassis",
+  "mode": "free",
+  "map": "b3_chassis",
+  "regions": [
+    {"material": "wall_boundary", "rect": [-1600, -1200, 3200, 40]},
+    {"material": "wall_boundary", "rect": [-1600, 1160, 3200, 40]},
+    {"material": "wall_boundary", "rect": [-1600, -1160, 40, 2320]},
+    {"material": "wall_boundary", "rect": [1560, -1160, 40, 2320]},
+    {"material": "ground", "rect": [-1600, -1200, 3200, 2400]},
+    {"material": "player_spawn", "rect": [-1000, -180, 40, 40]},
+    {"material": "ground", "rect": [300, -400, 300, 120], "height": 60},
+    {"material": "ground", "rect": [300, -280, 300, 120], "height": 120},
+    {"material": "ground", "rect": [300, -160, 300, 120], "height": 180}
+  ],
+  "npcs": []
+}

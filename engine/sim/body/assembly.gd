@@ -9,6 +9,24 @@ const MASS_EPS := 0.0001
 ## 材质表（基色 / 贴图）在 `content/data/artifact_materials.json`。
 ## 用 preload 而不是 class_name：headless 跑起来时新文件还不在全局类缓存里。
 const ArtifactMaterialsScript = preload("res://game/prefabs/artifact_materials.gd")
+## 地形规则（Δ 档位表等）。用 preload 而非全局类名：headless 首跑时新文件不在类缓存。
+const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
+## 首触 Δ 每档对应的高度（DESIGN §766-771 判据，§810 待拍数值）。
+## 60px：手工关外圈高地 60=1 档、内圈台地 120=2 档、墙 40 不足 1 档不触发爬坡减速。
+## 每档高度（DESIGN §810 待拍，2026-12-21 用户定）：50px。
+## 用户要求"180 高差必须当墙挡住"：50 档距下 60→1档 / 120→2档 / 180→3档，
+## 三个台阶档位分布与 60 档距完全一致，但 ≥150 的高差全部落入 3 档 = 挡，
+## 给"接近但不到 180"的高差留出安全余量（60 档距时 150~179 是 2 档放行）。
+const SLOPE_TIER_HEIGHT := 50.0
+## 前方探测距离：车心向操控前向探出这段距离查地形高度差。
+## 取半个车身长量级——太近车头撞上台地才判（太晚），太远提前太多减速（像撞空气）。
+const SLOPE_PROBE_DIST := 56.0
+## B6 首触接触采样数：车心 + 车周均布采样点落进层 area 即接触
+const TOUCH_SAMPLE_N := 12
+## 跌落伤害（B5，DESIGN §786-788/§810 待拍）：每模块基准量（建议 20 HP）
+## 与同段冷却（防停在崖边反复蹭）。走 lifecycle.damage 通用口径。
+const FALL_DAMAGE_PER_MODULE := 20.0
+const FALL_DAMAGE_COOLDOWN := 0.3
 ## 手感旋钮：整机质量缩放。模块定义的 mass 是"标称值"，烘焙时统一乘这个系数。
 ## 抛射体（子弹、炮弹）不缩放——弹道、后坐、伤害都按它们自己的质量标定过。
 const MASS_SCALE := 0.6
@@ -89,6 +107,22 @@ var chassis: StringName = ModuleDef.CHASSIS_NONE
 ## 矮障碍通行系数：1 = 平地上（不受影响），0.35 / 0.6 = 正压在矮障碍上。
 ## 只有"能过"的底盘会小于 1；轮式为 0，它在掩码层就被挡住，永远进不到软减速里。
 var low_obstacle_scale := 1.0
+## 首触 Δ 档位通过系数（B1，DESIGN §766-771）：0/1/2 档 ×1.0/×0.75/×0.5。
+## ≥3 档的"挡"由 B6 碰撞例外负责（引擎挡住不偷油门），系数恒 1.0 不额外减速。
+## 与 low_obstacle_scale 同一模式：推力与库仑抓地同乘，稳态速度严格按系数缩放。
+var slope_scale := 1.0
+## 下坡阻力系数（B4，DESIGN §766-771 表外语义）：下坡永不阻挡，档位只削摩擦
+## 不碰推力——车永远能下坡，高差越大越"滑"。平地/上坡恒 1.0。
+var downhill_drag := 1.0
+## B6 首触状态机（DESIGN §764-778）：每车 × 每个高度 nature 一份登记。
+## key = 层 id，value = [判决 int, 上次接触时刻 float]；判决 ≥3 = 本回合碰撞生效。
+var _touch_state := {}
+## 碰撞例外是否已初始化（惰性，首次跑到时对全部高度区域保持例外=默认放行）。
+var _terrain_exceptions_ready := false
+## 跌落伤害检测（B5）：上一帧车心地形高度；INF = 尚未采样。
+var _prev_center_h := INF
+## 跌落伤害冷却计时（同段 0.3s）。
+var _fall_cd := 0.0
 ## 矮障碍重叠查询用的临时形状（复用，避免每帧 new）。
 var _low_query_shape: ConvexPolygonShape2D = null
 var nature = null
@@ -156,7 +190,9 @@ func _ready() -> void:
 	# 材质 UV 会跨过 0 与 1，必须允许平铺，否则模块边缘会拉出一条被钳住的色带。
 	texture_repeat = CanvasItem.TEXTURE_REPEAT_ENABLED
 	collision_layer = Types.LAYER_ARTIFACT
-	collision_mask = Types.LAYER_NATURE | Types.LAYER_ARTIFACT
+	# LAYER_TERRAIN（B6）：地形高度区域的真实碰撞体。默认靠碰撞例外放行，
+	# 首触判决失败时移除例外 → 引擎接管阻挡（见 _refresh_terrain_touch）。
+	collision_mask = Types.LAYER_NATURE | Types.LAYER_ARTIFACT | Types.LAYER_TERRAIN
 	var mat := PhysicsMaterial.new()
 	mat.friction = 0.2
 	physics_material_override = mat
@@ -2229,7 +2265,11 @@ func _apply_plane() -> void:
 		collision_mask = Types.LAYER_AIR
 	else:
 		collision_layer = Types.LAYER_ARTIFACT
-		collision_mask = Types.LAYER_NATURE | Types.LAYER_ARTIFACT
+		# LAYER_TERRAIN 必须在（B6）：地形高度区域的真实碰撞体在这里等着——
+		# 本函数在每次装配重建时都会覆盖 _ready 的 mask，漏了它例外移除
+		# 也不会有任何碰撞（车直接开上 180 崖，用户 12-21 实测）。
+		# 挡与不挡由 _refresh_terrain_touch 的碰撞例外决定，掩码只负责"能检测"。
+		collision_mask = Types.LAYER_NATURE | Types.LAYER_ARTIFACT | Types.LAYER_TERRAIN
 		# 矮障碍只挡"爬不上去"的底盘。四档里只有轮式的系数是 0，
 		# 所以只有它把矮障碍层放进掩码——其余三档物理上直接穿过，改走软减速。
 		if ModuleDef.chassis_scale(chassis) <= 0.0:
@@ -2321,6 +2361,146 @@ func _refresh_low_obstacle() -> void:
 	low_obstacle_scale = s if (s > 0.0 and s < 1.0 and _touching_low_obstacle()) else 1.0
 
 
+## 每帧刷新首触 Δ 档位通过系数（B1+B2，DESIGN §766-771）。
+## 接触点以前方三个探测点近似（B2 多接触点）：车心沿操控前向探出 SLOPE_PROBE_DIST，
+## 再向左右各偏 0.6×clearance_radius（半车宽量级）——车头即将接触地面的三个采样。
+## Δ = 探测点地形高度 − 车心地形高度（§766 判据，首触状态机 B6 再上）。
+## 多点取最小 Δ 判决（对通过最有利的接触点代表整车）→ 量化档位 → 通过系数；
+## 档 3+ 由 B6 碰撞例外挡（碰撞时不偷油门），系数恒 1.0；斜坡连续爬升时
+## 探测点与车心的高差只有几 px，恒档 0，全速——斜坡速度效应归 B4。
+func _refresh_slope_scale(delta: float) -> void:
+	slope_scale = 1.0
+	downhill_drag = 1.0
+	_fall_cd = maxf(_fall_cd - delta, 0.0)
+	if nature == null:
+		return
+	var fwd := get_control_forward()
+	if fwd.length() < 0.001:
+		return
+	var fwd_n := fwd.normalized()
+	var perp := Vector2(-fwd_n.y, fwd_n.x)
+	var half_w: float = clearance_radius() * 0.6
+	var center_h: float = TerrainRulesScript.height_at(nature, global_position)
+	var deltas: Array = []
+	var min_d := INF
+	for off: float in [0.0, half_w, -half_w]:
+		var probe := global_position + fwd_n * SLOPE_PROBE_DIST + perp * off
+		var d: float = TerrainRulesScript.height_at(nature, probe) - center_h
+		deltas.append(d)
+		min_d = minf(min_d, d)
+	var tier := TerrainRulesScript.slope_tier_min(deltas, SLOPE_TIER_HEIGHT)
+	# 底盘维度（DESIGN §806）：悬浮 0-2 档不减速，≥3 档仍挡；其余底盘走标准表
+	slope_scale = TerrainRulesScript.slope_pass_factor(tier, chassis == ModuleDef.CHASSIS_HOVER)
+	# 下坡阻力（B4）：探测点比车心低 = 车头朝下坡，档位只削摩擦（手感），推力不动
+	downhill_drag = TerrainRulesScript.slope_downhill_drag(min_d, SLOPE_TIER_HEIGHT)
+	# 跌落伤害（B5）：车心高度骤降 ≥3 档 = 从上不去的坡"硬下来"，按底盘减免结算；
+	# 斜坡连续下降每帧只有几 px，永远不会触发——"能上去的坡下来不伤"自动成立。
+	if _fall_cd <= 0.0 and _prev_center_h < INF:
+		var drop := _prev_center_h - center_h
+		if drop >= SLOPE_TIER_HEIGHT * 3.0:
+			_apply_fall_damage(drop)
+			_fall_cd = FALL_DAMAGE_COOLDOWN
+	_prev_center_h = center_h
+
+
+## 跌落伤害结算（B5，DESIGN §786-788）：每块模块受同样伤害（总伤害随模块数
+## 自然增长，等价于随质量增长），底盘减免在 ModuleDef.chassis_fall_factor。
+## 走 lifecycle.damage 通用口径；量级待拍（§810 建议每模块 20 HP）。
+func _apply_fall_damage(drop: float) -> void:
+	if lifecycle == null:
+		return
+	var tier := TerrainRulesScript.slope_tier(drop, SLOPE_TIER_HEIGHT)
+	var amount: float = TerrainRulesScript.fall_damage_per_module(
+		tier, ModuleDef.chassis_fall_factor(chassis), FALL_DAMAGE_PER_MODULE)
+	if amount <= 0.0:
+		return
+	for m in modules:
+		lifecycle.damage(self, m, amount, Types.DMG_KINETIC)
+
+
+## ---- B6 首触状态机（DESIGN §764-778）----
+## 每 "本车 × 高度 nature" 一份登记（判决进 TerrainRules.first_touch_step 纯函数）。
+## 判决实时跟随几何（2026-12-21 用户修正）：贴边走到低处必须解除阻挡，
+## 不再冻结首触判；防嵌墙靠不变式（翻挡只发生在层外接近时），防抖靠滞回灰带
+## （tier2 保持原判，见 TerrainRules.first_touch_step）。
+##
+## 【环形预判采样（用户 2026-12-21 定，取代前向 3 点）】
+## 车默认带碰撞例外可穿过地形体，判决必须发生在真正碰撞之前——
+## 等车已嵌进崖面碰撞体再移除例外，引擎拿到嵌入刚体只会把车钉死。
+## 前向 3 点方案的探测方向随车头转：转向瞬间探测点离开崖面 → 登记撤销 →
+## 判决抖动（用户实测"卡在墙上，上不去，下不来"）。
+## 改成车周整圈 N 点（TOUCH_SAMPLE_N），半径 = 车体轮廓 + 余量（含约 3 帧位移的
+## 速度项）：环点永远在车体轮廓之外 → 任何方向接近的高墙都先于碰撞被判；
+## 360° 覆盖 → 转向/倒车不影响判决，贴崖横移时朝崖侧的环点持续探到，判决稳定。
+## Δ 用合并高度查询，叠加层（A6）谁盖谁自动成立。
+## 通过（档 0-2）= 保持例外放行；失败（档 ≥3）= 移除例外，引擎接管阻挡
+## （§776 卡在接触点；滑动/转向/后退原生可用——推力不归零，见 slope_pass_factor）；
+## 车心已在层内 = 必放行（防止把从内部来的车卡死）；
+## 脱离 ≥0.1s 撤销登记 → 恢复例外，换接触点重来（§777-778）。
+func _refresh_terrain_touch() -> void:
+	if nature == null:
+		return
+	# 惰性初始化：对全部高度区域保持碰撞例外（默认态 = 不碰撞，车自由行驶）
+	if not _terrain_exceptions_ready:
+		_terrain_exceptions_ready = true
+		for layer in nature.height_layers():
+			if layer.body != null:
+				add_collision_exception_with(layer.body)
+	if has_altitude and altitude >= Types.H_AIR:
+		return  # 空中不推进首触登记（飞车明确不做 §792，落地后重新判）
+	var now := Time.get_ticks_msec() * 0.001
+	var radius: float = clearance_radius()
+	# 环形预判（用户 12-21 定）：车周整圈采样。半径 = 装配体外接圆（clearance_radius，
+	# 全模块到质心最远顶点，实时算，跟载具大小天然同步）+ 成比例余量（12%，下限 8px，
+	# 用户 12-21 定"略大一点"：固定 8px 对小车偏大、大车偏小）+ 约 3 帧位移的速度项：
+	# 高速帧间穿越兜底，判决永远领先于碰撞。
+	var ring_r: float = radius + maxf(8.0, radius * 0.12) + linear_velocity.length() * 0.05
+	var center_h: float = TerrainRulesScript.height_at(nature, global_position)
+	var ring: Array = []
+	for i in TOUCH_SAMPLE_N:
+		var ang := TAU * float(i) / float(TOUCH_SAMPLE_N)
+		ring.append(global_position + Vector2(cos(ang), sin(ang)) * ring_r)
+	for layer in nature.height_layers():
+		var area: PackedVector2Array = layer.area
+		var key: StringName = layer.id
+		var st = _touch_state.get(key)
+		if st == null:
+			st = [-1, 0.0]
+			_touch_state[key] = st
+		# 车心已在层内：本回合必放行，绝不能移除例外（否则把车卡在自己的地板里）
+		if Geometry2D.is_point_in_polygon(global_position, area):
+			st[0] = 0
+			st[1] = now
+			if layer.body != null:
+				add_collision_exception_with(layer.body)
+			continue
+		# 环点落进该层 = 车体即将在余量距离内接触它（接触前判决）
+		var deltas: Array = []
+		for p in ring:
+			if Geometry2D.is_point_in_polygon(p, area):
+				deltas.append(TerrainRulesScript.height_at(nature, p) - center_h)
+		if deltas.is_empty():
+			# 周围没有该层：登记存活期保持判决，超时撤销 → 恢复放行
+			var ri: Array = TerrainRulesScript.first_touch_step(int(st[0]), float(st[1]), -1, now)
+			st[0] = ri[0]
+			st[1] = ri[1]
+			if int(ri[0]) < 0 and layer.body != null:
+				add_collision_exception_with(layer.body)
+			continue
+		var tier := TerrainRulesScript.slope_tier_min(deltas, SLOPE_TIER_HEIGHT)
+		var was_fail := int(st[0]) >= 3
+		var r: Array = TerrainRulesScript.first_touch_step(int(st[0]), float(st[1]), tier, now)
+		st[0] = r[0]
+		st[1] = r[1]
+		# 判决翻转时切换碰撞例外（通过=例外在自由通行；失败=例外移除，引擎接管阻挡）
+		var is_fail := int(st[0]) >= 3
+		if is_fail != was_fail and layer.body != null:
+			if is_fail:
+				remove_collision_exception_with(layer.body)
+			else:
+				add_collision_exception_with(layer.body)
+
+
 func _touching_low_obstacle() -> bool:
 	var space := get_world_2d().direct_space_state
 	if space == null:
@@ -2364,7 +2544,7 @@ func _tick_altitude(delta: float) -> bool:
 ## 给当帧重叠的墙加碰撞例外，否则会被卡在墙里反复弹开。
 func _enter_ground_layer() -> void:
 	collision_layer = Types.LAYER_ARTIFACT
-	collision_mask = Types.LAYER_NATURE | Types.LAYER_ARTIFACT
+	collision_mask = Types.LAYER_NATURE | Types.LAYER_ARTIFACT | Types.LAYER_TERRAIN
 	var space := get_world_2d().direct_space_state
 	if space == null:
 		return
@@ -2529,6 +2709,8 @@ func step_physics(delta: float) -> void:
 		e["ability"].tick(self, e["module"], delta)
 	_apply_ability_friction()
 	_refresh_low_obstacle()
+	_refresh_slope_scale(delta)
+	_refresh_terrain_touch()
 	# 支撑关系必须在推力与摩擦之前刷新：这一帧的蹬地反作用和摩擦参考系都读它
 	_refresh_support()
 	var throttle := 0.0
@@ -2769,6 +2951,9 @@ func _apply_thrust(raw: InputFrame) -> void:
 		# 矮障碍：驱动与库仑抓地同乘这一系数，稳态速度因此严格按系数缩放
 		# （只削推力的话，库仑摩擦那一段不跟着降，履带会直接停在碎石堆上）
 		amount *= low_obstacle_scale
+		# 首触 Δ 档位（B1）：爬坡通过系数同样乘推力，抓地在 _apply_friction 同乘。
+		# 档 3+ 的挡由 B6 碰撞例外负责（引擎挡住不偷油门），系数恒 1.0。
+		amount *= slope_scale
 		# 出力控制台：总控 × 这一路的分模块限幅。乘在最后一步，
 		# 所以通道形状（步态脉冲、差速、舵量）全部保持原样。
 		# 上限放到 MAX_OUTPUT_SCALE：>1 就是超载档，推力可以超出额定值。
@@ -2838,7 +3023,7 @@ func _apply_friction(delta: float, terrain: float, steer: float) -> void:
 				angular_velocity = bw2
 		return
 	_update_drift()
-	var scale := (DRIFT_FRICTION_SCALE if drifting else 1.0) * low_obstacle_scale
+	var scale := (DRIFT_FRICTION_SCALE if drifting else 1.0) * low_obstacle_scale * slope_scale * downhill_drag
 	# 支撑参考系：踩在甲板上时，"安静"指的是**相对甲板**不动，而不是相对世界。
 	# 不改这一条，甲板拖着车跑时摩擦会把车按世界坐标刹停——车会从甲板上往后溜。
 	var on_deck: bool = support != null and is_instance_valid(support)

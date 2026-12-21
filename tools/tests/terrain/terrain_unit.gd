@@ -28,6 +28,12 @@ func _ready() -> void:
 	_scene_a5b()
 	_scene_a5c()
 	_scene_a6()
+	_scene_b1()
+	_scene_b2()
+	_scene_b3()
+	_scene_b4()
+	_scene_b5()
+	_scene_b6()
 	print("[terrain] 通过 %d · 失败 %d" % [_pass, _fail])
 	await get_tree().process_frame
 	get_tree().quit(_fail)
@@ -338,6 +344,169 @@ func _scene_a6() -> void:
 		_ok(absf(got - expect) < EPS,
 			"%s @(%s,%s) → %s（期望 %s）"
 				% [String(c.get("name", "?")), str(p.x), str(p.y), str(got), str(expect)])
+
+
+## 批B·场景1：首触 Δ 档位表（DESIGN §766-771）。
+## 高度差按 tier_height 量化为档位 → 系数 ×1.0/×0.75/×0.5，≥3 档碰撞生效。
+func _scene_b1() -> void:
+	var doc := _read_cases("b1_delta_table")
+	if doc.is_empty():
+		return
+	var tier_h := float(doc.get("tier_height", 60.0))
+	for c in doc.get("tier_cases", []):
+		if not (c is Dictionary):
+			continue
+		var dh := float(c.get("delta_h", 0.0))
+		var want := int(c.get("expect_tier", 0))
+		var got := TerrainRules.slope_tier(dh, tier_h)
+		_ok(got == want, "%s Δ=%s/%s档 → 档 %d（期望 %d）"
+			% [String(c.get("name", "?")), str(dh), str(tier_h), got, want])
+	for c in doc.get("factor_cases", []):
+		if not (c is Dictionary):
+			continue
+		var tier := int(c.get("tier", 0))
+		var expect := float(c.get("expect", 1.0))
+		var got := TerrainRules.slope_pass_factor(tier)
+		_ok(absf(got - expect) < EPS, "%s 档 %d → ×%s（期望 ×%s）"
+			% [String(c.get("name", "?")), tier, str(got), str(expect)])
+	for c in doc.get("passable_cases", []):
+		if not (c is Dictionary):
+			continue
+		var tier := int(c.get("tier", 0))
+		var want := bool(c.get("expect", true))
+		var got := TerrainRules.slope_passable(tier)
+		_ok(got == want, "%s 档 %d → 可过=%s（期望 %s）"
+			% [String(c.get("name", "?")), tier, str(got), str(want)])
+
+
+## 批B·场景2：首触多接触点取最小 Δ（DESIGN §766-771 多点判决）。
+## 多个接触点同时首触时取最小 Δ（对通过最有利的点）代表整车判决。
+func _scene_b2() -> void:
+	var doc := _read_cases("b2_min_delta")
+	if doc.is_empty():
+		return
+	var tier_h := float(doc.get("tier_height", 60.0))
+	for c in doc.get("cases", []):
+		if not (c is Dictionary):
+			continue
+		var deltas: Array = c.get("deltas", [])
+		var want := int(c.get("expect_tier", 0))
+		var got := TerrainRules.slope_tier_min(deltas, tier_h)
+		_ok(got == want, "%s → 档 %d（期望 %d）"
+			% [String(c.get("name", "?")), got, want])
+	for c in doc.get("factor_cases", []):
+		if not (c is Dictionary):
+			continue
+		var deltas: Array = c.get("deltas", [])
+		var want := float(c.get("expect_factor", 1.0))
+		var got := TerrainRules.slope_pass_factor(TerrainRules.slope_tier_min(deltas, tier_h))
+		_ok(absf(got - want) < EPS, "%s → ×%s（期望 ×%s）"
+			% [String(c.get("name", "?")), str(got), str(want)])
+
+
+## 批B·场景3：底盘 × Δ（DESIGN §806：Δ 表 4 行 × 悬浮/非悬浮）。
+## 悬浮 0-2 档恒 ×1.0（不减速）但 ≥3 档仍挡；非悬浮走 B1 表。
+func _scene_b3() -> void:
+	var doc := _read_cases("b3_chassis")
+	if doc.is_empty():
+		return
+	for c in doc.get("cases", []):
+		if not (c is Dictionary):
+			continue
+		var tier := int(c.get("tier", 0))
+		var hover := bool(c.get("hover", false))
+		var want := float(c.get("expect", 1.0))
+		var got := TerrainRules.slope_pass_factor(tier, hover)
+		_ok(absf(got - want) < EPS, "%s 档 %d 悬浮=%s → ×%s（期望 ×%s）"
+			% [String(c.get("name", "?")), tier, str(hover), str(got), str(want)])
+
+
+## 批B·场景4：下坡阻力档（DESIGN §766-771 表外语义：下坡永不阻挡；阻力只影响手感）。
+func _scene_b4() -> void:
+	var doc := _read_cases("b4_downhill")
+	if doc.is_empty():
+		return
+	var tier_h := float(doc.get("tier_height", 60.0))
+	for c in doc.get("cases", []):
+		if not (c is Dictionary):
+			continue
+		var dh := float(c.get("delta_h", 0.0))
+		var want := float(c.get("expect", 1.0))
+		var got := TerrainRules.slope_downhill_drag(dh, tier_h)
+		_ok(absf(got - want) < EPS, "%s Δ=%s → 阻力 ×%s（期望 ×%s）"
+			% [String(c.get("name", "?")), str(dh), str(got), str(want)])
+
+
+## 批B·场景5：跌落伤害派生（DESIGN §786-788）。
+func _scene_b5() -> void:
+	var doc := _read_cases("b5_fall_damage")
+	if doc.is_empty():
+		return
+	var base := float(doc.get("base", 20.0))
+	for c in doc.get("damage_cases", []):
+		if not (c is Dictionary):
+			continue
+		var tier := int(c.get("tier", 0))
+		var factor := float(c.get("factor", 1.0))
+		var want := float(c.get("expect", 0.0))
+		var got := TerrainRules.fall_damage_per_module(tier, factor, base)
+		_ok(absf(got - want) < EPS, "%s 档 %d ×%s → %s（期望 %s）"
+			% [String(c.get("name", "?")), tier, str(factor), str(got), str(want)])
+	var md = load("res://engine/sim/body/module_def.gd")
+	for c in doc.get("chassis_cases", []):
+		if not (c is Dictionary):
+			continue
+		var csn := StringName(String(c.get("chassis", "")))
+		var want := float(c.get("expect", 1.0))
+		var got: float = md.chassis_fall_factor(csn)
+		_ok(absf(got - want) < EPS, "%s 底盘减免 → ×%s（期望 ×%s）"
+			% [String(c.get("name", "?")), str(got), str(want)])
+
+
+## B6 首触状态机（DESIGN §764-778）：喂接触序列，逐步断言判决。
+## 序列状态 = [判决, 上次接触时刻]，起步无登记（-1）。
+func _scene_b6() -> void:
+	var doc := _read_cases("b6_first_touch")
+	if doc.is_empty():
+		return
+	var grace := float(doc.get("grace", 0.1))
+	for c in doc.get("seq_cases", []):
+		if not (c is Dictionary):
+			continue
+		var verdict := -1
+		var touch_t := 0.0
+		var t := 0.0
+		var prev_tier := -1
+		for s in c.get("steps", []):
+			if not (s is Dictionary):
+				continue
+			var step_dt := float(s.get("dt", 0.0))
+			t += step_dt
+			# 区间推进：上一步的接触状态贯穿到本步时刻。接触区间超过半个宽限时
+			# 细分推进——连续接触必须按帧喂（帧间隔 ≪ grace），宽限语义才成立；
+			# 真实运行是逐物理帧调用的，天然满足。
+			if prev_tier >= 0 and step_dt > grace * 0.5:
+				var n := int(ceilf(step_dt / (grace * 0.5)))
+				for k in n:
+					var tt := t - step_dt + step_dt * float(k + 1) / float(n)
+					var rr: Array = TerrainRules.first_touch_step(
+						verdict, touch_t, prev_tier, tt, grace)
+					verdict = int(rr[0])
+					touch_t = float(rr[1])
+			else:
+				var r: Array = TerrainRules.first_touch_step(
+					verdict, touch_t, prev_tier, t, grace)
+				verdict = int(r[0])
+				touch_t = float(r[1])
+			# 本步时刻切换接触状态
+			var r2: Array = TerrainRules.first_touch_step(
+				verdict, touch_t, int(s.get("tier", -1)), t, grace)
+			verdict = int(r2[0])
+			touch_t = float(r2[1])
+			prev_tier = int(s.get("tier", -1))
+			if s.has("expect"):
+				_ok(verdict == int(s.get("expect")), "%s · t=%.3fs 判决=%d（期望 %s）"
+					% [String(c.get("name", "?")), t, verdict, str(s.get("expect"))])
 
 
 func _ok(cond: bool, what: String) -> void:

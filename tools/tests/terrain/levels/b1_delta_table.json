@@ -1,0 +1,18 @@
+{
+  "comment": "B1 手工验证关：首触 Δ 档位表（DESIGN §766-771，每档高度暂定 60px 待拍）。西边三块并排台阶，从出生点开过去逐块试：(1) 上台阶 height=60（1 档）——车头探进台阶瞬间整车减速到 75%，开上去车心上台阶恢复全速；(2) 中台阶 height=120（2 档）——减速到 50%，明显更肉；(3) 下台阶 height=180（3 档）——车头探进去推力直接归零，慢速接近会卡在台阶边缘推不动（此时可倒车退出，倒车方向探测高差小、推力恢复）。探针（F9）读台阶高度对应档位。已知边界：高速冲刺可能靠惯性冲上 3 档台阶（探测无状态简化的漏洞），完整的首触碰撞豁免在 B6 落地；斜坡连续爬升探测高差小、恒全速，斜坡速度效应归 B4。",
+  "id": "b1_delta_table",
+  "mode": "free",
+  "map": "b1_delta_table",
+  "regions": [
+    {"material": "wall_boundary", "rect": [-1600, -1200, 3200, 40]},
+    {"material": "wall_boundary", "rect": [-1600, 1160, 3200, 40]},
+    {"material": "wall_boundary", "rect": [-1600, -1160, 40, 2320]},
+    {"material": "wall_boundary", "rect": [1560, -1160, 40, 2320]},
+    {"material": "ground", "rect": [-1600, -1200, 3200, 2400]},
+    {"material": "player_spawn", "rect": [-500, -180, 40, 40]},
+    {"material": "ground", "rect": [200, -500, 300, 300], "height": 60},
+    {"material": "ground", "rect": [200, -100, 300, 300], "height": 120},
+    {"material": "ground", "rect": [200, 300, 300, 300], "height": 180}
+  ],
+  "npcs": []
+}

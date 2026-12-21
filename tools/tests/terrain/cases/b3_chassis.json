@@ -1,0 +1,18 @@
+{
+	"schema": 1,
+	"id": "b3_chassis",
+	"title": "批B·场景3：底盘 × Δ（悬浮/非悬浮）",
+	"note": "抄自 DESIGN §806：Δ 表 4 行 × 悬浮 / 非悬浮。悬浮底盘（chassis=hover）0-2 档恒 ×1.0——悬浮不减速但不是免疫，≥3 档照样挡（系数 0）；非悬浮（轮/履/步）走 B1 的 1.0/0.75/0.5/0 表。§687 告诫（不要写\"悬浮所以免疫\"的类型判断）不冲突：这里是判据表的合法参数化——调用方传\"底盘是否悬浮\"，规则层不认识底盘类型。§797-799 明确矮障碍系数合并到 Δ 表不在本次实现，chassis_scale 数值不动。",
+	"cases": [
+		{"name": "悬浮 档0 → ×1.0", "tier": 0, "hover": true, "expect": 1.0},
+		{"name": "悬浮 档1 → 恒 ×1.0（不减速）", "tier": 1, "hover": true, "expect": 1.0},
+		{"name": "悬浮 档2 → 恒 ×1.0（不减速）", "tier": 2, "hover": true, "expect": 1.0},
+		{"name": "悬浮 档3 → 挡由 B6 碰撞负责（×1.0）", "tier": 3, "hover": true, "expect": 1.0},
+		{"name": "悬浮 档6（越界兜底）→ 同上", "tier": 6, "hover": true, "expect": 1.0},
+		{"name": "非悬浮 档0 → ×1.0", "tier": 0, "hover": false, "expect": 1.0},
+		{"name": "非悬浮 档1 → ×0.75", "tier": 1, "hover": false, "expect": 0.75},
+		{"name": "非悬浮 档2 → ×0.5", "tier": 2, "hover": false, "expect": 0.5},
+		{"name": "非悬浮 档3 → 挡由 B6 碰撞负责（×1.0）", "tier": 3, "hover": false, "expect": 1.0},
+		{"name": "轮式底盘同非悬浮表（档1 → ×0.75）", "tier": 1, "hover": false, "expect": 0.75}
+	]
+}

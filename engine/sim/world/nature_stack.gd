@@ -20,6 +20,11 @@ class Layer:
 	## 用 Variant 承载两种形态，解析集中在 height_at，查询方不关心是谁提供的。
 	var height = null
 	var area := PackedVector2Array()
+	## 高度区域的物理碰撞体（B6）：加载器建 StaticBody2D 时回填。
+	## 消费者（装配体首触判决）用它切换碰撞例外——通过=例外在（自由通行），
+	## 失败=例外移除（Godot 引擎接管阻挡）。纯数据层允许持有引擎对象引用；
+	## 地形高度层是静态的，不随砖块摧毁而消失，引用生命周期与关卡同长。
+	var body: StaticBody2D = null
 
 	func covers(p: Vector2) -> bool:
 		if area.is_empty():
