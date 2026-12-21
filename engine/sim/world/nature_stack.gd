@@ -20,11 +20,6 @@ class Layer:
 	## 用 Variant 承载两种形态，解析集中在 height_at，查询方不关心是谁提供的。
 	var height = null
 	var area := PackedVector2Array()
-	## 高度区域的物理碰撞体（B6）：加载器建 StaticBody2D 时回填。
-	## 消费者（装配体首触判决）用它切换碰撞例外——通过=例外在（自由通行），
-	## 失败=例外移除（Godot 引擎接管阻挡）。纯数据层允许持有引擎对象引用；
-	## 地形高度层是静态的，不随砖块摧毁而消失，引用生命周期与关卡同长。
-	var body: StaticBody2D = null
 
 	## area 的包围盒（懒算一次）。area 只在加载/构造期赋值，之后只读，
 	## 缓存安全；宽相位剔除的地基——每条视线射线、每次点查询都先过它，
@@ -138,6 +133,181 @@ func height_layers() -> Array:
 		if layer.height != null and not layer.area.is_empty():
 			out.append(layer)
 	return out
+
+
+## ---- 通行子区域（静态邻差模型，2026-12-22 用户定）----
+## 通行判定数据彻底静态化：地形预分解成"Nature 与邻居"的子区域，每区域
+## 带一个静态代表高度；通行 = 跨界两侧静态高度差分档（50/档）vs 底盘适应
+## 档位，**不再采样载具所处点与进入点的连续高度差**（首触 Δ 制作废，状态机/
+## 滞回/车心在层内特判全部退役——墙只存在于向上的边上，防嵌墙变结构保证）。
+## 斜坡按自身线性结构自然分档：
+##   * 纵向条（沿坡轴）：相对落差 = 目标条高 − 当前条高（梯度门控，能爬多陡）；
+##   * 横向带（跨侧向）：绝对落差 = 带高 − 行进方向带外平地高（"斜坡侧面与
+##     侧面平地的高度差超阈值的位置，不能从侧面进入"——瞭望坡东崖/楔面高段
+##     从此结构性不可进，阶梯式爬顶也被横向绝对门控封死）。
+## 消费方（装配体）每帧只做区域归属查询 + 档位比较，成本 O(探针×区域)。
+
+## 条带目标边长。决定"梯度→档位"折算：陡坡被挡 ≈ 梯度×条宽 ≥ 150（3 档）。
+## 75px：楔面横向 2高度/px → Δ150 全挡；南坡纵向 0.6/px → Δ45 全过；
+## 瞭望坡纵向 0.72/px → Δ54 一档。（数值待拍，2026-12-22）
+const PASS_STRIP := 75.0
+
+class PassRegion:
+	var layer: Layer           # 回指层
+	var height := 0.0          # 静态代表高度（常数层=层高；条带=闭式解中心值）
+	var band := -1             # 横向带序号（常数层 -1）；带间横向跨界走绝对门控
+	var aabb := Rect2()
+	var body: StaticBody2D = null  # 本区域的阻挡体（build 时建，装配体切例外）
+	# 斜坡条带专用（常数层不用）：
+	var o := Vector2.ZERO      # 坡原点
+	var d := Vector2.RIGHT     # 坡轴单位向量
+	var n := Vector2.DOWN      # 侧向单位向量
+	var t_range := Vector2.ZERO  # 纵向参数范围 [t0,t1]（×L 为弧长）
+	var s_range := Vector2.ZERO  # 横向参数范围 [s0,s1]
+	var poly := PackedVector2Array()  # 覆盖四角（世界系）
+	## 两外侧平地高 [s 低侧, s 高侧]：从带中点沿侧向走出层后采样，
+	## 横向绝对门控的基准（层外可能是别的层，height_at 自动取邻居）。
+	var side_ground := Vector2.ZERO
+
+	func contains(p: Vector2) -> bool:
+		if not aabb.has_point(p):
+			return false
+		if band < 0:
+			return layer.covers(p)
+		var lp := p - o
+		var t := lp.dot(d)
+		if t < t_range.x or t > t_range.y:
+			return false
+		var s := lp.dot(n)
+		if s < s_range.x or s > s_range.y:
+			return false
+		return layer.covers(p)
+
+
+var pass_regions: Array = []
+
+
+func build_pass_regions(host: Node = null) -> void:
+	pass_regions.clear()
+	for layer in height_layers():
+		var h = layer.height
+		if h is float or h is int:
+			var reg := PassRegion.new()
+			reg.layer = layer
+			reg.height = float(h)
+			reg.aabb = layer.aabb()
+			reg.poly = layer.area
+			pass_regions.append(reg)
+		elif h is Dictionary:
+			pass_regions.append_array(_ramp_pass_regions(layer))
+	_build_region_bodies(host)
+
+
+## 斜坡 → 纵向段 × 横向带 的静态条带。横向带按侧向过渡结构切
+## （走廊/楔面分界是 f 的折点），每带再按 PASS_STRIP 细分；纵向均分。
+func _ramp_pass_regions(layer: Layer) -> Array:
+	var out: Array = []
+	var r: Dictionary = layer.height
+	var a_arr: Array = r.get("a", [])
+	var d_arr: Array = r.get("dir", [])
+	if a_arr.size() < 2 or d_arr.size() < 2:
+		return out
+	var o := Vector2(float(a_arr[0]), float(a_arr[1]))
+	var d := Vector2(float(d_arr[0]), float(d_arr[1])).normalized()
+	var L := float(r.get("L", 0.0))
+	if L <= 0.0:
+		return out
+	var w := float(r.get("side_falloff", 0.0))
+	var n := Vector2(-d.y, d.x)
+	var s_min := INF
+	var s_max := -INF
+	for v in layer.area:
+		var sv: float = (Vector2(v) - o).dot(n)
+		s_min = minf(s_min, sv)
+		s_max = maxf(s_max, sv)
+	var half := (s_max - s_min) * 0.5
+	var breaks: Array = []
+	if w > 0.0 and w < half:
+		breaks = [s_min, s_min + w, s_max - w, s_max]
+	else:
+		breaks = [s_min, s_max]
+	var bands: Array = []
+	for i in breaks.size() - 1:
+		var b0: float = breaks[i]
+		var b1: float = breaks[i + 1]
+		var nb := maxi(1, int(ceilf((b1 - b0) / PASS_STRIP)))
+		for k in nb:
+			bands.append(Vector2(
+				b0 + (b1 - b0) * float(k) / float(nb),
+				b0 + (b1 - b0) * float(k + 1) / float(nb)))
+	var ns := maxi(1, int(ceilf(L / PASS_STRIP)))
+	for bi in bands.size():
+		var band: Vector2 = bands[bi]
+		var s_c := (band.x + band.y) * 0.5
+		for si in ns:
+			var t0 := L * float(si) / float(ns)
+			var t1 := L * float(si + 1) / float(ns)
+			var reg := PassRegion.new()
+			reg.layer = layer
+			reg.band = bi
+			reg.o = o
+			reg.d = d
+			reg.n = n
+			reg.t_range = Vector2(t0, t1)
+			reg.s_range = band
+			reg.height = _ramp_height(r,
+				o + d * ((t0 + t1) * 0.5) + n * s_c, layer.area)
+			var c0 := o + d * t0 + n * band.x
+			var c1 := o + d * t1 + n * band.x
+			var c2 := o + d * t1 + n * band.y
+			var c3 := o + d * t0 + n * band.y
+			reg.poly = PackedVector2Array([c0, c1, c2, c3])
+			reg.aabb = Rect2(c0, Vector2.ZERO)
+			reg.aabb = reg.aabb.expand(c1).expand(c2).expand(c3)
+			out.append(reg)
+	for reg2 in out:
+		reg2.side_ground = Vector2(
+			_side_ground_height(layer, reg2, -1.0),
+			_side_ground_height(layer, reg2, 1.0))
+	return out
+
+
+## 从条带中点沿侧向 dir_side 走出层（含边界带余量），采样层外第一点地面高。
+## 走廊带要穿过同层楔面带才出界，步进循环天然处理。
+func _side_ground_height(layer: Layer, reg, dir_side: float) -> float:
+	var p: Vector2 = reg.o \
+		+ reg.d * ((reg.t_range.x + reg.t_range.y) * 0.5) \
+		+ reg.n * ((reg.s_range.x + reg.s_range.y) * 0.5)
+	var step: Vector2 = reg.n * dir_side * 8.0
+	for i in 512:
+		p += step
+		if not layer.covers(p):
+			return height_at(p + step * 0.25)
+	return 0.0
+
+
+func region_at(p: Vector2):
+	for reg in pass_regions:
+		if reg.contains(p):
+			return reg
+	return null
+
+
+## 每区域一个阻挡体（B6 语义延续）：装配体默认全带例外（自由通行），
+## 判定到"某区域入口边档超底盘适应档"只收**那个区域**的例外——
+## 引擎接管阻挡时车体贴着该区域边缘滑动/转向/后退，其余方向不受牵连。
+## LAYER_TERRAIN 独立成层：弹体掩码不含它（弹 vs 地形高度走曲射/直射判据）。
+func _build_region_bodies(host: Node) -> void:
+	for reg in pass_regions:
+		var tbody := StaticBody2D.new()
+		tbody.collision_layer = Types.LAYER_TERRAIN
+		tbody.collision_mask = 0
+		var cpoly := CollisionPolygon2D.new()
+		cpoly.polygon = reg.poly
+		tbody.add_child(cpoly)
+		if host != null:
+			host.add_child(tbody)
+		reg.body = tbody
 
 
 ## 地形高度查询 `terrain_height_at(p)`：该点地面高度。

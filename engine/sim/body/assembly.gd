@@ -119,9 +119,10 @@ var slope_scale := 1.0
 ## 下坡阻力系数（B4，DESIGN §766-771 表外语义）：下坡永不阻挡，档位只削摩擦
 ## 不碰推力——车永远能下坡，高差越大越"滑"。平地/上坡恒 1.0。
 var downhill_drag := 1.0
-## B6 首触状态机（DESIGN §764-778）：每车 × 每个高度 nature 一份登记。
-## key = 层 id，value = [判决 int, 上次接触时刻 float]；判决 ≥3 = 本回合碰撞生效。
-var _touch_state := {}
+## 静态邻差通行判定（2026-12-22 用户定，取代 B6 首触 Δ 制）：
+## value = 该通行区域本回合是否被本车挡（true = 例外已收，引擎阻挡）。
+## 区域对象是关卡静态数据，作 key 安全；只在判决翻转时动引擎例外。
+var _pass_blocked := {}
 ## 碰撞例外是否已初始化（惰性，首次跑到时对全部高度区域保持例外=默认放行）。
 var _terrain_exceptions_ready := false
 ## 跌落伤害检测（B5）：上一帧车心地形高度；INF = 尚未采样。
@@ -2400,7 +2401,9 @@ func _refresh_slope_scale(delta: float) -> void:
 	downhill_drag = TerrainRulesScript.slope_downhill_drag(min_d, SLOPE_TIER_HEIGHT)
 	# 跌落伤害（B5）：车心高度骤降 ≥3 档 = 从上不去的坡"硬下来"，按底盘减免结算；
 	# 斜坡连续下降每帧只有几 px，永远不会触发——"能上去的坡下来不伤"自动成立。
-	if _fall_cd <= 0.0 and _prev_center_h < INF:
+	# 弹头类豁免（2026-12-21 用户定）：抛射体的落地本来就是引爆/结算终点，
+	# 不再有"载具从崖上摔下来"的语义——不扣血、不出跌落提示圈。
+	if not is_ballistic and _fall_cd <= 0.0 and _prev_center_h < INF:
 		var drop := _prev_center_h - center_h
 		if drop >= SLOPE_TIER_HEIGHT * 3.0:
 			_apply_fall_damage(drop)
@@ -2410,9 +2413,10 @@ func _refresh_slope_scale(delta: float) -> void:
 
 ## 跌落伤害结算（B5，DESIGN §786-788）：每块模块受同样伤害（总伤害随模块数
 ## 自然增长，等价于随质量增长），底盘减免在 ModuleDef.chassis_fall_factor。
+## 弹头类（is_ballistic）不进本函数——触发点已豁免（2026-12-21 用户定）。
 ## 走 lifecycle.damage 通用口径；量级待拍（§810 建议每模块 20 HP）。
 func _apply_fall_damage(drop: float) -> void:
-	if lifecycle == null:
+	if lifecycle == null or is_ballistic:
 		return
 	var tier := TerrainRulesScript.slope_tier(drop, SLOPE_TIER_HEIGHT)
 	var amount: float = TerrainRulesScript.fall_damage_per_module(
@@ -2431,87 +2435,68 @@ func _apply_fall_damage(drop: float) -> void:
 		lifecycle.damage(self, m, amount, Types.DMG_KINETIC)
 
 
-## ---- B6 首触状态机（DESIGN §764-778）----
-## 每 "本车 × 高度 nature" 一份登记（判决进 TerrainRules.first_touch_step 纯函数）。
-## 判决实时跟随几何（2026-12-21 用户修正）：贴边走到低处必须解除阻挡，
-## 不再冻结首触判；防嵌墙靠不变式（翻挡只发生在层外接近时），防抖靠滞回灰带
-## （tier2 保持原判，见 TerrainRules.first_touch_step）。
-##
-## 【环形预判采样（用户 2026-12-21 定，取代前向 3 点）】
-## 车默认带碰撞例外可穿过地形体，判决必须发生在真正碰撞之前——
-## 等车已嵌进崖面碰撞体再移除例外，引擎拿到嵌入刚体只会把车钉死。
-## 前向 3 点方案的探测方向随车头转：转向瞬间探测点离开崖面 → 登记撤销 →
-## 判决抖动（用户实测"卡在墙上，上不去，下不来"）。
-## 改成车周整圈 N 点（TOUCH_SAMPLE_N），半径 = 车体轮廓 + 余量（含约 3 帧位移的
-## 速度项）：环点永远在车体轮廓之外 → 任何方向接近的高墙都先于碰撞被判；
-## 360° 覆盖 → 转向/倒车不影响判决，贴崖横移时朝崖侧的环点持续探到，判决稳定。
-## Δ 用合并高度查询，叠加层（A6）谁盖谁自动成立。
-## 通过（档 0-2）= 保持例外放行；失败（档 ≥3）= 移除例外，引擎接管阻挡
-## （§776 卡在接触点；滑动/转向/后退原生可用——推力不归零，见 slope_pass_factor）；
-## 车心已在层内 = 必放行（防止把从内部来的车卡死）；
-## 脱离 ≥0.1s 撤销登记 → 恢复例外，换接触点重来（§777-778）。
+## ---- 静态邻差通行判定（2026-12-22 用户定，取代 B6 首触 Δ 制）----
+## 判定数据全部静态预计算（NatureStack.pass_regions）：地形按"Nature 与
+## 邻居的落差"分解为子区域；斜坡沿自身线性结构自然分档——纵向条走相对
+## 落差（梯度门控），横向带走绝对落差 = 带高 − 行进方向带外平地高（"斜坡
+## 侧面与侧面平地的高度差超阈值的位置，不能从侧面进入"，阶梯爬顶也被封死）。
+## 载具侧唯一参数 = 底盘适应档位（ModuleDef.chassis_max_tier）。
+## 每帧只做：环形探针区域归属查询 + 跨界档位比较 + 例外翻转切换——
+## 不采样连续高度差，无状态机、无滞回、无"车心在层内"特判；
+## 墙只存在于向上的边上（向下永远放行，跳崖自由，跌落伤害 B5 照旧）。
+## 环形探针语义延续（2026-12-21 用户定）：判定永远领先于碰撞，360° 覆盖
+## 转向/倒车/贴边横移都稳定；半径 = 轮廓 + 余量 + 约 3 帧位移的速度项。
 func _refresh_terrain_touch() -> void:
 	if nature == null:
 		return
-	# 惰性初始化：对全部高度区域保持碰撞例外（默认态 = 不碰撞，车自由行驶）
+	# 惰性初始化：对所有通行区域保持碰撞例外（默认态 = 不碰撞，车自由行驶）
 	if not _terrain_exceptions_ready:
 		_terrain_exceptions_ready = true
-		for layer in nature.height_layers():
-			if layer.body != null:
-				add_collision_exception_with(layer.body)
+		for reg in nature.pass_regions:
+			if reg.body != null:
+				add_collision_exception_with(reg.body)
 	if has_altitude and altitude >= Types.H_AIR:
-		return  # 空中不推进首触登记（飞车明确不做 §792，落地后重新判）
-	var now := Time.get_ticks_msec() * 0.001
+		return  # 空中不推进通行判定（飞车明确不做 §792，落地后重新判）
 	var radius: float = clearance_radius()
-	# 环形预判（用户 12-21 定）：车周整圈采样。半径 = 装配体外接圆（clearance_radius，
-	# 全模块到质心最远顶点，实时算，跟载具大小天然同步）+ 成比例余量（12%，下限 8px，
-	# 用户 12-21 定"略大一点"：固定 8px 对小车偏大、大车偏小）+ 约 3 帧位移的速度项：
-	# 高速帧间穿越兜底，判决永远领先于碰撞。
 	var ring_r: float = radius + maxf(8.0, radius * 0.12) + linear_velocity.length() * 0.05
-	var center_h: float = TerrainRulesScript.height_at(nature, global_position)
-	var ring: Array = []
+	var center = nature.region_at(global_position)
+	var max_tier := ModuleDef.chassis_max_tier(chassis)
+	var blocked := {}
 	for i in TOUCH_SAMPLE_N:
 		var ang := TAU * float(i) / float(TOUCH_SAMPLE_N)
-		ring.append(global_position + Vector2(cos(ang), sin(ang)) * ring_r)
-	for layer in nature.height_layers():
-		var area: PackedVector2Array = layer.area
-		var key: StringName = layer.id
-		var st = _touch_state.get(key)
-		if st == null:
-			st = [-1, 0.0]
-			_touch_state[key] = st
-		# 车心已在层内：本回合必放行，绝不能移除例外（否则把车卡在自己的地板里）
-		if Geometry2D.is_point_in_polygon(global_position, area):
-			st[0] = 0
-			st[1] = now
-			if layer.body != null:
-				add_collision_exception_with(layer.body)
+		var probe := global_position + Vector2(cos(ang), sin(ang)) * ring_r
+		var reg = nature.region_at(probe)
+		if reg == null or reg == center:
 			continue
-		# 环点落进该层 = 车体即将在余量距离内接触它（接触前判决）
-		var deltas: Array = []
-		for p in ring:
-			if Geometry2D.is_point_in_polygon(p, area):
-				deltas.append(TerrainRulesScript.height_at(nature, p) - center_h)
-		if deltas.is_empty():
-			# 周围没有该层：登记存活期保持判决，超时撤销 → 恢复放行
-			var ri: Array = TerrainRulesScript.first_touch_step(int(st[0]), float(st[1]), -1, now)
-			st[0] = ri[0]
-			st[1] = ri[1]
-			if int(ri[0]) < 0 and layer.body != null:
-				add_collision_exception_with(layer.body)
+		var gate: float
+		if center != null and center.band >= 0 and reg.band >= 0 \
+				and center.layer == reg.layer and center.band != reg.band:
+			# 同坡跨横向带：绝对门控 = 带高 − 行进方向带外平地高
+			var s_c: float = (global_position - center.o).dot(center.n)
+			var s_p: float = (probe - reg.o).dot(reg.n)
+			var side := 0 if s_p < s_c else 1
+			gate = reg.height - reg.side_ground[side]
+		else:
+			# 外层进入 / 纵向步进 / 常数层：相对落差（向下为负 → 放行）
+			var h_center := 0.0 if center == null else float(center.height)
+			gate = reg.height - h_center
+		if gate <= 0.0:
 			continue
-		var tier := TerrainRulesScript.slope_tier_min(deltas, SLOPE_TIER_HEIGHT)
-		var was_fail := int(st[0]) >= 3
-		var r: Array = TerrainRulesScript.first_touch_step(int(st[0]), float(st[1]), tier, now)
-		st[0] = r[0]
-		st[1] = r[1]
-		# 判决翻转时切换碰撞例外（通过=例外在自由通行；失败=例外移除，引擎接管阻挡）
-		var is_fail := int(st[0]) >= 3
-		if is_fail != was_fail and layer.body != null:
-			if is_fail:
-				remove_collision_exception_with(layer.body)
+		var tier := TerrainRulesScript.slope_tier(gate, SLOPE_TIER_HEIGHT)
+		if tier > max_tier:
+			blocked[reg] = true
+	# 切换碰撞例外：只在判决翻转时动引擎（防每帧重复加删）
+	for reg2 in nature.pass_regions:
+		if reg2.body == null:
+			continue
+		var want: bool = blocked.has(reg2)
+		var was: bool = _pass_blocked.get(reg2, false)
+		if want != was:
+			_pass_blocked[reg2] = want
+			if want:
+				remove_collision_exception_with(reg2.body)
 			else:
-				add_collision_exception_with(layer.body)
+				add_collision_exception_with(reg2.body)
 
 
 func _touching_low_obstacle() -> bool:

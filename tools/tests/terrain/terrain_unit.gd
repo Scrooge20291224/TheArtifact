@@ -47,6 +47,7 @@ func _ready() -> void:
 	_scene_c10()
 	_scene_c11()
 	_scene_c12()
+	_scene_d1()
 	_los_cases("c7_wall_height")
 	print("[terrain] 通过 %d · 失败 %d" % [_pass, _fail])
 	await get_tree().process_frame
@@ -383,14 +384,16 @@ func _scene_b1() -> void:
 		var got := TerrainRules.slope_pass_factor(tier)
 		_ok(absf(got - expect) < EPS, "%s 档 %d → ×%s（期望 ×%s）"
 			% [String(c.get("name", "?")), tier, str(got), str(expect)])
+	# 通行档位表改挂底盘（2026-12-22 静态邻差模型）：能过几档由底盘决定。
+	var md = load("res://engine/sim/body/module_def.gd")
 	for c in doc.get("passable_cases", []):
 		if not (c is Dictionary):
 			continue
-		var tier := int(c.get("tier", 0))
-		var want := bool(c.get("expect", true))
-		var got := TerrainRules.slope_passable(tier)
-		_ok(got == want, "%s 档 %d → 可过=%s（期望 %s）"
-			% [String(c.get("name", "?")), tier, str(got), str(want)])
+		var cs := StringName(String(c.get("chassis", "")))
+		var want := int(c.get("expect", 1))
+		var got: int = md.chassis_max_tier(cs)
+		_ok(got == want, "%s 底盘 %s 适应档 → %d（期望 %d）"
+			% [String(c.get("name", "?")), String(cs), got, want])
 
 
 ## 批B·场景2：首触多接触点取最小 Δ（DESIGN §766-771 多点判决）。
@@ -477,50 +480,76 @@ func _scene_b5() -> void:
 			% [String(c.get("name", "?")), str(got), str(want)])
 
 
-## B6 首触状态机（DESIGN §764-778）：喂接触序列，逐步断言判决。
-## 序列状态 = [判决, 上次接触时刻]，起步无登记（-1）。
+## B6 通行模型（2026-12-22 静态邻差制，取代首触 Δ 状态机）：
+## NatureStack 把地形预分解为"Nature 与邻居"的通行子区域——常数层一块区域；
+## 斜坡按线性结构分纵向段×横向带（PASS_STRIP 细分），每区域一个静态代表高度。
+## 断言：分解数量、区域高度、档位门控（纵向相对落差 / 横向绝对落差 vs 带外平地）。
 func _scene_b6() -> void:
-	var doc := _read_cases("b6_first_touch")
-	if doc.is_empty():
-		return
-	var grace := float(doc.get("grace", 0.1))
-	for c in doc.get("seq_cases", []):
-		if not (c is Dictionary):
-			continue
-		var verdict := -1
-		var touch_t := 0.0
-		var t := 0.0
-		var prev_tier := -1
-		for s in c.get("steps", []):
-			if not (s is Dictionary):
-				continue
-			var step_dt := float(s.get("dt", 0.0))
-			t += step_dt
-			# 区间推进：上一步的接触状态贯穿到本步时刻。接触区间超过半个宽限时
-			# 细分推进——连续接触必须按帧喂（帧间隔 ≪ grace），宽限语义才成立；
-			# 真实运行是逐物理帧调用的，天然满足。
-			if prev_tier >= 0 and step_dt > grace * 0.5:
-				var n := int(ceilf(step_dt / (grace * 0.5)))
-				for k in n:
-					var tt := t - step_dt + step_dt * float(k + 1) / float(n)
-					var rr: Array = TerrainRules.first_touch_step(
-						verdict, touch_t, prev_tier, tt, grace)
-					verdict = int(rr[0])
-					touch_t = float(rr[1])
-			else:
-				var r: Array = TerrainRules.first_touch_step(
-					verdict, touch_t, prev_tier, t, grace)
-				verdict = int(r[0])
-				touch_t = float(r[1])
-			# 本步时刻切换接触状态
-			var r2: Array = TerrainRules.first_touch_step(
-				verdict, touch_t, int(s.get("tier", -1)), t, grace)
-			verdict = int(r2[0])
-			touch_t = float(r2[1])
-			prev_tier = int(s.get("tier", -1))
-			if s.has("expect"):
-				_ok(verdict == int(s.get("expect")), "%s · t=%.3fs 判决=%d（期望 %s）"
-					% [String(c.get("name", "?")), t, verdict, str(s.get("expect"))])
+	# 复刻瞭望坡几何：rect x∈[-550,-300] y∈[500,800]，沿东抬升 0→180，
+	# side_falloff=90（走廊 |s|≤60，两侧楔面 90px）。
+	var doc := {
+		"nature": {"layers": [
+			{"id": "ramp", "area": [-550, 500, 250, 300],
+				"height": {"kind": "ramp", "a": [-550, 650], "dir": [1, 0],
+					"L": 250.0, "H": 180.0, "side_falloff": 90.0}},
+			{"id": "plateau", "area": [-300, -500, 700, 1000], "height": 180},
+		]},
+	}
+	var stack := _build_stack(doc)
+	stack.build_pass_regions()
+	var n_ramp := 0
+	var n_const := 0
+	for reg in stack.pass_regions:
+		if reg.band < 0:
+			n_const += 1
+		else:
+			n_ramp += 1
+	_ok(n_ramp == 24 and n_const == 1,
+		"分解：斜坡 6 带 × 4 段 = %d 区域，常数层 %d 区域（期望 24 + 1）"
+			% [n_ramp, n_const])
+
+	# 常数层：整层一区域，高度即层高。
+	var plat = stack.region_at(Vector2(-200, 0))
+	_ok(plat != null and plat.band < 0 and absf(plat.height - 180.0) < EPS,
+		"高台区域 @(−200,0)：h=%.1f（期望 180）" % (plat.height if plat != null else NAN))
+
+	# 走廊顶段（t_c=0.875, f=1）：h=157.5 → 对平地落差 3 档 → 全底盘挡
+	# （东崖爬不上去——用户手测 bug 的结构性封死）。
+	var cor_top = stack.region_at(Vector2(-330, 635))
+	_ok(cor_top != null and absf(cor_top.height - 157.5) < EPS,
+		"走廊顶段区域高度 %.1f（期望 157.5）" % (cor_top.height if cor_top != null else NAN))
+	_ok(TerrainRules.slope_tier(cor_top.height, 50.0) == 3,
+		"走廊顶段 vs 平地 → 3 档（全挡）")
+
+	# 纵向步进：中段走廊 112.5 → 顶段 157.5，Δ=45 → 0 档（缓坡全底盘可爬）。
+	var cor_mid = stack.region_at(Vector2(-390, 635))
+	_ok(cor_mid != null and absf(cor_mid.height - 112.5) < EPS,
+		"走廊中段区域高度 %.1f（期望 112.5）" % (cor_mid.height if cor_mid != null else NAN))
+	_ok(TerrainRules.slope_tier(cor_top.height - cor_mid.height, 50.0) == 0,
+		"走廊纵向步进 Δ=45 → 0 档（可爬）")
+
+	# 楔面内带顶段 f=0.75：h=118.125 → 2 档（悬浮/机甲进，履带/轮式挡）。
+	var wedge_in = stack.region_at(Vector2(-330, 745))
+	_ok(wedge_in != null and absf(wedge_in.height - 118.125) < EPS,
+		"楔面内带顶段高度 %.1f（期望 118.125）" % (wedge_in.height if wedge_in != null else NAN))
+	_ok(TerrainRules.slope_tier(wedge_in.height, 50.0) == 2,
+		"楔面内带 vs 平地 → 2 档（悬浮/机甲可进）")
+
+	# 楔面外带顶段 f=0.25：h=39.375 → 0 档（全底盘可进——楔缘与平地齐平语义）。
+	var wedge_out = stack.region_at(Vector2(-330, 770))
+	_ok(wedge_out != null and absf(wedge_out.height - 39.375) < EPS,
+		"楔面外带顶段高度 %.1f（期望 39.375）" % (wedge_out.height if wedge_out != null else NAN))
+	_ok(TerrainRules.slope_tier(wedge_out.height, 50.0) == 0,
+		"楔面外带 vs 平地 → 0 档（全可进）")
+
+	# 横向绝对门控封阶梯：楔面内带 → 走廊的跨界门 = 走廊带高 − 该侧行进方向
+	# 带外平地高 = 157.5 − 0 → 3 档全挡（侧向低处进楔面后无法横向阶梯登顶）。
+	var gate_lat: float = cor_top.height - cor_top.side_ground[0]
+	_ok(absf(gate_lat - 157.5) < EPS and TerrainRules.slope_tier(gate_lat, 50.0) == 3,
+		"横向门控：楔面→走廊 = %.1f → 3 档（阶梯登顶封死）" % gate_lat)
+
+	# 层外查不到区域。
+	_ok(stack.region_at(Vector2(-800, 0)) == null, "层外点 region_at → null")
 
 
 ## 批C·场景1：观察·视线基本判据（DESIGN §813-851）。
@@ -616,7 +645,9 @@ func _scene_c9() -> void:
 	_ok(absf(got - 150.0) < 0.5, "台上远看坑：阴影从近沿起 %.1f（期望 150）" % got)
 	got = TerrainRules.los_ground_reach(
 		stack, Vector2(988, 700), Vector2.RIGHT, 1000.0)
-	_ok(got == 1000.0, "台上贴坑沿 12px：探头豁免 → 全程可见（实际 %.1f）" % got)
+	_ok(absf(got - 412.0) < 0.5,
+		"台上贴坑沿 12px：探头豁免坑内亮起，扫线继续止于台东崖 %.1f（期望 412；"
+			+ "旧实现 return reach 连东崖外地面一起点亮）" % got)
 	got = TerrainRules.los_ground_reach(
 		stack, Vector2(850, 700), Vector2.LEFT, 1000.0)
 	_ok(got == 1000.0, "台上贴西崖 50px：探头豁免 → 崖下平地亮起（实际 %.1f）" % got)
@@ -624,6 +655,37 @@ func _scene_c9() -> void:
 		stack, Vector2(1100, 700), Vector2.LEFT, 1000.0)
 	_ok(absf(got - 100.0) < 0.5,
 		"坑底看外：失效在坑壁基部 %.1f（期望 100，向上遮挡不豁免）" % got)
+	# 探头豁免作用域回归（2026-12-21 用户 c_sight 实锤"眼高 88 为何看得见
+	# 180 区域"）：豁免曾直接 return reach，楔面近距下落台阶触发豁免后，
+	# 身后更高的高台整片跟着全亮。复刻几何：南斜坡东楔（P 地面 72.8，
+	# 眼 92.8）→ 楔缘 ~93px 处下落到 0（豁免点）→ 缝隙 → 高台南崖 ~218px。
+	var stack2 := NatureStack.new()
+	var wramp := NatureStack.Layer.new()
+	wramp.id = &"ramp_wedge"
+	wramp.priority = 5
+	wramp.height = {"kind": "ramp", "a": [-50, 800], "dir": [0, -1],
+		"L": 300.0, "H": 180.0, "side_falloff": 90.0}
+	wramp.area = PackedVector2Array([
+		Vector2(-200, 500), Vector2(100, 500),
+		Vector2(100, 800), Vector2(-200, 800)])
+	stack2.add_layer(wramp)
+	var wplat := NatureStack.Layer.new()
+	wplat.id = &"plateau"
+	wplat.priority = 5
+	wplat.height = 180.0
+	wplat.area = PackedVector2Array([
+		Vector2(-300, -500), Vector2(400, -500),
+		Vector2(400, 500), Vector2(-300, 500)])
+	stack2.add_layer(wplat)
+	var wp := Vector2(30, 644)
+	var wc := Vector2(268, 434)
+	var wg: float = TerrainRules.los_ground_reach(
+		stack2, wp, (wc - wp).normalized(), (wc - wp).length(), 20.0)
+	_ok(absf(wg - 217.6) < 1.0,
+		"楔上探头豁免不越权：豁免近距下落台阶后扫线继续，止于高台南崖 %.1f（期望≈217.6，旧实现全亮 %.1f）"
+			% [wg, (wc - wp).length()])
+	_ok(not TerrainRules.los_ok(stack2, wp, wc, 20.0, 20.0),
+		"同几何单位眼判据：高台不可见（与黑幕两判据一致）")
 
 
 ## C10 载具身高（2026-12-21，用户定义）：视线起点 = 车心地面高 + 身高
@@ -776,6 +838,36 @@ func _scene_c6() -> void:
 					"可见" if by_los else "不可见",
 					"可见" if by_perc else "不可见",
 					"可见" if want else "不可见"])
+
+
+## D1 直射平飞判据（2026-12-21 用户定）：直射武器（激光/直射实弹）以
+## z = height_at(shooter)+eye 恒高平飞——地形高于 z 撞面截断，低于 z
+## 取消碰撞飞过（黑幕阴影不截直射）。Laser.tick 在 nature 存在时调的就是
+## 这个函数（eye = chassis_eye）；实弹侧接线归 D2。
+func _scene_d1() -> void:
+	var doc := _read_cases("d1_direct")
+	if doc.is_empty():
+		return
+	var stack := _build_stack(doc)
+	for c in doc.get("cases", []):
+		if not (c is Dictionary):
+			continue
+		var pa: Array = c.get("a", [])
+		var pd: Array = c.get("dir", [])
+		if pa.size() < 2 or pd.size() < 2:
+			continue
+		var a := Vector2(float(pa[0]), float(pa[1]))
+		var dir := Vector2(float(pd[0]), float(pd[1])).normalized()
+		var length := float(c.get("length", 420.0))
+		var eye: float
+		if c.has("chassis"):
+			eye = TerrainRules.chassis_eye(StringName(String(c.get("chassis"))))
+		else:
+			eye = float(c.get("eye", TerrainRules.EYE_H))
+		var got: float = TerrainRules.direct_fire_reach(stack, a, dir, length, eye)
+		var want := float(c.get("expect", length))
+		_ok(absf(got - want) < 0.5, "%s → %.1f（期望 %.0f）"
+			% [String(c.get("name", "?")), got, want])
 
 
 func _ok(cond: bool, what: String) -> void:

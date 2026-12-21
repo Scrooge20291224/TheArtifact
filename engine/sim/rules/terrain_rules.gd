@@ -240,9 +240,13 @@ static func _layers_touching(nature, a: Vector2, b: Vector2) -> Array:
 ##
 ## 近距豁免（§831 黑幕版）双条件：失效点距眼 < NEAR_SIGHT **且**眼下的
 ## 地形高于失效边界另一侧（站在崖/坑沿探头——向下的落差不遮自己的脚边）。
-## 只有一条都不满足才保留阴影：缺前者，站坑沿/崖沿脚下永远一圈黑；
+## 任一条不满足就保留阴影：缺前者，站坑沿/崖沿脚下永远一圈黑；
 ## 缺后者，坑底往外看会连台面一起被点亮（失效点 100px<120 但那是大片
 ## 抬升遮挡的起点，不是脚边的落差）。
+## 豁免的作用域（2026-12-21 二修，用户"眼高 88 为何看得见 180 区域"实锤）：
+## 只豁免**这一个**失效点，扫线继续、约束集保留——豁免曾直接 return reach，
+## 把失效点之后整片更高的地形一并点亮（楔面近距下落台阶触发豁免，
+## 身后 180 高台跟着全亮，而单位眼判据正确判不可见——两读数打架实锤）。
 static func los_ground_reach(nature, a: Vector2, dir: Vector2, reach: float,
 		eye_a := EYE_H) -> float:
 	if reach < NEAR_SIGHT:
@@ -296,20 +300,24 @@ static func los_ground_reach(nature, a: Vector2, dir: Vector2, reach: float,
 		if t0 > 1e-6:
 			# 段起点右顶点（跨边界后的地面点）：用既有约束集判可见
 			var s0 := (h0 - eye_a_h) / t0
-			if has_m and s0 < m:
-				fail_t = t0
-				fail_h0 = h0
-				break
-			m = s0
-			has_m = true
-			# 段内弦斜率 S(u)=k+C/u 单调；起点顶点已占住 m：
-			# C>0（S 递减）⟹ 整段被起点顶点压住，失效就在段起点
-			var k := (h1 - h0) / (t1 - t0)
-			var c := h0 - eye_a_h - k * t0
-			if c > 0.0:
-				fail_t = t0
-				fail_h0 = h0
-				break
+			var fail := has_m and s0 < m
+			if not fail:
+				m = s0
+				has_m = true
+				# 段内弦斜率 S(u)=k+C/u 单调；起点顶点已占住 m：
+				# C>0（S 递减）⟹ 整段被起点顶点压住，失效就在段起点
+				var k := (h1 - h0) / (t1 - t0)
+				var c := h0 - eye_a_h - k * t0
+				fail = c > 0.0
+			if fail:
+				# 探头豁免：脚边（< NEAR_SIGHT）的向下落差只豁免**这一个**
+				# 失效点，扫线与约束集原样继续——后面的地形照常参与判决。
+				# （2026-12-21 二修：豁免曾直接 return reach，楔面近距下落
+				# 台阶触发豁免后，身后 180 高台整片跟着全亮。）
+				if t0 * reach >= NEAR_SIGHT or height_at(nature, a) <= h0:
+					fail_t = t0
+					fail_h0 = h0
+					break
 		# 段终点左顶点进入约束集（下一段的弦必须掠过它）
 		var s1 := (h1 - eye_a_h) / t1
 		if not has_m or s1 > m:
@@ -317,10 +325,60 @@ static func los_ground_reach(nature, a: Vector2, dir: Vector2, reach: float,
 			has_m = true
 	if fail_t < 0.0:
 		return reach
-	var d := fail_t * reach
-	if d < NEAR_SIGHT and height_at(nature, a) > fail_h0:
-		return reach  # 脚边的向下落差不遮视线（探头豁免）
-	return d
+	return fail_t * reach
+
+
+## 直射可达距离（平飞判据，2026-12-21 用户定）：直射武器（激光/直射实弹）
+## 以**恒定高度** z = height_at(from) + eye 平飞——不沿掠弦下潜、不抬头。
+##   * 地形**高于** z 的第一点 = 撞上面（截断/引爆）；
+##   * 地形**低于** z 的一段 = 取消碰撞（从头顶飞过）——黑幕阴影不截断
+##     直射，阴影后的目标照常被命中；
+##   * 齐眼（h == z）：顶面≤视线判据（C 批）→ 越过。
+## 与 los_ground_reach（黑幕掠弦判据）的分野：黑幕问"地面亮不亮"（弦贴
+## 地表扫线，下潜即阴影），直射问"弹道撞不撞"（平飞高度线 vs 地形顶面，
+## 只看谁高）。激光与直射实弹共用本判据（实弹接线在弹体侧，D2）。
+static func direct_fire_reach(nature, from: Vector2, dir: Vector2, length: float,
+		eye_a := EYE_H) -> float:
+	if nature == null:
+		return length
+	var z := height_at(nature, from) + eye_a
+	var b := from + dir * length
+	var layers := _layers_touching(nature, from, b)
+	if layers.is_empty():
+		return length
+	# 全层边界并集分段（同 los_block_t），段内高度线性。
+	var ts := PackedFloat32Array()
+	ts.append(0.0)
+	ts.append(1.0)
+	for layer in layers:
+		_segment_poly_ts(ts, from, b, layer.area)
+		_ramp_internal_ts(ts, layer, from, b)
+	ts.sort()
+	# 有序数组原地去重（前移写回）。
+	var w := 0
+	for i in ts.size():
+		var tv := ts[i]
+		if w == 0 or absf(tv - ts[w - 1]) > 1e-6:
+			ts[w] = tv
+			w += 1
+	ts.resize(w)
+	for i in w - 1:
+		var t0: float = ts[i]
+		var t1: float = ts[i + 1]
+		if t1 - t0 < 1e-6:
+			continue
+		var seg_layer = nature.height_layer_at(from.lerp(b, (t0 + t1) * 0.5))
+		if seg_layer == null:
+			continue  # 空隙段（所有层外）h=0：低于平飞高度 → 飞过
+		var h0: float = nature.height_in_layer(seg_layer, from.lerp(b, t0))
+		if h0 > z and t0 > 1e-6:
+			return t0 * length  # 入段即撞面（崖面/坡面/墙面）
+		var h1: float = nature.height_in_layer(seg_layer, from.lerp(b, t1))
+		if h1 > z:
+			# 段内线性爬升越过 z：解析零点（不采样）
+			var tc: float = t0 + (t1 - t0) * (z - h0) / (h1 - h0)
+			return clampf(tc, 0.0, 1.0) * length
+	return length
 
 
 ## 视线第一遮挡点（单位眼语义，los_ok 的引擎）：沿 ab 的参数 t ∈ [0,1]，
@@ -461,42 +519,6 @@ static func _ramp_internal_ts(ts: PackedFloat32Array, layer, a: Vector2,
 	return
 
 
-## ---- 首触状态机（B6，DESIGN §764-778；2026-12-21 用户设计修正）----
-## 每车 × 每个 nature 一份登记。**判决实时跟随几何**，不再冻结首触判——
-## 旧语义"登记存活期不改判"（§774）反直觉：车贴崖边横移到缓坡最低处，
-## 几何早已可通行，判决还冻结在首触的"不能通行"，车明明能上却上不去。
-## 防嵌墙改由不变式承担：翻"挡"（移除例外）只发生在车在层外接近时
-## （贴面不重叠，引擎正常挡）；车进层后走"车心在层内强制放行"，不经过判决。
-## 防抖用滞回灰带：tier==2（Δ∈[2·tier_height, 3·tier_height)）保持原判——
-## 环点擦过崖角/坡缘时 Δ 在灰带内闪烁，判决不跟着闪。
-##   ≥3 拉向挡：翻挡永远安全（挡不会嵌墙，挡住的是层外的车）；
-##   ≤1 拉向放：解除阻挡（用户场景：高入挡后滑到低端必须放行）。
-## 连续无接触 ≥ grace 撤销登记（§775），之后再接触按新接触点重判。
-## 通过（判决 0-2）= 该 nature 对本车不碰撞；失败（≥3）= 碰撞照常生效。
-const TOUCH_DISENGAGE_GRACE := 0.1
-const TOUCH_RELEASE_TIER := 1  # 挡的解除线：接触档 ≤ 此档才解除（灰带 = RELEASE+1）
-
-## 单步推进。prev_verdict: 既有判决（-1=无登记）；prev_touch_t: 上次接触时刻；
-## contact_tier: 本帧接触档位（多点已取最小；-1=本帧无接触）；now: 当前时刻（秒）。
-## 返回 [判决, 接触时刻]。纯函数：调用方持有状态，喂接触序列即可测。
-static func first_touch_step(prev_verdict: int, prev_touch_t: float,
-		contact_tier: int, now: float, grace := TOUCH_DISENGAGE_GRACE) -> Array:
-	if contact_tier < 0:
-		# 无接触：登记存活期保持判决；超过 grace 撤销
-		if prev_verdict >= 0 and now - prev_touch_t >= grace:
-			return [-1, prev_touch_t]
-		return [prev_verdict, prev_touch_t]
-	# 有接触：实时跟随几何 + 滞回。
-	if prev_verdict == 3:
-		# 挡着：只有接触档降到解除线以下（Δ<2·tier_height）才放行
-		if contact_tier <= TOUCH_RELEASE_TIER:
-			return [contact_tier, now]
-		return [3, now]  # 灰带（2）或仍高档：保持挡
-	if prev_verdict >= 0 and contact_tier == 2:
-		return [prev_verdict, now]  # 灰带：保持原判（防环点擦缘抖动）
-	return [contact_tier, now]
-
-
 ## 跌落伤害派生（DESIGN §786-788）：跌落伤害是上坡通过表的镜像——
 ## 能上去的坡（档 0-2）下来不扣血；上不去的坡（档 ≥3）硬下来才受伤。
 ## 每块模块受同样伤害（总伤害随模块数自然增长，等价于随质量增长）；
@@ -522,9 +544,3 @@ static func slope_pass_factor(tier: int, hover := false) -> float:
 		1: return 0.75
 		2: return 0.5
 		_: return 1.0
-
-
-## 通过性显式判据：通过 = 本回合该 nature 对本车不碰撞（DESIGN §776）；
-## 失败 = 碰撞照常生效，卡在接触点。
-static func slope_passable(tier: int) -> bool:
-	return tier <= 2

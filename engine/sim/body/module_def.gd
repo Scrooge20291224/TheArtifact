@@ -278,6 +278,18 @@ static func chassis_fall_factor(c: StringName) -> float:
 	return 1.0
 
 
+## 底盘适应通行档位（2026-12-22 用户拍板：悬浮2 机甲2 履带1 轮式1）。
+## 静态邻差通行模型的载具侧唯一参数：跨区域边界的落差档位
+## （50/档）≤ 适应档位才放行。未知底盘保守取 1 档（宁挡勿穿）。
+static func chassis_max_tier(c: StringName) -> int:
+	match c:
+		CHASSIS_HOVER, CHASSIS_WALKER:
+			return 2
+		CHASSIS_TRACK, CHASSIS_WHEEL:
+			return 1
+	return 1
+
+
 ## HUD 用的中文名。系数写在一起，读屏就能核对"这一档到底多少"。
 static func chassis_name(c: StringName) -> String:
 	match c:

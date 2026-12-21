@@ -22,7 +22,10 @@
 		{"name": "档 7（越界兜底）→ 同上（×1.0）", "tier": 7, "expect": 1.0}
 	],
 	"passable_cases": [
-		{"name": "档 2 可过", "tier": 2, "expect": true},
-		{"name": "档 3 不可过（碰撞生效）", "tier": 3, "expect": false}
+		{"name": "悬浮底盘适应 2 档", "chassis": "hover", "expect": 2},
+		{"name": "机甲底盘适应 2 档", "chassis": "walker", "expect": 2},
+		{"name": "履带底盘适应 1 档", "chassis": "track", "expect": 1},
+		{"name": "轮式底盘适应 1 档", "chassis": "wheel", "expect": 1},
+		{"name": "未知底盘保守 1 档", "chassis": "", "expect": 1}
 	]
 }

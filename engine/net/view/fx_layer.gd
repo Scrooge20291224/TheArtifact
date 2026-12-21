@@ -7,11 +7,18 @@ extends Node2D
 ## 只体现在**数据从哪来**，不体现在画法上——两端不会各写一套。
 
 const Fx = preload("res://engine/net/view/fx.gd")
+const DrawLayers = preload("res://engine/view/draw_layers.gd")
 
 ## 上一帧有没有画过东西。特效全部过期的那一帧必须再重绘一次，
 ## 否则画布会留着上一帧的圆圈，直到"下一次有新特效"才被覆盖——
 ## 表现就是"第二个爆炸才让第一个消失"。
 var _drawn := false
+
+
+func _init() -> void:
+	# 爆炸圈/光束画在最顶层（FX_TOPMOST > 黑幕 90）：爆炸动静很大，
+	# 阴影和墙都盖不住（用户 2026-12-21 定）。层号只认 draw_layers 表。
+	DrawLayers.apply(self, DrawLayers.FX_TOPMOST)
 
 
 func _process(delta: float) -> void:

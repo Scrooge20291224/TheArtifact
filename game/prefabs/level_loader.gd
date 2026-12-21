@@ -472,19 +472,9 @@ static func _build_map(host, map_id: String, inline_regions = null) -> Dictionar
 				Vector2(rect.position.x, rect.end.y),
 			])
 			hlayer.area = hpoly
-			# 高度区域的真实碰撞体（B6，用户 2026-12-21 定）：阻挡交给 Godot 物理引擎。
-			# 载具默认带碰撞例外（assembly 惰性初始化），首触判决失败时移除例外 →
-			# 引擎接管阻挡（贴边滑动/转向/后退自然求解）；通过/未接触保持例外=自由通行。
-			# LAYER_TERRAIN 独立成层：弹体掩码不含它（子弹不受地形高度阻挡，批 C 再议），
-			# 视线遮挡/砖块逻辑也不受牵连。
-			var tbody := StaticBody2D.new()
-			tbody.collision_layer = Types.LAYER_TERRAIN
-			tbody.collision_mask = 0
-			var cpoly := CollisionPolygon2D.new()
-			cpoly.polygon = hpoly
-			tbody.add_child(cpoly)
-			host.add_child(tbody)
-			hlayer.body = tbody
+			# 高度区域的物理阻挡改由通行子区域承担（2026-12-22 静态邻差模型）：
+			# 全部层收齐后 build_pass_regions 统一分解建体（区域级例外切换，
+			# 墙只存在于向上的边上）。这里只挂层数据。
 			host.nature.add_layer(hlayer)
 		match NatureMaterialsScript.kind(mat):
 			&"wall":
@@ -556,6 +546,9 @@ static func _build_map(host, map_id: String, inline_regions = null) -> Dictionar
 			_:
 				# ground：场地地面由引擎统一铺贴图，这里只登记区域，不建任何东西。
 				pass
+	# 全部高度层收齐后建通行子区域（静态邻差模型）：分解、侧地采样、建阻挡体。
+	if host.nature != null:
+		host.nature.build_pass_regions(host)
 	return out
 
 

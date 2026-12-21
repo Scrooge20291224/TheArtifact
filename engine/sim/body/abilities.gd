@@ -927,12 +927,25 @@ class Laser extends ModuleAbility:
 		var forward: Vector2 = xf.basis_xform(Vector2.RIGHT).normalized()
 		var far := muzzle + forward * length
 		if blocked_by_walls:
-			var space: PhysicsDirectSpaceState2D = body.get_world_2d().direct_space_state
-			var query := PhysicsRayQueryParameters2D.create(muzzle, far, Types.LAYER_NATURE)
-			query.collide_with_areas = false
-			var hit: Dictionary = space.intersect_ray(query)
-			if not hit.is_empty():
-				far = hit["position"]
+			if body.nature != null:
+				# 地形关：直射**平飞判据**（direct_fire_reach，D1 2026-12-21
+				# 用户定，激光与直射实弹共用）：光束以 z = 射击起点地面高 +
+				# 身高恒高平飞——地形高于 z 撞面截断，低于 z 飞过（黑幕阴影
+				# 不截直射，阴影后的目标照常命中）。2D 物理射线不认识高度，
+				# 会把台地/坡的碰撞体 2D 投影当墙——nature 存在时地形判据
+				# 独占（与 Perception 同一原则）。无高度表达的纯物理墙
+				# （边界墙）在本路径不挡激光，弹体侧分工归 D2。
+				var reach: float = TerrainRulesScript.direct_fire_reach(
+					body.nature, muzzle, forward, length,
+					TerrainRulesScript.chassis_eye(body.chassis))
+				far = muzzle + forward * reach
+			else:
+				var space: PhysicsDirectSpaceState2D = body.get_world_2d().direct_space_state
+				var query := PhysicsRayQueryParameters2D.create(muzzle, far, Types.LAYER_NATURE)
+				query.collide_with_areas = false
+				var hit: Dictionary = space.intersect_ray(query)
+				if not hit.is_empty():
+					far = hit["position"]
 		_beam.set_segment(muzzle, far, width)
 
 	func _clear() -> void:
