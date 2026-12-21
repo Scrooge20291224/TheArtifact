@@ -1,0 +1,19 @@
+{
+	"schema": 1,
+	"comment": "C10 载具身高（z 轴，用户 2026-12-21 定义）：视线从车心地面高+身高出发，悬浮 34 / 机甲 26 / 履带=轮式 20。24 高墙挡得住 20 眼却挡不住 34 眼：同一位置悬浮车越过、轮式车被挡——'底盘高看得远'。布局：墙 x∈[400,424] y∈[100,300]，A=(200,180) 观察者，B=(650,180) 目标（相距 450 > NEAR_SIGHT）。",
+	"nature": {"layers": [
+		{"id": "wall", "priority": 5, "height": 24, "area": [400, 100, 24, 200]}
+	]},
+	"cases": [
+		{"name": "身高表：悬浮 34", "probe": "chassis_eye", "chassis": "hover", "expect": 34.0},
+		{"name": "身高表：机甲 26", "probe": "chassis_eye", "chassis": "walker", "expect": 26.0},
+		{"name": "身高表：履带 20", "probe": "chassis_eye", "chassis": "track", "expect": 20.0},
+		{"name": "身高表：轮式 20", "probe": "chassis_eye", "chassis": "wheel", "expect": 20.0},
+		{"name": "身高表：未知保守 20", "probe": "chassis_eye", "chassis": "", "expect": 20.0},
+		{"name": "悬浮看轮式：34→20 越过 24 墙", "probe": "los", "a": [200, 180], "b": [650, 180], "eye_a": 34, "eye_b": 20, "expect": true},
+		{"name": "机甲看轮式：26→20 被 24 墙挡", "probe": "los", "a": [200, 180], "b": [650, 180], "eye_a": 26, "eye_b": 20, "expect": false},
+		{"name": "轮式看轮式：20→20 被挡", "probe": "los", "a": [200, 180], "b": [650, 180], "eye_a": 20, "eye_b": 20, "expect": false},
+		{"name": "悬浮看悬浮：34→34 越过", "probe": "los", "a": [200, 180], "b": [650, 180], "eye_a": 34, "eye_b": 34, "expect": true},
+		{"name": "默认眼高 = 旧判据零变化", "probe": "los_default", "a": [200, 180], "b": [650, 180], "expect": false}
+	]
+}

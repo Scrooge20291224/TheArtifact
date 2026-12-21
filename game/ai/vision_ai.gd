@@ -14,6 +14,7 @@ extends "res://engine/sim/input/input_source.gd"
 ## 决策只用 `sees_target`：看见就靠近，进 `stop_distance` 就收油，看不见就原地停。
 
 const PerceptionScript = preload("res://engine/sim/rules/perception.gd")
+const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
 
 ## 自己开的这台车
 var self_assembly = null
@@ -76,6 +77,7 @@ func setup(body, _tgt, rects: Array) -> void:
 	self_assembly = body
 	nature_rects = rects
 	perception = PerceptionScript.new()
+	perception.nature = body.nature  # 地形高度 LOS（批 C，DESIGN §835）
 	var segs: Array = []
 	for r in rects:
 		segs.append_array(PerceptionScript.rect_segments(r))
@@ -121,6 +123,9 @@ func _perceive() -> void:
 	# 中立 / 无核无人机 / 残骸一律不进候选（`is_hostile_to` 已经把这些都排除）。
 	var best = null
 	var best_d := INF
+	# 载具身高（z 轴，2026-12-21）：视线从自己驾驶舱出发，看目标是看对方车顶——
+	# 悬浮/机甲车顶高出遮挡面时即使车心在阴影里也暴露（与玩家黑幕同一语义）。
+	var eye_self: float = TerrainRulesScript.chassis_eye(self_assembly.chassis)
 	for other in AssemblyBody._all_bodies.duplicate():
 		if other == self_assembly or not is_instance_valid(other) or other.is_ballistic:
 			continue
@@ -130,7 +135,8 @@ func _perceive() -> void:
 		var d: float = eye_now.distance_to(p)
 		if d >= best_d or d > radius:
 			continue
-		if not perception.sees_point(eye_now, facing, p, radius, back_ratio, curve):
+		if not perception.sees_point(eye_now, facing, p, radius, back_ratio, curve,
+				eye_self, TerrainRulesScript.chassis_eye(other.chassis)):
 			continue
 		best = other
 		best_d = d

@@ -1,6 +1,8 @@
 class_name Perception
 extends RefCounted
 
+const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
+
 ## 视野感知（DESIGN §19）。**玩家黑幕与 AI 感知读同一份结果**：
 ## 一帧算一次"可见多边形"，玩家看到的黑幕边界 = AI 判断能不能看见的边界。
 ##
@@ -9,6 +11,12 @@ extends RefCounted
 ##
 ## 与炮塔传感器（`Abilities.TurretAI`）的区别：那套是"无人兵器装了传感器"，
 ## 只给它自己用；这一套是"这个单位像人一样看着屏幕"，玩家与敌人同构。
+
+## 地形高度 LOS（批 C，DESIGN §835）：可用时单点判定（line_blocked /
+## sees_point）直接走 `TerrainRules.los_ok`——墙顶高度（矮墙豁免）、地形遮挡、
+## 近距豁免统一在同一个判据里，不另写第二套墙规则。
+## null = 无地形关，退化为纯墙段/物理射线判定（旧行为）。
+var nature = null
 
 ## 物理空间（`_physics_process` 里取 `get_world_2d().direct_space_state`）。
 var space: PhysicsDirectSpaceState2D = null
@@ -77,10 +85,15 @@ static func rect_segments(r: Rect2) -> Array:
 ## `facing = Vector2.ZERO` 退化成全向圆（炮塔传感器、调试用）。
 func polygon(
 	from: Vector2, radius: float, facing := Vector2.ZERO,
-	back_ratio := 0.2, curve := 1.5
+	back_ratio := 0.2, curve := 1.5, eye_h := TerrainRulesScript.EYE_H
 ) -> PackedVector2Array:
 	var use_segments := _sa.size() > 0
-	if not use_segments and space == null:
+	var use_terrain := nature != null
+	# 地形关的遮挡由 los_ground_reach 独占：2D 物理射线不认识高度，会把
+	# 斜坡/台地的碰撞体 2D 投影当墙（射线被坡的侧缘截断，坡面错误进阴影
+	# ——c11 复核实测：射线在坡东缘 x=50 被截于 326，而地表判据给 400）。
+	# 物理回退只服务无地形关（旧行为零变化）。
+	if not use_segments and space == null and not use_terrain:
 		return PackedVector2Array([from, from + Vector2(radius, 0.0)])
 	var nseg := _sa.size()
 	var ox := from.x
@@ -99,6 +112,18 @@ func polygon(
 		# 多边形顶点顺序错乱，补集四边形就会糊到本该通透的空地上（表现为空地发黑）。
 		angles.append(wrapf(fan_step * float(i), -PI, PI))
 	const EPS := 0.0006
+	if use_terrain:
+		# 地形/带高墙的遮挡层顶点也投端点射线：黑幕的阴影边界必须精确切在
+		# 崖角/墙角上——只靠扇面射线时阴影边缘的角差可达百像素级（7.5°/条太粗）。
+		for layer in nature.height_layers():
+			for vi in layer.area.size():
+				var tv: Vector2 = layer.area[vi]
+				var tdv: Vector2 = tv - from
+				if tdv.length_squared() <= (radius + 8.0) * (radius + 8.0):
+					var ta := atan2(tdv.y, tdv.x)
+					angles.append(ta - EPS)
+					angles.append(ta)
+					angles.append(ta + EPS)
 	for k in nseg:
 		# 每个端点投**三条**：端点本身 + 两侧 ±ε。
 		# 端点那条是"窄缝能透光"的关键——只留 ±ε 时，缝隙很窄或墙很远，
@@ -152,19 +177,35 @@ func polygon(
 				if u < 0.0 or u > 1.0:
 					continue
 				best = t
-		else:
+		elif space != null and not use_terrain:
 			var q := PhysicsRayQueryParameters2D.create(from, from + Vector2(dx, dy) * reach, occluder_mask)
 			var hit := space.intersect_ray(q)
 			if not hit.is_empty():
 				best = from.distance_to(hit["position"])
+		if use_terrain:
+			# 地表可见距离（批 C 二修）：黑幕问"地面亮不亮"——视线终点落在
+			# 地表本身，弦全程掠过地形剖面才可见。台面在台上恒可见（平弦），
+			# 阴影只在崖/坑沿之外，贴沿探头时豁免——旧的 los_block_t 单位眼
+			# 语义会让台上黑幕被自己的台面截到 ~150px（台上台下视野差距巨大）。
+			var td: float = TerrainRulesScript.los_ground_reach(
+				nature, from, Vector2(dx, dy), reach, eye_h)
+			if td < best:
+				best = td
 		pts.append(Vector2(ox + dx * best, oy + dy * best))
 	return pts
 
 
-## 单射线遮挡判定：从 `a` 到 `b` 之间有没有墙。
+## 单射线遮挡判定：从 `a` 到 `b` 之间有没有遮挡。
+## nature 可用 → 直接走 `TerrainRules.los_ok`（地形高度维度的唯一判据）；
+## eye_a / eye_b：两端载具身高（z 轴，2026-12-21）——AI 看目标是看它的
+## **车顶**（target 身高）而不是地面点，高出遮挡面的车身自然暴露。
+## 否则退化为墙段表 / 物理射线（旧行为，无地形关零变化）。
 ## 这是完整多边形算法的**极简版**——不排序、不建数组、命中即返回。
-## 复杂度 O(线段数)，成本约为 `polygon()` 的 1/48，给 NPC 的"看得见 / 看不见"用。
-func line_blocked(a: Vector2, b: Vector2) -> bool:
+func line_blocked(a: Vector2, b: Vector2,
+		eye_a := TerrainRulesScript.EYE_H,
+		eye_b := TerrainRulesScript.EYE_H) -> bool:
+	if nature != null:
+		return not TerrainRulesScript.los_ok(nature, a, b, eye_a, eye_b)
 	if _sa.is_empty():
 		return _physics_blocked(a, b)
 	var dx := b.x - a.x
@@ -205,7 +246,9 @@ func _physics_blocked(a: Vector2, b: Vector2) -> bool:
 ## 所以"AI 能看见的位置"和"玩家黑幕里亮着的位置"仍然是同一套语义，
 ## 只是 NPC 不再为了一次是/否判定去算整圈多边形。
 func sees_point(from: Vector2, facing: Vector2, point: Vector2,
-		radius: float, back_ratio := 0.2, curve := 1.5) -> bool:
+		radius: float, back_ratio := 0.2, curve := 1.5,
+		eye_a := TerrainRulesScript.EYE_H,
+		eye_b := TerrainRulesScript.EYE_H) -> bool:
 	var d: Vector2 = point - from
 	var dist := d.length()
 	if dist < 0.0001 or dist > radius:
@@ -215,7 +258,7 @@ func sees_point(from: Vector2, facing: Vector2, point: Vector2,
 		var reach := radius * (back_ratio + (1.0 - back_ratio) * pow((1.0 + cos_t) * 0.5, curve))
 		if dist > reach:
 			return false
-	return not line_blocked(from, point)
+	return not line_blocked(from, point, eye_a, eye_b)
 
 
 ## 把一块**世界坐标轮廓**裁进可见多边形，返回看得见的那几块（世界坐标，可能 0~N 块）。

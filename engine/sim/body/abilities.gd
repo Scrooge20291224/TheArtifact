@@ -9,6 +9,8 @@ extends RefCounted
 const FultonRulesScript = preload("res://engine/sim/rules/fulton_rules.gd")
 ## 模块身份键（跨存档稳定）。原生体清单落盘时用它，理由见 `EvolutionRules.key_of`。
 const EvolutionRulesScript = preload("res://engine/sim/rules/evolution_rules.gd")
+## 地形高度 LOS（批 C，DESIGN §835）：雷达索敌的视线判定唯一来源。
+const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
 
 
 ## 推进器也是一种能力：把模块自带的推进器规格登记给装配体。
@@ -1348,8 +1350,15 @@ class Radar extends ModuleAbility:
 					if absf(angle_difference(forward.angle(), to.angle())) > cone:
 						continue
 				if not loud:
-					var ray := PhysicsRayQueryParameters2D.create(origin, p, Types.LAYER_NATURE)
-					if not space.intersect_ray(ray).is_empty():
+					# 地形高度 LOS（DESIGN §835）+ 载具身高（2026-12-21）：
+					# 视线从观察者"驾驶舱"到目标车顶——墙顶高度、地形遮挡、
+					# 近距豁免统一在 los_ok；高底盘目标车顶高出遮挡面的部分
+					# 自然暴露（车顶被看见 = 位置被看见）。
+					# loud（开过火的目标）仍全向豁免：枪声暴露与视线无关。
+					if body.nature != null and not TerrainRulesScript.los_ok(
+							body.nature, origin, p,
+							TerrainRulesScript.chassis_eye(body.chassis),
+							TerrainRulesScript.chassis_eye(asm.chassis)):
 						continue
 				best = m
 				best_d = d

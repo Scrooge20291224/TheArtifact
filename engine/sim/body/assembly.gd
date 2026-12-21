@@ -27,6 +27,11 @@ const TOUCH_SAMPLE_N := 12
 ## 与同段冷却（防停在崖边反复蹭）。走 lifecycle.damage 通用口径。
 const FALL_DAMAGE_PER_MODULE := 20.0
 const FALL_DAMAGE_COOLDOWN := 0.3
+## 跌落提示（用户 12-21 定）：跌落结算的同时以车心为圆心放一圈**零伤害**爆炸，
+## 复用 DamageNature.explosion 的视觉路径（Fx.blast 圆圈）提示"这次掉血是摔的"。
+## dps=0 且 impulse=0：伤害结算、冲击波、炸墙三条路径全部短路——纯视觉，0.5s 自灭。
+const FALL_HINT_LIFE := 0.5
+const FALL_HINT_COLOR := Color(1.0, 0.85, 0.4, 0.35)
 ## 手感旋钮：整机质量缩放。模块定义的 mass 是"标称值"，烘焙时统一乘这个系数。
 ## 抛射体（子弹、炮弹）不缩放——弹道、后坐、伤害都按它们自己的质量标定过。
 const MASS_SCALE := 0.6
@@ -2414,6 +2419,14 @@ func _apply_fall_damage(drop: float) -> void:
 		tier, ModuleDef.chassis_fall_factor(chassis), FALL_DAMAGE_PER_MODULE)
 	if amount <= 0.0:
 		return
+	# 零伤害提示圈（用户 12-21）：爆炸机制的视觉复用，伤害数值 0。
+	# 半径略大于车体轮廓，让圈贴着车周而不是缩在模块之间。
+	var parent := get_parent()
+	if parent != null and is_instance_valid(parent):
+		var hint = DamageNature.explosion(parent, global_position,
+			clearance_radius() + 12.0, 0.0, FALL_HINT_LIFE, null)
+		hint.color = FALL_HINT_COLOR
+		hint.owner_assembly = self
 	for m in modules:
 		lifecycle.damage(self, m, amount, Types.DMG_KINETIC)
 

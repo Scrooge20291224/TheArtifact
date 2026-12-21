@@ -167,6 +167,264 @@ static func slope_downhill_drag(delta_h: float, tier_height: float) -> float:
 		_: return 1.0
 
 
+## ---- 观察（批 C，DESIGN §813-851：视线 vs 分段剖面，兵棋 LOS 规则）----
+## 眼高与近距豁免（待拍数值 §851：EYE_H 建议 20 / NEAR_SIGHT 建议 120）。
+const EYE_H := 20.0
+const NEAR_SIGHT := 120.0
+
+## 载具 z 轴身高（2026-12-21，用户定义）：视线起点 = 车心地面高 + 身高——
+## **视线不从地面出发**，从"驾驶舱"出发。悬浮最高 / 机甲次之 / 履带与轮式
+## 一致最矮（= EYE_H）。这张表同时决定两件事：
+## ① 谁看得更远（站得高越过墙顶）；② 谁更容易暴露（车顶高出遮挡面的部分
+## 会被看见，见 assembly 暴露挖洞 / Radar 索敌 eye_b 语义）。
+## 未知/无底盘保守取 EYE_H（与旧判据无缝衔接）。
+const EYE_HOVER := 34.0
+const EYE_WALKER := 26.0
+
+
+## 按底盘类型取载具身高。terrain_rules 不依赖 ModuleDef（规则层零交叉引用），
+## 字面量与 ModuleDef.CHASSIS_* 的字符串值一一对应。
+static func chassis_eye(c: StringName) -> float:
+	match c:
+		&"hover":
+			return EYE_HOVER
+		&"walker":
+			return EYE_WALKER
+		_:
+			return EYE_H
+
+
+## 可见性判据（DESIGN §815-832，兵棋 LOS）：可见(a,b) ⟺ 全程没有钻入遮挡面之下。
+## 委托 los_block_t——"挡没挡"与"挡在哪"是同一套分段端点比较的两个出口，
+## AI 索敌（los_ok）与玩家黑幕（los_block_t 截断射线）永远同源。
+## eye_a / eye_b：两端载具身高（z 轴，2026-12-21）——视线从车心地面高 + 身高
+## 出发到对方车心地面高 + 身高；默认 EYE_H 即"站在地上的单位眼"，旧调用零变化。
+static func los_ok(nature, a: Vector2, b: Vector2,
+		eye_a := EYE_H, eye_b := EYE_H) -> bool:
+	return los_block_t(nature, a, b, eye_a, eye_b) < 0.0
+
+
+## 玩家黑幕的地表可见距离（2026-12-21 二修，用户"台上台下视野差距很大"）：
+## 沿 dir 前进，返回地表可见的最远距离——第一个"看不到该处地面"的位置，
+## 没有失效点则返回 reach。与 los_ok（单位眼高判据）的分工：黑幕问的是
+## "这块地面亮不亮"，视线终点落在地表本身（不带 EYE_H 的目标眼高）。
+## 旧黑幕直接复用 los_block_t（终点 = 虚拟单位眼）在台上系统性缩圈：
+## 从台中央向外投，终点落在台下平地 → 目标眼 20 → 视线在台面上钻到
+## 台面之下 → 每条射线被自己的台面截到 ~150px，台上台下视野差距巨大。
+## 地表判据下台面恒可见（平弦恒在地表之上），阴影只在崖/坑沿之外，
+## 贴到崖沿时崖下平地亮起（探头看到崖下）。
+##
+## 剖面扫线（精确解）：剖面 = 全层边界并集分段（同 los_block_t），段内
+## 线性。地表点 s 可见 ⟺ 从眼到 (s, h(s)) 的弦全程在剖面之上；同源点弦
+## 的清障条件等价于"弦斜率 ≥ 之前所有地形顶点的弦斜率"（线性差值的极值
+## 只在端点）。段起点顶点加入约束集后，段内弦斜率 S(u)=k+C/u 相对它单调：
+## C>0（S 递减）⟹ 整段被起点顶点压住，失效就在段起点；C≤0 ⟹ 全段可见。
+##
+## 近距豁免（§831 黑幕版）双条件：失效点距眼 < NEAR_SIGHT **且**眼下的
+## 地形高于失效边界另一侧（站在崖/坑沿探头——向下的落差不遮自己的脚边）。
+## 只有一条都不满足才保留阴影：缺前者，站坑沿/崖沿脚下永远一圈黑；
+## 缺后者，坑底往外看会连台面一起被点亮（失效点 100px<120 但那是大片
+## 抬升遮挡的起点，不是脚边的落差）。
+static func los_ground_reach(nature, a: Vector2, dir: Vector2, reach: float,
+		eye_a := EYE_H) -> float:
+	if reach < NEAR_SIGHT:
+		return reach
+	var eye_a_h := height_at(nature, a) + eye_a
+	var b := a + dir * reach
+	var ts: Array = [0.0, 1.0]
+	for layer in nature.height_layers():
+		ts.append_array(_segment_poly_ts(a, b, layer.area))
+		ts.append_array(_ramp_internal_ts(layer, a, b))
+	ts.sort()
+	var uniq: Array = []
+	for t in ts:
+		var tv := float(t)
+		if uniq.is_empty() or absf(tv - float(uniq[uniq.size() - 1])) > 1e-6:
+			uniq.append(tv)
+	var m := 0.0
+	var has_m := false
+	var fail_t := -1.0
+	var fail_h0 := 0.0
+	for i in uniq.size() - 1:
+		var t0: float = uniq[i]
+		var t1: float = uniq[i + 1]
+		if t1 - t0 < 1e-6:
+			continue
+		# 段归属由段中点决定（段内无边界穿过 → 顶层不变），端点高度向
+		# 所属层取闭式解——端点跨在边界上时不被邻层边界带劫持。
+		# 空隙段（所有层外）h=0，**不能跳过**：扫线的段起点 s0 失效检查
+		# 正是"台上望向崖下平地"在崖沿截断的机制（2026-12-21 回归实证）。
+		var seg_layer = nature.height_layer_at(a.lerp(b, (t0 + t1) * 0.5))
+		var p0 := a.lerp(b, minf(t0 + 1e-4, t1))
+		var p1 := a.lerp(b, maxf(t1 - 1e-4, t0))
+		var h0: float = 0.0
+		var h1: float = 0.0
+		if seg_layer != null:
+			h0 = nature.height_in_layer(seg_layer, p0)
+			h1 = nature.height_in_layer(seg_layer, p1)
+		if t0 > 1e-6:
+			# 段起点右顶点（跨边界后的地面点）：用既有约束集判可见
+			var s0 := (h0 - eye_a_h) / t0
+			if has_m and s0 < m:
+				fail_t = t0
+				fail_h0 = h0
+				break
+			m = s0
+			has_m = true
+			# 段内弦斜率 S(u)=k+C/u 单调；起点顶点已占住 m：
+			# C>0（S 递减）⟹ 整段被起点顶点压住，失效就在段起点
+			var k := (h1 - h0) / (t1 - t0)
+			var c := h0 - eye_a_h - k * t0
+			if c > 0.0:
+				fail_t = t0
+				fail_h0 = h0
+				break
+		# 段终点左顶点进入约束集（下一段的弦必须掠过它）
+		var s1 := (h1 - eye_a_h) / t1
+		if not has_m or s1 > m:
+			m = s1
+			has_m = true
+	if fail_t < 0.0:
+		return reach
+	var d := fail_t * reach
+	if d < NEAR_SIGHT and height_at(nature, a) > fail_h0:
+		return reach  # 脚边的向下落差不遮视线（探头豁免）
+	return d
+
+
+## 视线第一遮挡点（单位眼语义，los_ok 的引擎）：沿 ab 的参数 t ∈ [0,1]，
+## 视线在该处钻入遮挡面之下；-1.0 = 全程可见。分段点 = 全层多边形边界的
+## 并集——凹坑嵌在高台层内部，单层分段拿不到层内嵌套边界，坑壁不进比较
+## （2026-12-21 用户坑形高台场景）。近距豁免、边界微收与 los_ok 一致。
+## 注意：玩家黑幕不消费本函数（单位眼语义在台上会系统性缩圈），用
+## los_ground_reach（地表判据）——两个出口共用同一套分段原语。
+## eye_a / eye_b：两端载具身高（z 轴，2026-12-21），默认 EYE_H = 旧单位眼。
+static func los_block_t(nature, a: Vector2, b: Vector2,
+		eye_a := EYE_H, eye_b := EYE_H) -> float:
+	if a.distance_to(b) < NEAR_SIGHT:
+		return -1.0
+	var eye_a_h := height_at(nature, a) + eye_a
+	var eye_b_h := height_at(nature, b) + eye_b
+	var ts: Array = [0.0, 1.0]
+	for layer in nature.height_layers():
+		ts.append_array(_segment_poly_ts(a, b, layer.area))
+		ts.append_array(_ramp_internal_ts(layer, a, b))
+	ts.sort()
+	var uniq: Array = []
+	for t in ts:
+		var tv := float(t)
+		if uniq.is_empty() or absf(tv - float(uniq[uniq.size() - 1])) > 1e-6:
+			uniq.append(tv)
+	var best := -1.0
+	for i in uniq.size() - 1:
+		var t0: float = uniq[i]
+		var t1: float = uniq[i + 1]
+		if t1 - t0 < 1e-6:
+			continue
+		# 段归属由段中点决定，端点高度向所属层取闭式解（不被邻层
+		# 边界带劫持）；空隙段（所有层外）地面 0，不可能遮挡 → continue。
+		var seg_layer = nature.height_layer_at(a.lerp(b, (t0 + t1) * 0.5))
+		if seg_layer == null:
+			continue
+		# 端点向段内微收：端点恰在边界上时取层内延拓值而非层外
+		var p0 := a.lerp(b, minf(t0 + 1e-4, t1))
+		var p1 := a.lerp(b, maxf(t1 - 1e-4, t0))
+		var d0: float = lerpf(eye_a_h, eye_b_h, t0) - nature.height_in_layer(seg_layer, p0)
+		var d1: float = lerpf(eye_a_h, eye_b_h, t1) - nature.height_in_layer(seg_layer, p1)
+		if d0 < 0.0:
+			# 入段即钻到遮挡面之下：遮挡点就是段起点（竖直壁沿/陡坎）
+			if best < 0.0 or t0 < best:
+				best = t0
+		elif d1 < 0.0:
+			# 段内由可见转不可见：差值线性，零点是解析解（不采样）
+			var tc := t0 + (t1 - t0) * d0 / (d0 - d1)
+			if best < 0.0 or tc < best:
+				best = tc
+	return best
+
+
+## 视线线段与层 area 多边形相交的参数集合（升序去重）。
+## 端点在多边形内补 t=0/1；逐边求交转 t。相邻边共享顶点的重复交点去重。
+static func _segment_poly_ts(a: Vector2, b: Vector2,
+		poly: PackedVector2Array) -> Array:
+	var ts: Array = []
+	if Geometry2D.is_point_in_polygon(a, poly):
+		ts.append(0.0)
+	if Geometry2D.is_point_in_polygon(b, poly):
+		ts.append(1.0)
+	var ab := b - a
+	var denom := ab.length_squared()
+	if denom > 1e-8:
+		var n := poly.size()
+		for i in n:
+			var hit = Geometry2D.segment_intersects_segment(
+				a, b, poly[i], poly[(i + 1) % n])
+			if hit != null:
+				ts.append(clampf((Vector2(hit) - a).dot(ab) / denom, 0.0, 1.0))
+	ts.sort()
+	var out: Array = []
+	for t in ts:
+		if out.is_empty() or absf(float(t) - float(out[out.size() - 1])) > 1e-6:
+			out.append(t)
+	return out
+
+
+## 斜坡层的内部折线（clamp 激活线）作为附加分段点。横向过渡带的脊线
+## （side_falloff 的 f 到 1 处 / 两带交叠的中线）与纵向 t=0/1 线都不是层
+## 多边形边界——不加分段的话，一条横穿坡的射线会落在一个两端高度都低、
+## 中间却隆起的分段里，端点比较判"全程可见"，坡脊后面的整片被错误点亮
+## （2026-12-21 用户"整个斜坡都可见了"实锤）。多加分段只会让端点比较
+## 更精确，不会更错：段内剖面更接近线性，高度值永远走 height_at。
+## 折线与多边形边重合时产生重复 τ，由调用方的去重吸收。
+static func _ramp_internal_ts(layer, a: Vector2, b: Vector2) -> Array:
+	var h = layer.height
+	if not (h is Dictionary):
+		return []
+	var r: Dictionary = h
+	if String(r.get("kind", "")) != "ramp":
+		return []
+	var a_arr: Array = r.get("a", [])
+	var d_arr: Array = r.get("dir", [])
+	if a_arr.size() < 2 or d_arr.size() < 2:
+		return []
+	var o := Vector2(float(a_arr[0]), float(a_arr[1]))
+	var d := Vector2(float(d_arr[0]), float(d_arr[1]))
+	var L := float(r.get("L", 0.0))
+	var w := float(r.get("side_falloff", 0.0))
+	var out: Array = []
+	var ab := b - a
+	# 纵向 t=0/1 线（多数关卡与多边形边重合，重复 τ 由去重吸收）
+	var den_d := ab.dot(d)
+	if absf(den_d) > 1e-9:
+		var base := (a - o).dot(d)
+		for c in [0.0, L]:
+			var tau: float = (c - base) / den_d
+			if tau > 1e-6 and tau < 1.0 - 1e-6:
+				out.append(tau)
+	# 横向过渡带折线：w < 半宽 → 走廊两条 f=1 边缘；w ≥ 半宽 → 两带交叠的中线
+	if w > 0.0 and not layer.area.is_empty():
+		var n := Vector2(-d.y, d.x)
+		var s_min := INF
+		var s_max := -INF
+		for v in layer.area:
+			var sv: float = (Vector2(v) - o).dot(n)
+			s_min = minf(s_min, sv)
+			s_max = maxf(s_max, sv)
+		var den_n := ab.dot(n)
+		if absf(den_n) > 1e-9:
+			var base_n := (a - o).dot(n)
+			var lines: Array = []
+			if w < (s_max - s_min) * 0.5:
+				lines = [s_min + w, s_max - w]
+			else:
+				lines = [(s_min + s_max) * 0.5]
+			for c in lines:
+				var tau2: float = (c - base_n) / den_n
+				if tau2 > 1e-6 and tau2 < 1.0 - 1e-6:
+					out.append(tau2)
+	return out
+
+
 ## ---- 首触状态机（B6，DESIGN §764-778；2026-12-21 用户设计修正）----
 ## 每车 × 每个 nature 一份登记。**判决实时跟随几何**，不再冻结首触判——
 ## 旧语义"登记存活期不改判"（§774）反直觉：车贴崖边横移到缓坡最低处，

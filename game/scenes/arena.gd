@@ -2086,6 +2086,7 @@ func _ready() -> void:
 	caps = ContentCapsScript.new()
 	# 感知与黑幕：感知服务只算多边形，画不画、给谁看由上层决定
 	_perception = PerceptionScript.new(get_world_2d().direct_space_state)
+	_perception.nature = nature  # 地形高度 LOS（批 C，DESIGN §835）；黑幕 polygon 暂不消费
 	_fog = FogLayerScript.new()
 	add_child(_fog)
 	# 战略打击视角（DESIGN §25.14）：观瞄格子的地形、或观测导弹打进来。
@@ -4844,9 +4845,16 @@ func _update_player_vision(delta: float) -> void:
 	var turned: bool = not _fog_ready or _fog_facing.angle_to(facing) > 0.012
 	if moved or turned:
 		var t0 := Time.get_ticks_usec()
-		_fog.poly = _perception.polygon(eye, _vision_radius, facing)
+		# 载具身高（z 轴，2026-12-21）：玩家视线从"驾驶舱"出发（车心地面高 + 身高），
+		# 悬浮 > 机甲 > 履带 = 轮式——底盘类型直接决定黑幕能越过哪些遮挡。
+		var player_eye: float = TerrainRulesScript.chassis_eye(car.chassis)
+		_fog.poly = _perception.polygon(eye, _vision_radius, facing, 0.2, 1.5, player_eye)
 		_prof_poly_usec += Time.get_ticks_usec() - t0
 		_fog.eye = eye
+		# 暴露挖洞（2026-12-21，用户定义）：敌车车心在阴影里、但车顶高出遮挡面
+		# 被看见（los_ok 到对方车顶高度）→ 在其外接圆处从黑幕挖一块亮区——
+		# "太高了反而暴露位置"。低矮底盘在同一个位置不会暴露。
+		_fog.holes = _expose_holes(car, eye, player_eye)
 		# 涂黑范围必须**盖满整屏**，不能只到视野半径：滚轮能把镜头拉远（§25.17 ⑥），
 		# 缩到最小时屏幕半对角会超出视野圆，那圈"超出视距"的地面就会露在黑的边上
 		# ——看上去像"能看见视野之外的地形"。
@@ -4858,6 +4866,33 @@ func _update_player_vision(delta: float) -> void:
 	_fog.enabled = true
 
 
+## 暴露洞列表：车心不可见、但车顶可见的敌对装配体，按外接圆挖亮区。
+func _expose_holes(car, eye: Vector2, player_eye: float) -> Array:
+	if _perception == null:
+		return []
+	var out: Array = []
+	var iff: int = car.own_iff()
+	for other in AssemblyBody._all_bodies:
+		if other == car or not is_instance_valid(other) or other.is_ballistic:
+			continue
+		if not other.controlled or not other.is_hostile_to(iff):
+			continue
+		var p: Vector2 = other.global_transform * other.center_of_mass
+		# 车心本来就被看见（亮区内）→ 不需要挖
+		if _fog.poly.size() >= 3 and Geometry2D.is_point_in_polygon(p, _fog.poly):
+			continue
+		# 车顶可见性：与 AI 索敌同一个判据（los_ok，看对方车顶高度）
+		var visible := false
+		if _perception.nature != null:
+			visible = TerrainRulesScript.los_ok(_perception.nature, eye, p,
+				player_eye, TerrainRulesScript.chassis_eye(other.chassis))
+		else:
+			visible = not _perception.line_blocked(eye, p)
+		if visible:
+			out.append({"pos": p, "radius": other.clearance_radius()})
+	return out
+
+
 ## 把场景里的 NatureBlocker 归并成"遮挡线段表"。
 ## 视线不逐矩形灌边：矩形先归并连通分量，每分量只灌**包络多边形**的轮廓——
 ## 砖墙分量内部的砖缝根本不进遮挡表，擦缝射线没有漏光机会（TerrainRules.rect_envelopes）。
@@ -4866,7 +4901,15 @@ func _update_player_vision(delta: float) -> void:
 func _refresh_occluders() -> void:
 	if _perception == null:
 		return
-	_perception.set_segments(TerrainRulesScript.rect_envelopes(nature_rects()))
+	# 带高度表达的墙（max_height>0）不进 2D 墙段表：它们在 NatureStack 里有
+	# 随血量缩放的高度层，黑幕走地形遮挡（los_block_t）才是 hp 精确的——
+	# 2D 投影不认识高度，半血墙（顶 < 眼高）和矮墙会被误挡。
+	# 无高度的墙（边界墙/脚本墙）与低障碍保持 2D 表（旧行为，零回归）。
+	var plain_rects: Array = []
+	for c in get_children():
+		if c is NatureBlocker and c.max_height <= 0.0:
+			plain_rects.append(c.rect)
+	_perception.set_segments(TerrainRulesScript.rect_envelopes(plain_rects))
 	# 墙表变了（墙被打掉/新增），黑幕必须重算一次，不能等玩家移动
 	_fog_ready = false
 
@@ -5130,7 +5173,15 @@ func _build_hud() -> void:
 	# 只消费 nature.height_at 一个原语，不改规则；给手工验证用（看不到命令行）。
 	_terrain_probe = TerrainProbeScript.new()
 	add_child(_terrain_probe)
-	_terrain_probe.setup(nature)
+	# 视线诊断（批 C）：探针同时读玩家位置/身高/朝向，算到鼠标点的
+	# 黑幕地表视线与 AI 判据——"斜坡下段该可见却看不见"当场读数定位。
+	_terrain_probe.setup(nature, func() -> Array:
+		var car = _local_assembly()
+		if car == null or not is_instance_valid(car):
+			return []
+		var eye: Vector2 = car.global_transform * car.center_of_mass
+		return [eye, TerrainRulesScript.chassis_eye(car.chassis),
+			car.get_control_forward()])
 	_update_hud()
 
 
