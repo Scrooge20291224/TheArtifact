@@ -67,11 +67,14 @@ func _init() -> void:
 			player_assembly = null)
 	# 规则服务装配（漏接一条，整条战斗链路就哑火）：
 	#   bake 造件 → lifecycle 结算伤害 → combat 把 bullet_requested 落成弹体。
-	# bake.nature / bake.players 必须在这里挂上：装配体的地形触探与默认输入
-	# 都从 bake 这两个引用取，漏挂的表现是"车动不了、爬坡无反应"。
+	# bake.nature / bake.players / bake.bus 必须在这里挂上：装配体的地形触探、默认输入
+	# 与能力广播（bullet_requested / 富尔顿结算 / 事件）都从 bake 这几个引用取；
+	# 漏挂 nature/players 的表现是"车动不了"，漏挂 bus 的表现是"扳机按下但子弹打不出来"。
 	bake.nature = nature
 	bake.players = players
+	bake.bus = bus
 	lifecycle = LifecycleServiceScript.new()
+	lifecycle.bus = bus
 	bake.lifecycle = lifecycle
 	lifecycle.bake_ref = weakref(bake)
 	combat = CombatServiceScript.new()

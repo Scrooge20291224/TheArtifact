@@ -24,6 +24,7 @@ func _ready() -> void:
 	await _v1_menu_list()
 	await _v2_arena_loop()
 	await _v3_slope_climb()
+	await _v4_weapon_fire()
 	print("[view_smoke] 通过 %d · 失败 %d" % [_pass, _fail])
 	await get_tree().process_frame
 	get_tree().quit(_fail)
@@ -175,3 +176,51 @@ func _v3_slope_climb() -> void:
 	await get_tree().process_frame
 	ContentResolver.set_level_file("")
 	GameSession.external_file = ""
+
+
+## ---- V4 · 武器闭环：开火广播 → 弹体烘焙 → 飞行 → 命中扣血 → 爆炸特效 ----
+## 回归"扳机按下但子弹打不出来"：ArenaSim 漏接 bake.bus 时，武器 tick 在
+## `body.bus == null` 处直接 return，整条战斗链静默哑火。
+func _v4_weapon_fire() -> void:
+	const InputSourcesScript = preload("res://engine/sim/input/input_sources.gd")
+	GameSession.external_file = ""
+	GameSession.level_id = &"dock_demo"
+	var view = ArenaViewScene.instantiate()
+	add_child(view)
+	await get_tree().process_frame
+	var sim = view.get("sim")
+	var player = sim.get("player_assembly")
+	if sim == null or not is_instance_valid(player):
+		_ok(false, "武器测试：对局未建立")
+		view.queue_free()
+		return
+	_ok(sim.bake.get("bus") == sim.bus, "BakeService 挂上 EventBus（武器广播入口）")
+	_ok(sim.lifecycle.get("bus") == sim.bus, "LifecycleService 挂上 EventBus（损毁事件）")
+	var has_fx := false
+	for c in view.get_children():
+		if c.get_class() == "Node2D" and c.get("z_index") == 100:
+			has_fx = true
+	_ok(has_fx, "FxLayer 已挂上（FX_TOPMOST=100，爆炸不被黑幕挡）")
+	# 正前方摆一堵靶墙，验证弹体命中与伤害结算
+	var fwd: Vector2 = player.get_control_forward()
+	var wall = sim._add_wall(player.global_position + fwd * 320.0,
+		Vector2(40.0, 240.0), 10.0, 100.0, 60.0)
+	var hp0: float = wall.hp
+	var req := [0]
+	sim.bus.bullet_requested.connect(func(_p, _d, _s, _def, _f, _ig, _v): req[0] += 1)
+	InputSourcesScript.mouse_fire_held = true
+	var saw_bullet := false
+	for i in 110:
+		player.mouse_world = player.global_position + fwd * 400.0
+		await get_tree().physics_frame
+		for a in sim.assemblies:
+			if a != player and a.modules.size() == 1 \
+					and String(a.modules[0].def.id) == "core:shell_semiauto":
+				saw_bullet = true
+				break
+	InputSourcesScript.mouse_fire_held = false
+	_ok(req[0] >= 1, "左键开火发出 bullet_requested（%d 次）" % req[0])
+	_ok(saw_bullet, "CombatService 烘焙出弹体装配体（core:shell_semiauto）")
+	_ok(wall.hp < hp0, "弹体命中靶墙并结算伤害（%.1f → %.1f）" % [hp0, wall.hp])
+	view.queue_free()
+	await get_tree().process_frame

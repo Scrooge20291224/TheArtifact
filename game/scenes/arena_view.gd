@@ -19,6 +19,8 @@ const InputSourcesScript = preload("res://engine/sim/input/input_sources.gd")
 const VehiclePrefabsScript = preload("res://game/prefabs/vehicles.gd")
 const VisionViewScript = preload("res://engine/view/vision_view.gd")
 const SignalViewScript = preload("res://engine/view/signal_view.gd")
+const FxLayerScript = preload("res://engine/net/view/fx_layer.gd")
+const FxScript = preload("res://engine/net/view/fx.gd")
 const GameSession = preload("res://game/scenes/game_session.gd")
 
 const MENU_SCENE := "res://game/scenes/main_menu.tscn"
@@ -64,6 +66,10 @@ func _ready() -> void:
 		_vision.radius = _player_vision
 	_signal = SignalViewScript.new()
 	_signal.setup(self, sim)
+	# 爆炸圈 / 激光束：DamageNature 只往 Fx 全局表推条目，必须有 FxLayer 才画得出来。
+	# 层号在 FxLayer 里取 DrawLayers.FX_TOPMOST（> 黑幕 90），爆炸不会被阴影挡住。
+	FxScript.clear()
+	add_child(FxLayerScript.new())
 	queue_redraw()
 
 
