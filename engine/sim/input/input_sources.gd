@@ -7,6 +7,13 @@ extends RefCounted
 ## 界面吃掉的点击不会传到那里，所以"点 UI 走火"在源头就被挡掉。
 static var mouse_fire_held := false
 
+## 瞄准点注入（2026-12-22）：headless 探针 / 测试 / 无鼠标环境用。
+## view 层每帧会把 `get_global_mouse_position()` 写进 player.mouse_world，
+## 把测试注入的瞄准点覆盖掉——榴弹炮读这个点解仰角，被覆盖成"炮管后方
+## 的死鼠标"就会静默拒射。有注入时 view 层优先用它（与 MouseAim.aim_override
+## 同一哲学）；INF = 没有注入，照常读真实鼠标。
+static var mouse_world_override := Vector2.INF
+
 
 ## 鼠标是否停在 UI 上（右下角信号面板等）。点界面不该走火：
 ## 开火是"按住持续"的，只靠 _unhandled_input 拦不住，必须在轮询这一层判掉。

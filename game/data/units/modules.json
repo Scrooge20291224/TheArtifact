@@ -683,9 +683,9 @@
 		},
 		{
 			"id": "core:demo_cannon",
-			"label": "主炮",
-			"base": "core:w4_semiauto",
-			"comment": "半自动炮的玩家版：只换外形与炮口位置。多边形必须是凸的（引擎直接塞进 ConvexPolygonShape2D），所以炮管用一段长斜面收窄。muzzle_offset 跟着炮管尖走，否则子弹从炮管中段蹦出来。",
+			"label": "曲射榴弹炮",
+			"material": "weapon",
+			"comment": "玩家车的主炮（2026-12-22 换装）：高抛榴弹炮，只有榴弹模式。仰角按瞄准距离自动解（θ = 90° − ½·asin(g·d/v0²)），炮管固定朝车首方向，鼠标只决定沿炮管轴打多远；够不着（d > v0²/g）退化为平射榴弹直射。弹种：曲射 core:grenade（AIR 层可被对空拦截），直射退化 core:shell_grenade_flat。",
 			"mount": {
 				"ports": [
 					{"id": "front", "angle": 0},
@@ -701,11 +701,28 @@
 					{"hp": 1.0, "scale": 1.0},
 					{"hp": 0.5, "scale": 0.9},
 					{"hp": 0.25, "scale": 0.75}
+				],
+				"abilities": [
+					{
+						"type": "howitzer",
+						"bullet": "core:grenade",
+						"bullet_direct": "core:shell_grenade_flat",
+						"cooldown": 1.2,
+						"bullet_speed": 820.0,
+						"gravity": 800.0,
+						"muzzle_offset": [40, 0]
+					}
 				]
 			},
-			"ability": {
-				"type": "weapon",
-				"muzzle_offset": [40, 0]
+			"wiring": {
+				"inputs": [
+					{"id": "trigger", "semantic": "fire"}
+				],
+				"outputs": [
+					{"id": "muzzle", "semantic": "muzzle_speed", "shape": "point"},
+					{"id": "damaged", "semantic": "damaged"},
+					{"id": "destroyed", "semantic": "destroyed"}
+				]
 			}
 		},
 		{

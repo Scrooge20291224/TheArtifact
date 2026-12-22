@@ -21,6 +21,7 @@ const VisionViewScript = preload("res://engine/view/vision_view.gd")
 const SignalViewScript = preload("res://engine/view/signal_view.gd")
 const FxLayerScript = preload("res://engine/net/view/fx_layer.gd")
 const FxScript = preload("res://engine/net/view/fx.gd")
+const AbilitiesScript = preload("res://engine/sim/body/abilities.gd")
 const GameSession = preload("res://game/scenes/game_session.gd")
 const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
 
@@ -48,6 +49,9 @@ var _hud: Label = null
 var _bounds := Rect2()
 var _ground_cells: Array = []
 var _low_rects: Array = []
+## 榴弹炮瞄准预览缓存（移植 v0.0.6 的障碍拦截线）：
+## muzzle / aim / end / theta / dist。每物理帧重算，_draw 只管画。
+var _howitzer_aim: Dictionary = {}
 
 
 func _ready() -> void:
@@ -201,7 +205,11 @@ func _physics_process(delta: float) -> void:
 	# 旧 arena.gd 把这段揉在主循环里，重构后 view 层只做"每帧问一次"。
 	# 鼠标世界坐标：MouseAim 与瞄准口都读它，必须在 step_physics 之前刷新。
 	if is_instance_valid(sim.player_assembly):
-		sim.player_assembly.mouse_world = get_global_mouse_position()
+		# 有注入点（headless 测试 / 无鼠标环境）优先用注入：真实鼠标会把
+		# 测试写进 mouse_world 的瞄准点每帧覆盖掉，榴弹炮就会静默拒射。
+		sim.player_assembly.mouse_world = InputSourcesScript.mouse_world_override \
+			if InputSourcesScript.mouse_world_override.is_finite() \
+			else get_global_mouse_position()
 	for c in sim.controllers:
 		c.tick(delta)
 	# 装配体逐帧物理步进：推力、摩擦、能力、地形触探全在 step_physics 里。
@@ -219,6 +227,7 @@ func _physics_process(delta: float) -> void:
 			target = sim.player_assembly.global_position
 		_cam.global_position = _cam.global_position.lerp(
 			target, clampf(delta * 6.0, 0.0, 1.0))
+	_refresh_howitzer_aim()
 	_update_status()
 
 
@@ -245,6 +254,116 @@ func _set_zoom(v: float) -> void:
 	_zoom = clampf(v, 0.3, 2.5)
 	if is_instance_valid(_cam):
 		_cam.zoom = Vector2(_zoom, _zoom)
+
+
+# ---------------------------------------------------------------- 榴弹炮瞄准预览
+
+## 每帧重算瞄准预览（移植 v0.0.6 的障碍拦截线；射线查询放在物理帧，不放在 _draw 里）：
+## **炮管固定**：白线沿炮管指向画，长度 = 鼠标在炮管轴上的投影距离；
+## 红线 = 弹道实际终点，判据与真正的弹体结算同源：
+##   ① 地形（PassRegion 高度场）：altitude ≤ terrain_height_at 即撞面引爆（C6）；
+##   ② 正常墙（LAYER_NATURE）：弹道在该点的相对地表高度 < H_AIR 才算被挡
+##      （AIR 层不撞墙），飞越的墙加排除表继续往后找。
+func _refresh_howitzer_aim() -> void:
+	_howitzer_aim = {}
+	if sim == null or sim.nature == null:
+		return
+	var p = sim.player_assembly
+	if not is_instance_valid(p):
+		return
+	var found = _find_howitzer(p)
+	if found == null:
+		return
+	var m = found["module"]
+	var h = found["ability"]
+	var xf: Transform2D = p.global_transform * m.local_xform
+	var muzzle: Vector2 = xf * h.muzzle_offset
+	# 炮管朝向 = 模块自身的 +X。它不是炮塔，瞄准点只能沿这条线调远近。
+	var dir: Vector2 = xf.basis_xform(Vector2.RIGHT).normalized()
+	var aim: Vector2 = p.mouse_world
+	if not aim.is_finite():
+		aim = get_global_mouse_position()
+	var dist: float = maxf((aim - muzzle).dot(dir), 0.0)
+	var aim_point: Vector2 = muzzle + dir * dist
+	# 预览与开火共用同一份解（solve_elevation 是纯函数），HUD 说什么就按什么打。
+	var theta := -1.0
+	var end := aim_point
+	if dist >= 1.0:
+		# 高差进解算（2026-12-22 用户定）：h0 = 发射车中心高度 − 瞄准点地面，
+		# 与 Howitzer._shoot 同一份解、同一个定义——高打低增程后落点仍在瞄准点。
+		var origin_z: float = TerrainRulesScript.height_at(sim.nature, p.global_position) \
+			+ TerrainRulesScript.chassis_eye(p.chassis)
+		var h0: float = origin_z - TerrainRulesScript.height_at(sim.nature, aim_point)
+		theta = h.solve_elevation(dist, h0)
+		if theta < 0.0:
+			# 退化直射：平飞高度恒为起点高度，墙与地形爬升都会拦住
+			end = _first_stop(muzzle, dir, dist, origin_z, -1.0, h)
+		else:
+			end = _first_stop(muzzle, dir, minf(dist, h.max_range(h0)), origin_z, theta, h)
+	_howitzer_aim = {"muzzle": muzzle, "aim": aim_point, "end": end,
+		"theta": theta, "dist": dist}
+	queue_redraw()
+
+
+func _find_howitzer(p):
+	for e in p.abilities:
+		if e["ability"] is AbilitiesScript.Howitzer:
+			return {"module": e["module"], "ability": e["ability"]}
+	return {}
+
+
+## 沿投影线找弹道实际终点。两道拦截按先后取近者：
+## 先解"第一道挡路的墙"（射线 + 排除表，v0.0.6 语义），再沿弹道采样地形
+## 高度场找撞面点（C6 撞面即炸），谁先到红线就停在谁。
+func _first_stop(from: Vector2, dir: Vector2, max_dist: float,
+		origin_z: float, theta: float, h) -> Vector2:
+	var wall_dist := max_dist
+	var space := get_world_2d().direct_space_state
+	if space != null:
+		var pos := from
+		var remain := max_dist
+		var done := 0.0
+		var skip: Array[RID] = []
+		for i in 8:
+			if remain <= 0.5:
+				break
+			var q := PhysicsRayQueryParameters2D.create(
+				pos, pos + dir * remain, TypesScript.LAYER_NATURE)
+			q.exclude = skip
+			var hit: Dictionary = space.intersect_ray(q)
+			if hit.is_empty():
+				break
+			var point: Vector2 = hit["position"]
+			var travelled: float = done + (point - pos).dot(dir)
+			var z: float = _arc_z(origin_z, theta, h, travelled)
+			var ground: float = TerrainRulesScript.height_at(sim.nature, point)
+			if z - ground < TypesScript.H_AIR:
+				wall_dist = travelled
+				break
+			# 弹道高度够，从墙顶上飞过去：排除这堵墙继续找下一道
+			skip.append(hit["collider"].get_rid())
+			var step: float = (point - pos).dot(dir) + 2.0
+			pos = point + dir * 2.0
+			remain -= step
+			done += step
+	# 地形高度场步进采样：撞面即炸。8px 步长对 75px 宽的通行区/崖沿足够密。
+	var reach := minf(max_dist, wall_dist)
+	var s := 8.0
+	while s < reach:
+		var pnt: Vector2 = from + dir * s
+		if _arc_z(origin_z, theta, h, s) <= TerrainRulesScript.height_at(sim.nature, pnt):
+			return pnt
+		s += 8.0
+	if wall_dist < max_dist:
+		return from + dir * wall_dist
+	return from + dir * max_dist
+
+
+## 弹道在水平距离 s 处的绝对高度。theta < 0 = 退化直射（平飞，恒为起点高度）。
+func _arc_z(origin_z: float, theta: float, h, s: float) -> float:
+	if theta < 0.0:
+		return origin_z
+	return origin_z + h.height_at(s, theta)
 
 
 # ---------------------------------------------------------------- 地面绘制
@@ -327,3 +446,12 @@ func _draw() -> void:
 		draw_rect(r, C_LOW, true)
 		draw_rect(r, Color(1.0, 1.0, 1.0, 0.10), false, 1.5)
 	draw_rect(_bounds, C_BOUNDS, false, 2.0)
+	# 瞄准预览：白线 = 意图（炮口 → 鼠标投影），红线 = 弹道实际终点（障碍拦截线）
+	if not _howitzer_aim.is_empty():
+		var muzzle: Vector2 = _howitzer_aim["muzzle"]
+		var aim_pt: Vector2 = _howitzer_aim["aim"]
+		var end_pt: Vector2 = _howitzer_aim["end"]
+		draw_line(muzzle, aim_pt, Color(1.0, 1.0, 1.0, 0.35), 2.0)
+		draw_line(muzzle, end_pt, Color(1.0, 0.32, 0.28, 0.9), 2.0)
+		draw_circle(end_pt, 7.0, Color(1.0, 0.32, 0.28, 0.22))
+		draw_arc(end_pt, 7.0, 0.0, TAU, 20, Color(1.0, 0.32, 0.28, 0.95), 2.0)

@@ -165,11 +165,14 @@ func _v3_slope_climb() -> void:
 	for i in 5:
 		await get_tree().physics_frame
 	var h0: float = sim.nature.height_at(p.global_position)
+	const InputSourcesScript = preload("res://engine/sim/input/input_sources.gd")
+	# 鼠标转向同样走注入点：headless 死鼠标会被 view 层每帧覆盖 mouse_world
+	InputSourcesScript.mouse_world_override = Vector2(-50.0, 480.0)
 	Input.action_press("up")
 	for i in 140:
-		p.mouse_world = p.global_position + Vector2(0.0, -300.0)
 		await get_tree().physics_frame
 	Input.action_release("up")
+	InputSourcesScript.mouse_world_override = Vector2.INF
 	var h1: float = sim.nature.height_at(p.global_position)
 	_ok(h1 > 150.0, "c_sight 南坡纵向爬升到台顶（%.1f → %.1f）" % [h0, h1])
 	view.queue_free()
@@ -209,18 +212,24 @@ func _v4_weapon_fire() -> void:
 	var req := [0]
 	sim.bus.bullet_requested.connect(func(_p, _d, _s, _def, _f, _ig, _v): req[0] += 1)
 	InputSourcesScript.mouse_fire_held = true
+	# 榴弹炮按 mouse_world 解仰角：必须用注入点，否则 view 层每帧用
+	# headless 死鼠标覆盖它，瞄准点落在炮管后方 → 按设计拒射。
+	InputSourcesScript.mouse_world_override = player.global_position + fwd * 400.0
 	var saw_bullet := false
-	for i in 110:
+	# 榴弹炮（2026-12-22 换装）：抛射全程 ~2s（120 物理帧），跑满落点才能看到爆炸伤害
+	for i in 170:
 		player.mouse_world = player.global_position + fwd * 400.0
 		await get_tree().physics_frame
 		for a in sim.assemblies:
 			if a != player and a.modules.size() == 1 \
-					and String(a.modules[0].def.id) == "core:shell_semiauto":
+					and (String(a.modules[0].def.id) == "core:grenade" \
+						or String(a.modules[0].def.id) == "core:shell_grenade_flat"):
 				saw_bullet = true
 				break
 	InputSourcesScript.mouse_fire_held = false
+	InputSourcesScript.mouse_world_override = Vector2.INF
 	_ok(req[0] >= 1, "左键开火发出 bullet_requested（%d 次）" % req[0])
-	_ok(saw_bullet, "CombatService 烘焙出弹体装配体（core:shell_semiauto）")
-	_ok(wall.hp < hp0, "弹体命中靶墙并结算伤害（%.1f → %.1f）" % [hp0, wall.hp])
+	_ok(saw_bullet, "CombatService 烘焙出弹体装配体（core:grenade / shell_grenade_flat）")
+	_ok(wall.hp < hp0, "榴弹命中靶墙并结算爆炸伤害（%.1f → %.1f）" % [hp0, wall.hp])
 	view.queue_free()
 	await get_tree().process_frame

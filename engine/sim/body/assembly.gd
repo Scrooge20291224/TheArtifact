@@ -1876,7 +1876,9 @@ func _on_body_shape_entered(_rid: RID, other: Node, other_shape: int, local_shap
 ## （现象：子弹停在对方模块边界上，血条一动不动）。
 func prime_motion() -> void:
 	_prev_velocity = linear_velocity
-	if is_ballistic and not has_altitude and nature != null:
+	if is_ballistic and not has_altitude and nature != null \
+			and collision_layer != Types.LAYER_AIR:
+		# 对空弹（AIR 平面）不取弹道高度：天上没有障碍物，地形判挡整条链不进。
 		# 起点 = 发射车中心高（车心地表 + 底盘身高），2026-12-22 用户定。
 		# 无发射车时回落到炮口取样（测试直发弹体）。
 		if origin_center_h >= 0.0:
@@ -2473,8 +2475,10 @@ func _refresh_terrain_touch() -> void:
 	# 弹体不走载具的通行档位：一旦中心进入高台区域，车用例外会把台体重新放行，
 	# 子弹便从台体内部直接穿过去。弹体按弹道高度对每条地形区域独立判挡（见下）。
 	if is_ballistic:
-		if has_altitude:
-			# 榴弹由 _tick_altitude 按统一高度模型拦截，2D 地形体一律豁免。
+		if has_altitude or collision_layer == Types.LAYER_AIR:
+			# 榴弹由 _tick_altitude 按统一高度模型拦截；对空弹常驻 AIR 平面
+			# （2026-12-22 用户定：对空武器无视地形，天上没有任何障碍物，
+			# 只有目标）——两者对 2D 地形体一律豁免。
 			if not _terrain_exceptions_ready:
 				_terrain_exceptions_ready = true
 				for reg in nature.pass_regions:
@@ -2788,7 +2792,10 @@ func step_physics(delta: float) -> void:
 		# 接触结算——隧穿当帧弹体还会留在区域内侧几像素，这里抢跑会把接触
 		# 伤害一起吞掉；墙体高度层（有高度无区域体）由墙自己的碰撞体结算
 		# 撞击/贯穿，贯穿弹穿过墙轮廓也不该被"越线"误引爆。
-		if not has_altitude and nature != null:
+		# 生效范围限定在**地面平面的弹**：对空弹常驻 AIR（2026-12-22 用户定，
+		# 天上没有任何障碍物，只有目标），榴弹走 _tick_altitude——都不进本检查。
+		if not has_altitude and nature != null \
+				and collision_layer != Types.LAYER_AIR:
 			var reg_cur = nature.region_at(global_position)
 			if reg_cur != null and not bool(_pass_blocked.get(reg_cur, false)) \
 					and TerrainRulesScript.height_at(nature, global_position) > ballistic_z:

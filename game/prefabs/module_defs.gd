@@ -413,6 +413,10 @@ static func _apply_ability_params(a, p: Dictionary) -> void:
 		if key == "bullet_aa":
 			a.set("bullet_def_aa", _bullet_ref(v))
 			continue
+		if key == "bullet_direct":
+			# 榴弹炮的退化直射弹（够不着/仰角不足时用）：地面平面、没有高度
+			a.set("bullet_def_direct", _bullet_ref(v))
+			continue
 		if key == "bullet_air":
 			a.set("bullet_def_air", _bullet_ref(v))
 			continue

@@ -844,25 +844,68 @@ class Howitzer extends Weapon:
 	func _init(p_def: ModuleDef = null, p_cooldown := 0.8, p_speed := 1000.0) -> void:
 		super(p_def, p_cooldown, p_speed)
 
-	## 解高抛仰角（弧度）。无解（够不着 / 低于最小仰角）返回 -1。
+	## 解高抛仰角（弧度）。h0 = 发射点高于落点地面的高度（2026-12-22 用户定：
+	## 原始设计只有不可通行的墙和平地，解算是平地解；现在发射点高度
+	## = 车心地表 + 底盘身高（与 combat_service 出膛 altitude 同源）参与
+	## 高度模型，高打低的**增程**必须进解——否则瞄准点与实际落点对不上）。
+	## 无解（够不着 / 低于最小仰角）返回 -1。
 	## 纯函数，瞄准预览与真正开火共用同一份解，预览才不会骗人。
-	func solve_elevation(dist: float) -> float:
-		var v0 := bullet_speed
-		if v0 <= 0.0 or gravity <= 0.0 or dist <= 0.0:
+	func solve_elevation(dist: float, h0 := 0.0) -> float:
+		return Howitzer.solve_lob(bullet_speed, gravity, dist, h0, min_elevation_deg)
+
+	## 高抛解算唯一入口（Howitzer 与 TurretAI.lob 共用）。数学：
+	##   R(θ) = (v0·cosθ/g)·(v0·sinθ + sqrt(v0²·sin²θ + 2g·h0))
+	## h0 = 0 退化为平地解 R = v0²·sin2θ/g（闭式解，历史行为零回归）。
+	## h0 ≠ 0 无简洁闭式解：取高抛分支（θ > θ*，R 单调递减到 90° 的 0）二分求根。
+	static func solve_lob(v0: float, g: float, dist: float, h0 := 0.0,
+			min_elevation_deg := 10.0) -> float:
+		if v0 <= 0.0 or g <= 0.0 or dist <= 0.0:
 			return -1.0
-		var ratio: float = gravity * dist / (v0 * v0)
-		if ratio > 1.0:
+		if absf(h0) < 0.001:
+			# 平地解：v0²/g 够不着 → -1；θ = 90° − ½·asin(g·d/v0²)
+			var ratio: float = g * dist / (v0 * v0)
+			if ratio > 1.0:
+				return -1.0
+			var flat: float = PI * 0.5 - 0.5 * asin(ratio)
+			if rad_to_deg(flat) < min_elevation_deg:
+				return -1.0
+			return flat
+		# 高打低（h0 > 0）增程 / 低打高（h0 < 0）减程。
+		# v0² + 2g·h0 ≤ 0 = 抛物线够不到落点平面，无解。
+		var rise2: float = v0 * v0 + 2.0 * g * h0
+		if rise2 <= 0.0:
 			return -1.0
-		var theta: float = PI * 0.5 - 0.5 * asin(ratio)
+		# 最大射程 R_max = (v0/g)·sqrt(v0² + 2g·h0)；最优角 tanθ* = v0/sqrt(·)
+		if dist > v0 / g * sqrt(rise2):
+			return -1.0
+		var lo: float = atan(v0 / sqrt(rise2))
+		var hi := PI * 0.5
+		# R 在 (θ*, 90°] 单调递减：f(θ) = R(θ) − dist，f(θ*) ≥ 0，f(90°) = −dist < 0
+		for i in 40:
+			var mid: float = (lo + hi) * 0.5
+			if Howitzer._lob_range(v0, g, mid, h0) >= dist:
+				lo = mid
+			else:
+				hi = mid
+		var theta: float = (lo + hi) * 0.5
 		if rad_to_deg(theta) < min_elevation_deg:
 			return -1.0
 		return theta
 
-	## 高抛的最大射程：v0²/g
-	func max_range() -> float:
+	## 射程函数：以仰角 θ 发射、落点比发射点低 h0 时的水平射程。
+	static func _lob_range(v0: float, g: float, theta: float, h0: float) -> float:
+		var s: float = sin(theta)
+		var c: float = cos(theta)
+		return c * (v0 * s + sqrt(v0 * v0 * s * s + 2.0 * g * h0)) * v0 / g
+
+	## 高抛的最大射程：h0 = 0 → v0²/g；h0 ≠ 0 → (v0/g)·sqrt(v0² + 2g·h0)。
+	func max_range(h0 := 0.0) -> float:
 		if gravity <= 0.0:
 			return 0.0
-		return bullet_speed * bullet_speed / gravity
+		var rise2: float = bullet_speed * bullet_speed + 2.0 * gravity * h0
+		if rise2 <= 0.0:
+			return 0.0
+		return bullet_speed / gravity * sqrt(rise2)
 
 	## 某个水平距离处的弹道高度。投影线上逐点判"能不能越过墙"用得到。
 	func height_at(dist: float, theta: float) -> float:
@@ -884,7 +927,15 @@ class Howitzer extends Weapon:
 		var dist: float = (aim - muzzle).dot(forward)
 		if dist < 1.0:
 			return false
-		var theta: float = solve_elevation(dist)
+		# 高差进解算（2026-12-22 用户定）：发射点 = 车心地表 + 底盘身高
+		# （与 combat_service 出膛 altitude 同源），落点地面取炮管轴上
+		# 投影瞄准点——弹实际沿这条线飞，增程/减程由这条线上的地面决定。
+		var nature = body.nature
+		var launch_z: float = TerrainRulesScript.height_at(nature, body.global_position) \
+			+ TerrainRulesScript.chassis_eye(body.chassis)
+		var aim_point: Vector2 = muzzle + forward * dist
+		var h0: float = launch_z - TerrainRulesScript.height_at(nature, aim_point)
+		var theta: float = solve_elevation(dist, h0)
 		if theta < 0.0:
 			# 退化直射：没有高度、地面平面，任何正常墙都会把它吃掉
 			var flat: ModuleDef = bullet_def_direct if bullet_def_direct != null else bdef
@@ -2003,18 +2054,6 @@ class TurretAI extends ModuleAbility:
 			p = base + _proj.linear_velocity * t
 		return p
 
-	## 高抛高低角：v0 固定时，距离决定抬多高。ratio > 1 = 射程不够，返回 -1 走直射。
-	func _lob_elevation(dist: float) -> float:
-		if bullet_speed <= 0.0 or lob_gravity <= 0.0 or dist <= 0.0:
-			return -1.0
-		var ratio: float = lob_gravity * dist / (bullet_speed * bullet_speed)
-		if ratio > 1.0:
-			return -1.0
-		var theta: float = PI * 0.5 - 0.5 * asin(ratio)
-		if rad_to_deg(theta) < lob_min_elevation_deg:
-			return -1.0
-		return theta
-
 	## 这条弹到底会不会打到我？返回 Vector2(最近接近时刻, 最近接近距离)。
 	## 相对速度把玩家自己的移动也抵掉，所以"我从侧面让开"会立刻让时刻变负——
 	## 那一刻起它就不再是威胁，炮口应该转去下一发。
@@ -2194,9 +2233,16 @@ class TurretAI extends ModuleAbility:
 			if _proj.collision_layer == Types.LAYER_AIR:
 				shot_def = bullet_def_air
 		# 抛射：按水平距离解高低角，竖直初速交给弹体自己积分高度。
+		# 高差进解算（2026-12-22 用户定）：发射点高度 = 车心地表 + 底盘身高，
+		# 与 Howitzer 同一份 solve_lob——炮台隔墙炮击也吃增程/减程。
 		# 解不出来（太远/太近）才落到下面的直射分支。
 		if lob and bullet_def != null and bullet_def.grenade:
-			var theta := _lob_elevation((aim - muzzle).length())
+			var nature = body.nature
+			var launch_z: float = TerrainRulesScript.height_at(nature, body.global_position) \
+				+ TerrainRulesScript.chassis_eye(body.chassis)
+			var h0: float = launch_z - TerrainRulesScript.height_at(nature, aim)
+			var theta := Howitzer.solve_lob(bullet_speed, lob_gravity,
+				(aim - muzzle).length(), h0, lob_min_elevation_deg)
 			if theta > 0.0:
 				var v_h: float = bullet_speed * cos(theta)
 				var v_z: float = bullet_speed * sin(theta)
