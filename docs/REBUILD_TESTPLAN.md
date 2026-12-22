@@ -27,9 +27,9 @@ godot --headless --path . res://tools/tests/<domain>_unit.tscn
 | terrain_unit | JSON 用例表（a1–a5c/c1–c12/d1 + 内联 b 批） | **219/219 ✅** | 统一高度模型闭式解、静态邻差通行分档、底盘适应表、LOS 分段剖面、直射平飞、跌落派生 |
 | level_json_unit | **JSON 加载关卡**（levels/maps/npcs/modules 四表） | **16/16 ✅** | 内容管线根优先级、数据→实体（NPC→装配体→活核）、墙体布场、烘焙链路、物理稳定 30 帧 |
 | 12 个纯 sim 域单测 | 场景表驱动 | **523/523 ✅**（12 套全绿） | 装配烘焙 106 / 事件区 24 / 进化 38 / 富尔顿 37+53 / IFF 29 / 学习AI 42 / 三态 16 / 母舰 23 / 舰队账本 42 / 战略图 54 / 打击流程 59 |
-| view_smoke_unit | 场景实例化（菜单 → 对局） | **17/17 ✅** | 菜单关卡清单（内置表+单关文件）、输入映射在位、玩家烘焙（player_demo）、JSON 关卡加载、控制器 7 路、地面高度场采样、60 物理帧稳定 |
+| view_smoke_unit | 场景实例化（菜单 → 对局） | **22/22 ✅** | 菜单关卡清单（内置表+单关文件）、输入映射在位、玩家烘焙（player_demo）、JSON 关卡加载、控制器 7 路 + 装配体 `step_physics` 驱动（按住 W 位移 22.2 px）、地面高度场采样、视野黑幕（Perception + FogLayer、可见多边形 60 顶点、64/64 堵墙后点落阴影）、60 物理帧稳定 |
 
-**本轮合计 775 断言全绿**（含新增 view 层冒烟 17 条）。
+**本轮合计 780 断言全绿**（含新增 view 层冒烟 22 条）。
 
 **暂缓项（7 个，全部 preload UI/view 场景，待 view 层里程碑回归）**：
 `deploy_place_unit`（arena.tscn）、`deploy_select_unit`、`evolution_drone_unit`、
@@ -72,6 +72,6 @@ godot --headless --path . res://tools/tests/<domain>_unit.tscn
 
 ## 本轮明确不做（留给后续里程碑）
 
-- 表现层（arena.gd 6200 行的 HUD/黑幕/绘制职责——将由 view/ 层新建，不在回归范围）；
+- 表现层（arena.gd 6200 行的 HUD/战略图/车库职责——将由 view/ 层新建；地形的地面高度渲染与视野黑幕已由 `arena_view.gd` + `vision_view.gd` + `fog_layer.gd` 落地）；
 - 联机实战对局（netplay_unit 只测协议纯函数）；
 - 战役 UI 场景（strategy 纯函数已入回归）。

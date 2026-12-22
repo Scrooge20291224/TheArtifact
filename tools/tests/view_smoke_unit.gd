@@ -76,7 +76,36 @@ func _v2_arena_loop() -> void:
 		% (view.get("_ground_cells") as Array).size())
 	_ok(view.get("_low_rects").size() >= 1, "矮障碍已收集（%d）"
 		% (view.get("_low_rects") as Array).size())
-	for i in 60:
+	# 视野遮蔽：Perception + FogLayer 已接线，可见多边形非空且黑幕启用
+	var vision = view.get("_vision")
+	_ok(vision != null and vision.get("fog") != null, "视野层已建立（Perception + FogLayer）")
+	if vision != null and vision.get("fog") != null:
+		var fog = vision.get("fog")
+		_ok(bool(fog.get("enabled")), "黑幕处于启用状态")
+		var poly: PackedVector2Array = fog.get("poly")
+		_ok(poly.size() >= 3, "可见多边形已算出（%d 顶点）" % poly.size())
+		# 墙后必须落进阴影：取一堵墙中心，从眼睛穿过它再往外一点，该点不应可见
+		var occluded := 0
+		var eye: Vector2 = fog.get("eye")
+		for r in sim.nature_rects():
+			var c: Vector2 = (r as Rect2).get_center()
+			var dir: Vector2 = c - eye
+			if dir.length() < 1.0:
+				continue
+			var behind: Vector2 = c + dir.normalized() * (r as Rect2).size.length()
+			if not Geometry2D.is_point_in_polygon(behind, poly):
+				occluded += 1
+		_ok(occluded >= 1, "墙后点落进黑幕阴影（%d/%d 堵墙形成遮挡）"
+			% [occluded, (sim.nature_rects() as Array).size()])
+	# 移动闭环：按住 W 若干物理帧，玩家必须真的位移（验 step_physics 接线）
+	var start_pos: Vector2 = player.global_position
+	Input.action_press("up")
+	for i in 30:
+		await get_tree().physics_frame
+	Input.action_release("up")
+	var moved: float = player.global_position.distance_to(start_pos)
+	_ok(moved > 5.0, "按住 W 玩家载具产生位移（%.1f px）" % moved)
+	for i in 30:
 		await get_tree().physics_frame
 	var alive := 0
 	for a in sim.assemblies:

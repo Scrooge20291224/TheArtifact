@@ -17,6 +17,7 @@ const ArenaSpaceScript = preload("res://engine/sim/world/arena_space.gd")
 const ControllerScript = preload("res://engine/sim/input/controller.gd")
 const InputSourcesScript = preload("res://engine/sim/input/input_sources.gd")
 const VehiclePrefabsScript = preload("res://game/prefabs/vehicles.gd")
+const VisionViewScript = preload("res://engine/view/vision_view.gd")
 const GameSession = preload("res://game/scenes/game_session.gd")
 
 const MENU_SCENE := "res://game/scenes/main_menu.tscn"
@@ -34,6 +35,7 @@ const C_BOUNDS := Color(0.4, 0.8, 0.9, 0.35)
 const C_LOW := Color(0.045, 0.055, 0.07, 0.92)
 
 var sim = null
+var _vision = null
 var _cam: Camera2D = null
 var _zoom := 0.8
 var _hud: Label = null
@@ -53,6 +55,8 @@ func _ready() -> void:
 	_collect_low_obstacles()
 	_build_hud()
 	_build_camera(_spawn_point(out))
+	_vision = VisionViewScript.new()
+	_vision.setup(self, sim)
 	queue_redraw()
 
 
@@ -101,7 +105,7 @@ func _build_hud() -> void:
 	layer.layer = 10
 	add_child(layer)
 	var hint := Label.new()
-	hint.text = "W/S 前进后退    A/D 转向    Q/E 横移    左键开火\n空格手刹    滚轮缩放    Esc 返回菜单"
+	hint.text = "W/S 前进后退    A/D 转向    Q/E 横移    左键开火\n空格手刹    滚轮缩放    F3 开关黑幕    Esc 返回菜单"
 	hint.add_theme_font_size_override("font_size", 15)
 	hint.add_theme_color_override("font_color", C_DIM)
 	hint.position = Vector2(18, 14)
@@ -140,6 +144,13 @@ func _physics_process(delta: float) -> void:
 	# 旧 arena.gd 把这段揉在主循环里，重构后 view 层只做"每帧问一次"。
 	for c in sim.controllers:
 		c.tick(delta)
+	# 装配体逐帧物理步进：推力、摩擦、能力、地形触探全在 step_physics 里。
+	# 漏掉这一步的表现就是"控制器收到了输入、车却一动不动"。
+	sim.assemblies = sim.assemblies.filter(func(a): return is_instance_valid(a))
+	for a in sim.assemblies:
+		a.step_physics(delta)
+	if _vision != null:
+		_vision.update(delta, _zoom)
 	if is_instance_valid(_cam):
 		var target := _cam.global_position
 		if is_instance_valid(sim.player_assembly):
@@ -160,7 +171,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			_set_zoom(_zoom / 1.1)
 	elif event is InputEventKey and (event as InputEventKey).pressed:
 		var k := event as InputEventKey
-		if k.physical_keycode == KEY_ESCAPE or k.keycode == KEY_ESCAPE:
+		if k.physical_keycode == KEY_F3 or k.keycode == KEY_F3:
+			if _vision != null:
+				_vision.fog_enabled = not _vision.fog_enabled
+		elif k.physical_keycode == KEY_ESCAPE or k.keycode == KEY_ESCAPE:
 			InputSourcesScript.mouse_fire_held = false
 			get_tree().change_scene_to_file(MENU_SCENE)
 
