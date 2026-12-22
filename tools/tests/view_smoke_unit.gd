@@ -13,6 +13,7 @@ extends Node2D
 const MainMenuScene = preload("res://game/scenes/main_menu.tscn")
 const ArenaViewScene = preload("res://game/scenes/arena_view.tscn")
 const GameSession = preload("res://game/scenes/game_session.gd")
+const ContentResolver = preload("res://game/framework/content_resolver.gd")
 
 var _pass := 0
 var _fail := 0
@@ -22,6 +23,7 @@ func _ready() -> void:
 	print("[view_smoke] view 层冒烟 · 工程目录 %s" % ProjectSettings.globalize_path("res://"))
 	await _v1_menu_list()
 	await _v2_arena_loop()
+	await _v3_slope_climb()
 	print("[view_smoke] 通过 %d · 失败 %d" % [_pass, _fail])
 	await get_tree().process_frame
 	get_tree().quit(_fail)
@@ -101,6 +103,8 @@ func _v2_arena_loop() -> void:
 	var start_pos: Vector2 = player.global_position
 	Input.action_press("up")
 	for i in 30:
+		# 鼠标瞄准已按出厂接线接管转向：把瞄准点放在车头正前方，避免 headless 默认鼠标(0,0)拉偏
+		player.mouse_world = player.global_position + player.get_control_forward() * 300.0
 		await get_tree().physics_frame
 	Input.action_release("up")
 	var moved: float = player.global_position.distance_to(start_pos)
@@ -114,5 +118,60 @@ func _v2_arena_loop() -> void:
 	_ok(alive >= sim.assemblies.size() - 1, "60 物理帧后装配体存活 ≥ n-1（%d/%d）"
 		% [alive, sim.assemblies.size()])
 	_ok(is_instance_valid(sim.get("player_assembly")), "玩家在 60 物理帧后仍在场")
+	# 信号面板与出厂鼠标转向接线
+	var sig = view.get("_signal")
+	_ok(sig != null and sig.get("panel") != null, "信号面板已建立")
+	if sig != null:
+		_ok((sig.get("view").get("signal_inputs") as Array).size() > 0,
+			"信号面板列出输入口（%d 路）"
+			% (sig.get("view").get("signal_inputs") as Array).size())
+	var hull_mod = null
+	for m in player.modules:
+		if String(m.def.id) == "core:demo_hull":
+			hull_mod = m
+			break
+	var ov = player.get_signal_override(hull_mod, &"turn") if hull_mod != null else null
+	_ok(ov != null and String(ov["semantic"]) == "steer",
+		"出厂接线 hull.turn ← hull.steer（鼠标转向）；hull=%s ov=%s"
+			% [str(hull_mod.def.id if hull_mod != null else null), str(ov)])
 	view.queue_free()
 	await get_tree().process_frame
+
+
+## ---- V3 · 斜坡可爬：回归"跨带绝对门控误伤纵向爬升" ----
+func _v3_slope_climb() -> void:
+	var path := "res://tools/tests/terrain/levels/c_sight.json"
+	ContentResolver.set_level_file(path)
+	GameSession.external_file = path
+	var view = ArenaViewScene.instantiate()
+	add_child(view)
+	await get_tree().process_frame
+	var sim = view.get("sim")
+	var p = sim.get("player_assembly")
+	if sim == null or not is_instance_valid(p):
+		_ok(false, "c_sight 关卡加载失败")
+		view.queue_free()
+		await get_tree().process_frame
+		ContentResolver.set_level_file("")
+		return
+	# 放到南坡坡脚，车头朝北（沿坡纵向爬上台顶）；本用例只验地形通行，切回键盘转向
+	for m in p.modules:
+		if String(m.def.id) == "core:demo_hull":
+			p.set_signal_override(m, &"turn", null, &"")
+			break
+	p.position = Vector2(-50.0, 780.0)
+	p.rotation = deg_to_rad(-90.0)
+	for i in 5:
+		await get_tree().physics_frame
+	var h0: float = sim.nature.height_at(p.global_position)
+	Input.action_press("up")
+	for i in 140:
+		p.mouse_world = p.global_position + Vector2(0.0, -300.0)
+		await get_tree().physics_frame
+	Input.action_release("up")
+	var h1: float = sim.nature.height_at(p.global_position)
+	_ok(h1 > 150.0, "c_sight 南坡纵向爬升到台顶（%.1f → %.1f）" % [h0, h1])
+	view.queue_free()
+	await get_tree().process_frame
+	ContentResolver.set_level_file("")
+	GameSession.external_file = ""

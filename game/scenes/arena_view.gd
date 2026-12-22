@@ -18,6 +18,7 @@ const ControllerScript = preload("res://engine/sim/input/controller.gd")
 const InputSourcesScript = preload("res://engine/sim/input/input_sources.gd")
 const VehiclePrefabsScript = preload("res://game/prefabs/vehicles.gd")
 const VisionViewScript = preload("res://engine/view/vision_view.gd")
+const SignalViewScript = preload("res://engine/view/signal_view.gd")
 const GameSession = preload("res://game/scenes/game_session.gd")
 
 const MENU_SCENE := "res://game/scenes/main_menu.tscn"
@@ -36,6 +37,8 @@ const C_LOW := Color(0.045, 0.055, 0.07, 0.92)
 
 var sim = null
 var _vision = null
+var _signal = null
+var _player_vision := 0.0
 var _cam: Camera2D = null
 var _zoom := 0.8
 var _hud: Label = null
@@ -57,6 +60,10 @@ func _ready() -> void:
 	_build_camera(_spawn_point(out))
 	_vision = VisionViewScript.new()
 	_vision.setup(self, sim)
+	if _player_vision > 0.0:
+		_vision.radius = _player_vision
+	_signal = SignalViewScript.new()
+	_signal.setup(self, sim)
 	queue_redraw()
 
 
@@ -87,6 +94,34 @@ func _spawn_player() -> void:
 	ctrl.source = InputSourcesScript.Human.new()
 	ctrl.assemblies = [asm]
 	sim.controllers.append(ctrl)
+	# 出厂接线（vehicles.json 的 wiring）：player_demo 默认把 hull.turn 接到
+	# hull.steer（MouseAim 输出）= 鼠标转向；在右下角信号面板点「默认」即切回键盘 A/D。
+	_player_vision = float(prefab.get("vision", 0.0))
+	_apply_prefab_wiring(prefab, asm)
+
+
+func _apply_prefab_wiring(prefab: Dictionary, asm) -> void:
+	var roles: Array = prefab.get("roles", [])
+	var wiring: Array = prefab.get("wiring", [])
+	for w in wiring:
+		if not (w is Dictionary):
+			continue
+		var dst = _role_module(roles, asm, String(w.get("module", "")))
+		var src = _role_module(roles, asm, String(w.get("source", "")))
+		if dst != null and src != null:
+			asm.set_signal_override(dst, StringName(w.get("input", "")),
+				src, StringName(w.get("output", "")))
+
+
+func _role_module(roles: Array, asm, role: String):
+	if role.is_empty():
+		return null
+	for i in roles.size():
+		if i >= asm.modules.size():
+			break
+		if String(roles[i]) == role:
+			return asm.modules[i]
+	return null
 
 
 # ---------------------------------------------------------------- 相机 / HUD
@@ -105,7 +140,7 @@ func _build_hud() -> void:
 	layer.layer = 10
 	add_child(layer)
 	var hint := Label.new()
-	hint.text = "W/S 前进后退    A/D 转向    Q/E 横移    左键开火\n空格手刹    滚轮缩放    F3 开关黑幕    Esc 返回菜单"
+	hint.text = "W/S 前进后退    A/D 转向（出厂为鼠标转向）    Q/E 横移    左键开火\n空格手刹    滚轮缩放    F3 开关黑幕    右下角「信号」改接线    Esc 返回菜单"
 	hint.add_theme_font_size_override("font_size", 15)
 	hint.add_theme_color_override("font_color", C_DIM)
 	hint.position = Vector2(18, 14)
@@ -142,6 +177,9 @@ func _physics_process(delta: float) -> void:
 		return
 	# 控制器统一 tick：玩家 Human 与 NPC VisionAI 走同一个 InputSource 口。
 	# 旧 arena.gd 把这段揉在主循环里，重构后 view 层只做"每帧问一次"。
+	# 鼠标世界坐标：MouseAim 与瞄准口都读它，必须在 step_physics 之前刷新。
+	if is_instance_valid(sim.player_assembly):
+		sim.player_assembly.mouse_world = get_global_mouse_position()
 	for c in sim.controllers:
 		c.tick(delta)
 	# 装配体逐帧物理步进：推力、摩擦、能力、地形触探全在 step_physics 里。
@@ -151,6 +189,8 @@ func _physics_process(delta: float) -> void:
 		a.step_physics(delta)
 	if _vision != null:
 		_vision.update(delta, _zoom)
+	if _signal != null:
+		_signal.update(delta)
 	if is_instance_valid(_cam):
 		var target := _cam.global_position
 		if is_instance_valid(sim.player_assembly):

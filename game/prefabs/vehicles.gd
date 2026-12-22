@@ -242,6 +242,7 @@ static func _build(e: Dictionary, faction: int) -> Dictionary:
 	if xforms.is_empty():
 		return {}
 	var specs: Array = []
+	var roles: Array = []
 	var hull_index := -1
 	var turret_index := -1
 	for i in defs.size():
@@ -250,6 +251,7 @@ static func _build(e: Dictionary, faction: int) -> Dictionary:
 			hull_index = specs.size()
 		elif role == "turret":
 			turret_index = specs.size()
+		roles.append(role)
 		specs.append({"def": defs[i], "xform": xforms[i], "faction": faction,
 			"mate": (entries[i] as Dictionary).get("mate", null)})
 	var ai: Dictionary = (e.get("ai", {}) as Dictionary).duplicate()
@@ -265,4 +267,6 @@ static func _build(e: Dictionary, faction: int) -> Dictionary:
 		# 玩家模板专用：视野半径（黑幕）与出厂接线。敌人模板不写这两项，取默认值。
 		"vision": float(e.get("vision", 0.0)),
 		"wiring": wiring if wiring is Array else [],
+		# 角色名 → 下标（与 specs 同序），给出厂 wiring 按角色寻址，不写死下标
+		"roles": roles,
 	}

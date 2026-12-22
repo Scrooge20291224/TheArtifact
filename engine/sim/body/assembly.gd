@@ -2470,14 +2470,17 @@ func _refresh_terrain_touch() -> void:
 			continue
 		var gate: float
 		if center != null and center.band >= 0 and reg.band >= 0 \
-				and center.layer == reg.layer and center.band != reg.band:
-			# 同坡跨横向带：绝对门控 = 带高 − 行进方向带外平地高
+				and center.layer == reg.layer and center.band != reg.band \
+				and center.t_range == reg.t_range:
+			# 同一纵向段内的横向跨带（从侧面爬上坡）：绝对门控 = 带高 − 行进方向带外平地高。
+			# 必须限定"同一纵向段"：否则沿坡纵向爬升时，环形探针扫到前方两格、
+			# 相邻横向带的高代表高度，会被误判成侧向阶梯登顶而把车顶在坡中段。
 			var s_c: float = (global_position - center.o).dot(center.n)
 			var s_p: float = (probe - reg.o).dot(reg.n)
 			var side := 0 if s_p < s_c else 1
 			gate = reg.height - reg.side_ground[side]
 		else:
-			# 外层进入 / 纵向步进 / 常数层：相对落差（向下为负 → 放行）
+			# 外层进入 / 纵向步进 / 跨纵向段 / 常数层：相对落差（向下为负 → 放行）
 			var h_center := 0.0 if center == null else float(center.height)
 			gate = reg.height - h_center
 		if gate <= 0.0:
