@@ -1,6 +1,8 @@
 class_name NatureStack
 extends RefCounted
 
+const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
+
 ## Nature overlay 覆盖层级：priority 越大越优先。
 ## 覆盖是**按属性独立**的：一层只覆盖它自己表达了的属性，
 ## 没表达的属性继续往下找"最上面一个有该属性的层"。
@@ -16,8 +18,9 @@ class Layer:
 	var damage_dps = null
 	## 地形高度：与 blocking/friction 平级的通用属性（地形三块的地基）。
 	## 数值 = 该区域地面高度；null = 本层不表达高度（查询时跳过）。
-	## 两种形态：常数（float/int）= 台地/矮台/墙；Dictionary = 斜坡描述（见 _ramp_height）。
-	## 用 Variant 承载两种形态，解析集中在 height_at，查询方不关心是谁提供的。
+	## 三种形态：常数（float/int）= 台地/矮台；Dictionary = 斜坡描述（见 _ramp_height）；
+	## Callable(p) = 逐点闭式高度（墙区域：砖块感知，墙=地形子类 2026-12-22 用户定）。
+	## 用 Variant 承载三种形态，解析集中在 height_at，查询方不关心是谁提供的。
 	var height = null
 	var area := PackedVector2Array()
 
@@ -47,8 +50,12 @@ class Layer:
 			return true
 		# AABB 快筛：p 连包围盒（外扩边界带）都不沾 → 必不覆盖。
 		# 大地图上绝大多数点查询与绝大多数层无关，这一条先把
-		# is_point_in_polygon + 逐边距离检查整个跳掉。
-		if not aabb().grow(BORDER_EPS).has_point(p):
+		# is_point_in_polygon + 逐边距离检查整个跳过。
+		# 无分配版（2026-12-22 性能批）：grow() 每次造新 Rect2，热点路径
+		# （height_at 每帧数百次 × 每层一次）全是垃圾，手写成分比较。
+		var ab := aabb()
+		if p.x < ab.position.x - BORDER_EPS or p.x > ab.end.x + BORDER_EPS \
+				or p.y < ab.position.y - BORDER_EPS or p.y > ab.end.y + BORDER_EPS:
 			return false
 		if Geometry2D.is_point_in_polygon(p, area):
 			return true
@@ -78,24 +85,78 @@ class Layer:
 
 
 var _layers: Array = []
+## height_layers() 的缓存（2026-12-22 性能批）：LOS 扫线/黑幕端点射线每帧
+## 都要拿这张表，逐次重建数组是纯浪费。层增删时失效。
+var _height_layers_cache: Array = []
+var _height_layers_dirty := true
 
 
 func add_layer(layer: Layer) -> void:
 	_layers.append(layer)
 	_layers.sort_custom(func(a, b): return a.priority > b.priority)
+	_height_layers_dirty = true
+	_layer_grid_dirty = true
 
 
 ## 摘掉一层（可破坏墙塌了：它的阻挡层必须一起消失，否则会留下一堵看不见的墙）。
 func remove_layer(layer: Layer) -> void:
 	_layers.erase(layer)
+	_height_layers_dirty = true
+	_layer_grid_dirty = true
 
 
 ## 该点最上层的"有这一属性的层"；返回 null 表示没有任何层表达它。
+## 层网格（2026-12-22 性能批）：height_at 每帧被预览采样/车探针/弹体判挡
+## 调数百次，逐层 covers() 调用开销支配一切。层加载期定型（增删层置脏），
+## 网格 cell → 层列表（_layers 已按 priority 降序，列表天然"顶层优先"）。
 func _top_layer_with(p: Vector2, prop: String) -> Layer:
-	for layer in _layers:
-		if layer.covers(p) and layer.get(prop) != null:
-			return layer
+	if _layer_grid_dirty:
+		_rebuild_layer_grid()
+	var arr = _layer_grid.get(
+		Vector2i(floori(p.x / REGION_GRID_CELL), floori(p.y / REGION_GRID_CELL)))
+	if arr != null:
+		for layer in arr:
+			if layer.get(prop) == null:
+				continue
+			if layer.covers(p):
+				return layer
+	# 无 area 的层覆盖全图（covers 对空 area 恒真），不进网格，逐个兜底检查。
+	for layer in _layer_grid_global:
+		if layer.get(prop) == null:
+			continue
+		return layer
 	return null
+
+
+## 层网格：cell → 层列表（AABB 外扩 1px 覆盖的格子都登记）；空 area 层全图
+## 覆盖，单独放 _layer_grid_global。与通行区域网格共用 REGION_GRID_CELL。
+var _layer_grid := {}
+var _layer_grid_global: Array = []
+var _layer_grid_dirty := true
+
+
+func _rebuild_layer_grid() -> void:
+	_layer_grid.clear()
+	_layer_grid_global.clear()
+	for layer in _layers:
+		var ab: Rect2 = layer.aabb()
+		if layer.area.is_empty():
+			_layer_grid_global.append(layer)
+			continue
+		var gab := ab.grow(1.0)
+		var c0 := Vector2i(floori(gab.position.x / REGION_GRID_CELL),
+			floori(gab.position.y / REGION_GRID_CELL))
+		var c1 := Vector2i(floori(gab.end.x / REGION_GRID_CELL),
+			floori(gab.end.y / REGION_GRID_CELL))
+		for cx in range(c0.x, c1.x + 1):
+			for cy in range(c0.y, c1.y + 1):
+				var key := Vector2i(cx, cy)
+				var arr = _layer_grid.get(key)
+				if arr == null:
+					arr = []
+					_layer_grid[key] = arr
+				arr.append(layer)
+	_layer_grid_dirty = false
 
 
 ## 该点最上层（不论属性），仅用于调试展示
@@ -128,10 +189,14 @@ func damage_dps_at(p: Vector2) -> float:
 ## （2026-12-20 "砖缝漏光"实锤）。返回层对象本身；消费者只读 area，
 ## 高度值一律走 height_at，不在本查询外解释斜坡/常数语义。
 func height_layers() -> Array:
+	if not _height_layers_dirty:
+		return _height_layers_cache
 	var out: Array = []
 	for layer in _layers:
 		if layer.height != null and not layer.area.is_empty():
 			out.append(layer)
+	_height_layers_cache = out
+	_height_layers_dirty = false
 	return out
 
 
@@ -158,6 +223,13 @@ class PassRegion:
 	var band := -1             # 横向带序号（常数层 -1）；带间横向跨界走绝对门控
 	var aabb := Rect2()
 	var body: StaticBody2D = null  # 本区域的阻挡体（build 时建，装配体切例外）
+	## 墙砖子类标记（墙=地形子类 2026-12-22 用户定）：true = 车辆通行档位逻辑
+	## 跳过本区域（车不能"爬墙"，车的阻挡由砖块 NatureBlocker 本体承担；
+	## 塌砖留洞 = 洞里没阻挡体 = 车能开过去）。弹体的射线判挡照常消费本区域。
+	var no_climb := false
+	## no_climb 区域的自有判定矩形（砖块 rect）——contains 不走 layer.covers
+	##（层面积是整面墙，砖只占一格）。
+	var own_rect := Rect2()
 	# 斜坡条带专用（常数层不用）：
 	var o := Vector2.ZERO      # 坡原点
 	var d := Vector2.RIGHT     # 坡轴单位向量
@@ -172,6 +244,8 @@ class PassRegion:
 	func contains(p: Vector2) -> bool:
 		if not aabb.has_point(p):
 			return false
+		if no_climb:
+			return own_rect.has_point(p)
 		if band < 0:
 			return layer.covers(p)
 		var lp := p - o
@@ -186,19 +260,18 @@ class PassRegion:
 
 var pass_regions: Array = []
 
-## 有高度表达的墙体（NatureBlocker，max_height>0）：弹体飞越判挡的独立清单。
-## 墙不进 pass_regions（墙不是车能爬的地形，车的阻挡走 NatureBlocker 本体）；
-## 弹体在这里按"射线入射点墙高 > 弹高"逐帧差分管理碰撞例外（assembly 消费）。
-## 零高墙（没写 height）不进本表——保持旧物理阻挡行为，见 level_loader 墙注释。
-var wall_blockers: Array = []
+## 墙区域状态（WallRegion，一面墙一个）：高度层（Callable 逐点砖块高度）的
+## 高度提供方。build_pass_regions 据此给每块砖生成 no_climb 通行区域
+## （body = 砖块 NatureBlocker 本体，弹体射线判挡 / 车辆物理阻挡共用）。
+var wall_regions: Array = []
 
 
 func build_pass_regions(host: Node = null) -> void:
 	pass_regions.clear()
 	for layer in height_layers():
-		# 墙层跳过：墙的实体阻挡由 NatureBlocker（LAYER_NATURE）承担，
-		# 弹体飞越例外走 wall_blockers 清单（见上）；不建 LAYER_TERRAIN 体，
-		# 否则车会拿到"按档位爬墙"的例外、弹体撞墙会出现双碰撞体结算竞态。
+		# 墙层跳过常数/斜坡路径：墙的高度在 wall_regions 里按砖块展开（下同）。
+		# 墙不是车能爬的地形（no_climb），砖块区域的 body 直接指 NatureBlocker，
+		# 不建 LAYER_TERRAIN 体——避免弹体撞墙出现双碰撞体结算竞态。
 		if layer.id == &"wall":
 			continue
 		var h = layer.height
@@ -211,7 +284,22 @@ func build_pass_regions(host: Node = null) -> void:
 			pass_regions.append(reg)
 		elif h is Dictionary:
 			pass_regions.append_array(_ramp_pass_regions(layer))
+	# 墙砖 → no_climb 通行区域（2026-12-22 墙=地形子类统一）：
+	# 弹体与车用同一张 pass_regions 表，靠 no_climb 分流——弹体射线判挡
+	# 照常消费（墙高进高度模型），车辆档位逻辑跳过（砖块本体挡车）。
+	for wr in wall_regions:
+		for b in wr.bricks:
+			var br: Rect2 = b["rect"]
+			var reg2 := PassRegion.new()
+			reg2.layer = wr.layer
+			reg2.no_climb = true
+			reg2.own_rect = br
+			reg2.aabb = br
+			reg2.poly = TerrainRulesScript.rect_poly(br)
+			reg2.body = b["blocker"]
+			pass_regions.append(reg2)
 	_build_region_bodies(host)
+	_rebuild_region_grid()
 
 
 ## 斜坡 → 纵向段 × 横向带 的静态条带。横向带按侧向过渡结构切
@@ -272,6 +360,7 @@ func _ramp_pass_regions(layer: Layer) -> Array:
 			var c1 := o + d * t1 + n * band.x
 			var c2 := o + d * t1 + n * band.y
 			var c3 := o + d * t0 + n * band.y
+			# 斜坡条带是**旋转矩形**（d/n 斜轴），不能走轴对齐 rect_poly。
 			reg.poly = PackedVector2Array([c0, c1, c2, c3])
 			reg.aabb = Rect2(c0, Vector2.ZERO)
 			reg.aabb = reg.aabb.expand(c1).expand(c2).expand(c3)
@@ -298,10 +387,41 @@ func _side_ground_height(layer: Layer, reg, dir_side: float) -> float:
 
 
 func region_at(p: Vector2):
-	for reg in pass_regions:
+	# 网格空间索引（2026-12-22 性能批）：车的 12 向环形探针 + 弹体 gated 检查
+	# 每帧调十几次，线性扫 60+ 区域时 GDScript 属性访问开销支配一切。
+	# 区域加载期定型（砖块塌了高度变、区域不消失），网格 build 一次够用。
+	var arr = _region_grid.get(
+		Vector2i(floori(p.x / REGION_GRID_CELL), floori(p.y / REGION_GRID_CELL)))
+	if arr == null:
+		return null
+	for reg in arr:
 		if reg.contains(p):
 			return reg
 	return null
+
+
+## 通行区域网格：cell → 区域列表（区域 AABB 外扩 1px 覆盖的格子都登记，
+## 盖住 contains 的边界带语义）。build_pass_regions 收齐区域后建一次。
+const REGION_GRID_CELL := 256.0
+var _region_grid := {}
+
+
+func _rebuild_region_grid() -> void:
+	_region_grid.clear()
+	for reg in pass_regions:
+		var ab: Rect2 = (reg as PassRegion).aabb.grow(1.0)
+		var c0 := Vector2i(floori(ab.position.x / REGION_GRID_CELL),
+			floori(ab.position.y / REGION_GRID_CELL))
+		var c1 := Vector2i(floori(ab.end.x / REGION_GRID_CELL),
+			floori(ab.end.y / REGION_GRID_CELL))
+		for cx in range(c0.x, c1.x + 1):
+			for cy in range(c0.y, c1.y + 1):
+				var key := Vector2i(cx, cy)
+				var arr = _region_grid.get(key)
+				if arr == null:
+					arr = []
+					_region_grid[key] = arr
+				arr.append(reg)
 
 
 ## 每区域一个阻挡体（B6 语义延续）：装配体默认全带例外（自由通行），
@@ -310,6 +430,9 @@ func region_at(p: Vector2):
 ## LAYER_TERRAIN 独立成层：弹体掩码不含它（弹 vs 地形高度走曲射/直射判据）。
 func _build_region_bodies(host: Node) -> void:
 	for reg in pass_regions:
+		# 墙砖区域（no_climb）自带 body = NatureBlocker 本体，不另建 TERRAIN 体。
+		if reg.body != null:
+			continue
 		var tbody := StaticBody2D.new()
 		tbody.collision_layer = Types.LAYER_TERRAIN
 		tbody.collision_mask = 0
@@ -343,12 +466,16 @@ func height_in_layer(layer, p: Vector2) -> float:
 	if layer == null:
 		return 0.0
 	var h = layer.height
-	# 常数高度（台地/矮台/墙）
+	# 常数高度（台地/矮台）
 	if h is float or h is int:
 		return float(h)
 	# 斜坡：t=clamp(dot(p−a,dir)/L,0,1)，高度=t·H（DESIGN §754-762，闭式解无采样）
 	if h is Dictionary:
 		return _ramp_height(h, p, layer.area)
+	# 逐点闭式高度（墙区域，墙=地形子类）：Callable(p) → 砖块感知高度。
+	# 塌掉的砖返回 0 = 墙上的洞，弹和车都能从洞里过（2026-12-22）。
+	if h is Callable:
+		return h.call(p)
 	return 0.0
 
 

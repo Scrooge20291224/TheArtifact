@@ -123,9 +123,6 @@ var downhill_drag := 1.0
 ## value = 该通行区域本回合是否被本车挡（true = 例外已收，引擎阻挡）。
 ## 区域对象是关卡静态数据，作 key 安全；只在判决翻转时动引擎例外。
 var _pass_blocked := {}
-## 弹体 vs 有高度墙体（nature.wall_blockers）的判挡状态：true = 实体挡弹
-## （例外已收回，接触结算跳弹/解体/撞伤墙），false = 例外放行（弹高 ≥ 墙高飞越）。
-var _wall_blocked := {}
 ## 碰撞例外是否已初始化（惰性，首次跑到时对全部高度区域保持例外=默认放行）。
 var _terrain_exceptions_ready := false
 ## 跌落伤害检测（B5）：上一帧车心地形高度；INF = 尚未采样。
@@ -2516,11 +2513,13 @@ func _refresh_terrain_touch() -> void:
 	if is_ballistic:
 		_refresh_ballistic_terrain()
 		return
-	# 惰性初始化：对所有通行区域保持碰撞例外（默认态 = 不碰撞，车自由行驶）
+	# 惰性初始化：对所有通行区域保持碰撞例外（默认态 = 不碰撞，车自由行驶）。
+	# no_climb 区域（墙砖）跳过：车的阻挡由砖块 NatureBlocker 本体承担，
+	# 车不爬墙，例外状态归弹体判挡独占（墙=地形子类 2026-12-22）。
 	if not _terrain_exceptions_ready:
 		_terrain_exceptions_ready = true
 		for reg in nature.pass_regions:
-			if reg.body != null:
+			if reg.body != null and not reg.no_climb:
 				add_collision_exception_with(reg.body)
 	var radius: float = clearance_radius()
 	var ring_r: float = radius + maxf(8.0, radius * 0.12) + linear_velocity.length() * 0.05
@@ -2531,7 +2530,7 @@ func _refresh_terrain_touch() -> void:
 		var ang := TAU * float(i) / float(TOUCH_SAMPLE_N)
 		var probe := global_position + Vector2(cos(ang), sin(ang)) * ring_r
 		var reg = nature.region_at(probe)
-		if reg == null or reg == center:
+		if reg == null or reg == center or reg.no_climb:
 			continue
 		var gate: float
 		if center != null and center.band >= 0 and reg.band >= 0 \
@@ -2553,9 +2552,10 @@ func _refresh_terrain_touch() -> void:
 		var tier := TerrainRulesScript.slope_tier(gate, SLOPE_TIER_HEIGHT)
 		if tier > max_tier:
 			blocked[reg] = true
-	# 切换碰撞例外：只在判决翻转时动引擎（防每帧重复加删）
+	# 切换碰撞例外：只在判决翻转时动引擎（防每帧重复加删）。
+	# no_climb 区域（墙砖）跳过：车的阻挡由砖块本体承担，例外归弹体判挡。
 	for reg2 in nature.pass_regions:
-		if reg2.body == null:
+		if reg2.body == null or reg2.no_climb:
 			continue
 		var want: bool = blocked.has(reg2)
 		var was: bool = _pass_blocked.get(reg2, false)
@@ -2578,19 +2578,14 @@ func _refresh_terrain_touch() -> void:
 ## 飞越途中地形爬升越线由 _tick_altitude 的撞面检查就地引爆。
 func _refresh_ballistic_terrain() -> void:
 	# 新弹体默认没有任何例外：先全量加一遍，再由下面的差分收回"入射点
-	# 高于弹道高度"的那些。墙（wall_blockers，有高度表达的 NatureBlocker）
-	# 同口径纳入——2026-12-22 第七码头实证：墙以前不在任何例外机制里，
-	# 弹高再高也会物理撞上墙体重叠引爆（预览红线却按高度模型画成能越）。
+	# 高于弹道高度"的那些。墙砖（no_climb 通行区域，body = NatureBlocker）
+	# 也在同一张表里——墙=地形子类，判挡与地形同一个循环（2026-12-22）。
 	if not _terrain_exceptions_ready:
 		_terrain_exceptions_ready = true
 		for reg in nature.pass_regions:
 			if reg.body != null:
 				add_collision_exception_with(reg.body)
 				_pass_blocked[reg] = false
-		for wb in nature.wall_blockers:
-			if is_instance_valid(wb):
-				add_collision_exception_with(wb)
-				_wall_blocked[wb] = false
 	var dir := linear_velocity
 	if dir.length_squared() < 0.0001:
 		return
@@ -2607,17 +2602,6 @@ func _refresh_ballistic_terrain() -> void:
 				remove_collision_exception_with(reg.body)
 			else:
 				add_collision_exception_with(reg.body)
-	for wb in nature.wall_blockers:
-		if not is_instance_valid(wb):
-			continue
-		var want_wall: bool = _ray_entry_wall(wb, from, dir) > altitude + 0.001
-		var was_wall := bool(_wall_blocked.get(wb, false))
-		if want_wall != was_wall:
-			_wall_blocked[wb] = want_wall
-			if want_wall:
-				remove_collision_exception_with(wb)
-			else:
-				add_collision_exception_with(wb)
 
 
 ## 弹道射线进入某地形区域处的当地地面高；射线不经过该区域 → -INF（永不挡）。
@@ -2639,29 +2623,6 @@ func _ray_entry_ground(reg, from: Vector2, dir: Vector2) -> float:
 		return -INF
 	# 入射点沿弹道再进 1px 采样：贴边界处 height_at 才落到区域内侧。
 	return TerrainRulesScript.height_at(nature, from + dir * (best + 1.0))
-
-
-## 弹道射线进入某墙体处的墙高（NatureBlocker 版 _ray_entry_ground）。
-## 墙是常数高（current_height，随血量缩放），入射点采样直接取现值；
-## 已在墙体矩形内 → 取当前墙高（飞越墙顶途中/贴墙顶下坠的帧）。
-## 射线不经过该墙 → -INF（永不挡）。
-func _ray_entry_wall(wb, from: Vector2, dir: Vector2) -> float:
-	if wb.rect.has_point(from):
-		return wb.current_height()
-	var best := INF
-	var r: Rect2 = wb.rect
-	var corners := PackedVector2Array([
-		r.position, Vector2(r.end.x, r.position.y),
-		r.end, Vector2(r.position.x, r.end.y),
-	])
-	for i in 4:
-		var hit = Geometry2D.segment_intersects_segment(
-			from, from + dir * 100000.0, corners[i], corners[(i + 1) % 4])
-		if hit != null:
-			best = minf(best, from.distance_to(Vector2(hit)))
-	if best == INF:
-		return -INF
-	return wb.current_height()
 
 
 func _touching_low_obstacle() -> bool:
@@ -2718,15 +2679,9 @@ func _tick_altitude(delta: float) -> bool:
 	altitude += v_altitude * delta
 	if nature != null:
 		var reg = nature.region_at(global_position)
-		var gated: bool = reg != null and bool(_pass_blocked.get(reg, false))
-		# 墙体同理（2026-12-22 第七码头实证）：已判挡的墙交给接触结算
+		# 已判挡的区域（含墙砖，墙=地形子类）跳过：交给接触结算
 		# （跳弹/解体/撞伤墙），这里抢跑会把墙伤害和跳弹一起吞掉。
-		if not gated:
-			for wb in nature.wall_blockers:
-				if is_instance_valid(wb) and wb.rect.has_point(global_position) \
-						and bool(_wall_blocked.get(wb, false)):
-					gated = true
-					break
+		var gated: bool = reg != null and bool(_pass_blocked.get(reg, false))
 		if not gated and altitude <= TerrainRulesScript.height_at(nature, global_position):
 			_detonate()
 			return true

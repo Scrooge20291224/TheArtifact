@@ -5799,16 +5799,33 @@ EMP 对接手感（散件常常没有可用端口），所以单独决定，不�
   （跳弹/穿甲），否则例外放行（飞越）。每帧重评，接触瞬间收敛正确。
 - **爆炸平面判据保留**：`_airborne_altitude()`（altitude − 地表 ≥ `H_AIR`）只剩一个
   消费者——引爆瞬间爆炸只伤空中平面单位。
-- **弹体 vs 墙（2026-12-22 第七码头实证补全）**：墙 = NatureBlocker（LAYER_NATURE，
-  车的实体阻挡）+ NatureStack 墙高层（height_at 进高度模型）。弹体对**有高度表达**
-  （region 写了 height，max_height > 0）的墙走与地形同款的射线判挡
-  （`_ray_entry_wall`：入射点墙高 > 弹高 → 收例外实体挡弹 → 接触结算跳弹/解体/
-  撞伤墙砖；弹高 ≥ 墙高 → 例外放行从墙顶飞过），差分清单 `nature.wall_blockers`。
-  墙层不建 LAYER_TERRAIN 体、不进 pass_regions（墙不是车能爬的地形，也避免
-  弹体撞墙出现双碰撞体结算竞态）。**墙必须写 height**：零高墙不进判挡清单，
-  保持旧物理阻挡——与按高度模型画的瞄准预览红线打架（本次实证的 bug 本体）。
+- **弹体 vs 墙（2026-12-22 第七码头实证 → 当日二改：墙 = 地形子类）**：
+  用户定音"墙和地形是一样的，只是墙可以破坏，除此之外和地形没有区别"。
+  落地：整面墙 = **一个普通地形高度层**，height 是 `Callable(p)`（`WallRegion.height_at`，
+  逐点砖块感知：完好砖 = 满高×hp/max_hp，塌砖 = 0 = 墙上的洞）——height_at / 视线
+  遮挡 / 黑幕端点射线 / 弹体判挡 / 直射可达全部走同一张层表，**没有墙专用旁路**。
+  砖块 = `no_climb` 通行区域（body = 砖块 NatureBlocker 本体，不另建 TERRAIN 体）：
+  弹体射线判挡与地形同一个循环消费它（入射点墙高 > 弹高 → 收例外 → 接触结算
+  跳弹/解体/撞伤墙砖；弹高 ≥ 墙高 → 例外放行飞越墙顶）；**车辆档位逻辑跳过
+  no_climb**（车不爬墙，砖块本体挡车，塌砖留洞即放行）。
+  **墙必须写 height**：零高墙不建高度层、不进判挡，保持旧物理阻挡——与按高度
+  模型画的瞄准预览红线打架（本次实证的 bug 本体）。
   回归：`tools/tests/wall_ballistic_unit.tscn`（正式 dock 地图，高抛越墙 /
-  低伸撞墙 / 撞伤墙砖 10 项）。
+  低伸撞墙 / 撞伤墙砖 11 项）。
+- **性能（2026-12-22 用户"太卡了"实测修复）**：墙砖曾逐块建高度层（第七码头
+  56 块砖 = 56 层），height_at/LOS 全在 64 层里线性扫描——height_at 50µs/次、
+  los_ok 100µs/次，仅榴弹预览每帧就 250 次 height_at。修复：① 墙砖层合并为
+  整墙一个 Callable 层（64 层 → 6 层）；② `height_layers()`/`_top_layer_with`
+  加缓存与**网格空间索引**（256px cell，层与通行区域各一张，增删层置脏）；
+  ③ `covers()` 去掉 grow() 分配。实测：height_at **27×**（50→1.9µs）、
+  los_ground_reach **11×**、los_ok **15×**（`tools/tests/bench_nature.gd`）。
+- **重复逻辑审计（2026-12-22 用户第 3 条）**：合并 ① 弹体 vs 墙判挡双轨
+  （`_ray_entry_wall` 并入 `_ray_entry_ground` 同一循环）；② `assembly_destroyed`
+  双发（bake 直接 emit + lifecycle.destroy 各发一次 → bake 统一走
+  `lifecycle.destroy`，destroy 加幂等守卫）；③ 矩形转四角多边形 4 处各写一遍
+  → `TerrainRules.rect_poly`。已识别待办：`_first_stop`（视图预览 8px 采样）
+  与 `direct_fire_reach`（引擎解析判据）是同一"剖面首撞点"判据的两套实现，
+  可日后统一为 `TerrainRules.profile_reach`；LOS 三函数的分段原语已共享，不动。
 - **飞越例外 `_refresh_shell_overheads`**：弹高 > 车顶（当地地表 + chassis_eye）+ 自身半径
   → 对载具例外飞越；空中单位按 |Δalt| > INTERCEPT_TOL 飞越。差分维护例外字典，
   离开邻近范围把例外还回去（否则之后低飞会无声穿过）；出生豁免冲突由

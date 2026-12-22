@@ -465,13 +465,7 @@ static func _build_map(host, map_id: String, inline_regions = null) -> Dictionar
 			# 不会因为一块高地盖在上面就把下层的摩擦掩盖掉。
 			if r.has("friction_multiplier"):
 				hlayer.friction_multiplier = float(r.get("friction_multiplier"))
-			var hpoly := PackedVector2Array([
-				rect.position,
-				Vector2(rect.end.x, rect.position.y),
-				rect.end,
-				Vector2(rect.position.x, rect.end.y),
-			])
-			hlayer.area = hpoly
+			hlayer.area = TerrainRulesScript.rect_poly(rect)
 			# 高度区域的物理阻挡改由通行子区域承担（2026-12-22 静态邻差模型）：
 			# 全部层收齐后 build_pass_regions 统一分解建体（区域级例外切换，
 			# 墙只存在于向上的边上）。这里只挂层数据。
@@ -479,11 +473,11 @@ static func _build_map(host, map_id: String, inline_regions = null) -> Dictionar
 		match NatureMaterialsScript.kind(mat):
 			&"wall":
 				# 墙高填数据：region 的 height 字段 = 墙满高（DESIGN §760）。
-				# **墙必须写 height**（2026-12-22 用户第七码头实证）：统一弹体高度
-				# 模型下，没写 height 的墙 max_height=0 → 不进 pass_regions →
-				# 弹体对它永远没有飞越例外（物理撞 NATURE 层墙体引爆），而瞄准
-				# 预览红线只看高度模型（墙=0 高）会画出"能越过去"的线——两边
-				# 打架。写上高度后判挡/飞越/预览/塌墙缩高全部同源。
+				# **墙必须写 height**（2026-12-22 用户第七码头实证）：没写高度的墙
+				# 不占高度维度，瞄准预览红线（按高度模型）会画出"能越过去"的线，
+				# 物理却把弹挡住——两边打架。写上高度后墙就是一个普通地形高度层
+				# （墙=地形子类，Callable 逐点砖块高度），判挡/飞越/预览/视线全部
+				# 与地形同源；塌砖留洞（高度 0）= 弹和车都能过。
 				var wall_max_h := float(r.get("height", 0.0)) if r.has("height") else 0.0
 				var wall_armor := NatureMaterialsScript.armor(mat)
 				var wall_hp := NatureMaterialsScript.hp(mat)
@@ -494,6 +488,10 @@ static func _build_map(host, map_id: String, inline_regions = null) -> Dictionar
 				var brick_cell := float(r.get("brick", 40.0)) if wall_hp > 0.0 else 0.0
 				var brick_rects: Array = TerrainRulesScript.wall_bricks(
 					rect, brick_cell, BRICK_OVERLAP)
+				# 整面墙一个高度层（墙=地形子类）：有高度的墙才开区域。
+				var wall_state = null
+				if wall_max_h > 0.0 and host.nature != null:
+					wall_state = host._begin_wall_region(rect, wall_max_h)
 				var brick_bodies: Array = []
 				for br in brick_rects:
 					var blocker = host._add_wall(br.get_center(), br.size,
@@ -503,6 +501,8 @@ static func _build_map(host, map_id: String, inline_regions = null) -> Dictionar
 					# 区域索引：持久化时靠它判断"这面墙还在不在"（wall_bodies[i]
 					# 现在是砖块数组，全塌才从副本里删掉这条区域）
 					blocker.set_meta(&"region", i)
+					if wall_state != null:
+						wall_state.add_brick(br, blocker)
 					brick_bodies.append(blocker)
 					# 地图外沿：允许驶出地图的大型载具（§25.17）要和它免碰撞
 					if NatureMaterialsScript.is_boundary(mat):

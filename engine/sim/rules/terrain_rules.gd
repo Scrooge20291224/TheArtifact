@@ -99,7 +99,7 @@ static func rect_envelopes(rects: Array) -> Array:
 static func _outline_segments(comp: Array) -> Array:
 	var polys: Array = []
 	for r in comp:
-		var rp: PackedVector2Array = _rect_poly(r)
+		var rp: PackedVector2Array = rect_poly(r)
 		var kept: Array = []
 		for pg in polys:
 			var m := Geometry2D.merge_polygons(pg, rp)
@@ -118,7 +118,9 @@ static func _outline_segments(comp: Array) -> Array:
 	return out
 
 
-static func _rect_poly(r: Rect2) -> PackedVector2Array:
+## 矩形 → 四角多边形（世界系）。公开工具：墙区域层、砖块通行区域、
+## 高度区域层都在用（2026-12-22 重复逻辑审计：原来三处各写一遍）。
+static func rect_poly(r: Rect2) -> PackedVector2Array:
 	return PackedVector2Array([
 		r.position,
 		Vector2(r.end.x, r.position.y),

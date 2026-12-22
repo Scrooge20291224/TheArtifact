@@ -146,8 +146,10 @@ func break_module(assembly, module) -> void:
 
 ## 整块直接消失：只给抛射体（寿命/低速自毁）这类"没有后续状态"的东西用。
 ## 常规战斗走 damage() 的两段血量，不会调用这里。
+## 幂等守卫（2026-12-22 审计）：模块已被打没（modules 空）的装配体不再重复
+## 发 assembly_destroyed——弹体撞墙曾双发（本函数 + bake 直接 emit）。
 func destroy(assembly) -> void:
-	if not is_instance_valid(assembly):
+	if not is_instance_valid(assembly) or assembly.modules.is_empty():
 		return
 	for m in assembly.modules:
 		m.state = Types.State.DESTROYED

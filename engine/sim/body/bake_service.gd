@@ -868,10 +868,15 @@ func handle_module_destroyed(body, module) -> void:
 		if m != module:
 			rest.append(m)
 	if rest.is_empty():
-		body.modules.clear()
-		if bus != null:
-			bus.assembly_destroyed.emit(body)
-		body.queue_free()
+		# 单一出口（2026-12-22 重复逻辑审计）：走 lifecycle.destroy，
+		# 不在这里直接 emit——弹体撞墙死亡曾同时走本路径与
+		# _destroy_self → lifecycle.destroy，assembly_destroyed 双发。
+		if lifecycle != null:
+			lifecycle.destroy(body)
+		else:
+			if bus != null:
+				bus.assembly_destroyed.emit(body)
+			body.queue_free()
 		return
 	var comps: Array = _components(rest)
 	if comps.size() <= 1:

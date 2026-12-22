@@ -85,15 +85,18 @@ func _ready() -> void:
 		"墙顶高度进高度模型：height_at((620,0)) = %.1f（期望 100）" % h_wall)
 	var h_ground: float = TerrainRulesScript.height_at(sim.nature, Vector2(700.0, FLAT_Y))
 	_ok(h_ground == 0.0, "墙后地面高度仍为 0（%.1f）" % h_ground)
-	_ok(sim.nature.region_at(Vector2(620.0, FLAT_Y)) == null,
-		"墙不进车用通行区域（region_at = null，车的阻挡走 NatureBlocker）")
+	# 墙=地形子类（2026-12-22）：墙砖是 no_climb 通行区域——弹体射线判挡与
+	# 地形同一个循环；车的档位逻辑跳过 no_climb，阻挡由砖块本体承担。
+	var reg_wall = sim.nature.region_at(Vector2(620.0, FLAT_Y))
+	_ok(reg_wall != null and reg_wall.no_climb,
+		"墙砖进通行区域且标记 no_climb（车档位逻辑跳过，弹体判挡消费）")
 	var wall = null
 	for c in sim.get_children():
 		if c is NatureBlockerScript and (c as NatureBlockerScript).rect.has_point(Vector2(620.0, FLAT_Y)):
 			wall = c
 			break
-	_ok(wall != null and sim.nature.wall_blockers.has(wall),
-		"含 (620,0) 的墙砖已登记进弹体判挡清单 wall_blockers")
+	_ok(wall != null and reg_wall != null and reg_wall.body == wall,
+		"墙砖通行区域的 body = 砖块 NatureBlocker 本体（无双碰撞体）")
 	if wall != null:
 		_ok(absf(wall.current_height() - 100.0) < 0.001,
 			"墙砖当前高度 = %.1f（满高 100，随血量缩放口径）" % wall.current_height())

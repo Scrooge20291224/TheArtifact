@@ -26,6 +26,8 @@ const TypesScript = preload("res://engine/core/types.gd")
 const EventBusScript = preload("res://engine/core/event_bus.gd")
 const NatureStackScript = preload("res://engine/sim/world/nature_stack.gd")
 const NatureBlockerScript = preload("res://engine/sim/world/nature_blocker.gd")
+const WallRegionScript = preload("res://engine/sim/world/wall_region.gd")
+const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
 const BakeServiceScript = preload("res://engine/sim/body/bake_service.gd")
 const PlayersScript = preload("res://engine/sim/input/players.gd")
 const LevelLoaderScript = preload("res://game/prefabs/level_loader.gd")
@@ -89,38 +91,39 @@ func _init() -> void:
 ## 返回 loader 的清单（regions/npcs/spawn 等），物理帧由场景树自己推进。
 func load_level(id: StringName) -> Dictionary:
 	_wall_centers.clear()
-	nature.wall_blockers.clear()
+	nature.wall_regions.clear()
 	return LevelLoaderScript.load_level(self, id)
 
 
 ## ---- 宿主契约：墙 ----
-## 墙 = NatureBlocker（可损物理阻挡）+ NatureStack 高度层（视线/通行/弹道共用）。
-## 高度 > 0 的墙把当前高度挂进层里，受击掉血同步刷新（DESIGN §760）。
+## 墙 = 地形子类（2026-12-22 用户定）：整面墙一个高度层（WallRegion 的
+## Callable 逐点砖块高度），砖块本体（NatureBlocker）承担实体阻挡与血量。
 func _add_wall(center: Vector2, size: Vector2, armor := 20.0, hp := 0.0,
 		max_height := 0.0) -> NatureBlockerScript:
 	var blocker := NatureBlockerScript.new()
 	blocker.setup(Rect2(center - size * 0.5, size), armor, hp, max_height)
 	add_child(blocker)
 	_wall_centers.append(center)
+	return blocker
 
+
+## 开一面墙区域：建 WallRegion 状态 + 整墙一个高度层（Callable 逐点高度）。
+## 砖块随后由 loader 逐块 _add_wall + wall_region.add_brick 登记。
+## 没写高度的墙（max_height<=0）不建高度层——只挡不占高度维度（旧行为）。
+func _begin_wall_region(rect: Rect2, max_height: float) -> WallRegionScript:
+	var wr := WallRegionScript.new()
+	wr.rect = rect
+	wr.max_height = max_height
 	var wall_layer := NatureStackScript.Layer.new()
 	wall_layer.id = &"wall"
 	wall_layer.priority = 10
 	wall_layer.blocking = true
-	var poly := PackedVector2Array()
-	for p in blocker.polygon():
-		poly.append(p + center)
-	wall_layer.area = poly
-	if max_height > 0.0:
-		wall_layer.height = blocker.current_height()
-		blocker.height_changed.connect(func(new_h: float) -> void:
-			wall_layer.height = new_h)
-		# 弹体飞越判挡清单（assembly 消费）：零高墙不进——保持旧物理阻挡。
-		nature.wall_blockers.append(blocker)
+	wall_layer.area = TerrainRulesScript.rect_poly(rect)
+	wall_layer.height = Callable(wr, "height_at")
+	wr.layer = wall_layer
 	nature.add_layer(wall_layer)
-	blocker.set_meta(&"nature_layer", wall_layer)
-	blocker.set_meta(&"wall_center", center)
-	return blocker
+	nature.wall_regions.append(wr)
+	return wr
 
 
 ## ---- 宿主契约：矮障碍 ----

@@ -50,6 +50,14 @@ godot --headless --path . res://tools/tests/<domain>_unit.tscn
   墙不进车用通行区域、墙砖登记 wall_blockers 且高度=满高口径、高抛榴弹（顶点 306）
   活着越墙落墙后、低伸榴弹（到墙弹高 27 < 100）在墙面引爆、撞墙结算打伤墙砖。
 
+**墙=地形子类 + 性能批回归（2026-12-22 三改后实测）**：**841 断言全绿**（11 套件复跑：
+wall_ballistic 11 + intercept 9 + projectile_life 8 + arc 11 + level_json 16 +
+event_nature 24 + ballistic_terrain 5 + terrain 219 + view_smoke 32 + strike 59）。
+- `wall_ballistic_unit` 断言更新到统一设计：墙砖 = no_climb 通行区域
+  （body = 砖块 NatureBlocker 本体），撞墙接触结算（跳弹/撞伤墙砖 160→120）保留。
+- 微基准 `tools/tests/bench_nature.gd`：height_at 27×、los_ground_reach 11×、
+  los_ok 15×（详见 DESIGN §27.4 性能段）。
+
 **暂缓项（7 个，全部 preload UI/view 场景，待 view 层里程碑回归）**：
 `deploy_place_unit`（arena.tscn）、`deploy_select_unit`、`evolution_drone_unit`、
 `fleet_assembly_unit`、`fleet_config_unit`、`strategy_fleet_speed`、`netplay_unit`
