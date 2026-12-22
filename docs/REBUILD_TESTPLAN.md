@@ -21,7 +21,14 @@ godot --headless --path . res://tools/tests/<domain>_unit.tscn
 |---|---|---|---|
 | terrain_unit | JSON 用例表（a1–a5c/c1–c12/d1 + 内联 b 批） | **219/219 ✅** | 统一高度模型闭式解、静态邻差通行分档、底盘适应表、LOS 分段剖面、直射平飞、跌落派生 |
 | level_json_unit | **JSON 加载关卡**（levels/maps/npcs/modules 四表） | **16/16 ✅** | 内容管线根优先级、数据→实体（NPC→装配体→活核）、墙体布场、烘焙链路、物理稳定 30 帧 |
-| 19 个域单测 | 场景表驱动 | 见下表 | 装配/部署/进化/舰队/IFF/富尔顿/母舰/联机协议/战略 |
+| 12 个纯 sim 域单测 | 场景表驱动 | **523/523 ✅**（12 套全绿） | 装配烘焙 106 / 事件区 24 / 进化 38 / 富尔顿 37+53 / IFF 29 / 学习AI 42 / 三态 16 / 母舰 23 / 舰队账本 42 / 战略图 54 / 打击流程 59 |
+
+**本轮合计 758 断言全绿。**
+
+**暂缓项（7 个，全部 preload UI/view 场景，待 view 层里程碑回归）**：
+`deploy_place_unit`（arena.tscn）、`deploy_select_unit`、`evolution_drone_unit`、
+`fleet_assembly_unit`、`fleet_config_unit`、`strategy_fleet_speed`、`netplay_unit`
+（HUD/策略图/车库场景）——表现层职责不在本轮验收范围，场景重建后逐个恢复。
 
 ## 19 个域单测清单（每层落地后全量重跑）
 
