@@ -89,6 +89,7 @@ func _init() -> void:
 ## 返回 loader 的清单（regions/npcs/spawn 等），物理帧由场景树自己推进。
 func load_level(id: StringName) -> Dictionary:
 	_wall_centers.clear()
+	nature.wall_blockers.clear()
 	return LevelLoaderScript.load_level(self, id)
 
 
@@ -114,6 +115,8 @@ func _add_wall(center: Vector2, size: Vector2, armor := 20.0, hp := 0.0,
 		wall_layer.height = blocker.current_height()
 		blocker.height_changed.connect(func(new_h: float) -> void:
 			wall_layer.height = new_h)
+		# 弹体飞越判挡清单（assembly 消费）：零高墙不进——保持旧物理阻挡。
+		nature.wall_blockers.append(blocker)
 	nature.add_layer(wall_layer)
 	blocker.set_meta(&"nature_layer", wall_layer)
 	blocker.set_meta(&"wall_center", center)

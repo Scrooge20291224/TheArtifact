@@ -155,12 +155,14 @@ func _v3_slope_climb() -> void:
 		await get_tree().process_frame
 		ContentResolver.set_level_file("")
 		return
-	# 放到南坡坡脚，车头朝北（沿坡纵向爬上台顶）；本用例只验地形通行，切回键盘转向
+	# 放到南坡坡脚，车头朝北（沿坡纵向爬上台顶）；本用例只验地形通行，切回键盘转向。
+	# 2026-12-22 车尾加了半自动炮（w4_semiauto），车长 ~220px：车心放 780 时
+	# 车尾（南端）伸到 y≈906，会压进南边界墙内缘（860）卡死起步——按车长北移。
 	for m in p.modules:
 		if String(m.def.id) == "core:demo_hull":
 			p.set_signal_override(m, &"turn", null, &"")
 			break
-	p.position = Vector2(-50.0, 780.0)
+	p.position = Vector2(-50.0, 730.0)
 	p.rotation = deg_to_rad(-90.0)
 	for i in 5:
 		await get_tree().physics_frame
@@ -230,6 +232,10 @@ func _v4_weapon_fire() -> void:
 	InputSourcesScript.mouse_world_override = Vector2.INF
 	_ok(req[0] >= 1, "左键开火发出 bullet_requested（%d 次）" % req[0])
 	_ok(saw_bullet, "CombatService 烘焙出弹体装配体（core:grenade / shell_grenade_flat）")
-	_ok(wall.hp < hp0, "榴弹命中靶墙并结算爆炸伤害（%.1f → %.1f）" % [hp0, wall.hp])
+	# 2026-12-22 半自动炮上车：直射弹与榴弹联合火力常把靶墙直接打爆（墙 freed）。
+	# 墙被摧毁是比"扣血"更强的命中证据，两者都算通过。
+	_ok(not is_instance_valid(wall) or wall.hp < hp0,
+		"火力命中靶墙并结算伤害（%.1f → %s）" % [hp0,
+			"已摧毁" if not is_instance_valid(wall) else "%.1f" % wall.hp])
 	view.queue_free()
 	await get_tree().process_frame

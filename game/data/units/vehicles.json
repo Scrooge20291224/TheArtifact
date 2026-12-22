@@ -1,4 +1,4 @@
-﻿{
+{
 	"schema": 3,
 	"comment": "载具 prefab：一辆车 = 一份『模块 id + 接在谁的哪个口上』清单。模块本体在 modules.json，这里只决定谁接谁的口、每台车自己的涂装与炮塔参数。**位姿不写坐标**：`mate` = {to: 模块下标, self: 自己的口, other: 对方的口}，位置与旋转由 `ModuleDef.mated_xform` 现算（两个端口点重合、法线相反）——出厂构建、装配间加装、游戏内对接是同一套端口判据，叠一点点不算装上。role 标出车体（核心）与炮塔。overrides 的键同样是模块字段名（polygon / color / barrel_len …）；ability 是特例，把一段参数写进这辆车的炮塔能力。",
 	"vehicles": [
@@ -295,7 +295,7 @@
 		{
 			"id": "player_demo",
 			"label": "玩家车（第七码头）",
-			"comment": "概念示例关的玩家车出厂清单。第一块是车体（核心），控制器挂它；其余每块的位姿都由 `mate` 端口榫接算出来（车首、侧裙、主炮、车尾近防塔）。主炮接在首上装甲的 front 口上（车体 front 口先给首上），所以炮基座落在车头外侧——这是端口对端口的必然结果，不是叠在车体里。vision = 玩家视野半径（黑幕）。wiring = 出厂接线：车体 turn 的输入改由自己的 steer 输出供给（鼠标驾驶），删掉这条就回到键盘 A/D。wiring 用角色名寻址（hull），不写下标，清单增删模块时不用改接线。车尾近防塔（w3_ciws_turret）是这台车的**固有配置**，不是某一关的赠品——放在这里，出厂/装配间/战术关三处看到的是同一台车。",
+			"comment": "概念示例关的玩家车出厂清单。第一块是车体（核心），控制器挂它；其余每块的位姿都由 `mate` 端口榫接算出来（车首、侧裙、主炮、车尾近防塔）。主炮接在首上装甲的 front 口上（车体 front 口先给首上），所以炮基座落在车头外侧——这是端口对端口的必然结果，不是叠在车体里。vision = 玩家视野半径（黑幕）。wiring = 出厂接线：车体 turn 的输入改由自己的 steer 输出供给（鼠标驾驶），删掉这条就回到键盘 A/D。wiring 用角色名寻址（hull），不写下标，清单增删模块时不用改接线。车尾近防塔（w3_ciws_turret）是这台车的**固有配置**，不是某一关的赠品——放在这里，出厂/装配间/战术关三处看到的是同一台车。半自动炮（w4_semiauto）串在车尾无线模块后面（2026-12-22 用户要直射武器 + 射击模式切换）：can_aa 直射炮，X 键或左下角武器面板点击切换对空/对地。",
 			"vision": 1500,
 			"modules": [
 				{"module": "core:demo_hull", "role": "hull"},
@@ -304,7 +304,8 @@
 				{"module": "core:demo_skirt", "mate": {"to": 0, "self": "top", "other": "bottom"}},
 				{"module": "core:demo_glacis", "mate": {"to": 0, "self": "rear", "other": "front"}},
 				{"module": "core:w3_ciws_turret", "mate": {"to": 0, "self": "base", "other": "rear"}},
-				{"module": "core:wl1_link", "mate": {"to": 5, "self": "front", "other": "rear"}}
+				{"module": "core:wl1_link", "mate": {"to": 5, "self": "front", "other": "rear"}},
+				{"module": "core:w4_semiauto", "mate": {"to": 6, "self": "front", "other": "rear"}}
 			],
 			"wiring": [
 				{"module": "hull", "input": "turn", "source": "hull", "output": "steer"}

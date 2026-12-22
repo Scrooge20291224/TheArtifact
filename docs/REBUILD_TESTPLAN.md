@@ -44,6 +44,12 @@ godot --headless --path . res://tools/tests/<domain>_unit.tscn
 - **`projectile_life_unit`**：直射弹无寿命只吃阻力、榴弹真空抛体，8/8。
 - 其余 17 套件零改动全绿——高度模型重构未破坏任何既有行为。
 
+**墙弹道回归（2026-12-22 第七码头越墙实证修复后实测）**：**840 断言全绿**（21 套件，
+上表 9 套复跑全绿 + 新增 `wall_ballistic_unit` 10 项）。
+- **`wall_ballistic_unit`（新增，正式 dock 地图无 NPC）**：墙高进高度模型（height_at=100）、
+  墙不进车用通行区域、墙砖登记 wall_blockers 且高度=满高口径、高抛榴弹（顶点 306）
+  活着越墙落墙后、低伸榴弹（到墙弹高 27 < 100）在墙面引爆、撞墙结算打伤墙砖。
+
 **暂缓项（7 个，全部 preload UI/view 场景，待 view 层里程碑回归）**：
 `deploy_place_unit`（arena.tscn）、`deploy_select_unit`、`evolution_drone_unit`、
 `fleet_assembly_unit`、`fleet_config_unit`、`strategy_fleet_speed`、`netplay_unit`

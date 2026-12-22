@@ -186,10 +186,21 @@ class PassRegion:
 
 var pass_regions: Array = []
 
+## 有高度表达的墙体（NatureBlocker，max_height>0）：弹体飞越判挡的独立清单。
+## 墙不进 pass_regions（墙不是车能爬的地形，车的阻挡走 NatureBlocker 本体）；
+## 弹体在这里按"射线入射点墙高 > 弹高"逐帧差分管理碰撞例外（assembly 消费）。
+## 零高墙（没写 height）不进本表——保持旧物理阻挡行为，见 level_loader 墙注释。
+var wall_blockers: Array = []
+
 
 func build_pass_regions(host: Node = null) -> void:
 	pass_regions.clear()
 	for layer in height_layers():
+		# 墙层跳过：墙的实体阻挡由 NatureBlocker（LAYER_NATURE）承担，
+		# 弹体飞越例外走 wall_blockers 清单（见上）；不建 LAYER_TERRAIN 体，
+		# 否则车会拿到"按档位爬墙"的例外、弹体撞墙会出现双碰撞体结算竞态。
+		if layer.id == &"wall":
+			continue
 		var h = layer.height
 		if h is float or h is int:
 			var reg := PassRegion.new()

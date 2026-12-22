@@ -439,6 +439,12 @@
 			"id": "core:w4_semiauto",
 			"label": "半自动炮",
 			"material": "weapon",
+			"mount": {
+				"ports": [
+					{ "id": "front", "angle": 0 },
+					{ "id": "rear", "angle": 180 }
+				]
+			},
 			"draw": {
 				"polygon": [[-21, -15], [21, -15], [21, 15], [-21, 15]],
 				"color": [0.98, 0.82, 0.35]

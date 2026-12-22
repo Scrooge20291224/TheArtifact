@@ -22,6 +22,7 @@ const SignalViewScript = preload("res://engine/view/signal_view.gd")
 const FxLayerScript = preload("res://engine/net/view/fx_layer.gd")
 const FxScript = preload("res://engine/net/view/fx.gd")
 const AbilitiesScript = preload("res://engine/sim/body/abilities.gd")
+const ModuleDefsScript = preload("res://game/prefabs/module_defs.gd")
 const GameSession = preload("res://game/scenes/game_session.gd")
 const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
 
@@ -46,6 +47,11 @@ var _player_vision := 0.0
 var _cam: Camera2D = null
 var _zoom := 0.8
 var _hud: Label = null
+## 左下角武器面板（2026-12-22 用户定）：列出当前载具全部武器与其射击模式，
+## 点击行切换对空/对地（can_aa 武器才响应，单模式武器点了没效果）。
+## 行是 Button：悬停/点击被面板消费，不会漏进 _unhandled_input 触发开火。
+var _weapon_panel: VBoxContainer = null
+var _weapon_rows: Array = []  # [{btn: Button, ab, module}]，与玩家装配体 abilities 对齐
 var _bounds := Rect2()
 var _ground_cells: Array = []
 var _low_rects: Array = []
@@ -167,6 +173,89 @@ func _build_hud() -> void:
 	_hud.offset_left = 18
 	_hud.offset_top = -34
 	layer.add_child(_hud)
+	_build_weapon_panel(layer)
+
+
+## 左下角武器面板：标题 + 每把武器一行 Button。行文本每帧刷新（模式状态），
+## 行集合只在玩家装配体的武器清单变化时重建（出厂车 abilities 固定，实际只建一次）。
+func _build_weapon_panel(layer: CanvasLayer) -> void:
+	_weapon_panel = VBoxContainer.new()
+	_weapon_panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	_weapon_panel.offset_left = 18
+	_weapon_panel.offset_top = -30
+	_weapon_panel.offset_bottom = -30
+	# 锚在左下角后向上生长：行数变化时面板始终贴着底部
+	_weapon_panel.grow_horizontal = Control.GROW_DIRECTION_END
+	_weapon_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	layer.add_child(_weapon_panel)
+	var title := Label.new()
+	title.text = "── 武器 ──"
+	title.add_theme_font_size_override("font_size", 13)
+	title.add_theme_color_override("font_color", C_DIM)
+	_weapon_panel.add_child(title)
+
+
+## 武器行的显示口径：手控直射炮看 can_aa（对空/对地），榴弹炮只有曲射，
+## 近防塔是自动拦截，抓钩（Fulton 是 Weapon 子类）不算武器不进面板。
+func _weapon_mode_text(ab) -> String:
+	if ab is AbilitiesScript.Weapon:
+		if ab is AbilitiesScript.Howitzer:
+			return "曲射"
+		return ("对空" if ab.aa else "对地") if ab.can_aa else "直射"
+	if ab is AbilitiesScript.TurretAI:
+		return "自动拦截"
+	return ""
+
+
+func _refresh_weapon_panel() -> void:
+	if _weapon_panel == null:
+		return
+	var p = sim.player_assembly
+	if not is_instance_valid(p):
+		_weapon_panel.visible = false
+		_weapon_rows.clear()
+		return
+	_weapon_panel.visible = true
+	# 武器清单： abilities 里挑武器类（排除 Fulton 抓钩这类继承自 Weapon 的非武器）
+	var weapons: Array = []
+	for e in p.abilities:
+		var ab = e["ability"]
+		if ab is AbilitiesScript.Fulton:
+			continue
+		if ab is AbilitiesScript.Weapon or ab is AbilitiesScript.TurretAI:
+			weapons.append({"ab": ab, "module": e["module"]})
+	# 行集合与武器清单不一致（载具换装/首次进入）→ 整体重建
+	if _weapon_rows.size() != weapons.size():
+		for row in _weapon_rows:
+			row["btn"].queue_free()
+		_weapon_rows.clear()
+		for w in weapons:
+			var btn := Button.new()
+			btn.flat = true
+			btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			btn.add_theme_font_size_override("font_size", 15)
+			btn.add_theme_color_override("font_color", C_TEXT)
+			btn.add_theme_color_override("font_disabled_color", C_DIM)
+			var ab = w["ab"]
+			var module = w["module"]
+			var body = p
+			btn.pressed.connect(func() -> void:
+				# 点击切换射击模式：与 X 键同一个入口（trigger 收 KEY_X）。
+				# can_aa 不开的武器 trigger 直接返回 false，点了没效果。
+				if is_instance_valid(body):
+					ab.trigger(body, module, KEY_X)
+				)
+			_weapon_panel.add_child(btn)
+			_weapon_rows.append({"btn": btn, "ab": ab, "module": module})
+	# 每帧刷新行文本与可点态
+	for i in _weapon_rows.size():
+		var row = _weapon_rows[i]
+		var ab = row["ab"]
+		var label: String = ModuleDefsScript.label(weapons[i]["module"].def.id)
+		var mode: String = _weapon_mode_text(ab)
+		var switchable: bool = (ab is AbilitiesScript.Weapon) and ab.can_aa
+		row["btn"].disabled = not switchable
+		row["btn"].text = "%s　%s%s" % [label, mode, "（点击/X 切换）" if switchable else ""]
 
 
 func _update_status() -> void:
@@ -193,18 +282,11 @@ func _update_status() -> void:
 	var reach: float = TerrainRulesScript.direct_fire_reach(
 		sim.nature, p.global_position, dir, dist, eye)
 	var fire_txt := "直射可达" if reach >= dist - 0.5 else "地形挡在 %.0f/%.0f" % [reach, dist]
-	# 武器射击模式（2026-12-22）：有 can_aa 武器才显示，X 切换对空/对地。
-	# 模式是武器能力状态：对空瞄向天空高度、对地瞄向瞄准点地表高度。
-	var mode_txt := ""
-	for e in p.abilities:
-		var ab = e["ability"]
-		if ab is AbilitiesScript.Weapon and not (ab is AbilitiesScript.Howitzer) \
-				and ab.can_aa:
-			mode_txt = "    武器模式：%s（X 切换）" % ("对空" if ab.aa else "对地")
-			break
-	_hud.text = "速度 %4.0f px/s    地面高度 %5.1f    场上装配体 %d\n指针 (%.0f, %.0f)  地表高 %5.1f  %s  距离 %.0f  %s%s" % [
+	# 武器射击模式（2026-12-22）：左下角武器面板逐把列出并支持点击切换（见下）。
+	_refresh_weapon_panel()
+	_hud.text = "速度 %4.0f px/s    地面高度 %5.1f    场上装配体 %d\n指针 (%.0f, %.0f)  地表高 %5.1f  %s  距离 %.0f  %s" % [
 		speed, h, sim.assemblies.size(),
-		mouse.x, mouse.y, sim.nature.height_at(mouse), reg_txt, dist, fire_txt, mode_txt]
+		mouse.x, mouse.y, sim.nature.height_at(mouse), reg_txt, dist, fire_txt]
 	_hud.add_theme_color_override("font_color", C_TEXT)
 
 

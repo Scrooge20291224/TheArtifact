@@ -1,6 +1,6 @@
 {
 	"schema": 1,
-	"comment": "地图表：一张地图 = 一堆『材质 id + 矩形区域』。rect 是 [x, y, 宽, 高]（左上角 + 尺寸，世界坐标）。材质说什么就建什么：wall 建墙、low_obstacle 建矮障碍、ground 只登记区域特性、marker 只放标记。",
+	"comment": "地图表：一张地图 = 一堆『材质 id + 矩形区域』。rect 是 [x, y, 宽, 高]（左上角 + 尺寸，世界坐标）。材质说什么就建什么：wall 建墙、low_obstacle 建矮障碍、ground 只登记区域特性、marker 只放标记。墙必须写 height（满高，随血量缩放）——统一弹体高度模型（DESIGN §27）下弹体撞不撞只看高度模型，没写高度的墙挡弹但预览红线会认为能越（弹高恒高于 0），两边打架。",
 	"maps": [
 		{
 			"id": "dock",
@@ -13,15 +13,15 @@
 				{"material": "wall_boundary", "rect": [-1560, -1560, 60, 3120]},
 				{"material": "wall_boundary", "rect": [1500, -1560, 60, 3120]},
 
-				{"material": "wall", "rect": [-30, -320, 360, 40]},
-				{"material": "wall", "rect": [-30, 280, 360, 40]},
+				{"material": "wall", "rect": [-30, -320, 360, 40], "height": 100},
+				{"material": "wall", "rect": [-30, 280, 360, 40], "height": 100},
 				{"material": "low_obstacle", "rect": [130, -210, 260, 420]},
 
-				{"material": "wall", "rect": [590, -150, 60, 300]},
-				{"material": "wall", "rect": [590, -410, 60, 180]},
-				{"material": "wall", "rect": [590, 230, 60, 180]},
+				{"material": "wall", "rect": [590, -150, 60, 300], "height": 100},
+				{"material": "wall", "rect": [590, -410, 60, 180], "height": 100},
+				{"material": "wall", "rect": [590, 230, 60, 180], "height": 100},
 
-				{"material": "wall", "rect": [910, -210, 240, 40]},
+				{"material": "wall", "rect": [910, -210, 240, 40], "height": 100},
 
 				{"material": "player_spawn", "rect": [-1300, -120, 240, 240]},
 				{"material": "evac_point", "rect": [1180, 380, 240, 240]}

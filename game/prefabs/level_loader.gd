@@ -479,7 +479,11 @@ static func _build_map(host, map_id: String, inline_regions = null) -> Dictionar
 		match NatureMaterialsScript.kind(mat):
 			&"wall":
 				# 墙高填数据：region 的 height 字段 = 墙满高（DESIGN §760）。
-				# 没写 height 的墙 max_height=0 → 只挡不占高度维度，行为零变化。
+				# **墙必须写 height**（2026-12-22 用户第七码头实证）：统一弹体高度
+				# 模型下，没写 height 的墙 max_height=0 → 不进 pass_regions →
+				# 弹体对它永远没有飞越例外（物理撞 NATURE 层墙体引爆），而瞄准
+				# 预览红线只看高度模型（墙=0 高）会画出"能越过去"的线——两边
+				# 打架。写上高度后判挡/飞越/预览/塌墙缩高全部同源。
 				var wall_max_h := float(r.get("height", 0.0)) if r.has("height") else 0.0
 				var wall_armor := NatureMaterialsScript.armor(mat)
 				var wall_hp := NatureMaterialsScript.hp(mat)
