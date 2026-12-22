@@ -3,6 +3,11 @@
 > 原则承接 REBUILD_MAP §5：每层验收不依赖下一层；**测试是抄表不是观察行为**；
 > **回归一律用 JSON 加载关卡/用例的方式运行**——数据表驱动的用例文件与关卡数据同构，
 > 加用例 = 加 JSON，不改测试代码。
+>
+> ⚠️ 运行注意：Steam 版引擎是便携模式（editor_data 在引擎目录）。**编辑器开着时，
+> 新实例会被拽进编辑器/项目管理器模式挂起**（症状：headless 跑测无输出、SSL 版本检查）。
+> 解法：复制 exe 到临时目录跑（editor_data 解除关联），或先关编辑器。
+> 本轮用的副本：`C:\temp\godot_run\godot.exe`。
 
 ## 运行方式（全部 headless，退出码 = 失败条数）
 
@@ -22,8 +27,9 @@ godot --headless --path . res://tools/tests/<domain>_unit.tscn
 | terrain_unit | JSON 用例表（a1–a5c/c1–c12/d1 + 内联 b 批） | **219/219 ✅** | 统一高度模型闭式解、静态邻差通行分档、底盘适应表、LOS 分段剖面、直射平飞、跌落派生 |
 | level_json_unit | **JSON 加载关卡**（levels/maps/npcs/modules 四表） | **16/16 ✅** | 内容管线根优先级、数据→实体（NPC→装配体→活核）、墙体布场、烘焙链路、物理稳定 30 帧 |
 | 12 个纯 sim 域单测 | 场景表驱动 | **523/523 ✅**（12 套全绿） | 装配烘焙 106 / 事件区 24 / 进化 38 / 富尔顿 37+53 / IFF 29 / 学习AI 42 / 三态 16 / 母舰 23 / 舰队账本 42 / 战略图 54 / 打击流程 59 |
+| view_smoke_unit | 场景实例化（菜单 → 对局） | **17/17 ✅** | 菜单关卡清单（内置表+单关文件）、输入映射在位、玩家烘焙（player_demo）、JSON 关卡加载、控制器 7 路、地面高度场采样、60 物理帧稳定 |
 
-**本轮合计 758 断言全绿。**
+**本轮合计 775 断言全绿**（含新增 view 层冒烟 17 条）。
 
 **暂缓项（7 个，全部 preload UI/view 场景，待 view 层里程碑回归）**：
 `deploy_place_unit`（arena.tscn）、`deploy_select_unit`、`evolution_drone_unit`、

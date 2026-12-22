@@ -1,0 +1,253 @@
+extends Node2D
+
+## 对局视图（v0.0.5 重构 view 层 M1 最小闭环，REBUILD_MAP M1）。
+##
+## 职责只有四件，多一件都不做（反向边教训：arena.gd 6200 行就是这么开始的）：
+##   1. 造玩家（vehicles.json 的 player_demo 出厂清单，数据驱动）并接 Human 输入；
+##   2. 从 JSON 加载关卡（与回归测试同一条 load_level 路）；
+##   3. 画地面：统一高度模型的**可视化**——按 nature.height_at 采样上色，
+##      斜坡分档/高台一肉眼可见（这就是通行/视野/曲射三条规则共用的那份数据）；
+##   4. 每物理帧 tick 控制器（玩家 Human + NPC VisionAI 同构），相机追玩家。
+##
+## HUD / 胜负 / 战役流程 / 黑幕是 M2+ 的活，这里只有一行操作提示 + 一行状态。
+
+const TypesScript = preload("res://engine/core/types.gd")
+const ArenaSimScript = preload("res://engine/sim/arena_sim.gd")
+const ArenaSpaceScript = preload("res://engine/sim/world/arena_space.gd")
+const ControllerScript = preload("res://engine/sim/input/controller.gd")
+const InputSourcesScript = preload("res://engine/sim/input/input_sources.gd")
+const VehiclePrefabsScript = preload("res://game/prefabs/vehicles.gd")
+const GameSession = preload("res://game/scenes/game_session.gd")
+
+const MENU_SCENE := "res://game/scenes/main_menu.tscn"
+## 玩家载具出厂清单（vehicles.json）。以后舰队/车库接进来后这里换编队选择。
+const PLAYER_VEHICLE := &"player_demo"
+## 地面采样步长：50px 一格，3000² 场地 = 3600 次采样，只在加载时算一次。
+const GROUND_STEP := 50.0
+
+const C_TEXT := Color(0.92, 0.96, 1.0, 0.96)
+const C_DIM := Color(0.55, 0.63, 0.72, 0.9)
+const C_GROUND := Color(0.10, 0.12, 0.145)
+const C_GROUND_HIGH := Color(0.72, 0.66, 0.46)
+const C_GRID := Color(1.0, 1.0, 1.0, 0.028)
+const C_BOUNDS := Color(0.4, 0.8, 0.9, 0.35)
+const C_LOW := Color(0.045, 0.055, 0.07, 0.92)
+
+var sim = null
+var _cam: Camera2D = null
+var _zoom := 0.8
+var _hud: Label = null
+var _bounds := Rect2()
+var _ground_cells: Array = []
+var _low_rects: Array = []
+
+
+func _ready() -> void:
+	InputSourcesScript.mouse_fire_held = false
+	sim = ArenaSimScript.new()
+	add_child(sim)
+	_spawn_player()
+	var out: Dictionary = sim.load_level(GameSession.level_id)
+	_bounds = _arena_bounds(out)
+	_cache_ground()
+	_collect_low_obstacles()
+	_build_hud()
+	_build_camera(_spawn_point(out))
+	queue_redraw()
+
+
+# ---------------------------------------------------------------- 玩家
+
+## 玩家 = vehicles.json 的 player_demo 出厂清单烘焙成装配体，控制器挂车体核心。
+## 必须赶在 load_level 之前：NPC 的 VisionAI 与出生点回写都读 host.player_assembly。
+func _spawn_player() -> void:
+	var prefab: Dictionary = VehiclePrefabsScript.get_prefab(
+		PLAYER_VEHICLE, TypesScript.Faction.PLAYER)
+	if prefab.is_empty() or prefab.get("specs", []).is_empty():
+		push_error("[view] 玩家载具 %s 造不出来（检查 vehicles.json / modules.json）"
+			% String(PLAYER_VEHICLE))
+		return
+	var asm = sim.bake.spawn_component(prefab["specs"])
+	if asm == null:
+		push_error("[view] 玩家装配体烘焙失败")
+		return
+	var hi := int(prefab.get("hull_index", 0))
+	if hi < 0 or hi >= asm.modules.size():
+		hi = 0
+	asm.controller_module = asm.modules[hi]
+	sim.player_assembly = asm
+	sim.assemblies.append(asm)
+	var ctrl: ControllerScript = ControllerScript.new()
+	ctrl.slot = sim.players.claim_slot()
+	ctrl.players = sim.players
+	ctrl.source = InputSourcesScript.Human.new()
+	ctrl.assemblies = [asm]
+	sim.controllers.append(ctrl)
+
+
+# ---------------------------------------------------------------- 相机 / HUD
+
+func _build_camera(at: Vector2) -> void:
+	_cam = Camera2D.new()
+	_cam.global_position = at
+	_cam.zoom = Vector2(_zoom, _zoom)
+	add_child(_cam)
+	_cam.enabled = true
+	_cam.make_current()
+
+
+func _build_hud() -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = 10
+	add_child(layer)
+	var hint := Label.new()
+	hint.text = "W/S 前进后退    A/D 转向    Q/E 横移    左键开火\n空格手刹    滚轮缩放    Esc 返回菜单"
+	hint.add_theme_font_size_override("font_size", 15)
+	hint.add_theme_color_override("font_color", C_DIM)
+	hint.position = Vector2(18, 14)
+	layer.add_child(hint)
+	_hud = Label.new()
+	_hud.add_theme_font_size_override("font_size", 15)
+	_hud.add_theme_color_override("font_color", C_TEXT)
+	_hud.position = Vector2(18, 0)
+	_hud.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	_hud.offset_left = 18
+	_hud.offset_top = -34
+	layer.add_child(_hud)
+
+
+func _update_status() -> void:
+	if _hud == null:
+		return
+	var p = sim.player_assembly
+	if not is_instance_valid(p):
+		_hud.text = "载具已损毁"
+		_hud.add_theme_color_override("font_color", Color(1.0, 0.5, 0.45))
+		return
+	var speed: float = p.linear_velocity.length()
+	var h: float = sim.nature.height_at(p.global_position)
+	_hud.text = "速度 %4.0f px/s    地面高度 %5.1f    场上装配体 %d" % [
+		speed, h, sim.assemblies.size()]
+	_hud.add_theme_color_override("font_color", C_TEXT)
+
+
+# ---------------------------------------------------------------- 主循环
+
+func _physics_process(delta: float) -> void:
+	if sim == null:
+		return
+	# 控制器统一 tick：玩家 Human 与 NPC VisionAI 走同一个 InputSource 口。
+	# 旧 arena.gd 把这段揉在主循环里，重构后 view 层只做"每帧问一次"。
+	for c in sim.controllers:
+		c.tick(delta)
+	if is_instance_valid(_cam):
+		var target := _cam.global_position
+		if is_instance_valid(sim.player_assembly):
+			target = sim.player_assembly.global_position
+		_cam.global_position = _cam.global_position.lerp(
+			target, clampf(delta * 6.0, 0.0, 1.0))
+	_update_status()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			InputSourcesScript.mouse_fire_held = mb.pressed
+		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
+			_set_zoom(_zoom * 1.1)
+		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
+			_set_zoom(_zoom / 1.1)
+	elif event is InputEventKey and (event as InputEventKey).pressed:
+		var k := event as InputEventKey
+		if k.physical_keycode == KEY_ESCAPE or k.keycode == KEY_ESCAPE:
+			InputSourcesScript.mouse_fire_held = false
+			get_tree().change_scene_to_file(MENU_SCENE)
+
+
+func _set_zoom(v: float) -> void:
+	_zoom = clampf(v, 0.3, 2.5)
+	if is_instance_valid(_cam):
+		_cam.zoom = Vector2(_zoom, _zoom)
+
+
+# ---------------------------------------------------------------- 地面绘制
+
+## 出生点：关卡清单里的 spawn（出生点标记回写），缺了就退玩家当前位置 / 场地中心。
+func _spawn_point(out: Dictionary) -> Vector2:
+	var s = out.get("spawn", null)
+	if s is Vector2:
+		return s
+	var p = sim.player_assembly
+	if is_instance_valid(p):
+		return p.global_position
+	return _bounds.get_center()
+
+
+## 场地：关卡自带 arena_bounds（战役进出口关）就用它，否则按默认战术关内沿。
+func _arena_bounds(out: Dictionary) -> Rect2:
+	var b = out.get("arena_bounds", null)
+	if b is Rect2 and (b as Rect2).size.x > 1.0 and (b as Rect2).size.y > 1.0:
+		return b
+	return ArenaSpaceScript.BOUNDS
+
+
+## 高度场缓存：统一高度模型的可视化。平地一块色，斜坡/高台随高度渐亮——
+## 玩家看到的明暗就是通行/视野/曲射共用的那份 height_at。
+func _cache_ground() -> void:
+	_ground_cells.clear()
+	var max_h := 0.001
+	var rect := _bounds.grow(GROUND_STEP)
+	var x := rect.position.x
+	while x < rect.end.x:
+		var y := rect.position.y
+		while y < rect.end.y:
+			var h: float = sim.nature.height_at(Vector2(x + GROUND_STEP * 0.5,
+				y + GROUND_STEP * 0.5))
+			if h > max_h:
+				max_h = h
+			_ground_cells.append({"r": Rect2(x, y, GROUND_STEP, GROUND_STEP), "h": h})
+			y += GROUND_STEP
+		x += GROUND_STEP
+	for cell in _ground_cells:
+		var h: float = cell["h"]
+		if h <= 0.0:
+			cell["col"] = C_GROUND
+		else:
+			cell["col"] = C_GROUND.lerp(C_GROUND_HIGH,
+				clampf(h / max_h, 0.0, 1.0) * 0.85)
+
+
+## 矮障碍：纯仿真宿主不建视觉节点（arena_sim 注释里的约定），观感归 view 层。
+func _collect_low_obstacles() -> void:
+	_low_rects.clear()
+	for c in sim.get_children():
+		if not (c is StaticBody2D):
+			continue
+		var body := c as StaticBody2D
+		if body.collision_layer & TypesScript.LAYER_LOW_OBSTACLE == 0:
+			continue
+		for cs in body.get_children():
+			if cs is CollisionShape2D and (cs as CollisionShape2D).shape is RectangleShape2D:
+				var shape := (cs as CollisionShape2D).shape as RectangleShape2D
+				_low_rects.append(Rect2(body.position - shape.size * 0.5, shape.size))
+
+
+func _draw() -> void:
+	for cell in _ground_cells:
+		draw_rect(cell["r"], cell["col"], true)
+	# 淡网格：300px 一格，跟战略图"一格 = 一个战术关"的尺度对齐
+	var gx := _bounds.position.x
+	while gx <= _bounds.end.x:
+		draw_line(Vector2(gx, _bounds.position.y), Vector2(gx, _bounds.end.y),
+			C_GRID, 1.0)
+		gx += 300.0
+	var gy := _bounds.position.y
+	while gy <= _bounds.end.y:
+		draw_line(Vector2(_bounds.position.x, gy), Vector2(_bounds.end.x, gy),
+			C_GRID, 1.0)
+		gy += 300.0
+	for r in _low_rects:
+		draw_rect(r, C_LOW, true)
+		draw_rect(r, Color(1.0, 1.0, 1.0, 0.10), false, 1.5)
+	draw_rect(_bounds, C_BOUNDS, false, 2.0)

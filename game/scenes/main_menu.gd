@@ -1,0 +1,180 @@
+extends Control
+
+## 主菜单（v0.0.5 重构 view 层 M1 最小闭环）。
+##
+## 旧项目的入口散在 strategy_map / arena 两层 UI 里，重构后先从这里起步：
+##   内置关卡表（data/levels.json）+ 单关文件（data/levels/*.json）列进清单，
+##   选中 → 记进 GameSession → 切对局场景。对局里按 Esc 原路回来。
+##
+## 加关卡的方式只有一种：往内容目录放 JSON（内置表加一行，或丢一个单关文件），
+## 菜单不用改——这是内容层"数据驱动"的直接体现。
+
+const ContentResolver = preload("res://game/framework/content_resolver.gd")
+const GameSession = preload("res://game/scenes/game_session.gd")
+
+const ARENA_SCENE := "res://game/scenes/arena_view.tscn"
+const LEVELS_PATH := "data/levels.json"
+## 单关文件目录：菜单把这里的 *.json 也列出来（每个文件就是一关）。
+const LEVEL_DIR := "data/levels"
+
+const C_BG := Color(0.07, 0.09, 0.12)
+const C_TEXT := Color(0.92, 0.96, 1.0)
+const C_DIM := Color(0.55, 0.63, 0.72)
+const C_ACCENT := Color(0.35, 0.95, 0.85)
+
+var _list: ItemList
+var _status: Label
+var _open_btn: Button
+var _dialog: FileDialog
+## 清单条目：{id, label, external, path}。external = 用户点名的本地 JSON。
+var _entries: Array = []
+
+
+func _ready() -> void:
+	_build_ui()
+	_refresh_list()
+
+
+# ---------------------------------------------------------------- 界面
+
+func _build_ui() -> void:
+	var bg := ColorRect.new()
+	bg.color = C_BG
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	add_child(bg)
+
+	var title := Label.new()
+	title.text = "TheArtifact · 选择关卡"
+	title.add_theme_font_size_override("font_size", 30)
+	title.add_theme_color_override("font_color", C_TEXT)
+	title.position = Vector2(120, 64)
+	add_child(title)
+
+	var tip := Label.new()
+	tip.text = "关卡是纯 JSON：往内容目录放一份就能被菜单列出来（双击开始）"
+	tip.add_theme_font_size_override("font_size", 14)
+	tip.add_theme_color_override("font_color", C_DIM)
+	tip.position = Vector2(122, 104)
+	add_child(tip)
+
+	_list = ItemList.new()
+	_list.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_list.offset_left = 120
+	_list.offset_right = -120
+	_list.offset_top = 140
+	_list.offset_bottom = -96
+	_list.add_theme_font_size_override("font_size", 17)
+	_list.item_selected.connect(func(_i: int) -> void: _on_start())
+	add_child(_list)
+
+	var row := HBoxContainer.new()
+	row.position = Vector2(120, 0)
+	row.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	row.offset_left = 120
+	row.offset_right = -120
+	row.offset_top = -84
+	row.offset_bottom = -44
+	row.add_theme_constant_override("separation", 14)
+	add_child(row)
+
+	var start := Button.new()
+	start.text = "开始 (Enter)"
+	start.custom_minimum_size = Vector2(160, 40)
+	start.add_theme_font_size_override("font_size", 17)
+	start.pressed.connect(_on_start)
+	row.add_child(start)
+
+	_open_btn = Button.new()
+	_open_btn.text = "打开本地关卡 JSON…"
+	_open_btn.custom_minimum_size = Vector2(200, 40)
+	_open_btn.add_theme_font_size_override("font_size", 17)
+	_open_btn.pressed.connect(_on_open)
+	row.add_child(_open_btn)
+
+	var quit := Button.new()
+	quit.text = "退出"
+	quit.custom_minimum_size = Vector2(120, 40)
+	quit.add_theme_font_size_override("font_size", 17)
+	quit.pressed.connect(func() -> void: get_tree().quit())
+	row.add_child(quit)
+
+	_status = Label.new()
+	_status.add_theme_font_size_override("font_size", 14)
+	_status.add_theme_color_override("font_color", C_DIM)
+	_status.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	_status.offset_left = 120
+	_status.offset_top = -36
+	add_child(_status)
+
+	_dialog = FileDialog.new()
+	_dialog.access = FileDialog.ACCESS_FILESYSTEM
+	_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	_dialog.filters = PackedStringArray(["*.json ; 关卡 JSON"])
+	_dialog.file_selected.connect(_on_level_file)
+	add_child(_dialog)
+
+
+## 重建关卡清单：内置表 levels.json 里的每一关 + data/levels/ 下的单关文件。
+func _refresh_list() -> void:
+	_entries.clear()
+	_list.clear()
+	# 内置关卡表（外部关卡文件生效时置空，让位给用户点名的文件）
+	ContentResolver.set_level_file("")
+	var text := ContentResolver.read_text(LEVELS_PATH)
+	var parsed = JSON.parse_string(text) if not text.is_empty() else null
+	if parsed is Dictionary:
+		for lv in parsed.get("levels", []):
+			if not (lv is Dictionary) or not lv.has("id"):
+				continue
+			_entries.append({"id": String(lv["id"]), "label": String(lv.get("label", lv["id"])),
+				"external": false, "path": ""})
+	# 单关文件：每个文件就是一关，id 以文件内的字段为准
+	for rel in ContentResolver.list_files(LEVEL_DIR):
+		if not rel.ends_with(".json"):
+			continue
+		var t := ContentResolver.read_text(rel)
+		var p = JSON.parse_string(t) if not t.is_empty() else null
+		if not (p is Dictionary) or not p.has("id"):
+			continue
+		_entries.append({"id": String(p["id"]), "label": String(p.get("label", p["id"])),
+			"external": false, "path": ""})
+	for i in _entries.size():
+		var e: Dictionary = _entries[i]
+		_list.add_item("%s    —    %s" % [String(e["label"]), String(e["id"])])
+	if _entries.size() > 0:
+		_list.select(0)
+	_status.text = "共 %d 关" % _entries.size()
+
+
+# ---------------------------------------------------------------- 动作
+
+func _on_start() -> void:
+	var sel := _list.get_selected_items()
+	if sel.is_empty():
+		_status.text = "先在清单里选一关"
+		_status.add_theme_color_override("font_color", Color(1.0, 0.75, 0.4))
+		return
+	var e: Dictionary = _entries[sel[0]]
+	_start_level(String(e["id"]), bool(e["external"]), String(e["path"]))
+
+
+## 开始一关：外部文件走 ContentResolver.set_level_file（它的目录随后成为
+## 最高优先级内容根——关卡自带的子表会用关卡自己那套），内置关卡清空指向。
+func _start_level(id: String, external: bool, path: String) -> void:
+	if external and not path.is_empty():
+		ContentResolver.set_level_file(path)
+	else:
+		ContentResolver.set_level_file("")
+	GameSession.external_file = path if external else ""
+	GameSession.level_id = StringName(id)
+	get_tree().change_scene_to_file(ARENA_SCENE)
+
+
+func _on_open() -> void:
+	_dialog.popup_centered(Vector2i(900, 600))
+
+
+## 用户选了本地关卡 JSON：直接记进会话并进对局（id 用文件名，loader 读的是整个文件）。
+func _on_level_file(path: String) -> void:
+	var id := path.get_file().get_basename()
+	_start_level(id, true, path)

@@ -29,6 +29,10 @@ const NatureBlockerScript = preload("res://engine/sim/world/nature_blocker.gd")
 const BakeServiceScript = preload("res://engine/sim/body/bake_service.gd")
 const PlayersScript = preload("res://engine/sim/input/players.gd")
 const LevelLoaderScript = preload("res://game/prefabs/level_loader.gd")
+## 规则服务：伤害结算与弹体生成。旧项目由 6200 行 arena.gd 手工接线，
+## 重构后收进宿主构造——测试与 view 共用同一份，谁都不会漏接。
+const LifecycleServiceScript = preload("res://engine/sim/rules/lifecycle_service.gd")
+const CombatServiceScript = preload("res://engine/sim/rules/combat_service.gd")
 
 ## 广播总线：系统互不持有引用，全部走这里。
 var bus: EventBusScript
@@ -41,6 +45,9 @@ var assemblies: Array = []
 var controllers: Array = []
 var players: PlayersScript
 var player_assembly = null
+## 伤害结算（模块三态 / 分裂 / 解体）与弹体生成服务。
+var lifecycle = null
+var combat = null
 ## 墙中心（loader 记账，感知/部署校验消费）。
 var _wall_centers: Array = []
 
@@ -58,6 +65,21 @@ func _init() -> void:
 		assemblies.erase(a)
 		if player_assembly == a:
 			player_assembly = null)
+	# 规则服务装配（漏接一条，整条战斗链路就哑火）：
+	#   bake 造件 → lifecycle 结算伤害 → combat 把 bullet_requested 落成弹体。
+	# bake.nature / bake.players 必须在这里挂上：装配体的地形触探与默认输入
+	# 都从 bake 这两个引用取，漏挂的表现是"车动不了、爬坡无反应"。
+	bake.nature = nature
+	bake.players = players
+	lifecycle = LifecycleServiceScript.new()
+	bake.lifecycle = lifecycle
+	lifecycle.bake_ref = weakref(bake)
+	combat = CombatServiceScript.new()
+	combat.host = self
+	combat.bus = bus
+	combat.bake = bake
+	combat.lifecycle = lifecycle
+	bus.bullet_requested.connect(combat.on_bullet_request)
 
 
 ## 从内容 JSON 加载一关（关卡表 data/levels.json 或单关文件 data/levels/<id>.json）。
