@@ -4,6 +4,8 @@ extends RefCounted
 ## 子弹同样是 Artifact：它由 BakeService 烘焙成"单模块装配体"，
 ## 碰撞、伤害、生命周期全部走装配体那一套，没有专属的子弹类。
 
+const TerrainRules = preload("res://engine/sim/rules/terrain_rules.gd")
+
 var host: Node
 var bus = null
 var lifecycle = null
@@ -57,9 +59,14 @@ func spawn_bullet(
 	# 出生当帧就可能接触（炮口埋在别的刚体里），必须把"上一帧速度"同步成出膛速度，
 	# 否则第一次撞击按 0 相对速度结算，伤害恒为 0。
 	asm.prime_motion()
-	# 榴弹的竖直初速：高度不参与 2D 物理，只能从这里注入弹体，由它自己积分
+	# 榴弹的竖直初速：高度不参与 2D 物理，只能从这里注入弹体，由它自己积分。
+	# C6 曲射规则（DESIGN §898）：altitude 是**绝对高度**，出膛起点 = 炮口处的
+	# terrain_height_at；之后每帧与当前点的地形高度比较，崖面/坡面/高台顶面
+	# 自然截住弹道（撞面引爆），反斜面则能越过。平地起点 0，旧行为零回归。
 	if v_altitude != 0.0 and asm.has_altitude:
 		asm.v_altitude = v_altitude
+		var nature = host.get("nature") if host != null else null
+		asm.altitude = TerrainRules.height_at(nature, pos)
 	if bus != null:
 		bus.assembly_spawned.emit(asm)
 

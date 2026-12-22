@@ -2067,7 +2067,7 @@ func _record_impact(o: AssemblyBody, other_shape: int, local_shape: int) -> void
 	# （跳弹与穿透不炸，只有真正"打在东西上"才炸）
 	if collision_damage_enabled and kind == "impact" and _explodes():
 		# 平面按引爆瞬间的实际高度：榴弹在地面高度炸开就只伤地面目标
-		_spawn_explosion(my_module.def, altitude >= Types.H_AIR)
+		_spawn_explosion(my_module.def, _airborne_altitude())
 
 
 ## 在当前位置生成一片爆炸伤害区。它只表达 damage 属性，不改通行与摩擦。
@@ -2455,7 +2455,7 @@ func _refresh_terrain_touch() -> void:
 		for reg in nature.pass_regions:
 			if reg.body != null:
 				add_collision_exception_with(reg.body)
-	if has_altitude and altitude >= Types.H_AIR:
+	if has_altitude and _airborne_altitude():
 		return  # 空中不推进通行判定（飞车明确不做 §792，落地后重新判）
 	var radius: float = clearance_radius()
 	var ring_r: float = radius + maxf(8.0, radius * 0.12) + linear_velocity.length() * 0.05
@@ -2523,19 +2523,35 @@ func _touching_low_obstacle() -> bool:
 	return false
 
 
+## 弹体当前所在点的地表高度（统一高度模型 terrain_height_at）。
+func _ground_altitude() -> float:
+	return TerrainRulesScript.height_at(nature, global_position)
+
+
+## 弹体是否处于"空中层"：判据是**相对地表**高度 ≥ H_AIR，不是绝对高度。
+## 高台上贴地飞的榴弹仍算地面弹；山谷里高抛的榴弹照样进 AIR 层可被对空拦截。
+func _airborne_altitude() -> bool:
+	return altitude - _ground_altitude() >= Types.H_AIR
+
+
 ## 榴弹的高度推进。返回 true 表示本帧已经引爆、调用方必须停止处理。
-## 高度每一帧都在变，层也跟着变：≥ H_AIR 进 AIR（与空中单位/对空弹结算），
-## 低于阈值回地面层（与地形/地面单位结算）。拦截不要求高度相等，只要求同层。
+## C6 曲射规则（DESIGN §898）：altitude 是绝对高度，落点判据为
+## `altitude ≤ terrain_height_at(p)` —— 崖面/坡面/高台/墙高都从同一个高度模型出，
+## 崖面自然挡榴弹、反斜面可打。高度每一帧都在变，层也跟着变：
+## 相对地表 ≥ H_AIR 进 AIR（与空中单位/对空弹结算），低于阈值回地面层。
 func _tick_altitude(delta: float) -> bool:
 	v_altitude -= gravity * delta
 	altitude += v_altitude * delta
-	var airborne := altitude >= Types.H_AIR
+	var ground := _ground_altitude()
+	var airborne := altitude - ground >= Types.H_AIR
 	if airborne and collision_layer != Types.LAYER_AIR:
 		collision_layer = Types.LAYER_AIR
 		collision_mask = Types.LAYER_AIR
 	elif not airborne and collision_layer == Types.LAYER_AIR:
 		_enter_ground_layer()
-	if altitude <= 0.0 and v_altitude < 0.0:
+	# 撞面即炸，不限下降段：从低处打高崖时上升段就会撞进崖面（z < 地表高），
+	# 等同于"撞面引爆"，不该钻进台体内部等到下落才炸。
+	if altitude <= ground:
 		_detonate()
 		return true
 	return false
@@ -2587,7 +2603,7 @@ func _detonate() -> void:
 				def.explode_dps,
 				def.explode_lifetime,
 				lifecycle,
-				altitude >= Types.H_AIR,
+				_airborne_altitude(),
 				def.explode_impulse
 			)
 			# 爆炸的伤害同样归开枪的那一块（弹体已经要没了，不归它）

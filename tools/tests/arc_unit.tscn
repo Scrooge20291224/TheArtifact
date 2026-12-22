@@ -1,0 +1,6 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://tools/tests/arc_unit.gd" id="1_arc"]
+
+[node name="ArcUnit" type="Node2D"]
+script = ExtResource("1_arc")
