@@ -495,6 +495,14 @@ var pierce_ratio := 0.0
 var emp_charge := 0.0
 var pierce_speed_keep := 0.97
 var _age := 0.0
+## 直射弹的平飞高度（统一高度模型 z = 发射车中心高 = 车心地表 + 底盘身高）。
+## 与 LAYER_TERRAIN 的区域代表高度比较，决定这条地形对该弹是否实体挡弹。
+## 2026-12-22 用户定：不再取炮口处地表——长车炮管探出崖沿时，炮口下的地面
+## 比车心低，会把起点压低导致整条弹道判错。
+var ballistic_z := 0.0
+## 发射车中心高度（车心地表 + chassis_eye），由 CombatService.spawn_bullet 注入。
+## -1 = 无发射车（测试直发弹体），回落到旧的炮口取样。
+var origin_center_h := -1.0
 
 ## 榴弹的连续高度（像素）。不参与 2D 刚体物理，只决定三件事：
 ## 进不进 AIR 层、能不能飞越正常墙、什么时候落地引爆。
@@ -1868,6 +1876,17 @@ func _on_body_shape_entered(_rid: RID, other: Node, other_shape: int, local_shap
 ## （现象：子弹停在对方模块边界上，血条一动不动）。
 func prime_motion() -> void:
 	_prev_velocity = linear_velocity
+	if is_ballistic and not has_altitude and nature != null:
+		# 起点 = 发射车中心高（车心地表 + 底盘身高），2026-12-22 用户定。
+		# 无发射车时回落到炮口取样（测试直发弹体）。
+		if origin_center_h >= 0.0:
+			ballistic_z = origin_center_h
+		else:
+			ballistic_z = TerrainRulesScript.height_at(nature, global_position) \
+				+ TerrainRulesScript.EYE_H
+		# 出生当帧就按弹道高度设好地形例外：否则站在高台上开炮，
+		# 子弹会在第一个物理步撞进自己脚下的台体（例外要等下一帧才刷新）。
+		_refresh_ballistic_terrain()
 
 
 ## 非弹道体撞墙：只判极限受力。墙按无限质量算，一次撞击的 Δv 就是法向速度，
@@ -1897,9 +1916,11 @@ func _register_wall_hit(wall: CollisionObject2D, wall_shape: int) -> void:
 	var wall_armor := 20.0
 	if wall is NatureBlocker:
 		wall_armor = (wall as NatureBlocker).armor
+	# 地形高度区（高台/斜坡/凹坑）恒不可贯穿：只有跳弹或解体，不吃装甲比穿透。
+	var is_terrain := (wall.collision_layer & Types.LAYER_TERRAIN) != 0
 	if ricochet_limit_deg > 0.0 and _grazing_angle(v_pre, normal) <= ricochet_limit_deg:
 		kind = "ricochet"
-	elif pierce_ratio > 0.0:
+	elif not is_terrain and pierce_ratio > 0.0:
 		if module != null and module.def.armor >= wall_armor * pierce_ratio:
 			kind = "pierce"
 	# 可破坏墙：撞击伤害走 §6.2 同一口径（ImpactRules.wall_impact_damage），不新增公式。
@@ -2449,6 +2470,19 @@ func _apply_fall_damage(drop: float) -> void:
 func _refresh_terrain_touch() -> void:
 	if nature == null:
 		return
+	# 弹体不走载具的通行档位：一旦中心进入高台区域，车用例外会把台体重新放行，
+	# 子弹便从台体内部直接穿过去。弹体按弹道高度对每条地形区域独立判挡（见下）。
+	if is_ballistic:
+		if has_altitude:
+			# 榴弹由 _tick_altitude 按统一高度模型拦截，2D 地形体一律豁免。
+			if not _terrain_exceptions_ready:
+				_terrain_exceptions_ready = true
+				for reg in nature.pass_regions:
+					if reg.body != null:
+						add_collision_exception_with(reg.body)
+			return
+		_refresh_ballistic_terrain()
+		return
 	# 惰性初始化：对所有通行区域保持碰撞例外（默认态 = 不碰撞，车自由行驶）
 	if not _terrain_exceptions_ready:
 		_terrain_exceptions_ready = true
@@ -2500,6 +2534,62 @@ func _refresh_terrain_touch() -> void:
 				remove_collision_exception_with(reg2.body)
 			else:
 				add_collision_exception_with(reg2.body)
+
+
+## 直射弹 vs 地形高度区（2026-12-22 用户定）：判挡看**发射点出发的弹道射线**，
+## 不看目标区域的静态代表高度。邻接式判定（载具的 PassRegion 档位）暗含
+## "进入者必从相邻区域进入"的假定——对载具成立，对子弹不成立：子弹能否
+## 到达某处取决于炮口射线沿途的地形剖面，与视野遮蔽同源（
+## TerrainRules.direct_fire_reach 是同一判据的解析版）。逐区域求弹道射线
+## 的入射点，入射点的**当地地形高度** > 平飞高度才实体挡弹（崖面接触 →
+## 跳弹/解体照旧）；入射点低于弹道（坡脚、缓坡外缘）保持例外飞越，
+## 飞越途中地形爬升越线由 step_physics 的地面检查就地引爆。
+func _refresh_ballistic_terrain() -> void:
+	# 新弹体默认没有任何例外：先全量加一遍，再由下面的差分收回"入射点
+	# 高于弹道高度"的那些。
+	if not _terrain_exceptions_ready:
+		_terrain_exceptions_ready = true
+		for reg in nature.pass_regions:
+			if reg.body != null:
+				add_collision_exception_with(reg.body)
+				_pass_blocked[reg] = false
+	var dir := linear_velocity
+	if dir.length_squared() < 0.0001:
+		return
+	dir = dir.normalized()
+	var from := global_position
+	for reg in nature.pass_regions:
+		if reg.body == null:
+			continue
+		var want_blocked: bool = _ray_entry_ground(reg, from, dir) > ballistic_z + 0.001
+		var was := bool(_pass_blocked.get(reg, false))
+		if want_blocked != was:
+			_pass_blocked[reg] = want_blocked
+			if want_blocked:
+				remove_collision_exception_with(reg.body)
+			else:
+				add_collision_exception_with(reg.body)
+
+
+## 弹道射线进入某地形区域处的当地地面高；射线不经过该区域 → -INF（永不挡）。
+## 已在区域内 → 取当前位置的地面高（飞越坡面途中的帧）。
+func _ray_entry_ground(reg, from: Vector2, dir: Vector2) -> float:
+	if reg.contains(from):
+		return TerrainRulesScript.height_at(nature, from)
+	var best := INF
+	var poly: PackedVector2Array = reg.poly
+	var n := poly.size()
+	for i in n:
+		var hit = Geometry2D.segment_intersects_segment(
+			from, from + dir * 100000.0, poly[i], poly[(i + 1) % n])
+		if hit != null:
+			var t := from.distance_to(Vector2(hit))
+			if t < best:
+				best = t
+	if best == INF:
+		return -INF
+	# 入射点沿弹道再进 1px 采样：贴边界处 height_at 才落到区域内侧。
+	return TerrainRulesScript.height_at(nature, from + dir * (best + 1.0))
 
 
 func _touching_low_obstacle() -> bool:
@@ -2691,6 +2781,19 @@ func step_physics(delta: float) -> void:
 		if global_position.length_squared() > CULL_RADIUS * CULL_RADIUS:
 			_destroy_self()
 			return
+		# 直射弹的统一高度模型拦截（2026-12-22）：平飞高度 = 炮口地表 + 眼高，
+		# 沿途地形爬升越线即撞面——与 TerrainRules.direct_fire_reach / 视野
+		# 遮蔽同判据。缓坡飞越合法（入射点低于弹道的区段放行例外），越线处就地引爆。
+		# 生效范围限定在**地形通行区域**：已判挡的崖面（碰撞开启）交给物理
+		# 接触结算——隧穿当帧弹体还会留在区域内侧几像素，这里抢跑会把接触
+		# 伤害一起吞掉；墙体高度层（有高度无区域体）由墙自己的碰撞体结算
+		# 撞击/贯穿，贯穿弹穿过墙轮廓也不该被"越线"误引爆。
+		if not has_altitude and nature != null:
+			var reg_cur = nature.region_at(global_position)
+			if reg_cur != null and not bool(_pass_blocked.get(reg_cur, false)) \
+					and TerrainRulesScript.height_at(nature, global_position) > ballistic_z:
+				_detonate()
+				return
 		# 高度推进必须在撞击结算之后：本帧的引爆与切层都以最新高度为准
 		if has_altitude and _tick_altitude(delta):
 			return
@@ -3117,12 +3220,13 @@ func find_module_by_shape_node(node: Node):
 	return _shape_to_module.get(node)
 
 
-## 取某个碰撞体的第 index 个形状节点（用于求命中面的法线）
-func _shape_node_of(body: CollisionObject2D, shape_index: int) -> CollisionShape2D:
+## 取某个碰撞体的第 index 个形状节点（用于求命中面的法线）。
+## 可能是 CollisionShape2D（墙/模块），也可能是 CollisionPolygon2D（地形高度区）。
+func _shape_node_of(body: CollisionObject2D, shape_index: int) -> Node2D:
 	var owner_id := body.shape_find_owner(shape_index)
 	if owner_id < 0:
 		return null
-	return body.shape_owner_get_owner(owner_id) as CollisionShape2D
+	return body.shape_owner_get_owner(owner_id) as Node2D
 
 
 ## 目标形状上"离给定世界点最近的一条边"的外法线。
@@ -3132,19 +3236,26 @@ func _face_normal_at(body: CollisionObject2D, shape_index: int, world_point: Vec
 	var node := _shape_node_of(body, shape_index)
 	if node == null:
 		return Vector2.ZERO
-	var shape := node.shape
-	if shape is CircleShape2D:
-		var n := world_point - node.global_position
-		return n.normalized() if n.length_squared() > 0.0001 else Vector2.ZERO
 	var pts := PackedVector2Array()
-	if shape is ConvexPolygonShape2D:
-		pts = (shape as ConvexPolygonShape2D).points
-	elif shape is RectangleShape2D:
-		var h: Vector2 = (shape as RectangleShape2D).size * 0.5
-		pts = PackedVector2Array([
-			Vector2(-h.x, -h.y), Vector2(h.x, -h.y),
-			Vector2(h.x, h.y), Vector2(-h.x, h.y),
-		])
+	if node is CollisionPolygon2D:
+		# 地形高度区的阻挡体是 CollisionPolygon2D（nature_stack._build_region_bodies）；
+		# 不支持它的话法线恒为 ZERO，子弹撞高台连跳弹/解体都不会登记。
+		pts = (node as CollisionPolygon2D).polygon
+	elif node is CollisionShape2D:
+		var shape := (node as CollisionShape2D).shape
+		if shape is CircleShape2D:
+			var n := world_point - node.global_position
+			return n.normalized() if n.length_squared() > 0.0001 else Vector2.ZERO
+		if shape is ConvexPolygonShape2D:
+			pts = (shape as ConvexPolygonShape2D).points
+		elif shape is RectangleShape2D:
+			var h: Vector2 = (shape as RectangleShape2D).size * 0.5
+			pts = PackedVector2Array([
+				Vector2(-h.x, -h.y), Vector2(h.x, -h.y),
+				Vector2(h.x, h.y), Vector2(-h.x, h.y),
+			])
+		else:
+			return Vector2.ZERO
 	else:
 		return Vector2.ZERO
 	if pts.size() < 3:

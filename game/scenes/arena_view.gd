@@ -22,6 +22,7 @@ const SignalViewScript = preload("res://engine/view/signal_view.gd")
 const FxLayerScript = preload("res://engine/net/view/fx_layer.gd")
 const FxScript = preload("res://engine/net/view/fx.gd")
 const GameSession = preload("res://game/scenes/game_session.gd")
+const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
 
 const MENU_SCENE := "res://game/scenes/main_menu.tscn"
 ## 玩家载具出厂清单（vehicles.json）。以后舰队/车库接进来后这里换编队选择。
@@ -171,8 +172,23 @@ func _update_status() -> void:
 		return
 	var speed: float = p.linear_velocity.length()
 	var h: float = sim.nature.height_at(p.global_position)
-	_hud.text = "速度 %4.0f px/s    地面高度 %5.1f    场上装配体 %d" % [
-		speed, h, sim.assemblies.size()]
+	# 指针地形检查（调试用，2026-12-22）：光标处的统一高度模型读数。
+	# 直射可达与黑幕同源（direct_fire_reach），可用来核对"两种阴影"的通过性：
+	# 可达距离 == 光标距离 → 直射无遮挡；否则显示地形在某 t 处爬升越线。
+	var mouse := get_global_mouse_position()
+	var reg = sim.nature.region_at(mouse)
+	var reg_txt := "平地"
+	if reg != null:
+		reg_txt = "区域高 %.0f（带 %d）" % [reg.height, reg.band]
+	var dist := mouse.distance_to(p.global_position)
+	var dir: Vector2 = (mouse - p.global_position).normalized() if dist > 1.0 else Vector2.RIGHT
+	var eye: float = TerrainRulesScript.chassis_eye(p.chassis)
+	var reach: float = TerrainRulesScript.direct_fire_reach(
+		sim.nature, p.global_position, dir, dist, eye)
+	var fire_txt := "直射可达" if reach >= dist - 0.5 else "地形挡在 %.0f/%.0f" % [reach, dist]
+	_hud.text = "速度 %4.0f px/s    地面高度 %5.1f    场上装配体 %d\n指针 (%.0f, %.0f)  地表高 %5.1f  %s  距离 %.0f  %s" % [
+		speed, h, sim.assemblies.size(),
+		mouse.x, mouse.y, sim.nature.height_at(mouse), reg_txt, dist, fire_txt]
 	_hud.add_theme_color_override("font_color", C_TEXT)
 
 

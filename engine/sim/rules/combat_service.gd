@@ -52,6 +52,15 @@ func spawn_bullet(
 		asm.ignore_core = owner_core
 		asm.position = pos
 		asm.release_exception_when_clear(owner_body)
+		# 弹丸起点高度（2026-12-22 用户定）：**统一取发射车中心高度**
+		# = 车心地表 + 底盘身高（chassis_eye）。长车炮管探出崖沿时炮口悬在
+		# 低位地面上空，按炮口取样会把起点压低、整条弹道判错；车心不受
+		# 炮管朝向影响，是稳定的发射高度基准。直射（ballistic_z）与曲射
+		# （altitude 出膛起点）走同一个数。
+		var nature0 = host.get("nature") if host != null else null
+		if nature0 != null:
+			asm.origin_center_h = TerrainRules.height_at(nature0, owner_body.global_position) \
+				+ TerrainRules.chassis_eye(owner_body.chassis)
 	else:
 		asm.position = pos
 	# 例外：出生初始化。之后一切由物理引擎和碰撞规则接管
@@ -60,13 +69,17 @@ func spawn_bullet(
 	# 否则第一次撞击按 0 相对速度结算，伤害恒为 0。
 	asm.prime_motion()
 	# 榴弹的竖直初速：高度不参与 2D 物理，只能从这里注入弹体，由它自己积分。
-	# C6 曲射规则（DESIGN §898）：altitude 是**绝对高度**，出膛起点 = 炮口处的
-	# terrain_height_at；之后每帧与当前点的地形高度比较，崖面/坡面/高台顶面
-	# 自然截住弹道（撞面引爆），反斜面则能越过。平地起点 0，旧行为零回归。
+	# C6 曲射规则（DESIGN §898）：altitude 是**绝对高度**，出膛起点 =
+	# 发射车中心高度（有发射车时，2026-12-22 统一定）或炮口处 terrain_height_at
+	# （无发射车的回落）；之后每帧与当前点的地形高度比较，崖面/坡面/高台顶面
+	# 自然截住弹道（撞面引爆），反斜面则能越过。
 	if v_altitude != 0.0 and asm.has_altitude:
 		asm.v_altitude = v_altitude
-		var nature = host.get("nature") if host != null else null
-		asm.altitude = TerrainRules.height_at(nature, pos)
+		if asm.origin_center_h >= 0.0:
+			asm.altitude = asm.origin_center_h
+		else:
+			var nature = host.get("nature") if host != null else null
+			asm.altitude = TerrainRules.height_at(nature, pos)
 	if bus != null:
 		bus.assembly_spawned.emit(asm)
 
