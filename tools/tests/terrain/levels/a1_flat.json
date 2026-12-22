@@ -1,0 +1,17 @@
+{
+	"schema": 1,
+	"comment": "A1 手工验证关：平地。所有点 terrain_height_at(p)=0，旧行为零回归。加载方式：启动参数 -- --level res://tools/tests/terrain/levels/a1_flat.json，或在 lobby 里填这个文件路径。开车绕场一圈，确认没有任何地形高度造成的异常阻挡/弹跳。",
+	"id": "a1_flat",
+	"label": "A1 · 平地基线",
+	"map": "a1_flat",
+	"mode": "freeplay",
+	"regions": [
+		{"material": "ground", "rect": [-1200, -900, 2400, 1800]},
+		{"material": "wall_boundary", "rect": [-1200, -900, 2400, 40]},
+		{"material": "wall_boundary", "rect": [-1200, 860, 2400, 40]},
+		{"material": "wall_boundary", "rect": [-1200, -900, 40, 1800]},
+		{"material": "wall_boundary", "rect": [1160, -900, 40, 1800]},
+		{"material": "player_spawn", "rect": [-200, -120, 240, 240]}
+	],
+	"npcs": []
+}

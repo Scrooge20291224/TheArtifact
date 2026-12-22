@@ -1,0 +1,120 @@
+class_name ArenaSim
+extends Node2D
+
+## 纯仿真宿主（v0.0.5 重构起点，REBUILD_MAP M0）。
+##
+## 职责边界（反向边教训第 5 条的正面回答）：
+##   旧项目把宿主写成 6200 行的 arena.gd——引擎/内容/HUD/战役四层职责混在一起，
+##   验收只能读它。新架构从这里开始拆：
+##   - 本文件只实现 `level_loader` 的宿主契约（数据层对仿真层的最小依赖面），
+##     加上仿真自身的驱动（装配体登记、EventBus 转发）；
+##   - 不含 HUD、不含黑幕绘制、不含战役流程——表现层归 view/，战役层归 strategy/；
+##   - 数据全部来自 content JSON（关卡/地图/模块/材质），本文件零硬编码内容。
+##
+## 宿主契约（level_loader 只读这些）：
+##   bake            BakeService      烘焙服务（造模块/装配体）
+##   assemblies      Array            活装配体清单
+##   controllers     Array            输入控制器（人/AI 同构）
+##   players         Players          槽位管理
+##   player_assembly AssemblyBody     玩家装配体（可 null）
+##   nature          NatureStack      地形高度/遮挡栈
+##   nature_rects()  Array            墙矩形（感知用）
+##   _add_wall(...)  NatureBlocker    loader 摆墙
+##   _add_low_obstacle(...)           loader 摆矮障碍
+
+const TypesScript = preload("res://engine/core/types.gd")
+const EventBusScript = preload("res://engine/core/event_bus.gd")
+const NatureStackScript = preload("res://engine/sim/world/nature_stack.gd")
+const NatureBlockerScript = preload("res://engine/sim/world/nature_blocker.gd")
+const BakeServiceScript = preload("res://engine/sim/body/bake_service.gd")
+const PlayersScript = preload("res://engine/sim/input/players.gd")
+const LevelLoaderScript = preload("res://game/prefabs/level_loader.gd")
+
+## 广播总线：系统互不持有引用，全部走这里。
+var bus: EventBusScript
+## 地形高度/遮挡栈（统一高度模型的唯一入口）。
+var nature: NatureStackScript
+## 烘焙服务：模块定义 → 物理刚体。
+var bake: BakeServiceScript
+## 活装配体清单（主循环逐帧驱动的实体集）。
+var assemblies: Array = []
+var controllers: Array = []
+var players: PlayersScript
+var player_assembly = null
+## 墙中心（loader 记账，感知/部署校验消费）。
+var _wall_centers: Array = []
+
+
+func _init() -> void:
+	bus = EventBusScript.new()
+	nature = NatureStackScript.new()
+	bake = BakeServiceScript.new(self)
+	players = PlayersScript.new()
+	# EventBus 的装配体生命周期事件 → 登记簿维护（唯一入口，避免散落监听）
+	bus.assembly_spawned.connect(func(a) -> void:
+		if not assemblies.has(a):
+			assemblies.append(a))
+	bus.assembly_destroyed.connect(func(a) -> void:
+		assemblies.erase(a)
+		if player_assembly == a:
+			player_assembly = null)
+
+
+## 从内容 JSON 加载一关（关卡表 data/levels.json 或单关文件 data/levels/<id>.json）。
+## 返回 loader 的清单（regions/npcs/spawn 等），物理帧由场景树自己推进。
+func load_level(id: StringName) -> Dictionary:
+	_wall_centers.clear()
+	return LevelLoaderScript.load_level(self, id)
+
+
+## ---- 宿主契约：墙 ----
+## 墙 = NatureBlocker（可损物理阻挡）+ NatureStack 高度层（视线/通行/弹道共用）。
+## 高度 > 0 的墙把当前高度挂进层里，受击掉血同步刷新（DESIGN §760）。
+func _add_wall(center: Vector2, size: Vector2, armor := 20.0, hp := 0.0,
+		max_height := 0.0) -> NatureBlockerScript:
+	var blocker := NatureBlockerScript.new()
+	blocker.setup(Rect2(center - size * 0.5, size), armor, hp, max_height)
+	add_child(blocker)
+	_wall_centers.append(center)
+
+	var wall_layer := NatureStackScript.Layer.new()
+	wall_layer.id = &"wall"
+	wall_layer.priority = 10
+	wall_layer.blocking = true
+	var poly := PackedVector2Array()
+	for p in blocker.polygon():
+		poly.append(p + center)
+	wall_layer.area = poly
+	if max_height > 0.0:
+		wall_layer.height = blocker.current_height()
+		blocker.height_changed.connect(func(new_h: float) -> void:
+			wall_layer.height = new_h)
+	nature.add_layer(wall_layer)
+	blocker.set_meta(&"nature_layer", wall_layer)
+	blocker.set_meta(&"wall_center", center)
+	return blocker
+
+
+## ---- 宿主契约：矮障碍 ----
+## 只挡"爬不上去"的底盘，不挡视线、不挡射击（LAYER_LOW_OBSTACLE 独立成层的理由）。
+## 纯仿真宿主不建视觉节点——观感归表现层。
+func _add_low_obstacle(center: Vector2, size: Vector2) -> void:
+	var body := StaticBody2D.new()
+	body.position = center
+	body.collision_layer = TypesScript.LAYER_LOW_OBSTACLE
+	body.collision_mask = 0
+	var cs := CollisionShape2D.new()
+	var shape := RectangleShape2D.new()
+	shape.size = size
+	cs.shape = shape
+	body.add_child(cs)
+	add_child(body)
+
+
+## ---- 宿主契约：墙矩形 ----
+func nature_rects() -> Array:
+	var out: Array = []
+	for c in get_children():
+		if c is NatureBlockerScript:
+			out.append(c.rect)
+	return out

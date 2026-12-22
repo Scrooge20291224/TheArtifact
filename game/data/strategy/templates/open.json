@@ -1,0 +1,13 @@
+{
+	"schema": 1,
+	"comment": "战略格模板 · 开阔地：船坞空场 + 两台侦察车。战略地图首次访问某格时，这一份会被复制成该格的战术关文件（id / label / _strategy 由引擎改写），字段与 data/levels/<id>.json 完全一致。",
+	"id": "strategy_open",
+	"label": "战略格 · 开阔地",
+	"map": "shipyard",
+	"mode": "story",
+	"player_rot": 0,
+	"npcs": [
+		{"npc": "hunter_scout", "pos": [900, 420], "face": "center"},
+		{"npc": "hunter_scout", "pos": [1000, -380], "face": "center"}
+	]
+}

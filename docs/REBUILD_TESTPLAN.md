@@ -1,0 +1,64 @@
+# 重构回归测试计划（v0.0.5 分支，2026-12-22）
+
+> 原则承接 REBUILD_MAP §5：每层验收不依赖下一层；**测试是抄表不是观察行为**；
+> **回归一律用 JSON 加载关卡/用例的方式运行**——数据表驱动的用例文件与关卡数据同构，
+> 加用例 = 加 JSON，不改测试代码。
+
+## 运行方式（全部 headless，退出码 = 失败条数）
+
+```sh
+# 地形/规则单测（A/B/C/D 批，JSON 用例表驱动）
+godot --headless --path . res://tools/tests/terrain/terrain_unit.tscn
+# 关卡 JSON 加载回归（内容层验收，E 批）
+godot --headless --path . res://tools/tests/level_json_unit.tscn
+# 逐域单元测试（E1 等价回归，19 个场景）
+godot --headless --path . res://tools/tests/<domain>_unit.tscn
+```
+
+## 当前状态（本轮重构落地后实测）
+
+| 套件 | 方式 | 结果 | 覆盖 |
+|---|---|---|---|
+| terrain_unit | JSON 用例表（a1–a5c/c1–c12/d1 + 内联 b 批） | **219/219 ✅** | 统一高度模型闭式解、静态邻差通行分档、底盘适应表、LOS 分段剖面、直射平飞、跌落派生 |
+| level_json_unit | **JSON 加载关卡**（levels/maps/npcs/modules 四表） | **16/16 ✅** | 内容管线根优先级、数据→实体（NPC→装配体→活核）、墙体布场、烘焙链路、物理稳定 30 帧 |
+| 19 个域单测 | 场景表驱动 | 见下表 | 装配/部署/进化/舰队/IFF/富尔顿/母舰/联机协议/战略 |
+
+## 19 个域单测清单（每层落地后全量重跑）
+
+| 套件 | 域 | 断言要点 |
+|---|---|---|
+| assembly_bay_unit | B2/B7 | 烘焙质心/惯量、BuildPlan 吸附 |
+| deploy_place_unit / deploy_select_unit | G2 | 出击编队布场 |
+| event_nature_unit | A7 | 事件区注册表 |
+| evolution_unit / evolution_drone_unit | F5 | 进化换壳、xp 记账 |
+| fleet_assembly_unit / fleet_config_unit | F1/F2 | 舰队账本、装配中心 |
+| fulton_unit / fulton_ability_unit | F4 | 富尔顿纯函数结算 |
+| iff_unit | E8 | 归属派生、IFF 三档 |
+| learning_ai_unit | F5 | 学习 AI 记账 |
+| module_switch_unit | B4 | 三态切换 |
+| mothership_unit | G3 | 母舰墙/地板转化 |
+| netplay_unit | H | 快照/命令/def registry 协议 |
+| player_fleet_unit | F1 | 载具/库存/资源桶 |
+| strategy_fleet_speed | F1 | 60s 匀加速巡航 |
+| strategy_unit / strike_unit | G1/G6 | 战略图、打击流程 |
+
+## 分层验收门槛（对应 REBUILD_MAP §5 里程碑）
+
+- **M0 世界+造物**：terrain_unit 219 全绿（三探针逐位比对）+ level_json_unit 数据表全绿 + 动量守恒（合并/分裂）。
+- **M1 三基本规则**：terrain_unit C/D 批（视野/直射/通行）+ 曲射 JSON 用例新增（弹道弧 z(t) vs terrain_height_at，撞面引爆在墙边界）+ 东崖挡/楔面低进高挡的结构性断言。
+- **M2 控制与感知**：iff/learning_ai/unit 系全绿；黑幕/感知 JSON 几何用例。
+- **M3 控制拓扑**：新增 connected_by 逻辑森林 JSON 用例（新写，无历史包）。
+- **M4–M6**：fleet/strategy/netplay 套件全绿后逐层解锁。
+
+## 加用例协议（与旧项目一致）
+
+1. 写 JSON 用例（地形→`tools/tests/terrain/cases/<id>.json`；关卡→`game/data/levels/` 或 levels.json）；
+2. 跑对应套件看红；
+3. 实现/修纯函数转绿；
+4. 全量回归 + 手测点核对。
+
+## 本轮明确不做（留给后续里程碑）
+
+- 表现层（arena.gd 6200 行的 HUD/黑幕/绘制职责——将由 view/ 层新建，不在回归范围）；
+- 联机实战对局（netplay_unit 只测协议纯函数）；
+- 战役 UI 场景（strategy 纯函数已入回归）。

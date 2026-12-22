@@ -1,0 +1,324 @@
+﻿{
+	"schema": 3,
+	"comment": "载具 prefab：一辆车 = 一份『模块 id + 接在谁的哪个口上』清单。模块本体在 modules.json，这里只决定谁接谁的口、每台车自己的涂装与炮塔参数。**位姿不写坐标**：`mate` = {to: 模块下标, self: 自己的口, other: 对方的口}，位置与旋转由 `ModuleDef.mated_xform` 现算（两个端口点重合、法线相反）——出厂构建、装配间加装、游戏内对接是同一套端口判据，叠一点点不算装上。role 标出车体（核心）与炮塔。overrides 的键同样是模块字段名（polygon / color / barrel_len …）；ability 是特例，把一段参数写进这辆车的炮塔能力。",
+	"vehicles": [
+		{
+			"id": "scout",
+			"label": "S-1 侦察车",
+			"ai": {"vision": 1350, "stop": 270, "brake": 150},
+			"modules": [
+				{
+					"module": "core:hull_track",
+					"role": "hull",
+					"overrides": {
+						"polygon": [[-30, -14], [22, -14], [30, -7], [30, 7], [22, 14], [-30, 14]],
+						"color": [0.86, 0.48, 0.30]
+					}
+				},
+				{
+					"module": "core:skirt",
+					"mate": {"to": 0, "self": "bottom", "other": "top"},
+					"overrides": {
+						"polygon": [[-26, 0], [-21, -4.5], [21, -4.5], [26, 0], [21, 4.5], [-21, 4.5]]
+					}
+				},
+				{
+					"module": "core:skirt",
+					"mate": {"to": 0, "self": "top", "other": "bottom"},
+					"overrides": {
+						"polygon": [[-26, 0], [-21, -4.5], [21, -4.5], [26, 0], [21, 4.5], [-21, 4.5]]
+					}
+				},
+				{"module": "core:glacis", "mate": {"to": 0, "self": "rear", "other": "front"}},
+				{"module": "core:engine_deck", "mate": {"to": 0, "self": "front", "other": "rear"}},
+				{
+					"module": "core:turret_base",
+					"role": "turret",
+					"mate": {"to": 3, "self": "rear", "other": "front"},
+					"overrides": {
+						"polygon": [[-14, -10], [12, -10], [16, 0], [12, 10], [-14, 10], [-16, 0]],
+						"barrel_len": 24.0,
+						"barrel_width": 7.0,
+						"ability": {
+							"bullet": "core:bullet",
+							"bullet_speed": 900,
+							"fire_interval": 0.4,
+							"range_max": 560,
+							"turret_rate_deg": 360
+						}
+					}
+				}
+			]
+		},
+		{
+			"id": "mbt",
+			"label": "M-7 主战坦克",
+			"ai": {"vision": 1400, "stop": 390, "brake": 180},
+			"modules": [
+				{
+					"module": "core:hull_track",
+					"role": "hull",
+					"overrides": {
+						"polygon": [[-38, -19], [26, -19], [38, -11], [38, 11], [26, 19], [-38, 19]],
+						"color": [0.78, 0.28, 0.24]
+					}
+				},
+				{
+					"module": "core:skirt",
+					"mate": {"to": 0, "self": "bottom", "other": "top"},
+					"overrides": {
+						"polygon": [[-34, 0], [-29, -4.5], [29, -4.5], [34, 0], [29, 4.5], [-29, 4.5]]
+					}
+				},
+				{
+					"module": "core:skirt",
+					"mate": {"to": 0, "self": "top", "other": "bottom"},
+					"overrides": {
+						"polygon": [[-34, 0], [-29, -4.5], [29, -4.5], [34, 0], [29, 4.5], [-29, 4.5]]
+					}
+				},
+				{"module": "core:glacis", "mate": {"to": 0, "self": "rear", "other": "front"}},
+				{"module": "core:engine_deck", "mate": {"to": 0, "self": "front", "other": "rear"}},
+				{
+					"module": "core:turret_base",
+					"role": "turret",
+					"mate": {"to": 3, "self": "rear", "other": "front"},
+					"overrides": {
+						"polygon": [[-20, -14], [16, -14], [22, 0], [16, 14], [-20, 14], [-22, 0]],
+						"barrel_len": 34.0,
+						"barrel_width": 9.0,
+						"ability": {
+							"bullet": "core:shell_heavy",
+							"bullet_speed": 820,
+							"fire_interval": 2.0,
+							"range_max": 760,
+							"turret_rate_deg": 150
+						}
+					}
+				}
+			]
+		},
+		{
+			"id": "ifv",
+			"label": "I-3 步战车",
+			"ai": {"vision": 1380, "stop": 340, "brake": 160},
+			"modules": [
+				{
+					"module": "core:hull_track",
+					"role": "hull",
+					"overrides": {
+						"polygon": [[-32, -16], [20, -16], [32, -8], [32, 8], [20, 16], [-32, 16]],
+						"color": [0.74, 0.36, 0.42]
+					}
+				},
+				{
+					"module": "core:skirt",
+					"mate": {"to": 0, "self": "bottom", "other": "top"},
+					"overrides": {
+						"polygon": [[-31, 0], [-26, -4.5], [26, -4.5], [31, 0], [26, 4.5], [-26, 4.5]]
+					}
+				},
+				{
+					"module": "core:skirt",
+					"mate": {"to": 0, "self": "top", "other": "bottom"},
+					"overrides": {
+						"polygon": [[-31, 0], [-26, -4.5], [26, -4.5], [31, 0], [26, 4.5], [-26, 4.5]]
+					}
+				},
+				{"module": "core:glacis", "mate": {"to": 0, "self": "rear", "other": "front"}},
+				{"module": "core:engine_deck", "mate": {"to": 0, "self": "front", "other": "rear"}},
+				{
+					"module": "core:turret_base",
+					"role": "turret",
+					"mate": {"to": 3, "self": "rear", "other": "front"},
+					"overrides": {
+						"polygon": [[-17, -12], [13, -12], [19, 0], [13, 12], [-17, 12], [-19, 0]],
+						"barrel_len": 28.0,
+						"barrel_width": 7.0,
+						"ability": {
+							"bullet": "core:bullet",
+							"bullet_speed": 1000,
+							"fire_interval": 0.42,
+							"range_max": 620,
+							"turret_rate_deg": 420
+						}
+					}
+				}
+			]
+		},
+		{
+			"id": "spg",
+			"label": "H-9 自行火炮",
+			"ai": {"vision": 1500, "stop": 540, "brake": 200},
+			"modules": [
+				{
+					"module": "core:hull_track",
+					"role": "hull",
+					"overrides": {
+						"polygon": [[-41, -16], [30, -16], [41, -9], [41, 9], [30, 16], [-41, 16]],
+						"color": [0.62, 0.34, 0.66]
+					}
+				},
+				{
+					"module": "core:skirt",
+					"mate": {"to": 0, "self": "bottom", "other": "top"},
+					"overrides": {
+						"polygon": [[-33, 0], [-28, -4.5], [28, -4.5], [33, 0], [28, 4.5], [-28, 4.5]]
+					}
+				},
+				{
+					"module": "core:skirt",
+					"mate": {"to": 0, "self": "top", "other": "bottom"},
+					"overrides": {
+						"polygon": [[-33, 0], [-28, -4.5], [28, -4.5], [33, 0], [28, 4.5], [-28, 4.5]]
+					}
+				},
+				{"module": "core:glacis", "mate": {"to": 0, "self": "rear", "other": "front"}},
+				{"module": "core:engine_deck", "mate": {"to": 0, "self": "front", "other": "rear"}},
+				{
+					"module": "core:turret_base",
+					"role": "turret",
+					"mate": {"to": 3, "self": "rear", "other": "front"},
+					"overrides": {
+						"polygon": [[-15, -12], [13, -12], [17, 0], [13, 12], [-15, 12], [-17, 0]],
+						"barrel_len": 16.0,
+						"barrel_width": 12.0,
+						"ability": {
+							"bullet": "core:grenade",
+							"bullet_speed": 650,
+							"fire_interval": 3.5,
+							"range_max": 900,
+							"turret_rate_deg": 110,
+							"lob": true
+						}
+					}
+				}
+			]
+		},
+		{
+			"id": "aa",
+			"label": "A-5 防空车",
+			"ai": {"vision": 1360, "stop": 320, "brake": 170},
+			"modules": [
+				{
+					"module": "core:hull_track",
+					"role": "hull",
+					"overrides": {
+						"polygon": [[-32, -17], [24, -17], [32, -10], [32, 10], [24, 17], [-32, 17]],
+						"color": [0.82, 0.58, 0.24]
+					}
+				},
+				{
+					"module": "core:skirt",
+					"mate": {"to": 0, "self": "bottom", "other": "top"},
+					"overrides": {
+						"polygon": [[-30, 0], [-25, -4.5], [25, -4.5], [30, 0], [25, 4.5], [-25, 4.5]]
+					}
+				},
+				{
+					"module": "core:skirt",
+					"mate": {"to": 0, "self": "top", "other": "bottom"},
+					"overrides": {
+						"polygon": [[-30, 0], [-25, -4.5], [25, -4.5], [30, 0], [25, 4.5], [-25, 4.5]]
+					}
+				},
+				{"module": "core:glacis", "mate": {"to": 0, "self": "rear", "other": "front"}},
+				{"module": "core:engine_deck", "mate": {"to": 0, "self": "front", "other": "rear"}},
+				{
+					"module": "core:turret_base",
+					"role": "turret",
+					"mate": {"to": 3, "self": "rear", "other": "front"},
+					"overrides": {
+						"polygon": [[-17, -12], [13, -12], [19, 0], [13, 12], [-17, 12], [-19, 0]],
+						"barrel_len": 26.0,
+						"barrel_width": 8.0,
+						"ability": {
+							"bullet": "core:bullet",
+							"bullet_speed": 1100,
+							"fire_interval": 0.16,
+							"range_max": 640,
+							"turret_rate_deg": 540
+						}
+					}
+				}
+			]
+		},
+		{
+			"id": "bulwark",
+			"label": "B-2 突击车",
+			"ai": {"vision": 1260, "stop": 230, "brake": 140},
+			"modules": [
+				{
+					"module": "core:hull_track",
+					"role": "hull",
+					"overrides": {
+						"polygon": [[-36, -20], [18, -20], [36, -10], [36, 10], [18, 20], [-36, 20]],
+						"color": [0.70, 0.30, 0.34]
+					}
+				},
+				{
+					"module": "core:skirt",
+					"mate": {"to": 0, "self": "bottom", "other": "top"},
+					"overrides": {
+						"polygon": [[-36, 0], [-31, -4.5], [31, -4.5], [36, 0], [31, 4.5], [-31, 4.5]]
+					}
+				},
+				{
+					"module": "core:skirt",
+					"mate": {"to": 0, "self": "top", "other": "bottom"},
+					"overrides": {
+						"polygon": [[-36, 0], [-31, -4.5], [31, -4.5], [36, 0], [31, 4.5], [-31, 4.5]]
+					}
+				},
+				{"module": "core:glacis", "mate": {"to": 0, "self": "rear", "other": "front"}},
+				{"module": "core:engine_deck", "mate": {"to": 0, "self": "front", "other": "rear"}},
+				{
+					"module": "core:turret_base",
+					"role": "turret",
+					"mate": {"to": 3, "self": "rear", "other": "front"},
+					"overrides": {
+						"polygon": [[-15, -11], [13, -11], [17, 0], [13, 11], [-15, 11], [-17, 0]],
+						"barrel_len": 18.0,
+						"barrel_width": 11.0,
+						"ability": {
+							"bullet": "core:bullet",
+							"bullet_speed": 780,
+							"fire_interval": 1.2,
+							"range_max": 430,
+							"turret_rate_deg": 200,
+							"spread_deg": 5.0
+						}
+					}
+				}
+			]
+		},
+		{
+			"id": "player_demo",
+			"label": "玩家车（第七码头）",
+			"comment": "概念示例关的玩家车出厂清单。第一块是车体（核心），控制器挂它；其余每块的位姿都由 `mate` 端口榫接算出来（车首、侧裙、主炮、车尾近防塔）。主炮接在首上装甲的 front 口上（车体 front 口先给首上），所以炮基座落在车头外侧——这是端口对端口的必然结果，不是叠在车体里。vision = 玩家视野半径（黑幕）。wiring = 出厂接线：车体 turn 的输入改由自己的 steer 输出供给（鼠标驾驶），删掉这条就回到键盘 A/D。wiring 用角色名寻址（hull），不写下标，清单增删模块时不用改接线。车尾近防塔（w3_ciws_turret）是这台车的**固有配置**，不是某一关的赠品——放在这里，出厂/装配间/战术关三处看到的是同一台车。",
+			"vision": 1500,
+			"modules": [
+				{"module": "core:demo_hull", "role": "hull"},
+				{"module": "core:demo_cannon", "mate": {"to": 4, "self": "rear", "other": "front"}},
+				{"module": "core:demo_skirt", "mate": {"to": 0, "self": "bottom", "other": "top"}},
+				{"module": "core:demo_skirt", "mate": {"to": 0, "self": "top", "other": "bottom"}},
+				{"module": "core:demo_glacis", "mate": {"to": 0, "self": "rear", "other": "front"}},
+				{"module": "core:w3_ciws_turret", "mate": {"to": 0, "self": "base", "other": "rear"}},
+				{"module": "core:wl1_link", "mate": {"to": 5, "self": "front", "other": "rear"}}
+			],
+			"wiring": [
+				{"module": "hull", "input": "turn", "source": "hull", "output": "steer"}
+			]
+		},
+		{
+			"id": "drone_v1",
+			"label": "无人机 · 初型",
+			"comment": "养成型无人机的出厂形态（构想见 docs/IDEAS.md §4.8~§4.14）：一块带 learning_ai 的核心 + 一个楔形车首。车首**不是原生体**——它接在核心的 front 口上，所以第一次进化时它会被'换壳后按口重新吸附'接回新形态的车头（这正是 §4.9 要验证的那条路）。进化的形态表在 evolutions.json，形态 id 与本条同名（drone_v1）。",
+			"vision": 1200,
+			"modules": [
+				{"module": "core:drone_hull", "role": "hull"},
+				{"module": "core:demo_wedge", "mate": {"to": 0, "self": "rear", "other": "front"}}
+			]
+		}
+	]
+}

@@ -1,0 +1,14 @@
+{
+	"schema": 1,
+	"comment": "战略格模板 · 码头：用「第七码头」地图，三台猎手车沿栈桥摆开。战略地图首次访问某格时，这一份会被复制成该格的战术关文件（id / label / _strategy 由引擎改写），字段与 data/levels/<id>.json 完全一致。",
+	"id": "strategy_dock",
+	"label": "战略格 · 码头",
+	"map": "dock",
+	"mode": "story",
+	"player_rot": 0,
+	"npcs": [
+		{"npc": "hunter_scout", "pos": [700, 100], "face": "center"},
+		{"npc": "hunter_ifv", "pos": [820, -120], "face": "center"},
+		{"npc": "hunter_mbt", "pos": [1000, 260], "face": "center"}
+	]
+}

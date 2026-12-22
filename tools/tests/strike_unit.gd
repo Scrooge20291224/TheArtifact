@@ -1,0 +1,268 @@
+﻿extends Node2D
+
+## 【测试工装 · 不属于引擎】战略巡航导弹单测（DESIGN §25.14）。
+##
+## 测五组：
+##   1) 计划会话：targeting → armed → strike 的状态推进、`clear()` 复位、目标点钳制。
+##   2) 坐标映射：格内相对坐标 ↔ 战术关世界坐标是同一张矩形，来回不丢。
+##   3) 进场点：四个方向各自落在**来的那一侧**边界上，且"进场点 → 目标"的方向 = 飞行方向。
+##   4) 弹体与弹头：常规/核的爆炸档位、核辐射参数（半径更大、DoT 更低、持续更久），
+##      以及**核辐射不做遮挡减伤**（`block_scale` 拉满后装甲件挡不掉份额）。
+##   5) 目标标记：`CruiseTarget` 没有碰撞、`destroy()` 后析构。
+##
+## 用法：godot --headless --path . res://tools/tests/strike_unit.tscn
+## 退出码 = 失败条数（0 = 全过）。
+
+const StrikePlan = preload("res://engine/strategy/strike_plan.gd")
+const CruiseMissile = preload("res://game/prefabs/cruise_missile.gd")
+const CruiseTarget = preload("res://game/prefabs/cruise_target.gd")
+const StrikeMission = preload("res://game/prefabs/strike_mission.gd")
+
+var _pass := 0
+var _fail := 0
+
+
+## 假主机：导演只读 `bake / lifecycle / assemblies`，观瞄模式连这些都不碰。
+class FakeHost extends Node2D:
+	var bake = null
+	var lifecycle = null
+	var assemblies: Array = []
+	var player_assembly = null
+
+
+func _ready() -> void:
+	print("[test] 巡航导弹 · 工程目录 %s" % ProjectSettings.globalize_path("res://"))
+	_t_plan_state()
+	_t_mapping()
+	_t_entry_points()
+	_t_warheads()
+	_t_no_cover_radiation()
+	await _t_target()
+	_t_targeting_input()
+
+	print("[test] 通过 %d · 失败 %d" % [_pass, _fail])
+	await get_tree().process_frame
+	get_tree().quit(_fail)
+
+
+# ---------------------------------------------------------------- ① 计划会话
+
+func _t_plan_state() -> void:
+	StrikePlan.clear()
+	_ok(not StrikePlan.is_active(), "初始状态：没有计划")
+
+	StrikePlan.begin_targeting(Vector2i(3, 4), StrikePlan.WARHEAD_NUKE)
+	_ok(StrikePlan.mode == StrikePlan.MODE_TARGETING, "选中格子 → targeting")
+	_ok(StrikePlan.cell == Vector2i(3, 4), "记住了目标格 (3,4)")
+	_ok(StrikePlan.warhead == StrikePlan.WARHEAD_NUKE, "记住了弹头选择")
+
+	StrikePlan.set_target(Vector2(1.4, -0.3))
+	_ok(StrikePlan.mode == StrikePlan.MODE_ARMED, "点完目标 → armed（回战略图等飞行）")
+	_ok(StrikePlan.target_uv.x <= StrikePlan.UV_MAX + 1e-5
+		and StrikePlan.target_uv.y >= StrikePlan.UV_MIN - 1e-5,
+		"目标点钳在格内可落范围里（%s）" % str(StrikePlan.target_uv))
+
+	StrikePlan.begin_strike(Vector2(3.0, 4.0), StrikePlan.WARHEAD_HE)
+	_ok(StrikePlan.mode == StrikePlan.MODE_STRIKE, "起飞 → strike")
+	_ok(absf(StrikePlan.travel_dir.length() - 1.0) < 0.001, "进场方向被归一化")
+
+	StrikePlan.clear()
+	_ok(not StrikePlan.is_active() and StrikePlan.warhead == StrikePlan.WARHEAD_HE,
+		"clear() 复位成空计划")
+
+
+# ---------------------------------------------------------------- ② 坐标映射
+
+func _t_mapping() -> void:
+	var r: Rect2 = StrikePlan.ARENA_BOUNDS
+	_ok(StrikePlan.world_from_uv(Vector2(0.0, 0.0)) == r.position, "uv(0,0) = 场地左上角")
+	_ok(StrikePlan.world_from_uv(Vector2(1.0, 1.0)) == r.end, "uv(1,1) = 场地右下角")
+	_ok(StrikePlan.world_from_uv(Vector2(0.5, 0.5)) == r.get_center(), "uv(0.5,0.5) = 场地中心")
+
+	var samples := [Vector2(0.13, 0.77), Vector2(0.5, 0.5), Vector2(0.92, 0.08)]
+	var max_err := 0.0
+	for uv in samples:
+		var back: Vector2 = StrikePlan.uv_from_world(StrikePlan.world_from_uv(uv))
+		max_err = maxf(max_err, (back - uv).length())
+	_ok(max_err < 0.0001, "uv → 世界 → uv 往返误差 < 0.0001（实际 %.6f）" % max_err)
+
+	StrikePlan.begin_targeting(Vector2i(0, 0))
+	StrikePlan.set_target(Vector2(-3.0, 9.0))
+	_ok(StrikePlan.target_uv == Vector2(StrikePlan.UV_MIN, StrikePlan.UV_MAX),
+		"格外的点击被钳进可落范围")
+
+
+# ---------------------------------------------------------------- ③ 进场点
+
+func _t_entry_points() -> void:
+	var target := Vector2(120.0, -240.0)
+	var cases := [
+		{"dir": Vector2.RIGHT, "axis": "x", "edge": StrikePlan.ARENA_BOUNDS.position.x},
+		{"dir": Vector2.LEFT, "axis": "x", "edge": StrikePlan.ARENA_BOUNDS.end.x},
+		{"dir": Vector2.DOWN, "axis": "y", "edge": StrikePlan.ARENA_BOUNDS.position.y},
+		{"dir": Vector2.UP, "axis": "y", "edge": StrikePlan.ARENA_BOUNDS.end.y},
+	]
+	for c in cases:
+		var dir: Vector2 = c["dir"]
+		var at: Vector2 = StrikePlan.entry_point(target, dir)
+		var got: float = at.x if String(c["axis"]) == "x" else at.y
+		_ok(absf(got - float(c["edge"])) <= StrikePlan.ENTRY_INSET + 0.5,
+			"方向 %s 从对应边界进场（坐标 %.1f，边界 %.1f）" % [str(dir), got, float(c["edge"])])
+		var back: Vector2 = (target - at).normalized()
+		_ok(back.dot(dir) > 0.999, "方向 %s 的进场点 → 目标 与飞行方向一致" % str(dir))
+
+	# 斜着飞：进场边由先碰到的那一侧决定；沿边位置取目标点的**等比例**坐标
+	# （不再要求"进场点 → 目标"与飞行方向严格共线——用户要的是同一条边的同比例位置）
+	var diag := Vector2(1.0, 1.0).normalized()
+	var at2: Vector2 = StrikePlan.entry_point(Vector2.ZERO, diag)
+	var inner := StrikePlan.ARENA_BOUNDS.grow(-StrikePlan.ENTRY_INSET)
+	_ok(absf(at2.y - inner.position.y) <= 1.0, "自左上飞入：进场点在对应边界上（%s）" % str(at2))
+	_ok(absf(at2.x - 0.0) <= 1.0, "斜飞进场点与目标同比例（x 保持目标 x）")
+
+
+# ---------------------------------------------------------------- ④ 弹头
+
+func _t_warheads() -> void:
+	var he: ModuleDef = CruiseMissile.def_for(StrikePlan.WARHEAD_HE)
+	var nuke: ModuleDef = CruiseMissile.def_for(StrikePlan.WARHEAD_NUKE)
+
+	_ok(he.grenade and absf(he.gravity) < 0.001,
+		"常规弹走高度通道但不受重力（下降由进场高度定）")
+	_ok(he.ballistic and he.min_speed == 0.0, "弹体是抛射体、不会因为掉速自毁")
+	_ok(he.layout_error() == "", "单模块布局合法（关于前向轴对称）")
+	_ok(he.explode_radius > 0.0 and he.explode_dps > 0.0, "常规弹有战斗部（半径/伤害都 > 0）")
+
+	var he_r: float = he.explode_radius
+	var nuke_r: float = nuke.explode_radius
+	_ok(nuke_r > he_r, "核的普通爆炸比常规稍大（%.0f > %.0f）" % [nuke_r, he_r])
+	_ok(nuke_r < float(CruiseMissile.radiation_spec()["radius"]),
+		"核辐射半径大于普通爆炸（两段范围伤害）")
+
+	var rad: Dictionary = CruiseMissile.radiation_spec()
+	_ok(float(rad["radius"]) > nuke_r, "辐射圈比爆炸圈大")
+	_ok(float(rad["dps"]) < nuke.explode_dps, "辐射是低 DoT（低于爆炸伤害）")
+	_ok(float(rad["lifetime"]) >= 5.0, "辐射持续很久（≥5s）")
+	_ok(float(rad["impulse"]) == 0.0, "辐射不推人（纯伤害）")
+
+	_ok(StrikePlan.warhead_label(StrikePlan.WARHEAD_HE).contains("常规")
+		and StrikePlan.warhead_label(StrikePlan.WARHEAD_NUKE).contains("核"),
+		"两种弹头有可读的名字")
+
+
+# ---------------------------------------------------------------- ⑤ 无遮挡减伤
+
+func _t_no_cover_radiation() -> void:
+	var parent := Node2D.new()
+	add_child(parent)
+	var d: DamageNature = CruiseMissile.spawn_radiation(parent, Vector2.ZERO, null)
+	_ok(d != null, "核辐射区能建出来")
+	if d == null:
+		return
+	_ok(absf(d.block_scale - CruiseMissile.NO_COVER) < 1.0, "辐射区把遮挡换算标定拉到满（不做减伤）")
+	_ok(d.dps == float(CruiseMissile.radiation_spec()["dps"]), "辐射区的 dps 取自参数表")
+
+	# 一块满血厚装甲：普通爆炸能挡掉一大截，核辐射一点都挡不掉
+	var def := ModuleDef.new()
+	def.polygon = ModuleDef.make_rect(200.0, 40.0)
+	def.armor = 200.0
+	def.hp = 100.0
+	var m := ArtifactModule.new(def, 1)
+	m.hp = 100.0
+	var blocked_rad: float = d._block_amount(m)
+	_ok(blocked_rad < 0.0001, "核辐射：装甲 200 也挡不掉份额（实际 %.6f）" % blocked_rad)
+
+	var normal := DamageNature.make_explosion(Vector2.ZERO, 100.0, 1.0, 0.1, null)
+	var blocked_normal: float = normal._block_amount(m)
+	_ok(blocked_normal > 0.5, "普通爆炸：同一块装甲照样挡掉大半（实际 %.3f）" % blocked_normal)
+	normal.free()
+	d.free()
+
+
+# ---------------------------------------------------------------- ⑥ 目标标记
+
+func _t_target() -> void:
+	var host := Node2D.new()
+	add_child(host)
+	var t = CruiseTarget.new()
+	t.setup_target(host, Vector2(300.0, -120.0), 30.0, "打击点")
+	add_child(t)
+	await get_tree().process_frame
+	_ok(not (t is CollisionObject2D), "打击目标不是碰撞对象（不影响物理）")
+	_ok(t.global_position == Vector2(300.0, -120.0), "打击目标摆在目标点上")
+	_ok(absf(t.radius - 30.0) < 0.001, "记住了判定半径")
+
+	t.destroy("单测")
+	await get_tree().process_frame
+	_ok(not is_instance_valid(t), "destroy() 之后目标标记析构")
+
+
+# ---------------------------------------------------------------- ⑦ 观瞄输入
+
+## 观瞄模式必须把输入整段接管：观瞄时**场上没有玩家载具**，
+## 任何按键/点击落到 arena 都只会走进"操作一台不存在的车"的分支。
+func _t_targeting_input() -> void:
+	StrikePlan.begin_targeting(Vector2i(2, 2), StrikePlan.WARHEAD_HE)
+	var host := FakeHost.new()
+	add_child(host)
+	var m = StrikeMission.new()
+	add_child(m)
+	m.setup(host)
+	_ok(m.mode == StrikePlan.MODE_TARGETING, "导演进入 targeting 模式")
+
+	# ① 观瞄相机：没有玩家载具，镜头由鼠标驱动
+	var cam = m.get("_cam")
+	_ok(is_instance_valid(cam) and cam.enabled, "观瞄建了一台启用中的自由相机")
+	if is_instance_valid(cam):
+		_ok(cam.global_position == StrikePlan.ARENA_BOUNDS.get_center(), "相机从场地中心起步")
+	_ok(m._pan_axis(0.0, 500.0) == 0.0, "鼠标在中心：镜头不动")
+	_ok(m._pan_axis(500.0, 500.0) > 0.99, "鼠标贴右边的顶速归一为 1")
+	_ok(m._pan_axis(-500.0, 500.0) < -0.99, "鼠标贴左边：反向顶速")
+	_ok(m._pan_axis(30.0, 500.0) == 0.0, "中心死区内不抖")
+
+	var left := InputEventMouseButton.new()
+	left.button_index = MOUSE_BUTTON_LEFT
+	left.pressed = true
+	_ok(m.wants_input(left), "观瞄时吞掉左键（不许开火）")
+
+	var right := InputEventMouseButton.new()
+	right.button_index = MOUSE_BUTTON_RIGHT
+	right.pressed = true
+	_ok(m.wants_input(right), "观瞄时连右键也吞（没有载具可操作）")
+
+	var esc := InputEventKey.new()
+	esc.keycode = KEY_ESCAPE
+	esc.pressed = true
+	_ok(m.wants_input(esc), "观瞄时吞掉 Esc（取消回战略图）")
+
+	var enter := InputEventKey.new()
+	enter.keycode = KEY_ENTER
+	enter.pressed = true
+	_ok(m.wants_input(enter), "观瞄时吞掉 Enter（不许重开这一局）")
+
+	var move := InputEventKey.new()
+	move.keycode = KEY_W
+	move.pressed = true
+	_ok(m.wants_input(move), "观瞄时普通按键也吞（没有车可开）")
+
+	m.free()
+
+	StrikePlan.begin_strike(Vector2.RIGHT, StrikePlan.WARHEAD_HE)
+	var m2 = StrikeMission.new()
+	add_child(m2)
+	m2.setup(host)
+	_ok(m2.mode == StrikePlan.MODE_STRIKE, "打击模式不走观瞄")
+	_ok(m2.wants_input(left), "观测打击同样吞输入（场上没有玩家载具）")
+	_ok(is_instance_valid(m2.get("_cam")), "观测打击自带相机（镜头跟导弹，不跟车）")
+	m2.free()
+	StrikePlan.clear()
+
+
+# ---------------------------------------------------------------- 工装
+
+func _ok(cond: bool, what: String) -> void:
+	if cond:
+		_pass += 1
+		print("[test] PASS  %s" % what)
+	else:
+		_fail += 1
+		print("[test] FAIL  %s" % what)

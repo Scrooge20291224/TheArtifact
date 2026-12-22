@@ -1,0 +1,15 @@
+{
+	"schema": 1,
+	"id": "a5_wall_hp",
+	"title": "批A·场景5：墙高按血量",
+	"note": "抄自 DESIGN §760「墙：常数（NatureBlocker.height）。可损墙的高度 = max_height × hp/max_hp——打掉一半血就矮一半；彻底摧毁即消失，地块变平」。纯函数 wall_height_at(max_height, hp, max_hp)：不可破坏墙(max_hp=0)恒为满高；可损墙按血量线性；hp=0 摧毁变平地 0。这是墙高与地形高度共用同一套顶面比较的判据（C7 消费者）。",
+	"cases": [
+		{"name": "不可破坏墙（max_hp=0）恒满高", "max_height": 40.0, "hp": 0.0, "max_hp": 0.0, "expect": 40.0},
+		{"name": "可损墙满血", "max_height": 40.0, "hp": 100.0, "max_hp": 100.0, "expect": 40.0},
+		{"name": "可损墙半血 → 矮一半", "max_height": 40.0, "hp": 50.0, "max_hp": 100.0, "expect": 20.0},
+		{"name": "可损墙 1/4 血", "max_height": 40.0, "hp": 25.0, "max_hp": 100.0, "expect": 10.0},
+		{"name": "可损墙濒毁（1% 血）", "max_height": 40.0, "hp": 1.0, "max_hp": 100.0, "expect": 0.4},
+		{"name": "可损墙摧毁 hp=0 → 平地", "max_height": 40.0, "hp": 0.0, "max_hp": 100.0, "expect": 0.0},
+		{"name": "非整数最大高", "max_height": 30.0, "hp": 30.0, "max_hp": 45.0, "expect": 20.0}
+	]
+}

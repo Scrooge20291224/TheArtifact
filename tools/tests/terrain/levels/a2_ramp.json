@@ -1,0 +1,19 @@
+{
+	"schema": 1,
+	"comment": "A2 手工验证关：一条沿 +x 的陡坡，a=(-300,0)，dir=(1,0)，L=400，H=180（坡度≈24°，H 取 DESIGN 建议上限 180）。斜坡区 x∈[-300,100] 高度从 0 线性升到 180。加载方式：启动参数 -- --level res://tools/tests/terrain/levels/a2_ramp.json，或在 lobby 里填这个文件路径。注意：本批只验证高度查询原语+视觉，移动判据(B批)尚未接入，所以开车经过斜坡暂无速度/阻挡差异——这是预期，不是 bug。",
+	"id": "a2_ramp",
+	"label": "A2 · 斜坡插值",
+	"map": "a2_ramp",
+	"mode": "freeplay",
+	"regions": [
+		{"material": "ground", "rect": [-1200, -900, 2400, 1800]},
+		{"material": "wall_boundary", "rect": [-1200, -900, 2400, 40]},
+		{"material": "wall_boundary", "rect": [-1200, 860, 2400, 40]},
+		{"material": "wall_boundary", "rect": [-1200, -900, 40, 1800]},
+		{"material": "wall_boundary", "rect": [1160, -900, 40, 1800]},
+		{"material": "ground", "rect": [-300, -300, 400, 600],
+		 "height": {"kind": "ramp", "a": [-300, 0], "dir": [1, 0], "L": 400, "H": 180}},
+		{"material": "player_spawn", "rect": [-700, -120, 240, 240]}
+	],
+	"npcs": []
+}

@@ -1,0 +1,33 @@
+{
+	"nature": {
+		"layers": [
+			{
+				"id": "ramp_falloff",
+				"priority": 5,
+				"area": [-100, 0, 200, 300],
+				"height": {"kind": "ramp", "a": [0, 300], "dir": [0, -1], "L": 300, "H": 180, "side_falloff": 90}
+			},
+			{
+				"id": "ramp_plain",
+				"priority": 5,
+				"area": [400, 0, 200, 300],
+				"height": {"kind": "ramp", "a": [500, 300], "dir": [0, -1], "L": 300, "H": 180}
+			}
+		]
+	},
+	"cases": [
+		{"probe": "height", "name": "楔形中央全高：t=0.5, f=1 → 90", "p": [0, 150], "expect": 90.0},
+		{"probe": "height", "name": "侧缘归零：f=0 → 与平地齐平", "p": [100, 150], "expect": 0.0},
+		{"probe": "height", "name": "带内半高：f=0.5, t=0.5 → 45", "p": [55, 150], "expect": 45.0},
+		{"probe": "height", "name": "对侧对称：x=-55 同为 45", "p": [-55, 150], "expect": 45.0},
+		{"probe": "height", "name": "无 falloff 坡中央不受影响：90", "p": [500, 150], "expect": 90.0},
+		{"probe": "height", "name": "无 falloff 坡侧缘仍是全高崖：90", "p": [600, 150], "expect": 90.0},
+		{"probe": "ground_reach", "name": "侧望楔面全程可见（固定y沿x，t恒0.5→带内高度线性，精确）", "a": [-300, 150], "dir": [1, 0], "reach": 270.0, "eye": 20.0, "expect": 270.0},
+		{"probe": "ground_reach", "name": "坡脊截断：眼20看走廊被西脊挡（脊位 x=-10 → d=290）", "a": [-300, 150], "dir": [1, 0], "reach": 1600.0, "eye": 20.0, "expect": 290.0},
+		{"probe": "ground_reach", "name": "眼升高可见变多：眼100越过西脊，被走廊东缘挡（d=310）", "a": [-300, 150], "dir": [1, 0], "reach": 1600.0, "eye": 100.0, "expect": 310.0},
+		{"probe": "ground_reach", "name": "无 falloff 坡的侧崖仍挡（崖位 x=400 → d=300）", "a": [100, 250], "dir": [1, 0], "reach": 500.0, "eye": 20.0, "expect": 300.0},
+		{"probe": "height", "name": "车心在坡西崖边界线上（x=400 层缘）→ height_at 精确 90，不塌 0", "p": [400, 150], "expect": 90.0},
+		{"probe": "height", "name": "车心在坡顶边界线上（y=0）→ height_at 精确 180，不塌 0", "p": [500, 0], "expect": 180.0},
+		{"probe": "los", "name": "站在坡崖边界看同排坡内：支撑高不塌才可见（修复前眼20<120必挡）", "a": [400, 100], "b": [600, 100], "expect": true}
+	]
+}

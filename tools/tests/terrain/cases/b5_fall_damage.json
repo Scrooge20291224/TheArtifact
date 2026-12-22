@@ -1,0 +1,22 @@
+{
+	"schema": 1,
+	"id": "b5_fall_damage",
+	"title": "批B·场景5：跌落伤害派生",
+	"note": "抄自 DESIGN §786-788：跌落伤害是上坡通过表的镜像——能上去的坡（档 0-2）下来不扣血；上不去的坡（档 ≥3）硬下来才受伤。每块模块受同样伤害（总伤害随模块数自然增长，等价于随质量增长）；底盘减免悬浮 0 / 步行 ×0.5 / 履带 ×0.75 / 轮式 ×1.0；同段跌落 0.3s 冷却（接线侧计时器，纯函数不管）。基准量待拍（§810 建议每模块 20 HP），纯函数参数化。",
+	"base": 20.0,
+	"damage_cases": [
+		{"name": "档2 下坡（能上去的坡下来）→ 不伤", "tier": 2, "factor": 1.0, "expect": 0.0},
+		{"name": "档0 平地 → 不伤", "tier": 0, "factor": 1.0, "expect": 0.0},
+		{"name": "档3 硬下来（轮式 ×1.0）→ 20", "tier": 3, "factor": 1.0, "expect": 20.0},
+		{"name": "档6 超高档位 → 钳底仍 20（不随超高档位涨）", "tier": 6, "factor": 1.0, "expect": 20.0},
+		{"name": "档3 步行 ×0.5 → 10", "tier": 3, "factor": 0.5, "expect": 10.0},
+		{"name": "档3 履带 ×0.75 → 15", "tier": 3, "factor": 0.75, "expect": 15.0},
+		{"name": "档3 悬浮 ×0 → 0", "tier": 3, "factor": 0.0, "expect": 0.0}
+	],
+	"chassis_cases": [
+		{"name": "底盘减免：悬浮 → 0", "chassis": "hover", "expect": 0.0},
+		{"name": "底盘减免：步行/机甲 → 0.5", "chassis": "walker", "expect": 0.5},
+		{"name": "底盘减免：履带 → 0.75", "chassis": "track", "expect": 0.75},
+		{"name": "底盘减免：轮式 → 1.0", "chassis": "wheel", "expect": 1.0}
+	]
+}

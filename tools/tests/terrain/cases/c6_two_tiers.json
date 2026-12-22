@@ -1,0 +1,14 @@
+{
+	"schema": 1,
+	"comment": "C6 两档同源（DESIGN §3398：sees_point 与 polygon 是同一机制的两档精度）。地形 LOS 引入后，NPC 的单点判定（Perception.line_blocked）必须与 TerrainRules.los_ok 同源——没有第二套判定可以作弊（§7-8 的结构保证延续到高度维度）。本表列点，测试代码把同一组点分别喂 Perception.line_blocked（nature 接入后）与 TerrainRules.los_ok，断言结论一致。玩家黑幕 polygon 本轮不动（墙影仍 2D 投影，地形山影/矮墙豁免登记为用户拍板项）。",
+	"nature": {"layers": [
+		{"id": "ridge", "priority": 5,  "height": 180, "area": [300, 100, 120, 300]},
+		{"id": "wall",  "priority": 10, "height": 45,  "area": [500, 120, 40, 120]}
+	]},
+	"cases": [
+		{"name": "山脊挡", "a": [100, 250], "b": [560, 250], "expect_visible": false},
+		{"name": "高墙挡", "a": [100, 180], "b": [620, 180], "expect_visible": false},
+		{"name": "无遮挡对看", "a": [100, 250], "b": [250, 250], "expect_visible": true},
+		{"name": "近距豁免穿墙", "a": [430, 180], "b": [520, 180], "expect_visible": true}
+	]
+}

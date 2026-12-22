@@ -1,0 +1,13 @@
+{
+	"schema": 1,
+	"comment": "战略格模板 · 船坞：空船坞里摆一艘母舰（船体几何全在 data/units/hulls.json，这里只说摆哪儿）。战略地图首次访问某格时，这一份会被复制成该格的战术关文件（id / label / _strategy 由引擎改写），字段与 data/levels/<id>.json 完全一致。",
+	"id": "strategy_yard",
+	"label": "战略格 · 船坞",
+	"map": "shipyard",
+	"mode": "story",
+	"player_rot": 0,
+	"hulls": [
+		{"blueprint": "core:mothership_corvette", "pos": [0, 0], "rot": 0}
+	],
+	"npcs": []
+}
