@@ -1,6 +1,6 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene format=3 uid="uid://dp44mvxpaf7mm"]
 
-[ext_resource type="Script" path="res://tools/tests/learning_ai_unit.gd" id="1_tests"]
+[ext_resource type="Script" uid="uid://d3pjg6ijra2tx" path="res://tools/tests/learning_ai_unit.gd" id="1_tests"]
 
-[node name="LearningAiUnit" type="Node2D"]
+[node name="LearningAiUnit" type="Node2D" unique_id=1218546516]
 script = ExtResource("1_tests")

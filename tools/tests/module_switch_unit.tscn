@@ -1,6 +1,6 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene format=3 uid="uid://c4vps2pt6htnw"]
 
-[ext_resource type="Script" path="res://tools/tests/module_switch_unit.gd" id="1_tests"]
+[ext_resource type="Script" uid="uid://cxjwypfkabdjs" path="res://tools/tests/module_switch_unit.gd" id="1_tests"]
 
-[node name="ModuleSwitchUnit" type="Node2D"]
+[node name="ModuleSwitchUnit" type="Node2D" unique_id=1005157897]
 script = ExtResource("1_tests")

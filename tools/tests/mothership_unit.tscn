@@ -1,6 +1,6 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene format=3 uid="uid://bgvplqed7kt53"]
 
-[ext_resource type="Script" path="res://tools/tests/mothership_unit.gd" id="1_tests"]
+[ext_resource type="Script" uid="uid://rjxfpfndks52" path="res://tools/tests/mothership_unit.gd" id="1_tests"]
 
-[node name="MothershipUnit" type="Node2D"]
+[node name="MothershipUnit" type="Node2D" unique_id=1677609995]
 script = ExtResource("1_tests")

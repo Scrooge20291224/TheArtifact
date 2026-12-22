@@ -1,6 +1,6 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene format=3 uid="uid://cie20udofba5"]
 
-[ext_resource type="Script" path="res://tools/tests/strategy_fleet_speed.gd" id="1_tests"]
+[ext_resource type="Script" uid="uid://bwy2p1bsuw157" path="res://tools/tests/strategy_fleet_speed.gd" id="1_tests"]
 
-[node name="StrategyFleetSpeed" type="Node2D"]
+[node name="StrategyFleetSpeed" type="Node2D" unique_id=1833893267]
 script = ExtResource("1_tests")

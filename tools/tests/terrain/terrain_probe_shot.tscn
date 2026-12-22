@@ -1,6 +1,6 @@
 [gd_scene format=3 uid="uid://bprobe7shot"]
 
-[ext_resource type="Script" path="res://tools/tests/terrain/terrain_probe_shot.gd" id="1_probe"]
+[ext_resource type="Script" uid="uid://ru8qgv1rajrj" path="res://tools/tests/terrain/terrain_probe_shot.gd" id="1_probe"]
 
-[node name="TerrainProbeShot" type="Node2D"]
+[node name="TerrainProbeShot" type="Node2D" unique_id=1068818907]
 script = ExtResource("1_probe")

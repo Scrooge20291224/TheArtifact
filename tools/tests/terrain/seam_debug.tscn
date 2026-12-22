@@ -1,6 +1,6 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene format=3 uid="uid://bql3iuesyaebq"]
 
-[ext_resource type="Script" path="res://tools/tests/terrain/seam_debug.gd" id="1_debug"]
+[ext_resource type="Script" uid="uid://dectw3u5swrsn" path="res://tools/tests/terrain/seam_debug.gd" id="1_debug"]
 
-[node name="SeamDebug" type="Node2D"]
+[node name="SeamDebug" type="Node2D" unique_id=1428687309]
 script = ExtResource("1_debug")

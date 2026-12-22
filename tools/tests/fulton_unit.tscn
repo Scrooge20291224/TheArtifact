@@ -1,6 +1,6 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene format=3 uid="uid://dqckw75ys3ncr"]
 
-[ext_resource type="Script" path="res://tools/tests/fulton_unit.gd" id="1_tests"]
+[ext_resource type="Script" uid="uid://dg7vm41w34tq2" path="res://tools/tests/fulton_unit.gd" id="1_tests"]
 
-[node name="FultonUnit" type="Node2D"]
+[node name="FultonUnit" type="Node2D" unique_id=397093838]
 script = ExtResource("1_tests")

@@ -1,6 +1,6 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene format=3 uid="uid://ftyp6ppaeutj"]
 
-[ext_resource type="Script" path="res://tools/tests/evolution_drone_unit.gd" id="1_tests"]
+[ext_resource type="Script" uid="uid://dog0i2pd30i3a" path="res://tools/tests/evolution_drone_unit.gd" id="1_tests"]
 
-[node name="EvolutionDroneUnit" type="Node2D"]
+[node name="EvolutionDroneUnit" type="Node2D" unique_id=141080328]
 script = ExtResource("1_tests")

@@ -1,6 +1,6 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene format=3 uid="uid://coctbrybv2wik"]
 
-[ext_resource type="Script" path="res://tools/tests/terrain/a5b_integration_unit.gd" id="1"]
+[ext_resource type="Script" uid="uid://bciv2at5isb2u" path="res://tools/tests/terrain/a5b_integration_unit.gd" id="1"]
 
-[node name="A5bIntegrationUnit" type="Node2D"]
+[node name="A5bIntegrationUnit" type="Node2D" unique_id=2050416788]
 script = ExtResource("1")
