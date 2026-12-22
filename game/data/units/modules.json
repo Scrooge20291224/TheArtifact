@@ -1,6 +1,6 @@
 {
 	"schema": 3,
-	"comment": "模块定义表。**键名就是 ModuleDef 的字段名**：引擎拿字符串去找字段，有就生效、没有就什么都不做。字段按用途分三段写：draw（形状/涂装/炮管，客户端只靠这一段就能画）、sim（质量/抓地/底盘/推进器/能力，只有跑逻辑的一端需要）、wiring（inputs/outputs 信号口）。id / label / material / base 留在顶层：material 同时决定多沉与基色；base 表示以另一条为底、本条目只写差异。内置内容一律 core: 前缀，mod 用 <mod_id>:。material 只写 id（见 artifact_materials.json），质量/装甲/血量由材质密度 × 面积推出。abilities 用 type 选类型，其余键是该能力的字段名；弹药写模块 id（bullet / bullet_aa / bullet_air）。",
+	"comment": "模块定义表。**键名就是 ModuleDef 的字段名**：引擎拿字符串去找字段，有就生效、没有就什么都不做。字段按用途分三段写：draw（形状/涂装/炮管，客户端只靠这一段就能画）、sim（质量/抓地/底盘/推进器/能力，只有跑逻辑的一端需要）、wiring（inputs/outputs 信号口）。id / label / material / base 留在顶层：material 同时决定多沉与基色；base 表示以另一条为底、本条目只写差异。内置内容一律 core: 前缀，mod 用 <mod_id>:。material 只写 id（见 artifact_materials.json），质量/装甲/血量由材质密度 × 面积推出。abilities 用 type 选类型，其余键是该能力的字段名；弹药写模块 id（bullet / bullet_aa / bullet_air）。2026-12-22 起 AIR 层取消：对空/对地的差别在瞄准高度剖面与拦截容差，弹种不再有平面属性。",
 	"modules": [
 		{
 			"id": "core:bullet",
@@ -15,8 +15,7 @@
 				"hp": 0.6,
 				"grip_scale": 0.0,
 				"ballistic": true,
-				"projectile_lifetime": 1.2,
-				"min_speed": 40.0
+				"air_drag": 0.9
 			}
 		},
 		{
@@ -32,9 +31,7 @@
 				"hp": 0.6,
 				"grip_scale": 0.0,
 				"ballistic": true,
-				"air_plane": true,
-				"projectile_lifetime": 1.2,
-				"min_speed": 40.0
+				"air_drag": 0.9
 			}
 		},
 		{
@@ -51,8 +48,7 @@
 				"hp": 0.5,
 				"grip_scale": 0.0,
 				"ballistic": true,
-				"projectile_lifetime": 0.9,
-				"min_speed": 40.0
+				"projectile_lifetime": 0.9
 			}
 		},
 		{
@@ -113,8 +109,7 @@
 				"pierce_ratio": 3.0,
 				"pierce_speed_keep": 0.99,
 				"ballistic": true,
-				"projectile_lifetime": 2.4,
-				"min_speed": 8.0,
+				"air_drag": 0.8,
 				"explode_radius": 90.0,
 				"explode_dps": 500.0,
 				"explode_lifetime": 0.1,
@@ -133,13 +128,12 @@
 				"armor": 70.0,
 				"hp": 1.6,
 				"grip_scale": 0.0,
-				"ricochet_limit_deg": 80.0,
+				"ricochet_limit_deg": 15.0,
 				"ricochet_speed_keep": 0.95,
 				"pierce_ratio": 2.5,
 				"pierce_speed_keep": 0.98,
 				"ballistic": true,
-				"projectile_lifetime": 1.6,
-				"min_speed": 8.0
+				"air_drag": 0.8
 			}
 		},
 		{
@@ -154,14 +148,12 @@
 				"armor": 70.0,
 				"hp": 1.6,
 				"grip_scale": 0.0,
-				"ricochet_limit_deg": 80.0,
+				"ricochet_limit_deg": 15.0,
 				"ricochet_speed_keep": 0.95,
 				"pierce_ratio": 2.5,
 				"pierce_speed_keep": 0.98,
 				"ballistic": true,
-				"air_plane": true,
-				"projectile_lifetime": 1.6,
-				"min_speed": 8.0
+				"air_drag": 0.8
 			}
 		},
 		{
@@ -180,13 +172,13 @@
 				"pierce_ratio": 1.2,
 				"pierce_speed_keep": 0.9,
 				"ballistic": true,
-				"projectile_lifetime": 0.8,
-				"min_speed": 8.0
+				"air_drag": 1.2
 			}
 		},
 		{
 			"id": "core:ciws_bullet_air",
 			"label": "近防弹（对空）",
+			"comment": "AIR 层取消后（2026-12-22）弹种本身不再有平面属性：颜色只区分'这发是近防塔拦天上的弹'，与对地弹同一套物理。",
 			"draw": {
 				"polygon": [[-3, -3], [3, -3], [3, 3], [-3, 3]],
 				"color": [0.55, 0.95, 1.00]
@@ -200,9 +192,7 @@
 				"pierce_ratio": 1.2,
 				"pierce_speed_keep": 0.9,
 				"ballistic": true,
-				"air_plane": true,
-				"projectile_lifetime": 0.8,
-				"min_speed": 8.0
+				"air_drag": 1.2
 			}
 		},
 		{
@@ -221,7 +211,6 @@
 				"grenade": true,
 				"gravity": 800.0,
 				"projectile_lifetime": 6.0,
-				"min_speed": 0.0,
 				"ricochet_limit_deg": 0.0,
 				"pierce_ratio": 0.0,
 				"explode_radius": 130.0,
@@ -244,8 +233,7 @@
 				"hp": 0.8,
 				"grip_scale": 0.0,
 				"ballistic": true,
-				"projectile_lifetime": 1.6,
-				"min_speed": 40.0,
+				"air_drag": 0.8,
 				"ricochet_limit_deg": 0.0,
 				"pierce_ratio": 0.0,
 				"explode_radius": 110.0,
@@ -685,7 +673,7 @@
 			"id": "core:demo_cannon",
 			"label": "曲射榴弹炮",
 			"material": "weapon",
-			"comment": "玩家车的主炮（2026-12-22 换装）：高抛榴弹炮，只有榴弹模式。仰角按瞄准距离自动解（θ = 90° − ½·asin(g·d/v0²)），炮管固定朝车首方向，鼠标只决定沿炮管轴打多远；够不着（d > v0²/g）退化为平射榴弹直射。弹种：曲射 core:grenade（AIR 层可被对空拦截），直射退化 core:shell_grenade_flat。",
+			"comment": "玩家车的主炮（2026-12-22 换装）：高抛榴弹炮，只有榴弹模式。仰角按瞄准距离自动解（θ = 90° − ½·asin(g·d/v0²)），炮管固定朝车首方向，鼠标只决定沿炮管轴打多远；够不着（d > v0²/g）退化为平射榴弹直射。弹种：曲射 core:grenade（空中段可被对空火力按高度容差拦截），直射退化 core:shell_grenade_flat（沿瞄准直线剖面推进）。",
 			"mount": {
 				"ports": [
 					{"id": "front", "angle": 0},

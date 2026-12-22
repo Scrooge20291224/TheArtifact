@@ -19,7 +19,10 @@ func spawn_bullet(
 	def: ModuleDef,
 	faction: int,
 	ignored_assembly = null,
-	v_altitude := 0.0
+	v_altitude := 0.0,
+	aim_z0 := -1.0,
+	aim_z1 := -1.0,
+	aim_dist := -1.0
 ) -> void:
 	if bake == null:
 		return
@@ -55,7 +58,7 @@ func spawn_bullet(
 		# 弹丸起点高度（2026-12-22 用户定）：**统一取发射车中心高度**
 		# = 车心地表 + 底盘身高（chassis_eye）。长车炮管探出崖沿时炮口悬在
 		# 低位地面上空，按炮口取样会把起点压低、整条弹道判错；车心不受
-		# 炮管朝向影响，是稳定的发射高度基准。直射（ballistic_z）与曲射
+		# 炮管朝向影响，是稳定的发射高度基准。直射（aim 剖面起点）与曲射
 		# （altitude 出膛起点）走同一个数。
 		var nature0 = host.get("nature") if host != null else null
 		if nature0 != null:
@@ -68,22 +71,25 @@ func spawn_bullet(
 	# 出生当帧就可能接触（炮口埋在别的刚体里），必须把"上一帧速度"同步成出膛速度，
 	# 否则第一次撞击按 0 相对速度结算，伤害恒为 0。
 	asm.prime_motion()
-	# 榴弹的竖直初速：高度不参与 2D 物理，只能从这里注入弹体，由它自己积分。
-	# C6 曲射规则（DESIGN §898）：altitude 是**绝对高度**，出膛起点 =
-	# 发射车中心高度（有发射车时，2026-12-22 统一定）或炮口处 terrain_height_at
-	# （无发射车的回落）；之后每帧与当前点的地形高度比较，崖面/坡面/高台顶面
-	# 自然截住弹道（撞面引爆），反斜面则能越过。
-	if v_altitude != 0.0 and asm.has_altitude:
+	# 曲射弹的竖直初速：高度不参与 2D 物理，只能从这里注入弹体，由它自己积分。
+	# C6 曲射规则（DESIGN §898）：altitude 是**绝对高度**，出膛起点已在
+	# prime_motion 里统一取发射车中心高度（无发射车回落炮口地表）。
+	if v_altitude != 0.0 and asm.is_lob:
 		asm.v_altitude = v_altitude
-		if asm.origin_center_h >= 0.0:
-			asm.altitude = asm.origin_center_h
-		else:
-			var nature = host.get("nature") if host != null else null
-			asm.altitude = TerrainRules.height_at(nature, pos)
+	# 直射弹的瞄准高度剖面（2026-12-22 用户定）：对地 = 瞄准点地表高、
+	# 对空 = Types.H_SKY，从发射车中心高度连一条直线，弹沿它推进高度。
+	# 负值 = 未指定（测试直发弹体），prime_motion 已回落为平飞。
+	if aim_z0 >= 0.0 and aim_z1 >= 0.0 and aim_dist > 0.0:
+		asm.aim_z0 = aim_z0
+		asm.aim_z1 = aim_z1
+		asm.aim_dist = aim_dist
+		asm.altitude = aim_z0
 	if bus != null:
 		bus.assembly_spawned.emit(asm)
 
 
 ## 武器能力的广播入口：总线上收到"要开火"就生成子弹。
-func on_bullet_request(pos, dir, speed, def, faction, ignored, v_altitude) -> void:
-	spawn_bullet(pos, dir, speed, def, faction, ignored, v_altitude)
+func on_bullet_request(pos, dir, speed, def, faction, ignored, v_altitude,
+		aim_z0 := -1.0, aim_z1 := -1.0, aim_dist := -1.0) -> void:
+	spawn_bullet(pos, dir, speed, def, faction, ignored, v_altitude,
+		aim_z0, aim_z1, aim_dist)

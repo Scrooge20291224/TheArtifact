@@ -2,18 +2,20 @@ extends RefCounted
 
 ## 巡航导弹弹体（DESIGN §25.14）：**一次性攻击画面**，不是模块化兵器。
 ##
-## 它借用引擎已有的"榴弹高度"这一套跑完整条链路，不新增物理：
+## 它借用引擎已有的"弹体高度"这一套跑完整条链路，不新增物理：
 ##   * `grenade=true, gravity=0` → 弹体带连续 `altitude`，每帧由 `_tick_altitude` 推进；
-##   * 高度 ≥ `Types.H_AIR` 时整块切到 `LAYER_AIR`（只有对空弹能拦），
-##     降到阈值以下自动回地面层（mask = 自然层 | 装备层）——**撞墙就在那里炸**；
+##   * 高度降到当地地表之下 = 就地引爆（撞墙就在那里炸）；
 ##   * 高度归零 = `_detonate()`，走现成的 `DamageNature.explosion`。
+## 2026-12-22 二定音后弹体不再切 AIR 层：导弹就是一颗普通弹体
+## （LAYER_BULLET，掩码含地形/载具/空中单位），被拦截 = 弹体间高度容差互撞。
 ##
 ## 进场高度与水平速度在这里写死，以后要按射程/导弹性能调，只需要改这两个常量。
 ## 下降速率不是常数：按"进场高度 / 抵达目标所需时间"算，保证落点就在目标上。
 
 const StrikePlan = preload("res://engine/strategy/strike_plan.gd")
 
-## 进场高度（px，必须 > Types.H_AIR，否则一进图就在地面层被边界墙挡住）
+## 进场高度（px）。必须 < Types.H_SKY（640）：对空拦截弹的瞄准高度是天空
+## 高度，导弹飞得比天空还高就永远拦不住。600 留出了 40px 的爬升余量。
 const ENTRY_ALT := 600.0
 ## 水平巡航速度（px/s）
 const SPEED := 520.0
@@ -93,12 +95,11 @@ static func launch(bake, host, target: Vector2, dir: Vector2, warhead: String):
 	body.rotation = travel.angle() if dist > 0.001 else 0.0
 	body.linear_velocity = travel.normalized() * SPEED if dist > 0.001 else Vector2.ZERO
 	body.angular_velocity = 0.0
-	# 高度：进场给满，按"到目标正好降到 0"反推下降速率
+	# 高度：进场给满，按"到目标正好降到 0"反推下降速率。
+	# 层不覆写（2026-12-22 二定音）：导弹就是普通弹体（LAYER_BULLET），
+	# 拦截 = 弹体间高度容差互撞，撞墙/落地引爆全部由统一高度模型结算。
 	body.altitude = ENTRY_ALT
 	body.v_altitude = -ENTRY_ALT / flight
-	# 出生就在空中层：不等第一帧 _tick_altitude，避免和边界墙先蹭一下
-	body.collision_layer = Types.LAYER_AIR
-	body.collision_mask = Types.LAYER_AIR
 	host.assemblies.append(body)
 	print("[strike] 巡航导弹进场：%s → 目标 %s · 高度 %.0f · 速度 %.0f · 预计 %.1fs · 弹头 %s" % [
 		str(from), str(target), ENTRY_ALT, SPEED, flight, StrikePlan.warhead_label(warhead)])

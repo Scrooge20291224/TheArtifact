@@ -485,7 +485,9 @@ var ignore_core = null
 ## 战果会记到一个已经消失的模块上。只在抛射体上有值，普通装配体为 null（= 算自己）。
 var damage_source = null
 var projectile_lifetime := 0.0
-var min_speed := 0.0
+## 空气阻力（1/s，来自弹种 air_drag）：直射弹唯一的飞行减速来源。
+## 榴弹为 0（真空抛体，射程解与预览线依赖闭式弹道）。
+var air_drag := 0.0
 var ricochet_limit_deg := 0.0
 var ricochet_speed_keep := 0.98
 var ricochet_damage_scale := 0.5
@@ -495,22 +497,33 @@ var pierce_ratio := 0.0
 var emp_charge := 0.0
 var pierce_speed_keep := 0.97
 var _age := 0.0
-## 直射弹的平飞高度（统一高度模型 z = 发射车中心高 = 车心地表 + 底盘身高）。
-## 与 LAYER_TERRAIN 的区域代表高度比较，决定这条地形对该弹是否实体挡弹。
-## 2026-12-22 用户定：不再取炮口处地表——长车炮管探出崖沿时，炮口下的地面
-## 比车心低，会把起点压低导致整条弹道判错。
-var ballistic_z := 0.0
 ## 发射车中心高度（车心地表 + chassis_eye），由 CombatService.spawn_bullet 注入。
 ## -1 = 无发射车（测试直发弹体），回落到旧的炮口取样。
 var origin_center_h := -1.0
 
-## 榴弹的连续高度（像素）。不参与 2D 刚体物理，只决定三件事：
-## 进不进 AIR 层、能不能飞越正常墙、什么时候落地引爆。
-## has_altitude 为假时整段高度逻辑跳过（普通子弹只有平面，没有高度）。
-var has_altitude := false
+## 直射弹的**瞄准高度剖面**（2026-12-22 用户定：直射与曲射底层机制完全相同，
+## 炮弹都具有高度；差别只在轨迹——曲射是带减速斜抛，直射是带减速直线）。
+## 侧视截面：从发射车中心高度 aim_z0 沿直线到瞄准点高度 aim_z1（对地 =
+## 瞄准点地表高、对空 = Types.H_SKY），水平距离 aim_dist。弹的高度 =
+## aim_z0 + slope × 已飞水平距离——水平速度被空气阻力衰减时竖直分量同步
+## 衰减，侧视直线保持是直线。
+## -1 = 未指定（测试直发弹体），回落为"从出膛点平飞"（起点高恒定）。
+var aim_z0 := -1.0
+var aim_z1 := -1.0
+var aim_dist := -1.0
+
+## 弹体的连续高度（像素，绝对高度）。不参与 2D 刚体物理，决定四件事：
+## 能不能飞越正常墙与地形、什么时候落地/撞面引爆、与别的弹相不相撞
+## （Types.INTERCEPT_TOL 高度容差）、会不会从车顶上方飞过。
+## 2026-12-22 二定音：AIR 层取消——弹体不再切层，全部按高度结算。
+var is_lob := false
 var altitude := 0.0
 var v_altitude := 0.0
 var gravity := 0.0
+## 弹体对"飞越目标"的碰撞例外账本：key = 目标刚体，value = 例外是否已加。
+## 高度够高（车顶之上 / 与空中单位高度差超容差）时加例外从头顶飞过，
+## 低下来时移除例外交给物理结算。差分维护，只在翻转时动引擎。
+var _fly_over := {}
 
 
 ## 接入一个新模块并整体重烘。动量守恒由调用方（BakeService.dock）先算好写回速度。
@@ -1876,16 +1889,25 @@ func _on_body_shape_entered(_rid: RID, other: Node, other_shape: int, local_shap
 ## （现象：子弹停在对方模块边界上，血条一动不动）。
 func prime_motion() -> void:
 	_prev_velocity = linear_velocity
-	if is_ballistic and not has_altitude and nature != null \
-			and collision_layer != Types.LAYER_AIR:
-		# 对空弹（AIR 平面）不取弹道高度：天上没有障碍物，地形判挡整条链不进。
-		# 起点 = 发射车中心高（车心地表 + 底盘身高），2026-12-22 用户定。
-		# 无发射车时回落到炮口取样（测试直发弹体）。
+	if is_ballistic:
+		# 弹体统一高度模型（2026-12-22 二定音）：所有弹体都有高度。
+		# 起点 = 发射车中心高（车心地表 + 底盘身高，2026-12-22 用户定——
+		# 长车炮管探出崖沿时炮口悬空，按炮口取样会判错；车心不受炮管朝向影响）。
+		# 无发射车的回落（测试直发弹体）：榴弹按出膛点地表、直射弹按地表 + 眼高
+		# 平飞——两条回落口径与既有测试（arc / ballistic_terrain）一致。
 		if origin_center_h >= 0.0:
-			ballistic_z = origin_center_h
+			altitude = origin_center_h
+		elif is_lob:
+			altitude = TerrainRulesScript.height_at(nature, global_position)
 		else:
-			ballistic_z = TerrainRulesScript.height_at(nature, global_position) \
+			altitude = TerrainRulesScript.height_at(nature, global_position) \
 				+ TerrainRulesScript.EYE_H
+		# 瞄准剖面未指定（测试直发）：回落为"从出膛高度平飞"。
+		if aim_z0 < 0.0:
+			aim_z0 = altitude
+			aim_z1 = altitude
+			aim_dist = 1.0
+		v_altitude = 0.0
 		# 出生当帧就按弹道高度设好地形例外：否则站在高台上开炮，
 		# 子弹会在第一个物理步撞进自己脚下的台体（例外要等下一帧才刷新）。
 		_refresh_ballistic_terrain()
@@ -2200,7 +2222,9 @@ func _resolve_impacts() -> void:
 ## 全反射：法向分量翻向、切向不变，乘保留比。
 func _ricochet_off(normal: Vector2) -> void:
 	var reflected := (_prev_velocity - 2.0 * _prev_velocity.dot(normal) * normal) * ricochet_speed_keep
-	if reflected.length() < min_speed:
+	# 反射后跌破零伤线 = 这颗弹已经物理上无害（ImpactRules.MIN_SPEED 之下
+	# 命中恒为 0 伤害），就地析构——与飞行中的无害析构同一口径。
+	if reflected.length() < ImpactRules.MIN_SPEED:
 		_destroy_self()
 		return
 	linear_velocity = reflected
@@ -2236,14 +2260,14 @@ func _rebuild_drift() -> void:
 func _rebuild_projectile() -> void:
 	is_ballistic = false
 	projectile_lifetime = 0.0
-	min_speed = 0.0
+	air_drag = 0.0
 	ricochet_limit_deg = 0.0
 	ricochet_speed_keep = 0.98
 	ricochet_damage_scale = 0.5
 	pierce_ratio = 0.0
 	pierce_speed_keep = 0.97
 	emp_charge = 0.0
-	has_altitude = false
+	is_lob = false
 	gravity = 0.0
 	for m in modules:
 		# 弹道属性是"这块碎片的物理性质"，跟它还能不能用无关：
@@ -2254,12 +2278,13 @@ func _rebuild_projectile() -> void:
 		var d = m.def
 		if d.ballistic:
 			is_ballistic = true
-		# 榴弹：高度只属于弹体，不进 2D 物理。重力按弹种取，武器不参与积分。
+		# 曲射弹：高度由重力积分（直射弹的高度沿瞄准剖面推进，见 _tick_altitude）。
+		# 重力按弹种取，武器不参与积分。
 		if d.grenade:
-			has_altitude = true
+			is_lob = true
 			gravity = d.gravity
 		projectile_lifetime = maxf(projectile_lifetime, d.projectile_lifetime)
-		min_speed = maxf(min_speed, d.min_speed)
+		air_drag = maxf(air_drag, d.air_drag)
 		if d.ricochet_limit_deg > ricochet_limit_deg:
 			ricochet_limit_deg = d.ricochet_limit_deg
 			ricochet_speed_keep = d.ricochet_speed_keep
@@ -2268,10 +2293,12 @@ func _rebuild_projectile() -> void:
 			pierce_ratio = d.pierce_ratio
 			pierce_speed_keep = d.pierce_speed_keep
 		emp_charge = maxf(emp_charge, d.emp_charge)
-	# 抛射体不吃引擎的全局线性阻尼：它的减速只应该来自碰撞
+	# 抛射体不吃引擎的全局线性阻尼：直射弹的减速**只来自弹种自己声明的
+	# 空气阻力**（air_drag），碰撞减速另算。曲射弹保持真空抛体——闭式射程解
+	# 与预览线依赖真空弹道，不进这一条。
 	if is_ballistic:
 		linear_damp_mode = RigidBody2D.DAMP_MODE_REPLACE
-		linear_damp = 0.0
+		linear_damp = 0.0 if is_lob else air_drag
 		# 连续碰撞：拦截弹 1500 对炮弹 820，闭合速度 2300 px/s；
 		# 60Hz 物理帧走 38px，比两个形状半径之和还大，不开 CCD 会互相穿过去。
 		continuous_cd = RigidBody2D.CCD_MODE_CAST_SHAPE
@@ -2279,12 +2306,19 @@ func _rebuild_projectile() -> void:
 		continuous_cd = RigidBody2D.CCD_MODE_DISABLED
 
 
-## 射击平面：整块只要有一块模块声明在空中，整块就在 AIR 层。
-## 层与掩码是同一件事的两面——空中层的掩码只含 AIR，于是与地形、地面单位、
-## 地面弹体全部互不结算（引擎的层判定天然双向隔离），不需要在碰撞回调里写分支。
-## 注意这也意味着"空中单位不吃墙"：这是设计上明确接受的取舍。
+## 射击平面：弹体统一占 LAYER_BULLET（2026-12-22 二定音）。
+## 掩码含 ARTIFACT（打载具）、AIR（打空中单位）、NATURE/TERRAIN（撞墙/地形），
+## **不含 BULLET**——弹体之间没有物理碰撞，拦截改由高度容差的互撞检查负责
+## （`_tick_interceptions`）：俯视相遇 + 高度差在容差带内才互相引爆，
+## 高度差太大就是"从头顶/脚下飞过"，物理层不许把它们挡住。
+## 空中单位（air_plane 且非弹体）仍整块烘焙到 AIR 层，与地面天然双向隔离。
 func _apply_plane() -> void:
 	var air := false
+	if is_ballistic:
+		collision_layer = Types.LAYER_BULLET
+		collision_mask = Types.LAYER_NATURE | Types.LAYER_ARTIFACT \
+			| Types.LAYER_TERRAIN | Types.LAYER_AIR
+		return
 	for m in modules:
 		if m.def.air_plane:
 			air = true
@@ -2473,18 +2507,10 @@ func _refresh_terrain_touch() -> void:
 	if nature == null:
 		return
 	# 弹体不走载具的通行档位：一旦中心进入高台区域，车用例外会把台体重新放行，
-	# 子弹便从台体内部直接穿过去。弹体按弹道高度对每条地形区域独立判挡（见下）。
+	# 子弹便从台体内部直接穿过去。弹体按**当前高度**对每条地形区域独立判挡：
+	# 入射点当地地面高 > 弹体高度才实体挡弹（崖面），低于弹道的区段保持例外飞越。
+	# 榴弹与直射弹走同一条规则（2026-12-22 二定音：AIR 层取消，全部按高度结算）。
 	if is_ballistic:
-		if has_altitude or collision_layer == Types.LAYER_AIR:
-			# 榴弹由 _tick_altitude 按统一高度模型拦截；对空弹常驻 AIR 平面
-			# （2026-12-22 用户定：对空武器无视地形，天上没有任何障碍物，
-			# 只有目标）——两者对 2D 地形体一律豁免。
-			if not _terrain_exceptions_ready:
-				_terrain_exceptions_ready = true
-				for reg in nature.pass_regions:
-					if reg.body != null:
-						add_collision_exception_with(reg.body)
-			return
 		_refresh_ballistic_terrain()
 		return
 	# 惰性初始化：对所有通行区域保持碰撞例外（默认态 = 不碰撞，车自由行驶）
@@ -2493,8 +2519,6 @@ func _refresh_terrain_touch() -> void:
 		for reg in nature.pass_regions:
 			if reg.body != null:
 				add_collision_exception_with(reg.body)
-	if has_altitude and _airborne_altitude():
-		return  # 空中不推进通行判定（飞车明确不做 §792，落地后重新判）
 	var radius: float = clearance_radius()
 	var ring_r: float = radius + maxf(8.0, radius * 0.12) + linear_velocity.length() * 0.05
 	var center = nature.region_at(global_position)
@@ -2540,14 +2564,15 @@ func _refresh_terrain_touch() -> void:
 				add_collision_exception_with(reg2.body)
 
 
-## 直射弹 vs 地形高度区（2026-12-22 用户定）：判挡看**发射点出发的弹道射线**，
+## 弹体 vs 地形高度区（2026-12-22 用户定；二定音后曲射与直射共用）：判挡
+## 看**当前位置出发的弹道射线**，
 ## 不看目标区域的静态代表高度。邻接式判定（载具的 PassRegion 档位）暗含
 ## "进入者必从相邻区域进入"的假定——对载具成立，对子弹不成立：子弹能否
 ## 到达某处取决于炮口射线沿途的地形剖面，与视野遮蔽同源（
 ## TerrainRules.direct_fire_reach 是同一判据的解析版）。逐区域求弹道射线
-## 的入射点，入射点的**当地地形高度** > 平飞高度才实体挡弹（崖面接触 →
+## 的入射点，入射点的**当地地形高度** > 弹体当前高度才实体挡弹（崖面接触 →
 ## 跳弹/解体照旧）；入射点低于弹道（坡脚、缓坡外缘）保持例外飞越，
-## 飞越途中地形爬升越线由 step_physics 的地面检查就地引爆。
+## 飞越途中地形爬升越线由 _tick_altitude 的撞面检查就地引爆。
 func _refresh_ballistic_terrain() -> void:
 	# 新弹体默认没有任何例外：先全量加一遍，再由下面的差分收回"入射点
 	# 高于弹道高度"的那些。
@@ -2565,7 +2590,7 @@ func _refresh_ballistic_terrain() -> void:
 	for reg in nature.pass_regions:
 		if reg.body == null:
 			continue
-		var want_blocked: bool = _ray_entry_ground(reg, from, dir) > ballistic_z + 0.001
+		var want_blocked: bool = _ray_entry_ground(reg, from, dir) > altitude + 0.001
 		var was := bool(_pass_blocked.get(reg, false))
 		if want_blocked != was:
 			_pass_blocked[reg] = want_blocked
@@ -2622,51 +2647,126 @@ func _ground_altitude() -> float:
 	return TerrainRulesScript.height_at(nature, global_position)
 
 
-## 弹体是否处于"空中层"：判据是**相对地表**高度 ≥ H_AIR，不是绝对高度。
-## 高台上贴地飞的榴弹仍算地面弹；山谷里高抛的榴弹照样进 AIR 层可被对空拦截。
+## 弹体是否处于"空中层"：判据是**相对地表**高度 ≥ H_AIR。
+## AIR 层取消后（2026-12-22 二定音），这个判据只剩一个消费者：
+## 引爆瞬间的爆炸平面（空中的爆炸只伤空中平面单位）。
 func _airborne_altitude() -> bool:
 	return altitude - _ground_altitude() >= Types.H_AIR
 
 
-## 榴弹的高度推进。返回 true 表示本帧已经引爆、调用方必须停止处理。
-## C6 曲射规则（DESIGN §898）：altitude 是绝对高度，落点判据为
-## `altitude ≤ terrain_height_at(p)` —— 崖面/坡面/高台/墙高都从同一个高度模型出，
-## 崖面自然挡榴弹、反斜面可打。高度每一帧都在变，层也跟着变：
-## 相对地表 ≥ H_AIR 进 AIR（与空中单位/对空弹结算），低于阈值回地面层。
+## 弹体高度推进。返回 true 表示本帧已经引爆、调用方必须停止处理。
+## **所有弹体统一走这里**（2026-12-22 二定音：AIR 层取消，全部按高度结算）：
+##   * 曲射（is_lob）：重力积分——v_altitude -= g·dt，真空抛体，闭式解有效；
+##   * 直射：瞄准剖面推进——高度 = aim_z0 + slope × 已飞水平距离。水平速度
+##     被空气阻力衰减时竖直分量同步衰减（每帧从水平速度现算），侧视直线
+##     保持是直线；对空模式的剖面爬向 (瞄准点, H_SKY)，仰角随瞄准远近增减。
+## 撞面/落地判据统一为 `altitude ≤ 当地地表高`：崖面/坡面/高台顶面/墙高
+## 都从同一个高度模型出，撞面即炸、反斜面可越。已在物理判挡的区域跳过
+## （接触结算管着，这里抢跑会把接触伤害一起吞掉）。
 func _tick_altitude(delta: float) -> bool:
-	v_altitude -= gravity * delta
+	if is_lob:
+		v_altitude -= gravity * delta
+	else:
+		# 直射：竖直分量 = 水平速度 × 剖面斜率。水平减速 → 竖直同步减速，
+		# 侧视轨迹始终是那条瞄准直线。
+		if aim_dist > 1.0:
+			v_altitude = linear_velocity.length() \
+				* (aim_z1 - aim_z0) / aim_dist
 	altitude += v_altitude * delta
-	var ground := _ground_altitude()
-	var airborne := altitude - ground >= Types.H_AIR
-	if airborne and collision_layer != Types.LAYER_AIR:
-		collision_layer = Types.LAYER_AIR
-		collision_mask = Types.LAYER_AIR
-	elif not airborne and collision_layer == Types.LAYER_AIR:
-		_enter_ground_layer()
-	# 撞面即炸，不限下降段：从低处打高崖时上升段就会撞进崖面（z < 地表高），
-	# 等同于"撞面引爆"，不该钻进台体内部等到下落才炸。
-	if altitude <= ground:
+	if nature != null:
+		var reg = nature.region_at(global_position)
+		var gated: bool = reg != null and bool(_pass_blocked.get(reg, false))
+		if not gated and altitude <= TerrainRulesScript.height_at(nature, global_position):
+			_detonate()
+			return true
+	return false
+
+
+## 弹体互相拦截（2026-12-22 用户定音第 6 条）：**高度差在 Types.INTERCEPT_TOL
+## 以内、且俯视投影相遇**的弹体互相撞击——不管各自是怎么打出来的（曲射、
+## 直射、对空、对地一视同仁）。被撞的双方就地引爆（有战斗部真炸，没有就地
+## 消失），半路拦掉榴弹的拦截因此成立；高度差超出容差就是从头顶/脚下飞过。
+## 弹体之间没有物理碰撞（层掩码不含 BULLET），拦截完全由本检查负责。
+## 扫掠余量 = 相对速度 × 本帧时长：高速对撞（合速 2300px/s）一帧走 38px，
+## 不放余量就会互相穿过。出生保护与同源豁免防止枪口自拦。
+const INTERCEPT_BIRTH := 0.06
+
+func _tick_interceptions(delta: float) -> bool:
+	if _age < INTERCEPT_BIRTH:
+		return false
+	for other in _all_bodies:
+		if other == self or not is_instance_valid(other) or other.is_queued_for_deletion():
+			continue
+		if not other.is_ballistic:
+			continue
+		# 同一对弹只由 instance_id 小的一方结算，避免双重引爆
+		if other.get_instance_id() < get_instance_id():
+			continue
+		if other._age < INTERCEPT_BIRTH:
+			continue
+		# 同一把枪的弹互不拦（连发的弹丸在出膛段必然彼此贴近）
+		if damage_source != null and damage_source == other.damage_source:
+			continue
+		var rel_speed: float = (linear_velocity - other.linear_velocity).length()
+		var reach: float = clearance_radius() + other.clearance_radius() \
+			+ rel_speed * maxf(delta, 0.0)
+		if global_position.distance_to(other.global_position) > reach:
+			continue
+		if absf(altitude - other.altitude) > Types.INTERCEPT_TOL:
+			continue
+		# 互相撞击：双方就地引爆（有战斗部真炸，没有就地消失）。
+		other._detonate()
 		_detonate()
 		return true
 	return false
 
 
-## 从空中层降回地面层。跨阈值那一刻可能正好和正常墙重叠：
-## 给当帧重叠的墙加碰撞例外，否则会被卡在墙里反复弹开。
-func _enter_ground_layer() -> void:
-	collision_layer = Types.LAYER_ARTIFACT
-	collision_mask = Types.LAYER_NATURE | Types.LAYER_ARTIFACT | Types.LAYER_TERRAIN
-	var space := get_world_2d().direct_space_state
-	if space == null:
-		return
-	var q := PhysicsPointQueryParameters2D.new()
-	q.position = global_position
-	q.collision_mask = Types.LAYER_NATURE
-	q.collide_with_areas = false
-	for h in space.intersect_point(q, 4):
-		var body = h.get("collider")
-		if body is CollisionObject2D:
-			add_collision_exception_with(body)
+## 弹体的"飞越目标"例外刷新：高度够高的弹从载具/空中单位头顶飞过，
+## 不该被 2D 投影挡住。判据分两种：
+##   * 地面载具：弹高 > 车顶（当地地表 + 底盘身高）+ 自身半径 → 例外飞越；
+##     降回车顶以下（榴弹下坠 / 直射下潜）→ 移除例外交给物理结算（砸中车顶）。
+##   * 空中单位（AIR 层且带高度，如巡航导弹）：高度差超容差 → 飞过；
+##     进容差带 → 物理结算（打中）。
+## 差分维护例外；离开邻近范围时必须把例外还回去，否则之后低飞会无声穿过。
+func _refresh_shell_overheads() -> void:
+	var near := {}
+	var my_r := clearance_radius()
+	for other in _all_bodies:
+		if other == self or not is_instance_valid(other):
+			continue
+		if other.is_ballistic:
+			continue
+		if other.collision_layer & (Types.LAYER_ARTIFACT | Types.LAYER_AIR) == 0:
+			continue
+		# 出生豁免还挂着的目标（自家车体）不抢：由 _tick_birth_exceptions 管
+		if _birth_exceptions.has(other):
+			continue
+		var d := global_position.distance_to(other.global_position)
+		if d > other.clearance_radius() + my_r + 24.0:
+			continue
+		var want_over := false
+		if other.collision_layer == Types.LAYER_AIR and other.altitude > 0.0:
+			want_over = absf(altitude - other.altitude) > Types.INTERCEPT_TOL
+		else:
+			var top: float = TerrainRulesScript.height_at(nature, other.global_position) \
+				+ TerrainRulesScript.chassis_eye(other.chassis)
+			want_over = altitude > top + my_r
+		near[other] = want_over
+	for b in _fly_over.keys():
+		if not near.has(b):
+			if is_instance_valid(b):
+				add_collision_exception_with(b)
+			_fly_over.erase(b)
+	for b in near:
+		var want: bool = near[b]
+		var was: bool = bool(_fly_over.get(b, false))
+		if want == was:
+			continue
+		_fly_over[b] = want
+		if want:
+			add_collision_exception_with(b)
+		else:
+			remove_collision_exception_with(b)
 
 
 ## 这枚弹有没有战斗部：判据是"定义的爆炸半径 > 0"，不是"有没有高度"。
@@ -2768,42 +2868,48 @@ func step_physics(delta: float) -> void:
 	# 链路超距/端点失效要当帧就生效：失控立刻停出力，不等谁发事件
 	_refresh_control()
 	_resolve_impacts()
-	# 抛射体的消亡条件：寿命到期，或速度掉到阈值以下（停下来的弹没有意义）
+	# 无害析构（2026-12-22 用户定音）：直射弹的消亡不看时钟，看物理能力。
+	# ImpactRules.MIN_SPEED 是伤害公式的零伤线——低于它的命中恒为 0 伤害。
+	# 空气阻力把速度衰减到这条线以下的当帧，引擎析构弹体：此后它不存在，
+	# 不可能再对任何 Artifact 造成伤害。析构原因是"无害"，不是"寿命到了"。
+	# 快速目标撞上低速弹的伤害来自目标自己的动能（与撞任何残骸同口径），
+	# 不算这颗弹在"打"。榴弹豁免——它由重力保证落地引爆（_tick_altitude）。
 	if is_ballistic:
 		_age += delta
-		if projectile_lifetime > 0.0 and _age >= projectile_lifetime:
-			# 榴弹的寿命只是兜底引信：到点仍然是"炸开"，而不是凭空消失
-			if has_altitude:
-				_detonate()
-			else:
-				_destroy_self()
-			return
-		if min_speed > 0.0 and linear_velocity.length() < min_speed:
+	# 无害析构（2026-12-22 用户定音）：直射弹的消亡不看时钟，看物理能力。
+	# ImpactRules.MIN_SPEED 是伤害公式的零伤线——低于它的命中恒为 0 伤害。
+	# 空气阻力把速度衰减到这条线以下的当帧，引擎析构弹体：此后它不存在，
+	# 不可能再对任何 Artifact 造成伤害。析构原因是"无害"，不是"寿命到了"。
+	# 曲射弹豁免——它由重力保证落地引爆（_tick_altitude）。
+	if is_ballistic and not is_lob \
+			and linear_velocity.length() < ImpactRules.MIN_SPEED:
+		_destroy_self()
+		return
+	# 寿命仅剩特种弹在用（富尔顿弹的射程包线、巡航导弹自毁引信）；
+	# 直射弹一律不配寿命，榴弹的兜底引信同样未配置。
+	if is_ballistic and projectile_lifetime > 0.0 and _age >= projectile_lifetime:
+		# 兜底引信到点：带高度的弹仍然是"炸开"，而不是凭空消失
+		if is_lob:
+			_detonate()
+		else:
 			_destroy_self()
-			return
+		return
+	if is_ballistic:
 		# 兜底：飞出场地的弹一律回收。参数写错（寿命为 0）也不至于永久留场
 		if global_position.length_squared() > CULL_RADIUS * CULL_RADIUS:
 			_destroy_self()
 			return
-		# 直射弹的统一高度模型拦截（2026-12-22）：平飞高度 = 炮口地表 + 眼高，
-		# 沿途地形爬升越线即撞面——与 TerrainRules.direct_fire_reach / 视野
-		# 遮蔽同判据。缓坡飞越合法（入射点低于弹道的区段放行例外），越线处就地引爆。
-		# 生效范围限定在**地形通行区域**：已判挡的崖面（碰撞开启）交给物理
-		# 接触结算——隧穿当帧弹体还会留在区域内侧几像素，这里抢跑会把接触
-		# 伤害一起吞掉；墙体高度层（有高度无区域体）由墙自己的碰撞体结算
-		# 撞击/贯穿，贯穿弹穿过墙轮廓也不该被"越线"误引爆。
-		# 生效范围限定在**地面平面的弹**：对空弹常驻 AIR（2026-12-22 用户定，
-		# 天上没有任何障碍物，只有目标），榴弹走 _tick_altitude——都不进本检查。
-		if not has_altitude and nature != null \
-				and collision_layer != Types.LAYER_AIR:
-			var reg_cur = nature.region_at(global_position)
-			if reg_cur != null and not bool(_pass_blocked.get(reg_cur, false)) \
-					and TerrainRulesScript.height_at(nature, global_position) > ballistic_z:
-				_detonate()
-				return
-		# 高度推进必须在撞击结算之后：本帧的引爆与切层都以最新高度为准
-		if has_altitude and _tick_altitude(delta):
+		# 高度推进必须在撞击结算之后：本帧的引爆以最新高度为准。
+		# 曲射与直射统一走 _tick_altitude（2026-12-22 二定音）：撞面/落地
+		# 引爆（altitude ≤ 当地地表高）全在里面，已在物理判挡的区域跳过——
+		# 崖面接触交给碰撞结算，抢跑会把接触伤害一起吞掉。
+		if _tick_altitude(delta):
 			return
+		# 弹体互拦（高度容差）与"飞越目标"例外：全弹体一致。
+		# 拦截成立即双方就地引爆，本帧到此为止。
+		if _tick_interceptions(delta):
+			return
+		_refresh_shell_overheads()
 	_prev_velocity = linear_velocity
 	# 先按输入槽解析这一帧的实际控制量，再推进能力：
 	# 武器/激光读的是 body.input_frame，必须在它们 tick 之前就换成解析后的结果。
@@ -3127,7 +3233,8 @@ func _apply_thrust(raw: InputFrame) -> void:
 
 
 func _apply_friction(delta: float, terrain: float, steer: float) -> void:
-	# 抛射体不吃抓地摩擦：它靠初速飞，减速只来自碰撞与寿命
+	# 抛射体不吃抓地摩擦：它靠初速飞，减速只来自空气阻力（air_drag）与碰撞；
+	# 速度跌破 ImpactRules.MIN_SPEED 零伤线由引擎无害析构（step_physics）。
 	if is_ballistic:
 		return
 	# 摩擦权威为 0（悬浮件）：不施加摩擦与反作用。

@@ -228,10 +228,18 @@ var ballistic := false
 ## 空中平面：为 true 时整块烘焙到 Types.LAYER_AIR，只与同平面的东西结算。
 ## 用来表达"对空 / 对地两套射击平面"，对空弹与空中单位共用这一个标记。
 var air_plane := false
-## 抛射体寿命（秒），0 表示不限
+## 抛射体寿命（秒），0 表示不限。
+## 2026-12-22 定音：直射弹**不再配寿命**——减速来自空气阻力，速度跌破
+## ImpactRules.MIN_SPEED（伤害公式零伤线）由引擎按"物理上无害"析构。
+## 寿命仅剩特种弹在用（富尔顿弹的射程包线、巡航导弹的自毁引信）。
 var projectile_lifetime := 0.0
-## 抛射体速度低于它自行解体，0 表示不限
+## 已废弃：析构阈值统一为 ImpactRules.MIN_SPEED，弹种自配的析构线不再生效。
+## 字段保留只为兼容旧数据/旧代码（demo_defs），新内容不要再写。
 var min_speed := 0.0
+## 空气阻力（Godot 线性阻尼系数，1/s）：直射弹的减速只来自这里，
+## Godot 按指数衰减 v(t) = v0·e^(−air_drag·t)。榴弹恒为 0——真空抛体
+## 才有闭式射程解（Howitzer.solve_lob）与精确预览线。
+var air_drag := 0.0
 ## 榴弹：抛射体带一个连续高度 altitude，每帧按 gravity 积分。
 ## 高度只参与"越墙 / 进空中层 / 落地引爆"的判定，不进 2D 刚体物理。
 var grenade := false

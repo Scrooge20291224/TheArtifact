@@ -34,6 +34,16 @@ godot --headless --path . res://tools/tests/<domain>_unit.tscn
 
 **本轮合计 808 断言全绿**（17 套件：terrain 219 + a5b 7 + level_json 16 + arc 11 + view_smoke 32 + 12 域单测 523）。
 
+**二定音回归（2026-12-22 统一弹体高度模型落地后实测）**：**830 断言全绿**（20 套件，
+在 808 基线上新增：`intercept_unit` 9 项 + `projectile_life_unit` 8 项 + `ballistic_terrain_unit` 5 项）。
+- **`intercept_unit`（新增）**：容差内相向直射弹互拦、爆点重合、aim 剖面保高平飞、
+  容差外（Δalt=180）交错穿行、对地剖面弹着点引爆（误差 < 30px）、对空剖面爬升不误炸、
+  直射弹拦上升段榴弹、高空榴弹从容差外飞过。
+- **`ballistic_terrain_unit`**：跳弹用例改 12° 贴崖掠射（≤ 15° 极限）后 5/5；
+  其余地形/拦截/飞越用例口径不变。
+- **`projectile_life_unit`**：直射弹无寿命只吃阻力、榴弹真空抛体，8/8。
+- 其余 17 套件零改动全绿——高度模型重构未破坏任何既有行为。
+
 **暂缓项（7 个，全部 preload UI/view 场景，待 view 层里程碑回归）**：
 `deploy_place_unit`（arena.tscn）、`deploy_select_unit`、`evolution_drone_unit`、
 `fleet_assembly_unit`、`fleet_config_unit`、`strategy_fleet_speed`、`netplay_unit`

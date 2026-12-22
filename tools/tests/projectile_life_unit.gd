@@ -1,0 +1,126 @@
+extends Node2D
+
+## 【测试工装 · 不属于引擎】弹体生命周期：空气阻力 + 无害析构（2026-12-22 定音）。
+##
+## 直射弹不再有寿命：飞行减速只来自弹种 air_drag（Godot 线性阻尼，指数衰减），
+## 速度跌破 ImpactRules.MIN_SPEED（伤害公式零伤线：低于它的命中恒为 0 伤害）
+## 的当帧，引擎按"物理上无害"析构弹体——析构原因是"不可能造成伤害"，
+## 不是"寿命到了"。榴弹保持真空抛体（闭式射程解 Howitzer.solve_lob 与
+## 预览红线都依赖真空弹道），且由重力保证落地引爆，不走本析构。
+##
+## 用法：godot --headless --path . res://tools/tests/projectile_life_unit.tscn
+
+const ArenaSimScript = preload("res://engine/sim/arena_sim.gd")
+const ContentResolverScript = preload("res://game/framework/content_resolver.gd")
+const ModuleDefsScript = preload("res://game/prefabs/module_defs.gd")
+const TypesScript = preload("res://engine/core/types.gd")
+const ImpactRules = preload("res://engine/sim/rules/impact_rules.gd")
+## 纯物理生命周期测试用无 NPC、无地形的平地图：dock_demo 里开着一场
+## NPC 实战，流弹与拦截会随机扫过测试航道（曾把测试榴弹半路打下来）。
+const LEVEL_FILE := "res://tools/tests/terrain/levels/a1_flat.json"
+const LEVEL_ID := &"a1_flat"
+
+var _pass := 0
+var _fail := 0
+
+
+func _ok(cond: bool, msg: String) -> void:
+	if cond:
+		_pass += 1
+		print("[projectile_life] PASS  ", msg)
+	else:
+		_fail += 1
+		print("[projectile_life] FAIL  ", msg)
+
+
+func _ready() -> void:
+	ContentResolverScript.set_level_file(LEVEL_FILE)
+	var sim = ArenaSimScript.new()
+	add_child(sim)
+	sim.load_level(LEVEL_ID)
+	var shell = ModuleDefsScript.get_module(&"core:shell_semiauto")
+	var grenade = ModuleDefsScript.get_module(&"core:grenade")
+	# 硬编码物理步长（与 arc_unit 同款）：headless 下 get_physics_process_delta_time()
+	# 曾返回异常大值，会让榴弹首帧 altitude 直接击穿地面引爆
+	var dt := 1.0 / 60.0
+
+	# 0) 数据口径：直射弹有阻力无寿命，榴弹真空
+	_ok(shell.air_drag > 0.0 and shell.projectile_lifetime == 0.0,
+		"直射弹：配了空气阻力、不再配寿命")
+	_ok(grenade.air_drag == 0.0,
+		"榴弹：真空抛体（无阻力），闭式射程解有效")
+
+	# 1) 阻力生效：0.5s 后速度应落在 v0·e^(−damp·t) 附近
+	sim.combat.spawn_bullet(Vector2(-500.0, 0.0), Vector2.RIGHT, 1000.0,
+		shell, TypesScript.Faction.PLAYER)
+	var b = sim.assemblies.back()
+	var v0: float = b.linear_velocity.length()
+	for i in 30:
+		await get_tree().physics_frame
+		if is_instance_valid(b):
+			b.step_physics(dt)
+	var v1: float = b.linear_velocity.length() if is_instance_valid(b) else 0.0
+	_ok(is_instance_valid(b) and v1 < v0 * 0.8,
+		"直射弹吃空气阻力（%.0f → %.0f px/s，0.5s）" % [v0, v1])
+	# 时间带断言：30 帧名义 0.5s，headless 步进有抖动，按 0.4~0.6s 容差带判
+	_ok(is_instance_valid(b)
+			and v1 > v0 * exp(-shell.air_drag * 0.6)
+			and v1 < v0 * exp(-shell.air_drag * 0.4),
+		"衰减速率与弹种 air_drag 一致（0.4~0.6s 带内，实测 %.0f）" % v1)
+
+	# 2) 榴弹真空：2D 平面速度全程恒定（y=450 航道在 dock_demo 全程无障碍，
+	#    别用 y=300——那里有墙 [−30,280,360×40]，榴弹会撞墙引爆）
+	var death := [Vector2.INF, -9.9, -9.9]
+	sim.bus.assembly_destroyed.connect(func(body) -> void:
+		if body != null:
+			# 注意：destroy 时 modules 已被清空（见 arc_unit 同款陷阱），不能按弹种过滤
+			death[0] = body.global_position
+			death[1] = body.altitude
+			death[2] = body.linear_velocity.length())
+	sim.combat.spawn_bullet(Vector2(-500.0, 450.0), Vector2.RIGHT, 820.0,
+		grenade, TypesScript.Faction.PLAYER, null, 400.0)
+	var g = sim.assemblies.back()
+	var gv0: float = g.linear_velocity.length()
+	for i in 30:
+		await get_tree().physics_frame
+		if is_instance_valid(g):
+			g.step_physics(dt)
+	var gv1: float = g.linear_velocity.length() if is_instance_valid(g) else -1.0
+	_ok(is_instance_valid(g) and absf(gv1 - gv0) < 1.0,
+		"榴弹 2D 速度恒定（%.1f → %.1f px/s）" % [gv0, gv1])
+	if not is_instance_valid(g):
+		print("[projectile_life] 榴弹死亡诊断: pos=%s alt=%.1f |v|=%.1f" % [
+			str(death[0]), death[1], death[2]])
+
+	# 3) 无害析构：速度跌破零伤线的当帧消失
+	sim.combat.spawn_bullet(Vector2(-500.0, -300.0), Vector2.RIGHT,
+		ImpactRules.MIN_SPEED + 2.0, shell, TypesScript.Faction.PLAYER)
+	var slow = sim.assemblies.back()
+	var frames := 0
+	while is_instance_valid(slow) and frames < 120:
+		await get_tree().physics_frame
+		if is_instance_valid(slow):
+			slow.step_physics(dt)
+		frames += 1
+	_ok(not is_instance_valid(slow) and frames <= 30,
+		"速度跌破零伤线（%.0f）即被无害析构（%d 帧内）" % [ImpactRules.MIN_SPEED, frames])
+
+	# 4) 出生就在零伤线以下：第一次结算即析构
+	sim.combat.spawn_bullet(Vector2(-500.0, -500.0), Vector2.RIGHT,
+		ImpactRules.MIN_SPEED - 2.0, shell, TypesScript.Faction.PLAYER)
+	var dead = sim.assemblies.back()
+	await get_tree().physics_frame
+	if is_instance_valid(dead):
+		dead.step_physics(dt)
+	await get_tree().physics_frame
+	_ok(not is_instance_valid(dead), "出生速度低于零伤线的弹立即析构")
+
+	# 5) 回归保护：正常战斗速度的弹不会提前消失
+	_ok(is_instance_valid(b) and b.linear_velocity.length() > ImpactRules.MIN_SPEED,
+		"满速直射弹在阻力衰减下正常飞行（当前 %.0f px/s）" % (
+			b.linear_velocity.length() if is_instance_valid(b) else 0.0))
+
+	print("[projectile_life] 通过 %d · 失败 %d" % [_pass, _fail])
+	ContentResolverScript.set_level_file("")
+	await get_tree().process_frame
+	get_tree().quit(_fail)

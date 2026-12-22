@@ -724,7 +724,10 @@ class Weapon extends ModuleAbility:
 	## 预留给以后的缓冲模块调节，暂时固定为 1。
 	var recoil_buffer := 1.0
 	## 对空能力：只有声明了 can_aa 的武器才响应切换键，这是武器能力而不是通用功能。
-	## aa 是"当前模式"，不是换弹：冷却、散布、弹速全部沿用，只换弹种平面。
+	## aa 是"当前模式"，不是换弹：冷却、散布全部沿用。2026-12-22 二定音后
+	## 两种模式的差别在**瞄准高度剖面**——对空瞄向 (瞄准点, H_SKY)、对地瞄向
+	## 瞄准点的地表高度；拦截看弹体间的高度容差，不再看物理层。
+	## bullet_def_aa 仍可换弹种（外观/参数差异化），为空则只切模式。
 	var can_aa := false
 	var aa := false
 	## 对空模式下使用的弹种。为空时切换只改状态、弹种不变（等于没接对空弹）。
@@ -736,6 +739,8 @@ class Weapon extends ModuleAbility:
 		bullet_speed = p_speed
 
 	## X 切换对空/对地。没有 can_aa 的武器按了不响应，返回 false 让提示行说明原因。
+	## 单模式武器（只有榴弹模式的炮、没接对空弹的枪）就是"只有一种模式不能切换"
+	## 的那一类：can_aa 不开，X 对它没有意义。
 	func trigger(_body, _module, key: int) -> bool:
 		if key != KEY_X or not can_aa:
 			return false
@@ -784,6 +789,16 @@ class Weapon extends ModuleAbility:
 	## 发射动作，返回"这一发到底打出去没有"。
 	## 默认沿炮口朝向打若干颗弹丸，并按弹丸动量反推载具；
 	## 榴弹炮重写它，改成"沿炮管方向按装定距离解一条抛射弹道"。
+	##
+	## **瞄准高度剖面**（2026-12-22 用户定：直射瞄准采用带高度变化的对坐标点
+	## 瞄准）：从发射车中心高度连一条直线到瞄准点——
+	##   * 对地模式（aa = false）：瞄准点高度 = 瞄准点的地表高度，仰角 ≤ 0
+	##     （瞄准点比车心低）；
+	##   * 对空模式（aa = true）：瞄准点高度 = 天空高度 Types.H_SKY（固定），
+	##     仰角随瞄准点远近增大/减小。
+	## 3D 弹速 = bullet_speed 沿这条线：水平分量 = v0·cos(仰角)（2D 物理速度），
+	## 竖直分量交给弹体沿剖面推进。瞄准点不可用（AI 车 / headless）回落平飞
+	## ——旧行为，AI 炮不读玩家的鼠标。
 	func _shoot(body, _module, muzzle: Vector2, forward: Vector2, bdef: ModuleDef, faction: int) -> bool:
 		var recoil := Vector2.ZERO
 		# 弹丸不能从**同一个点**出膛：弹头自己是有碰撞体的，同点生成会当场互相压住，
@@ -791,6 +806,22 @@ class Weapon extends ModuleAbility:
 		# 沿各自的飞行方向按"弹头外接直径 + 1px"错开：初始必然不重叠，
 		# 又不改变扇形几何（偏移沿自身方向，准星交点不动）。
 		var step: float = pellet_step(bdef)
+		# 瞄准高度剖面：玩家 = 鼠标沿炮管轴的投影（与榴弹炮同一口径）；
+		# mouse_world 无限（AI / 探针）= 平飞，不偷真实鼠标。
+		var aim: Vector2 = body.mouse_world
+		var z0: float = TerrainRulesScript.height_at(body.nature, body.global_position) \
+			+ TerrainRulesScript.chassis_eye(body.chassis)
+		var z1: float = z0
+		var v_h: float = bullet_speed
+		var aim_dist := 1.0
+		if aim.is_finite():
+			var dist: float = (aim - muzzle).dot(forward)
+			aim_dist = maxf(dist, 60.0)
+			var aim_point := muzzle + forward * aim_dist
+			z1 = Types.H_SKY if aa \
+				else TerrainRulesScript.height_at(body.nature, aim_point)
+			var elev: float = atan2(z1 - z0, aim_dist)
+			v_h = bullet_speed * cos(elev)
 		for i in pellets:
 			var offset := 0.0
 			if pellets > 1:
@@ -801,16 +832,17 @@ class Weapon extends ModuleAbility:
 			body.bus.bullet_requested.emit(
 				muzzle + dir * (step * float(i)),
 				dir,
-				bullet_speed,
+				v_h,
 				bdef,
 				faction,
 				body.fire_ignore(_module),
-				0.0
+				0.0,
+				z0, z1, aim_dist
 			)
 			# 后坐力 = 弹丸带走动量的反作用。弹丸质量与出膛速度就是它的动量，
 			# 这里在发射瞬间按同一份动量反向推回载具，所以后座量 = 冲量 / 载具质量，
 			# 之后能滑多远由抓地力决定：轻且抓地小 → 被推飞，重或抓地大 → 几乎不动。
-			recoil -= dir * bdef.mass * bullet_speed
+			recoil -= dir * bdef.mass * v_h
 		if recoil != Vector2.ZERO:
 			# 枪口偏心施加，偏心时同时带出力矩；缓冲系统先削弱这份冲量。
 			# 走 add_impulse 而不是直接 apply_impulse：摩擦的低速死区在本帧稍后会写速度，
@@ -937,16 +969,21 @@ class Howitzer extends Weapon:
 		var h0: float = launch_z - TerrainRulesScript.height_at(nature, aim_point)
 		var theta: float = solve_elevation(dist, h0)
 		if theta < 0.0:
-			# 退化直射：没有高度、地面平面，任何正常墙都会把它吃掉
+			# 退化直射：沿瞄准直线（发射车中心高 → 瞄准点地表高）平推，
+			# 任何爬升越线的地形都会把它拦住
 			var flat: ModuleDef = bullet_def_direct if bullet_def_direct != null else bdef
-			body.bus.bullet_requested.emit(muzzle, forward, bullet_speed, flat, faction, body.fire_ignore(_module), 0.0)
+			body.bus.bullet_requested.emit(muzzle, forward, bullet_speed, flat,
+				faction, body.fire_ignore(_module), 0.0,
+				launch_z, TerrainRulesScript.height_at(nature, aim_point), dist)
 			body.add_impulse(-forward * flat.mass * bullet_speed / maxf(recoil_buffer, 0.001), muzzle, "recoil")
 			return true
 		var v_h: float = bullet_speed * cos(theta)
 		var v_z: float = bullet_speed * sin(theta)
 		# 水平速度 = 恒定投影速度；竖直初速只交给弹体自己积分高度。
 		# 后坐只用水平动量那一份：竖直那一份被地面/车体承担，不该额外推车。
-		body.bus.bullet_requested.emit(muzzle, forward, v_h, bdef, faction, body.fire_ignore(_module), v_z)
+		# 瞄准剖面参数传 -1：曲射不走直射剖面，高度由抛物线自己积分。
+		body.bus.bullet_requested.emit(muzzle, forward, v_h, bdef, faction,
+			body.fire_ignore(_module), v_z, -1.0, -1.0, -1.0)
 		body.add_impulse(-forward * bdef.mass * v_h / maxf(recoil_buffer, 0.001), muzzle, "recoil")
 		return true
 
@@ -2004,11 +2041,10 @@ class TurretAI extends ModuleAbility:
 	## 返回 Inf，自然落到下面的雷达 / 外部 target 分支。
 	## 触发源与瞄准源分开，正是"玩家 = 鼠标、AI = 敌人"这件事的落点。
 	var aim_port: StringName = &"aim"
-	## 自动换平面：目标在 AIR 层就用对空弹，否则用对地弹。
-	## 近防塔不需要玩家按 X——它自己按目标**所在的物理层**切。
-	## 不用高度阈值：榴弹在 altitude ≥ H_AIR 时整块切进 AIR 层，
-	## 阈值若与 H_AIR 不一致（曾用 60，而 H_AIR = 100），中间那 40px
-	## 就会拿地面弹去打天上的目标——看起来正是"切了但打不中"。
+	## 对空弹种（2026-12-22 二定音：AIR 层取消，"对空"是瞄准高度剖面不是层）。
+	## 近防塔不需要玩家按 X——拦截弹瞄向来袭弹的**预测高度**
+	## （当前 altitude + v_altitude × 飞行时间），补下降速率的提前量；
+	## projectile_only 为真时恒用对空弹，不按目标物理层换弹。
 	var bullet_def_air = null
 	## 优先打带战斗部的东西（榴弹/火箭），普通弹药排在后面。
 	## 否则两把高射速机炮扫来的子弹会永远占住炮口，致命榴弹反而轮不到。
@@ -2086,10 +2122,9 @@ class TurretAI extends ModuleAbility:
 		var q := PhysicsShapeQueryParameters2D.new()
 		q.shape = circle
 		q.transform = Transform2D(0.0, origin)
-		# 必须同时含 AIR 层：榴弹一升空整块就切到 LAYER_AIR，
-		# 只查 ARTIFACT 的话它在天上根本看不见——等它落回地面层时已经贴脸了，
-		# 这就是"榴弹没拦住、人先被炸死"的成因。
-		q.collision_mask = Types.LAYER_ARTIFACT | Types.LAYER_AIR
+		# 弹体统一占 LAYER_BULLET（2026-12-22 二定音：AIR 层取消）；空中单位仍在
+		# LAYER_AIR。两层都要查——榴弹、巡航弹、机炮弹全在这一条扫描里。
+		q.collision_mask = Types.LAYER_ARTIFACT | Types.LAYER_AIR | Types.LAYER_BULLET
 		q.collide_with_bodies = true
 		var best = null
 		var best_rank := 2
@@ -2225,13 +2260,11 @@ class TurretAI extends ModuleAbility:
 		var muzzle: Vector2 = body.global_transform * module.centroid_local() \
 			if turret_mount else xf * muzzle_offset
 		var dir: Vector2 = (aim - muzzle).normalized()
-		# 按目标当前高度自动选弹种：高飞用对空弹，贴地/落地用对地弹。
-		# 近防塔因此不用玩家切 X，抛射弹飞到哪一段它就跟哪一段。
+		# 弹种：近防模式有对空弹配置就永远用它——它的猎物是飞行弹体；
+		# 普通炮塔用对地弹。拦截看高度容差（Types.INTERCEPT_TOL），不再看物理层。
 		var shot_def = bullet_def
-		if projectile_only and bullet_def_air != null and is_instance_valid(_proj):
-			# 直接照目标的物理层换弹种：AIR 层就是空中，地面层就是地面。
-			if _proj.collision_layer == Types.LAYER_AIR:
-				shot_def = bullet_def_air
+		if projectile_only and bullet_def_air != null:
+			shot_def = bullet_def_air
 		# 抛射：按水平距离解高低角，竖直初速交给弹体自己积分高度。
 		# 高差进解算（2026-12-22 用户定）：发射点高度 = 车心地表 + 底盘身高，
 		# 与 Howitzer 同一份 solve_lob——炮台隔墙炮击也吃增程/减程。
@@ -2251,8 +2284,25 @@ class TurretAI extends ModuleAbility:
 				)
 				return
 		dir = dir.rotated(deg_to_rad(randf_range(-spread_deg, spread_deg)))
+		# 直射的瞄准高度剖面（2026-12-22 用户定）：
+		#   * 近防（projectile_only）：瞄准高度 = 来袭弹的**预测高度**
+		#     （当前高度 + 竖直速度 × 飞行时间）——拦截弹沿直线爬向相遇高度，
+		#     与 Types.INTERCEPT_TOL 容差配合，平射也能够到中空的弹；
+		#   * 普通炮塔：瞄准高度 = 目标点地表高（对地，仰角 ≤ 0）。
+		# 3D 弹速沿剖面：水平分量 = bullet_speed·cos(仰角)。
+		var z0: float = TerrainRulesScript.height_at(body.nature, body.global_position) \
+			+ TerrainRulesScript.chassis_eye(body.chassis)
+		var aim_dist: float = maxf((aim - muzzle).length(), 60.0)
+		var z1: float = z0
+		if projectile_only and is_instance_valid(_proj):
+			var t_fly: float = aim_dist / maxf(bullet_speed, 1.0)
+			z1 = _proj.altitude + _proj.v_altitude * t_fly
+		else:
+			z1 = TerrainRulesScript.height_at(body.nature, aim)
+		var v_h: float = bullet_speed * cos(atan2(z1 - z0, aim_dist))
 		body.bus.bullet_requested.emit(
-			muzzle, dir, bullet_speed, shot_def, bullet_faction, body.fire_ignore(module), 0.0
+			muzzle, dir, v_h, shot_def, bullet_faction, body.fire_ignore(module),
+			0.0, z0, z1, aim_dist
 		)
 
 

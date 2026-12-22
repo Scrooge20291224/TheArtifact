@@ -15,7 +15,12 @@ signal assembly_spawned(assembly)
 ## 只广播"谁在什么位置朝哪打了什么弹"，由 CombatService 负责生成。
 ## v_altitude 是榴弹的出膛竖直速度（普通弹为 0）：高度不走 2D 物理，
 ## 只能在这里作为一条附加参数交给弹体。
-signal bullet_requested(pos, dir, speed, def, faction, ignored, v_altitude)
+## 末尾三个是**直射弹的瞄准高度剖面**（2026-12-22 用户定：直射也有侧视截面）：
+## aim_z0 = 发射车中心高度、aim_z1 = 瞄准点高度（对地 = 瞄准点地表高，
+## 对空 = Types.H_SKY）、aim_dist = 发射点 → 瞄准点的水平距离。
+## 负值 = 未指定（测试直发弹体），弹体回落为"从出膛点平飞"。
+signal bullet_requested(pos, dir, speed, def, faction, ignored, v_altitude,
+	aim_z0, aim_z1, aim_dist)
 ## 富尔顿回收结算完成（`Abilities.Fulton`）：`result` 是 `FultonRules.resolve()` 的返回值。
 ## 广播而不是直接写账本，理由与 `bullet_requested` 相同——引擎不认识"舰队账本"，
 ## 归属/入库由接收方（`engine/strategy/fleet.gd`）走同一条路。

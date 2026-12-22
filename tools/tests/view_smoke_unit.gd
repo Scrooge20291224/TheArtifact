@@ -210,7 +210,7 @@ func _v4_weapon_fire() -> void:
 		Vector2(40.0, 240.0), 10.0, 100.0, 60.0)
 	var hp0: float = wall.hp
 	var req := [0]
-	sim.bus.bullet_requested.connect(func(_p, _d, _s, _def, _f, _ig, _v): req[0] += 1)
+	sim.bus.bullet_requested.connect(func(_p, _d, _s, _def, _f, _ig, _v, _z0, _z1, _ad): req[0] += 1)
 	InputSourcesScript.mouse_fire_held = true
 	# 榴弹炮按 mouse_world 解仰角：必须用注入点，否则 view 层每帧用
 	# headless 死鼠标覆盖它，瞄准点落在炮管后方 → 按设计拒射。

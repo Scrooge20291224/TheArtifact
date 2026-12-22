@@ -46,8 +46,11 @@ func _ready() -> void:
 		sim.combat.spawn_bullet(Vector2(-700.0, y), Vector2.RIGHT, 1000.0,
 			def, TypesScript.Faction.PLAYER)
 		low_shots.append({"y": y, "asm": sim.assemblies.back()})
-	# 2) 45° 斜射西崖（掠射角 45° ≤ 跳弹极限 80°）：应跳弹折返
-	sim.combat.spawn_bullet(Vector2(-700.0, 100.0), Vector2(1, -1).normalized(),
+	# 2) 贴崖掠射（跳弹回归）：shell_semiauto 跳弹极限 15°，掠射角必须 ≤ 15°。
+	#    从南侧发射、方向几乎正北只偏东 12°（掠射角 = asin(|vx|/|v|) = 12°），
+	#    在 y≈-365 处蹭上西崖垂直面 → 应跳弹折返（法线取 CollisionPolygon2D 边）。
+	sim.combat.spawn_bullet(Vector2(-350.0, -600.0),
+		Vector2(sin(deg_to_rad(12.0)), cos(deg_to_rad(12.0))).normalized(),
 		1000.0, def, TypesScript.Faction.PLAYER)
 	var graze = sim.assemblies.back()
 	# 3) 台顶平飞：应从自己脚下的台体上方飞过
@@ -60,9 +63,10 @@ func _ready() -> void:
 			def, TypesScript.Faction.PLAYER)
 	var ramp = sim.assemblies.back()
 
+	# 60 帧：空气阻力（air_drag 0.8）下掠射弹 ~17 帧到崖沿，留足观测余量
 	var bounced := false
 	var ramp_last_x := -INF
-	for _f in 40:
+	for _f in 60:
 		await get_tree().physics_frame
 		for a in sim.assemblies:
 			if a.get("is_ballistic") == true:
@@ -71,7 +75,7 @@ func _ready() -> void:
 			bounced = true
 		if is_instance_valid(ramp):
 			ramp_last_x = ramp.global_position.x
-	_ok(bounced, "45° 斜射高台西崖发生跳弹（法线取 CollisionPolygon2D 边）")
+	_ok(bounced, "12° 贴崖掠射发生跳弹（掠射角 ≤ 跳弹极限 15°）")
 
 	var breached := 0
 	for s in low_shots:
