@@ -17,6 +17,7 @@ const PerceptionScript = preload("res://engine/sim/rules/perception.gd")
 const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
 const VisibilityScript = preload("res://engine/sim/rules/visibility.gd")
 const FogLayerScript = preload("res://engine/view/fog_layer.gd")
+const DrawLayers = preload("res://engine/view/draw_layers.gd")
 const AssemblyBodyScript = preload("res://engine/sim/body/assembly.gd")
 
 ## 正面最远视距（侧面/背面按 Perception 的方向性衰减）。
@@ -34,6 +35,8 @@ var _fog_facing := Vector2.ZERO
 var _fog_ready := false
 var _fog_tick := 0
 var _fog_div := 2
+## 当前"露头"被抬到黑幕之上的目标 → 它原本的 z_index（不再露头时降回去）。
+var _exposed := {}
 
 
 func setup(host: Node2D, sim) -> void:
@@ -53,6 +56,11 @@ func update(delta: float, zoom: float) -> void:
 		fog.enabled = false
 		fog.queue_redraw()
 		_fog_ready = false
+		# 黑幕关掉后所有目标都正常可见，露头层要收回来。
+		for other in _exposed.keys():
+			if is_instance_valid(other):
+				other.z_index = int(_exposed[other])
+		_exposed.clear()
 		return
 	# 自适应预算：视野算得慢就降频（30→20→15Hz），算得快恢复 30Hz。
 	_fog_tick += 1
@@ -73,7 +81,7 @@ func update(delta: float, zoom: float) -> void:
 		fog.dirs = rings["dirs"]
 		fog.reach = rings["reach"]
 		fog.spans = rings["spans"]
-		fog.holes = _expose_holes(car, eye, player_eye)
+		_apply_exposure(car, eye, player_eye)
 		_fog_facing = facing
 		_fog_ready = true
 		fog.queue_redraw()
@@ -84,10 +92,14 @@ func update(delta: float, zoom: float) -> void:
 	fog.enabled = true
 
 
-## 暴露洞：车心在阴影里、但车顶高出遮挡面被看见的敌车，在其外接圆处挖亮区。
-## 判据与 AI 索敌同源（同一个 los_ok），所以"太高了反而暴露位置"两边口径一致。
-func _expose_holes(car, eye: Vector2, player_eye: float) -> Array:
-	var out: Array = []
+## 暴露：车心在阴影里、但车顶高出遮挡面被看见的敌车——**直接把它画在黑幕之上**。
+## 2026-12-23 用户定：LOS 只决定"看不看得见"（到它的射线会不会被更高的东西挡住），
+## 被看见之后的绘制就是把那个 Artifact 放到黑幕上面显示——比在黑幕上挖洞省事，
+## 也天然钉在目标身上（挖洞的位置/形状都要另算，还会随眼位漂）。
+## 判据仍是同一个 `los_ok`（目标眼高 = 对方底盘车顶），所以"太高自然暴露"
+## 和 AI 索敌是同一条线。
+func _apply_exposure(car, eye: Vector2, player_eye: float) -> void:
+	var keep := {}
 	var iff: int = car.own_iff()
 	for other in AssemblyBodyScript._all_bodies:
 		if other == car or not is_instance_valid(other) or other.is_ballistic:
@@ -100,5 +112,14 @@ func _expose_holes(car, eye: Vector2, player_eye: float) -> Array:
 			continue
 		if VisibilityScript.los_ok(perception.nature, eye, p, player_eye,
 				TerrainRulesScript.chassis_eye(other.chassis)):
-			out.append({"pos": p, "radius": other.clearance_radius()})
-	return out
+			if not _exposed.has(other):
+				_exposed[other] = other.z_index
+			other.z_index = DrawLayers.EXPOSE
+			keep[other] = true
+	# 这一帧不再露头的，降回它原来的层。
+	for other in _exposed.keys():
+		if keep.has(other):
+			continue
+		if is_instance_valid(other):
+			other.z_index = int(_exposed[other])
+		_exposed.erase(other)

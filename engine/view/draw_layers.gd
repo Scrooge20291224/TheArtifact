@@ -30,6 +30,10 @@ const HIGHLIGHT := 40
 ## 视野黑幕：盖过地形/载具/弹体/常规特效，低于 HUD（CanvasLayer layer=10）。
 ## 由 `fog_layer.gd` 从这里读层号，不再在视图里手写 z_index。
 const FOG := 90
+## 从黑幕里"露头"的目标（车顶高出遮挡面被看见的敌车，2026-12-23 用户定）：
+## 不挖洞，直接把这个 Artifact 画在黑幕之上——比挖洞省事，也天然跟着目标走。
+## 必须 FOG < EXPOSE < FX_TOPMOST。
+const EXPOSE := 91
 ## 盖过一切的爆炸特效：爆炸动静很大，黑幕阴影（z=90）和墙都盖不住
 ## （用户 2026-12-21 定："即使阴影也不能挡住爆炸"）。必须 > FOG。
 const FX_TOPMOST := 100

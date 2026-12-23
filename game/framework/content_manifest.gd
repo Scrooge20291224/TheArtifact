@@ -201,7 +201,13 @@ static func _walk_npcs(ctx: Dictionary, refs, chain: PackedStringArray) -> void:
 		if n == null:
 			_broken(ctx, "NPC %s" % nid, _child(chain, F_NPCS))
 			continue
-		_walk_vehicle(ctx, String(n.get("vehicle", "")), _child(chain, F_NPCS))
+		var veh := String(n.get("vehicle", ""))
+		if not veh.is_empty():
+			_walk_vehicle(ctx, veh, _child(chain, F_NPCS))
+		else:
+			# 单模块 NPC（炮台 / 摆件 / 静止靶车）：模块 id 直接写在 NPC 表里，
+			# 没有载具可走——直接校模块，别再报"载具断引用"。
+			_walk_module(ctx, String(n.get("module", "")), _child(chain, F_NPCS))
 
 
 ## 关卡里的船（`hulls`）：确认蓝图登记过，并把蓝图里的炮件拉进模块依赖。

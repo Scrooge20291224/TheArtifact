@@ -1059,6 +1059,138 @@
 				"type": "radar",
 				"lead": true
 			}
+		},
+		{
+			"id": "core:hull_hover",
+			"label": "T-004 悬浮底盘（气垫）",
+			"comment": "照抄 game/prefabs/demo_defs.gd::slipper()（v0.0.6 已有的悬浮载具）：车身 52×34、质量 2.0、hp 80、grip 0（无抓地 = 气垫滑行，矮障碍对它只是地面纹理）、四喷口 520 差速。chassis=hover 同时决定三件事：视线起点 34（EYE_HOVER）、命中区间 [车顶−20, 车顶]（车下有悬浮间隙）、比履带/轮式（20）高 14——所以台面/沟底阴影里它更容易露出。",
+			"material": "armor",
+			"mount": {
+				"ports": [
+					{
+						"id": "front",
+						"angle": 0
+					},
+					{
+						"id": "rear",
+						"angle": 180
+					},
+					{
+						"id": "top",
+						"angle": -90
+					},
+					{
+						"id": "bottom",
+						"angle": 90
+					}
+				]
+			},
+			"draw": {
+				"polygon": [
+					[
+						-26,
+						-17
+					],
+					[
+						26,
+						-17
+					],
+					[
+						26,
+						17
+					],
+					[
+						-26,
+						17
+					]
+				],
+				"color": [
+					0.62,
+					0.55,
+					0.85
+				]
+			},
+			"sim": {
+				"chassis": "hover",
+				"grip": 0.0,
+				"mass": 2.0,
+				"hp": 80.0,
+				"is_core": true,
+				"thrusters": [
+					{
+						"offset": [
+							0,
+							-15
+						],
+						"direction": [
+							1,
+							0
+						],
+						"max_force": 520.0,
+						"side": "left"
+					},
+					{
+						"offset": [
+							0,
+							15
+						],
+						"direction": [
+							1,
+							0
+						],
+						"max_force": 520.0,
+						"side": "right"
+					},
+					{
+						"offset": [
+							0,
+							-15
+						],
+						"direction": [
+							-1,
+							0
+						],
+						"max_force": 416.0,
+						"side": "left",
+						"reverse": true
+					},
+					{
+						"offset": [
+							0,
+							15
+						],
+						"direction": [
+							-1,
+							0
+						],
+						"max_force": 416.0,
+						"side": "right",
+						"reverse": true
+					}
+				]
+			},
+			"wiring": {
+				"inputs": [
+					{
+						"id": "drive",
+						"semantic": "throttle"
+					},
+					{
+						"id": "turn",
+						"semantic": "steer"
+					}
+				],
+				"outputs": [
+					{
+						"id": "damaged",
+						"semantic": "damaged"
+					},
+					{
+						"id": "destroyed",
+						"semantic": "destroyed"
+					}
+				]
+			}
 		}
 	]
 }

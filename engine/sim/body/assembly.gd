@@ -2747,12 +2747,16 @@ func _tick_interceptions(delta: float) -> bool:
 
 
 ## 弹体的"飞越目标"例外刷新：**命中区间判据**（2026-12-23 用户定音）——
-## 弹高落在 [目标处地面, 地面+底盘身高] 区间内才算打中（接触、撞击伤害、
-## 跳弹/贯穿都只发生在这个区间里）；区间外一律例外飞掠。分两种：
+## 弹高落在命中区间内才算打中（接触、撞击伤害、跳弹/贯穿都只发生在这个区间里）；
+## 区间外一律例外飞掠。区间本体在 `TerrainRules.hit_band`：
 ##   * 地面载具：区间 [地表, 地表+底盘身高]。上界之外从车顶掠过（直射下潜的
 ##     弹降回区间 → 移除例外交给物理结算砸中车顶）；下界之外从车体正下方
 ##     的 2D 投影穿过，不算打中——从高台下方自下而上的对空攻击爬进玩家
 ##     所在地面~底盘区间时自然进入区间被击中，同一份判据无需特判。
+##   * **悬浮车：下界抬到 车顶−20**——车体只厚 20，下面是悬浮高度，
+##     从悬浮间隙里打过去的弹直接穿行（2026-12-23 用户：厚 20 的车体不该
+##     被地面高度飞来的弹蹭到）。**只豁免撞击**：爆炸伤害是 2D 距离剂量
+##     （`DamageNature.explosion`），与高度轴无关，悬浮车照样掉血。
 ##   * 空中单位（AIR 层且带高度，如巡航导弹）：高度差超容差 → 飞过；
 ##     进容差带 → 物理结算（打中）。
 ## 差分维护例外；离开邻近范围时必须把例外还回去，否则之后低飞会无声穿过。
@@ -2776,13 +2780,16 @@ func _refresh_shell_overheads() -> void:
 		if other.collision_layer == Types.LAYER_AIR and other.altitude > 0.0:
 			want_over = absf(altitude - other.altitude) > Types.INTERCEPT_TOL
 		else:
-			# 命中区间（2026-12-23 用户定音）：弹高 ∈ [目标处地面, 地面+底盘身高]
-			# 才算打中；区间外（车顶上方掠过 / 高台下的低弹从车底投影穿过）飞掠。
+			# 命中区间（2026-12-23 用户定音）：弹高 ∈ [区间下界, 区间上界] 才算
+			# 打中；区间外（车顶上方掠过 / 从车体正下方的 2D 投影穿过）飞掠。
+			# 区间由 `TerrainRules.hit_band` 给出：普通底盘 = [地表, 地表+身高]；
+			# **悬浮车 = [车顶−20, 车顶]**——车下有一条悬浮高度，从下面打过去的弹
+			# 从悬浮间隙穿过，不命中（用户：厚 20 的车体不该被地面高度的弹蹭到）。
 			# 旧判据"弹高 > 车顶 + 弹体半径"没有下界，高台边的低弹会被 2D 投影
 			# 误撞车体；且上界多让了一个弹体半径（贴车顶 15px 的弹也算命中）。
 			var ground: float = TerrainRulesScript.height_at(nature, other.global_position)
-			var top: float = ground + TerrainRulesScript.chassis_eye(other.chassis)
-			want_over = not (altitude >= ground and altitude <= top)
+			var band: Vector2 = TerrainRulesScript.hit_band(other.chassis, ground)
+			want_over = not (altitude >= band.x and altitude <= band.y)
 		near[other] = want_over
 	for b in _fly_over.keys():
 		if not near.has(b):

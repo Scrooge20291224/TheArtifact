@@ -32,9 +32,6 @@ var eye := Vector2.ZERO
 ## 涂黑半径（要盖满屏幕）/ 内圈保留半径
 var radius := 1600.0
 var min_radius := 58.0
-## 暴露挖洞列表：每项 {"pos": Vector2 圆心, "radius": float 外接圆}。
-## 由上层（vision_view）按同一个 LOS 判据（车顶可见）逐敌计算后灌入。
-var holes: Array = []
 ## 黑幕颜色与边缘宽度
 ## **必须不透明**：半透明整屏填充要让 GPU 先读一次目标像素再混合，
 ## 在填充率吃紧的机器上这一读就是纯亏；0.97 和 1.0 肉眼分不出来（下面那层本来就要全黑）。
@@ -44,9 +41,6 @@ var edge := Color(0.10, 0.12, 0.16, 0.85)
 ## 性能诊断：上一次 _draw 的耗时与三角形数。
 var last_draw_usec := 0
 var last_tri_count := 0
-
-## 挖洞条宽（弧度）。≈1.7°：600px 处条间弧矢差约 0.07px，肉眼无感。
-const HOLE_STRIP := 0.03
 
 
 func _ready() -> void:
@@ -99,23 +93,12 @@ func _paint_gap(di: Vector2, dj: Vector2, d0: float, d1: float,
 	var pc: Vector2 = eye + dj * d1
 	var pd: Vector2 = eye + di * d1
 	var tri := 0
-	var touched := _holes_touching(pa, pb, pc, pd)
-	if touched.is_empty():
-		_add_quad(pa, pb, pc, pd, shade, verts, indices, colors)
-		tri += 2
-	else:
-		# 与暴露洞相交：细分窄条 + 解析径向挖除，碎块单独提交（洞很少，代价可忽略）
-		tri += _draw_strips(pa, pb, d1, touched)
+	_add_quad(pa, pb, pc, pd, shade, verts, indices, colors)
+	tri += 2
 	# 可见/不可见边界那条淡线：沿环带内缘画 1px。
 	if want_edge and da > min_radius + 0.1:
-		var mid := (pa + pb) * 0.5
-		var skip := false
-		for h in holes:
-			if mid.distance_to(h["pos"]) < float(h["radius"]):
-				skip = true
-				break
 		var spanv: Vector2 = pb - pa
-		if not skip and spanv.length_squared() > 0.0004:
+		if spanv.length_squared() > 0.0004:
 			var nrm: Vector2 = spanv.normalized().orthogonal() * 0.5
 			_add_quad(pa - nrm, pb - nrm, pb + nrm, pa + nrm, edge, verts, indices, colors)
 			tri += 2
@@ -139,86 +122,3 @@ static func _add_quad(a: Vector2, b: Vector2, c: Vector2, d: Vector2, col: Color
 	indices.append(base)
 	indices.append(base + 2)
 	indices.append(base + 3)
-
-
-## 黑幕四边形（内边 a-b、外弧端点 c-d）与哪些暴露洞相交。
-func _holes_touching(a: Vector2, b: Vector2, c: Vector2, d: Vector2) -> Array:
-	var out: Array = []
-	for h in holes:
-		var p: Vector2 = h["pos"]
-		var r: float = float(h["radius"])
-		if p.distance_to(eye) - r > radius:
-			continue
-		if p.distance_to(_seg_closest(eye, a, b)) <= r \
-				or p.distance_to(_seg_closest(eye, c, d)) <= r \
-				or p.distance_to(_seg_closest(eye, a, d)) <= r \
-				or p.distance_to(_seg_closest(eye, b, c)) <= r:
-			out.append(h)
-	return out
-
-
-## 点 p 到线段 a-b 的最近点。
-static func _seg_closest(p: Vector2, a: Vector2, b: Vector2) -> Vector2:
-	var v := b - a
-	var l2 := v.length_squared()
-	if l2 < 1e-8:
-		return a
-	var t := clampf((p - a).dot(v) / l2, 0.0, 1.0)
-	return a + v * t
-
-
-## 四边形被暴露洞挖空：按角度细分窄条，逐条解析挖除后画碎块。
-## `outer` = 四边形外缘到眼的距离（普通阴影带可能在中途，不一定是 radius）。
-func _draw_strips(a: Vector2, b: Vector2, outer: float, touched: Array) -> int:
-	var tri := 0
-	var ang_a := (a - eye).angle()
-	var span := angle_difference(ang_a, (b - eye).angle())
-	var steps := maxi(int(ceil(absf(span) / HOLE_STRIP)), 1)
-	var prev_in := a
-	var prev_dir := (a - eye).normalized()
-	for k in range(1, steps + 1):
-		var ang := ang_a + span * float(k) / float(steps)
-		var dir := Vector2.from_angle(ang)
-		var in_pt := a
-		var chord := b - a
-		var den := dir.cross(chord)
-		if absf(den) > 1e-9:
-			var s := (a - eye).cross(chord) / den
-			if s > 0.0:
-				in_pt = eye + dir * s
-		var cur_in := in_pt
-		# 距离一律从眼睛量（世界坐标点的 length 是到原点的距离，眼睛不在原点时会错）。
-		var segs: Array = [[cur_in.distance_to(eye), outer]]
-		for h in touched:
-			var m: Vector2 = h["pos"] - eye
-			var r: float = float(h["radius"])
-			var pm := dir.dot(m)
-			var disc := pm * pm - m.length_squared() + r * r
-			if disc <= 0.0:
-				continue
-			var sq := sqrt(disc)
-			var tn := maxf(pm - sq, cur_in.distance_to(eye))
-			var tf := minf(pm + sq, outer)
-			if tf <= tn:
-				continue
-			var next_segs: Array = []
-			for seg in segs:
-				if tf <= seg[0] or tn >= seg[1]:
-					next_segs.append(seg)
-					continue
-				if tn > seg[0]:
-					next_segs.append([seg[0], tn])
-				if tf < seg[1]:
-					next_segs.append([tf, seg[1]])
-			segs = next_segs
-		for seg in segs:
-			var q0 := eye + prev_dir * float(seg[0])
-			var q1 := eye + dir * float(seg[0])
-			var q2 := eye + dir * float(seg[1])
-			var q3 := eye + prev_dir * float(seg[1])
-			draw_colored_polygon(PackedVector2Array([prev_in, q1, q2, q3])
-				if seg[0] <= 0.001 else PackedVector2Array([q0, q1, q2, q3]), shade)
-			tri += 2
-		prev_in = cur_in
-		prev_dir = dir
-	return tri

@@ -176,9 +176,9 @@ func _v3_slope_climb() -> void:
 	Input.action_release("up")
 	InputSourcesScript.mouse_world_override = Vector2.INF
 	var h1: float = sim.nature.height_at(p.global_position)
-	# 2026-12-23 高度重标定：c_sight 拔高地形最高点 180 → 40（≈2×车身高），
-	# 断言跟着改成"爬到台顶量级"（台面 40），不再写死 150。
-	_ok(h1 > 30.0, "c_sight 南坡纵向爬升到台顶（%.1f → %.1f）" % [h0, h1])
+	# 2026-12-23 高度重标定：c_sight 拔高地形最高点 180 → 30（低于悬浮车高 34），
+	# 断言跟着改成"爬到台顶量级"（台面 30），不再写死 150。
+	_ok(h1 > 20.0, "c_sight 南坡纵向爬升到台顶（%.1f → %.1f）" % [h0, h1])
 	view.queue_free()
 	await get_tree().process_frame
 	ContentResolver.set_level_file("")

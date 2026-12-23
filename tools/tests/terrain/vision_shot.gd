@@ -83,6 +83,8 @@ func _ready() -> void:
 				% [String(label[0]), str(fog.dirs[bi]), fog.reach[bi], str(fog.spans[bi])])
 	print("[vision-shot] 玩家世界位置=%s 屏幕中心=%s"
 		% [str(p.global_position), str(cam.get_screen_center_position())])
+	print("[vision-shot] 三角形=%d 露头目标=%d" % [fog.last_tri_count,
+		view.get("_vision").get("_exposed").size()])
 	ContentResolver.set_level_file("")
 	GameSession.external_file = ""
 	get_tree().quit(0)

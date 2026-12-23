@@ -6,6 +6,7 @@ extends SceneTree
 
 const ContentResolverScript = preload("res://game/framework/content_resolver.gd")
 const VisibilityScript = preload("res://engine/sim/rules/visibility.gd")
+const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
 
 const LEVEL := "res://tools/tests/terrain/levels/c_sight.json"
 
@@ -45,5 +46,33 @@ func _init() -> void:
 		var sp := VisibilityScript.ground_spans(nature, eye, Vector2.UP, 1500.0, 20.0)
 		print("[probe]   距坑沿 %.0f px（眼 h=%.1f）spans=%s"
 			% [d, nature.height_at(eye) + 20.0, str(sp)])
+	print("[probe] --- 高台中部朝西看沟：沟底黑，但高底盘的车顶露出（暴露洞）")
+	# 站高台北侧（避开中央凹坑）朝沟里看：沟底应在阴影里，车顶 34 应露出。
+	var watch := Vector2(200, -350)
+	var ditch_pt := Vector2(-370, 0)
+	print("[probe]   站高台(200,-350) h=%.1f 眼=%.1f → 沟底点 %s 距 %.0f"
+		% [nature.height_at(watch), nature.height_at(watch) + 20.0, str(ditch_pt),
+			watch.distance_to(ditch_pt)])
+	var wdir := (ditch_pt - watch).normalized()
+	var wsp := VisibilityScript.ground_spans(nature, watch, wdir,
+		watch.distance_to(ditch_pt) + 40.0, 20.0)
+	print("[probe]   朝沟方向地表 spans=%s（沟底在 %.0f 处）"
+		% [str(wsp), watch.distance_to(ditch_pt)])
+	print("[probe]   沟底点 h=%.1f：" % nature.height_at(ditch_pt))
+	print("[probe]     目标眼高 20（履带/轮式，车顶 20）→ 可见=%s"
+		% str(VisibilityScript.los_ok(nature, watch, ditch_pt, 20.0, 20.0)))
+	print("[probe]     目标眼高 34（悬浮，车顶 34）→ 可见=%s"
+		% str(VisibilityScript.los_ok(nature, watch, ditch_pt, 20.0, 34.0)))
+	print("[probe]     目标眼高 26（机甲，车顶 26）→ 可见=%s"
+		% str(VisibilityScript.los_ok(nature, watch, ditch_pt, 20.0, 26.0)))
+	print("[probe] --- 坑里的靶车：从各站位看车顶（坑底 0，车顶 = 0+34 = 34 > 台面 30）")
+	for w in [Vector2(-560, 0), Vector2(-470, 0), Vector2(-150, 0), Vector2(75, -350),
+			Vector2(75, -280)]:
+		var p: Vector2 = Vector2(75, 0)
+		var eye_b := 34.0
+		print("[probe]   站%s h=%.1f 眼=%.1f → 车顶 %.1f 可见=%s"
+			% [str(w), nature.height_at(w), nature.height_at(w) + 20.0,
+				nature.height_at(p) + eye_b,
+				str(VisibilityScript.los_ok(nature, w, p, 20.0, eye_b))])
 	ContentResolverScript.set_level_file("")
 	quit(0)

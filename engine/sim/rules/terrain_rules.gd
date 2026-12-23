@@ -197,6 +197,27 @@ static func chassis_eye(c: StringName) -> float:
 			return EYE_H
 
 
+## 悬浮间隙（2026-12-23 用户定）：悬浮车的 `chassis_eye` 是**车顶高度**，
+## 车体本身只有 20 厚，剩下的是车下的悬浮高度。所以高度轴上的命中区间
+## 不能从地面起算——从悬浮间隙里打过去的弹直接穿行，不构成命中。
+const HOVER_GAP := 20.0
+
+
+## 命中区间（z 轴，绝对高度）→ Vector2(下界, 上界)。弹高落在区间内才算打中。
+##   普通底盘：`[地表, 地表 + 身高]`（车顶是最上沿，地面是最下沿）
+##   悬浮 hover：`[地表 + 身高 − HOVER_GAP, 地表 + 身高]`（车下有悬浮间隙）
+## 区间外一律飞掠：车顶上方掠过（高抛/高台低弹）、悬浮间隙里穿过。
+## **只管撞击/接触**：爆炸伤害与高度轴无关（`DamageNature.explosion` 按 2D
+## 距离算剂量，不看这个区间），所以悬浮车从下方被炸照样掉血。
+## 纯函数、无状态——命中判定与测试读同一个数，不各写一份。
+static func hit_band(chassis: StringName, ground: float) -> Vector2:
+	var top := ground + chassis_eye(chassis)
+	var lo := ground
+	if chassis == &"hover":
+		lo = maxf(top - HOVER_GAP, ground)
+	return Vector2(lo, top)
+
+
 ## 宽相位（broad-phase）层筛选：返回 area 包围盒与线段包围盒相交的
 ## 高度层。业界视野/光照优化同款第一步——先按包围盒剪掉"几何上根本
 ## 碰不到"的遮挡物，窄相位（逐边求交 + is_point_in_polygon）只对剩下

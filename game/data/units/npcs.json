@@ -45,6 +45,14 @@
 			"vehicle": "bulwark",
 			"ai": "hunter",
 			"relation": "hostile"
+		},
+		{
+			"id": "probe_hover",
+			"label": "悬浮靶车（静止 · 敌对）",
+			"comment": "观察测试专用：单模块悬浮底盘（core:hull_hover），静止不还手，用来验证\"高载具在阴影中暴露\"——车心在沟底/坑底阴影里，车顶 34 比履带/轮式高 14，会从阴影里露出（fog 挖亮）。",
+			"module": "core:hull_hover",
+			"ai": "static",
+			"relation": "hostile"
 		}
 	]
 }

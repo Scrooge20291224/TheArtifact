@@ -4,6 +4,8 @@ extends Node2D
 ##
 ## ① 命中区间：弹高 ∈ [目标处地面, 地面+底盘身高] 才接触/撞击伤害；
 ##    区间外（车顶上方掠过 / 高台下低弹从车底投影穿过）一律飞掠。
+##    悬浮车下界抬到 车顶−20（车下有悬浮间隙），但**只豁免撞击**——
+##    爆炸伤害是 2D 距离剂量，照样掉血。
 ## ② 生存冒烟：敌方持续火力（4 波直射弹流 + 2 发高抛榴弹）vs 玩家车 CIWS——
 ##    间歇性拦截会漏弹磨死玩家，本用例验证拦截消化绝大部分弹流、车体存活。
 ##
@@ -14,6 +16,7 @@ const ContentResolverScript = preload("res://game/framework/content_resolver.gd"
 const ModuleDefsScript = preload("res://game/prefabs/module_defs.gd")
 const TypesScript = preload("res://engine/core/types.gd")
 const VehiclesScript = preload("res://game/prefabs/vehicles.gd")
+const DamageNatureScript = preload("res://engine/sim/world/damage_nature.gd")
 ## 纯弹体测试用无 NPC、无地形的平地图（同 intercept 口径）
 const LEVEL_FILE := "res://tools/tests/terrain/levels/a1_flat.json"
 const LEVEL_ID := &"a1_flat"
@@ -100,6 +103,53 @@ func _ready() -> void:
 	if is_instance_valid(veh1):
 		veh1.queue_free()
 	sim.assemblies.erase(veh1)
+	await _step(sim, 2, dt)
+
+	# ── ①c 悬浮车的悬浮间隙（2026-12-23 用户定）：车身只厚 20，下界抬到
+	#    车顶−20（=14），从车底悬浮间隙里飞来的弹穿过，不构成命中 ──
+	var hv = sim.bake.spawn_component(
+		[{"def": hull, "faction": Types.Faction.PLAYER}])
+	hv.chassis = &"hover"
+	sim.assemblies.append(hv)
+	await _step(sim, 1, dt)
+	var hh0 := _total_hp(hv)
+	sim.combat.spawn_bullet(Vector2(-500.0, 0.0), Vector2.RIGHT, 820.0,
+		shell, TypesScript.Faction.HOSTILE, null, 0.0, 5.0, 5.0, 1000.0)
+	await _step(sim, 120, dt)
+	_ok(is_instance_valid(hv) and absf(_total_hp(hv) - hh0) < 0.5,
+		"悬浮间隙（z=5 < 车顶−20=14）来的弹穿过车底（HP %.0f → %.0f）"
+			% [hh0, _total_hp(hv) if is_instance_valid(hv) else 0.0])
+	sim.combat.spawn_bullet(Vector2(-500.0, 0.0), Vector2.RIGHT, 820.0,
+		shell, TypesScript.Faction.HOSTILE, null, 0.0, 24.0, 24.0, 1000.0)
+	await _step(sim, 120, dt)
+	_ok(is_instance_valid(hv) and _total_hp(hv) < hh0 - 0.5,
+		"悬浮车体区间内（z=24 ∈ [14,34]）的弹打中了（HP %.0f → %.0f）"
+			% [hh0, _total_hp(hv) if is_instance_valid(hv) else 0.0])
+	if is_instance_valid(hv):
+		hv.queue_free()
+		sim.assemblies.erase(hv)
+	await _step(sim, 2, dt)
+
+	# ── ①d 悬浮间隙只豁免**撞击**，不豁免爆炸（2026-12-23 用户定）：
+	#    爆炸伤害走 `DamageNature` 的 2D 距离剂量，与高度轴无关 →
+	#    悬浮车被炸一样掉血（不能拿"车下有间隙"当防爆盾）。
+	var hv2 = sim.bake.spawn_component(
+		[{"def": hull, "faction": Types.Faction.PLAYER}])
+	hv2.chassis = &"hover"
+	sim.assemblies.append(hv2)
+	await _step(sim, 1, dt)
+	var hx0 := _total_hp(hv2)
+	# 伤害区按 interval（0.1s）结算，且必须等它寿命结束再走——
+	# 残留的爆炸会把后面 ② 的玩家车（同样出生在原点）一起炸掉。
+	DamageNatureScript.explosion(sim, Vector2.ZERO, 120.0, 150.0, 0.12,
+		sim.lifecycle, 0.0, 0.0)
+	await _step(sim, 16, dt)
+	_ok(is_instance_valid(hv2) and _total_hp(hv2) < hx0 - 0.5,
+		"悬浮车照样吃爆炸伤害（HP %.0f → %.0f）"
+			% [hx0, _total_hp(hv2) if is_instance_valid(hv2) else 0.0])
+	if is_instance_valid(hv2):
+		hv2.queue_free()
+		sim.assemblies.erase(hv2)
 	await _step(sim, 2, dt)
 
 	# ── ② 生存冒烟：敌方持续火力 vs 玩家车 CIWS ──

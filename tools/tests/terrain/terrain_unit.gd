@@ -725,6 +725,17 @@ func _scene_c10() -> void:
 						float(c.get("eye_b", TerrainRules.EYE_H)))
 				_ok(got == want, "%s（实际 %s）"
 					% [label, "可见" if got else "不可见"])
+	# 命中区间（2026-12-23 用户定）：普通底盘 [地表, 地表+身高]；
+	# 悬浮车车身只厚 20，车下有悬浮间隙 → 下界抬到 车顶−20。
+	var hb := TerrainRules.hit_band(&"hover", 0.0)
+	_ok(absf(hb.x - 14.0) < EPS and absf(hb.y - 34.0) < EPS,
+		"悬浮命中区间 = [14, 34]（实际 [%.1f, %.1f]）" % [hb.x, hb.y])
+	hb = TerrainRules.hit_band(&"track", 100.0)
+	_ok(absf(hb.x - 100.0) < EPS and absf(hb.y - 120.0) < EPS,
+		"履带命中区间 = [地表, 地表+20]（实际 [%.1f, %.1f]）" % [hb.x, hb.y])
+	hb = TerrainRules.hit_band(&"walker", 0.0)
+	_ok(absf(hb.x) < EPS and absf(hb.y - 26.0) < EPS,
+		"机甲命中区间 = [0, 26]（实际 [%.1f, %.1f]）" % [hb.x, hb.y])
 
 
 ## C11 斜坡与眼高（2026-12-21 用户反馈"坡下段应该能看见"）：线性坡从外面看
