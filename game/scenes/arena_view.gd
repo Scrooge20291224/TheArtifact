@@ -25,6 +25,13 @@ const AbilitiesScript = preload("res://engine/sim/body/abilities.gd")
 const ModuleDefsScript = preload("res://game/prefabs/module_defs.gd")
 const GameSession = preload("res://game/scenes/game_session.gd")
 const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
+## 战略打击（DESIGN §25.14）：计划是会话，导演是关前阶段，两者都不属于 arena。
+const StrikePlanScript = preload("res://engine/strategy/strike_plan.gd")
+const StrikeMissionScript = preload("res://game/prefabs/strike_mission.gd")
+## 离场写回（DESIGN §25.15）：关卡副本 + 双向舰队结算，两条都只在离开战术图那一下。
+const LevelStateScript = preload("res://engine/strategy/level_state.gd")
+const FleetScript = preload("res://engine/strategy/fleet.gd")
+const NetSessionScript = preload("res://engine/net/session/net_session.gd")
 
 const MENU_SCENE := "res://game/scenes/main_menu.tscn"
 ## 玩家载具出厂清单（vehicles.json）。以后舰队/车库接进来后这里换编队选择。
@@ -41,6 +48,9 @@ const C_BOUNDS := Color(0.4, 0.8, 0.9, 0.35)
 const C_LOW := Color(0.045, 0.055, 0.07, 0.92)
 
 var sim = null
+## 关前导演（观瞄打击 / 观测打击；空投布场将来也走这里）。非 null 时它接管输入与相机。
+## 只认三条接口：`wants_input / handle_input / tick`（`engine/view/level_phase.gd`）。
+var _phase = null
 var _vision = null
 var _signal = null
 var _player_vision := 0.0
@@ -67,6 +77,12 @@ func _ready() -> void:
 	InputSourcesScript.mouse_fire_held = false
 	sim = ArenaSimScript.new()
 	add_child(sim)
+	# 战略打击的两个视角（观瞄 / 观测打击）都**不生成玩家载具**（§25.14）：
+	# 前者是"看这一格的地形，点一个打击点"，后者是"看导弹飞进来炸"——
+	# 都不是玩家下车打架。判据只有 `StrikePlan.mode`，普通开局永远是 false。
+	if _strike_spectate():
+		_spawn_strike_view()
+		return
 	_spawn_player()
 	var out: Dictionary = sim.load_level(GameSession.level_id)
 	_bounds = _arena_bounds(out)
@@ -85,6 +101,65 @@ func _ready() -> void:
 	FxScript.clear()
 	add_child(FxLayerScript.new())
 	queue_redraw()
+
+
+# ---------------------------------------------------------------- 战略打击视角
+
+## 观瞄（`targeting`）与观测打击（`strike`）都不生成玩家载具：玩家本人不在这儿。
+## 普通开局永远是 false——判据只有 `StrikePlan.mode`，不做别的推断。
+func _strike_spectate() -> bool:
+	var m: String = StrikePlanScript.mode
+	return m == StrikePlanScript.MODE_TARGETING or m == StrikePlanScript.MODE_STRIKE
+
+
+## 打击视角的进场：**不生成玩家载具**，但关卡里的敌人照常摆——这一发就是来炸它们的。
+## 不走普通开局那套（相机跟车 / 黑幕 / 武器面板 / 状态读数），相机归打击导演自己管。
+func _spawn_strike_view() -> void:
+	var out: Dictionary = sim.load_level(GameSession.level_id)
+	_bounds = _arena_bounds(out)
+	# 爆炸圈 / 激光束靠 Fx 全局表 + FxLayer 才画得出来：导弹炸开的画面就是它。
+	FxScript.clear()
+	add_child(FxLayerScript.new())
+	print("[strike] 打击视角（%s）：不生成玩家载具 · 场上装配体 %d"
+		% [StrikePlanScript.mode, sim.assemblies.size()])
+	_open_phase(StrikeMissionScript.new())
+
+
+## 关前导演上台：arena 只认 `wants_input / handle_input / tick` 三条接口，
+## 不认"是哪个导演"（观瞄打击、空投布场将来共用这一段）。
+func _open_phase(node) -> void:
+	_phase = node
+	add_child(_phase)
+	_phase.setup(sim)
+
+
+# ---------------------------------------------------------------- 离场写回
+
+## 离开战术图（撤离 / 回主菜单 / 观瞄取消 / 打击观测结束 / 退出游戏）时，
+## 把这一格"现在长什么样"写回**战役副本**（DESIGN §25.15）：
+## 死掉的敌人、炸塌的墙、打残的母舰、触发过的事件、丢在关卡里的载具，
+## 下次进来都按这一份；没有这一下，"这一格发生过什么"就全丢了。
+##
+## 非战役关卡（主菜单选内置关、打开本地 JSON）这里什么都不做——
+## `dump` 自己按副本路径判，普通开局 `source_path` 是空的。
+func _exit_tree() -> void:
+	if sim == null:
+		return
+	# 联机观看端不写：它看到的是服务器快照，本地文件不该被它改。
+	if NetSessionScript.mode == NetSessionScript.CLIENT:
+		return
+	# 双向结算（§26.12）：编队带出去、这一程又没开回来的载具，资产留在这一格，
+	# 账本里那条删掉。必须在 `dump` 之前——dump 要按"它还活着"把位置与损伤写进副本。
+	var left: Array = FleetScript.release_left(sim)
+	if not left.is_empty():
+		print("[fleet] 留在关卡（不进账本）：%s" % str(left))
+	var rec: Dictionary = LevelStateScript.dump(sim)
+	if not bool(rec.get("ok", false)):
+		return
+	var c: Dictionary = rec.get("counts", {})
+	print("[level] 关卡状态写回副本 %s（敌人 %d · 舰船 %d · 无主载具 %d · 塌墙 %d）" % [
+		String(rec.get("path", "")), int(c.get("npcs", 0)), int(c.get("hulls", 0)),
+		int(c.get("loose", 0)), int(c.get("walls_fallen", 0))])
 
 
 # ---------------------------------------------------------------- 玩家
@@ -295,6 +370,10 @@ func _update_status() -> void:
 func _physics_process(delta: float) -> void:
 	if sim == null:
 		return
+	# 关前导演（观瞄 / 观测打击）：它接管的只是输入与相机，物理照常推——
+	# 导弹要飞、NPC 要动，都得靠下面这一段。
+	if _phase != null:
+		_phase.tick(delta)
 	# 控制器统一 tick：玩家 Human 与 NPC VisionAI 走同一个 InputSource 口。
 	# 旧 arena.gd 把这段揉在主循环里，重构后 view 层只做"每帧问一次"。
 	# 鼠标世界坐标：MouseAim 与瞄准口都读它，必须在 step_physics 之前刷新。
@@ -326,6 +405,12 @@ func _physics_process(delta: float) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	# 关前导演先看：它接了的事，arena 一律不管（那一屏根本没有玩家的车，
+	# 左键开火 / Esc 回菜单落到这里只会走进"操作一台不存在的车"的分支）。
+	if _phase != null and _phase.wants_input(event):
+		get_viewport().set_input_as_handled()
+		_phase.handle_input(event)
+		return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_LEFT:

@@ -14,7 +14,7 @@ const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
 const CampaignPlan = preload("res://engine/strategy/campaign_plan.gd")
 ## 配色 / 面板 / 标签的跨屏基线（三屏统一，改一处即可）。
 const UITheme = preload("res://engine/view/ui_theme.gd")
-const StrategyMapScene := "res://game/scenes/main_menu.tscn"
+const StrategyMapScene := "res://game/scenes/strategy_map.tscn"
 const ARENA := "res://game/scenes/arena_view.tscn"
 
 var _list: VBoxContainer

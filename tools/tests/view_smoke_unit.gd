@@ -14,6 +14,7 @@ const MainMenuScene = preload("res://game/scenes/main_menu.tscn")
 const ArenaViewScene = preload("res://game/scenes/arena_view.tscn")
 const GameSession = preload("res://game/scenes/game_session.gd")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
+const StrikePlan = preload("res://engine/strategy/strike_plan.gd")
 
 var _pass := 0
 var _fail := 0
@@ -25,6 +26,7 @@ func _ready() -> void:
 	await _v2_arena_loop()
 	await _v3_slope_climb()
 	await _v4_weapon_fire()
+	await _v5_strike_view()
 	print("[view_smoke] 通过 %d · 失败 %d" % [_pass, _fail])
 	await get_tree().process_frame
 	get_tree().quit(_fail)
@@ -241,3 +243,71 @@ func _v4_weapon_fire() -> void:
 			"已摧毁" if not is_instance_valid(wall) else "%.1f" % wall.hp])
 	view.queue_free()
 	await get_tree().process_frame
+
+
+## ---- V5 · 打击视角：观瞄/观测都**不生成玩家载具**（DESIGN §25.14） ----
+## 回归用户 2026-12-23 指出的现象：战略图上点一格，进关后却是一台玩家车开进去。
+## 判据只有 `StrikePlan.mode`（targeting / strike）：这两种视角玩家本人不在场。
+func _v5_strike_view() -> void:
+	GameSession.external_file = ""
+	GameSession.level_id = &"dock_demo"
+	var prev_mode: String = StrikePlan.mode
+	StrikePlan.begin_targeting(Vector2i(2, 2), StrikePlan.WARHEAD_HE)
+
+	var view = ArenaViewScene.instantiate()
+	add_child(view)
+	for i in 3:
+		await get_tree().process_frame
+	var sim = view.get("sim")
+	_ok(sim != null, "打击视角也建了仿真宿主（地形/敌人要摆）")
+	if sim != null:
+		const InputSourcesScript = preload("res://engine/sim/input/input_sources.gd")
+		_ok(not is_instance_valid(sim.player_assembly), "观瞄视角不生成玩家载具")
+		var human := 0
+		for c in sim.controllers:
+			if c.source is InputSourcesScript.Human:
+				human += 1
+		_ok(human == 0, "观瞄视角没有人类玩家控制器（没人可开）")
+		_ok(sim.nature.wall_regions.size() > 0, "关卡地形照常加载（观瞄要看地形）")
+	var phase = view.get("_phase")
+	_ok(phase != null, "打击导演已上台（_open_phase）")
+	if phase != null:
+		_ok(String(phase.get("mode")) == StrikePlan.MODE_TARGETING, "导演进入 targeting 模式")
+		_ok(is_instance_valid(phase.get("_cam")), "镜头归导演自己管（不跟车）")
+	_ok(view.get("_hud") == null, "不建 arena 的调试读数（那一行是给车看的）")
+	# 输入整段交给导演：左键在观瞄里是"定打击点"，不许落到开火分支
+	var left := InputEventMouseButton.new()
+	left.button_index = MOUSE_BUTTON_LEFT
+	left.pressed = true
+	_ok(phase != null and bool(phase.wants_input(left)), "观瞄吞掉左键（不会被当成开火）")
+
+	view.queue_free()
+	await get_tree().process_frame
+
+	# 观测打击（strike）同样没有玩家车，但会真的放一枚导弹进场。
+	# 方向故意给斜的（2026-12-23 用户报"导弹都是正的"）：进场点 → 目标 必须是这个斜角。
+	var diag := Vector2(1.0, 1.0).normalized()
+	StrikePlan.begin_strike(diag, StrikePlan.WARHEAD_HE)
+	var view2 = ArenaViewScene.instantiate()
+	add_child(view2)
+	for i in 3:
+		await get_tree().process_frame
+	var sim2 = view2.get("sim")
+	_ok(sim2 != null and not is_instance_valid(sim2.player_assembly), "观测打击不生成玩家载具")
+	var phase2 = view2.get("_phase")
+	_ok(phase2 != null and String(phase2.get("mode")) == StrikePlan.MODE_STRIKE,
+		"导演进入 strike 模式")
+	var missile = phase2.get("_missile") if phase2 != null else null
+	_ok(is_instance_valid(missile), "巡航导弹已进场（从对应边界飞向目标）")
+	await get_tree().physics_frame
+	if is_instance_valid(missile):
+		_ok(missile.altitude > 100.0, "导弹在高空进场（高度 %.0f）" % missile.altitude)
+		_ok(absf(angle_difference(missile.rotation, diag.angle())) < 0.02,
+			"导弹真的斜着飞（朝向 %.1f° / 期望 %.1f°）"
+			% [rad_to_deg(missile.rotation), rad_to_deg(diag.angle())])
+	view2.queue_free()
+	await get_tree().process_frame
+
+	StrikePlan.clear()
+	StrikePlan.mode = prev_mode
+	ContentResolver.set_level_file("")

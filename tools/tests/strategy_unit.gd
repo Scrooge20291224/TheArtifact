@@ -22,6 +22,8 @@ const ArenaSpace = preload("res://engine/sim/world/arena_space.gd")
 const StrikePlan = preload("res://engine/strategy/strike_plan.gd")
 const LevelPhase = preload("res://engine/view/level_phase.gd")
 const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
+const Travel = preload("res://engine/strategy/travel.gd")
+const CampaignSave = preload("res://engine/strategy/campaign_save.gd")
 const NatureMaterials = preload("res://game/prefabs/nature_materials.gd")
 
 const MAP_PATH := "data/strategy/map.json"
@@ -48,6 +50,8 @@ func _ready() -> void:
 	_t_forge()
 	_t_generated_level_loads()
 	_t_space()
+	_t_travel()
+	_t_campaign_avatar()
 
 	print("[test] 通过 %d · 失败 %d" % [_pass, _fail])
 	await get_tree().process_frame
@@ -218,6 +222,89 @@ func _t_space() -> void:
 	_ok(ArenaSpace.inner_bounds(bare, []) == Rect2(-100, -100, 200, 200),
 		"没有边界墙条目时不内收（退回外接矩形）")
 	_ok(is_equal_approx(ArenaSpace.world_to_cells(ArenaSpace.CELL), 1.0), "一格 = CELL px")
+
+
+## ⑤ 走一步（`engine/strategy/travel.gd`，DESIGN §26.2）：位置 / 燃料 / 存档点收在一处。
+## 口径：燃料按轨迹长度扣、油不够整步不动、只有跨格才落盘。
+## 燃料闸依赖舰队（`fleet_fuel_per_cell` 是整队之和），本单测不造舰队：
+## 舰队为空时只锁几何与存档点口径，并打一行说明（不假绿）。
+func _t_travel() -> void:
+	var cols := 10
+	var rows := 8
+	var start := Vector2(2.5, 3.5)  # 格 (2,3) 的中心
+	var out: Dictionary = Travel.step(start, Vector2(1, 0), 1.0, 0.25, cols, rows)
+	_ok(bool(out["ok"]) and (out["pos"] as Vector2).x > start.x,
+		"走一步：位置前进（%s → %s）" % [str(start), str(out["pos"])])
+	_ok(absf(float(out["moved"]) - 0.25) < 1e-4,
+		"走一步：moved = 0.25 格（实际 %.4f）" % float(out["moved"]))
+	_ok(not bool(out["crossed"]), "走一步：没跨格 → crossed=false（不落盘）")
+	# 斜走按实际路程算（归一化），不是按轴分量的最大值
+	var diag: Dictionary = Travel.step(start, Vector2(1, 1), 1.0, 0.1, cols, rows)
+	_ok(absf(float(diag["moved"]) - 0.1) < 1e-4,
+		"斜走：moved 按实际路程 0.1（实际 %.4f）" % float(diag["moved"]))
+	# 跨格：从格心走 0.6 格 → 落在 (3,3)
+	var cross: Dictionary = Travel.step(start, Vector2(1, 0), 1.0, 0.6, cols, rows)
+	_ok(bool(cross["crossed"]) and StrategyGrid.cell_of(cross["pos"]) == Vector2i(3, 3),
+		"跨格：格 (2,3) → (3,3)，crossed=true")
+	# 边界：从最右格往外走，位置被 clamp 在地图矩形内（0..cols），不会飞出去
+	var edge_pos := Vector2(float(cols) - 0.5, 1.5)
+	var edge: Dictionary = Travel.step(edge_pos, Vector2(1, 0), 1.0, 5.0, cols, rows)
+	var ep: Vector2 = edge["pos"]
+	_ok(ep.x <= float(cols) + 1e-4 and ep.x >= 0.0 and StrategyGrid.clamp_pos(ep, cols, rows) == ep,
+		"边界：最右格往外走被截在地图矩形边（%s）" % str(ep))
+	# 燃料闸：舰队非空时才有效
+	var rate := Travel.fuel_per_cell()
+	if rate > 0.0:
+		var keep := Travel.fuel_left()
+		PlayerFleet.add_resource(&"fuel", -keep, false)  # 桶清空
+		var broke: Dictionary = Travel.step(start, Vector2(1, 0), 1.0, 0.25, cols, rows)
+		_ok(not bool(broke["ok"]) and (broke["pos"] as Vector2) == start,
+			"油不够：整步不动、位置原样、reason 说明去处")
+		_ok(float(broke["burnt"]) == 0.0 and is_equal_approx(Travel.fuel_left(), 0.0),
+			"油不够：一滴油都不扣")
+		PlayerFleet.add_resource(&"fuel", keep, false)  # 还回去
+		# 油够：扣掉 rate × 路程
+		var before := Travel.fuel_left()
+		var run: Dictionary = Travel.step(start, Vector2(1, 0), 1.0, 0.25, cols, rows)
+		_ok(absf(float(run["burnt"]) - rate * 0.25) < 1e-4
+			and absf(Travel.fuel_left() - (before - rate * 0.25)) < 1e-4,
+			"油够：扣 %.4f（= 每格 %.4f × 0.25 格）" % [float(run["burnt"]), rate])
+	else:
+		print("[test] SKIP  燃料闸（舰队为空，fleet_fuel_per_cell = 0）")
+
+
+## ⑥ 战役存档（`engine/strategy/campaign_save.gd`，DESIGN §25.12）：站位读写要能原样回到原处。
+## 只测 avatar 这一个面：`clear()` 会连格副本和舰队一起删，单测里调它就是拿真存档做实验，
+## 所以留一个"读不到 → INF"的兜底断言，不碰 `clear()`。
+## 写盘前后把真实 avatar 内容备份/还原，跑完不改变玩家存档。
+func _t_campaign_avatar() -> void:
+	var path := CampaignSave.AVATAR_PATH
+	var backup := ""
+	var had := FileAccess.file_exists(path)
+	if had:
+		var f := FileAccess.open(path, FileAccess.READ)
+		if f != null:
+			backup = f.get_as_text()
+			f.close()
+	var p := Vector2(3.5, 4.25)
+	_ok(CampaignSave.write_avatar(p), "写站位成功")
+	var got := CampaignSave.read_avatar()
+	_ok(got.is_finite() and got.distance_to(p) < 1e-4,
+		"读回来还是原处（%s → %s）" % [str(p), str(got)])
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	_ok(CampaignSave.read_avatar() == Vector2.INF, "没存过 → Vector2.INF（当没存过）")
+	# 结构不对的档也不许把地图算废（用合法 JSON、坏结构，避免 parse 噪音）
+	var bad := FileAccess.open(path, FileAccess.WRITE)
+	if bad != null:
+		bad.store_string("{\"schema\": 1, \"pos\": \"x\"}")
+		bad.close()
+	_ok(CampaignSave.read_avatar() == Vector2.INF, "存档结构不对 → Vector2.INF（不返回 NaN）")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	if had:
+		var back := FileAccess.open(path, FileAccess.WRITE)
+		if back != null:
+			back.store_string(backup)
+			back.close()
 
 
 func _ok(cond: bool, what: String) -> void:

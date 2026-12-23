@@ -98,6 +98,10 @@ static func uv_from_world(p: Vector2) -> Vector2:
 
 ## 进场点：从目标点沿 `-dir` 反推到场地边界（内缩 `ENTRY_INSET`）。
 ## `dir` = 导弹的飞行方向，所以"从哪一侧飞进来"就是它来的那一侧。
+##
+## **进场点就是射线打到的那一点**（2026-12-23 用户定）：以前按"同一条边的同比例位置"
+## 把另一个轴掰回目标的坐标，结果"进场点 → 目标"永远是正的（只有上下左右），
+## 战略图上斜着飞过来的导弹进关卡后也变成正的。现在斜着来就斜着进场。
 static func entry_point(target: Vector2, dir: Vector2) -> Vector2:
 	var r := ARENA_BOUNDS.grow(-ENTRY_INSET)
 	var tgt := Vector2(
@@ -117,14 +121,7 @@ static func entry_point(target: Vector2, dir: Vector2) -> Vector2:
 		t = minf(t, (edge_y - tgt.y) / d.y)
 	if not is_finite(t) or t < 0.0:
 		return tgt
-	# 等比例位置：沿边那个坐标取**目标点自己的**，而不是"射线打到哪算哪"
-	# （斜着飞时射线会偏到角上，用户要的是同一条边的同比例位置）。
-	var entry := tgt + d * t
-	if absf(d.x) > absf(d.y):
-		entry.y = tgt.y
-	else:
-		entry.x = tgt.x
-	return entry
+	return tgt + d * t
 
 
 static func warhead_label(w := "") -> String:

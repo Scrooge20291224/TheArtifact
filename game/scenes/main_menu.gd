@@ -11,8 +11,12 @@ extends Control
 
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const GameSession = preload("res://game/scenes/game_session.gd")
+## 只为了调它的 static `reset_campaign()`（重置战役进度）。
+const StrategyMapScript = preload("res://game/scenes/strategy_map.gd")
 
 const ARENA_SCENE := "res://game/scenes/arena_view.tscn"
+## 战役地图（战略层）：进关 / 编队 / 装配间都从那里走，本菜单只留一个入口。
+const STRATEGY_SCENE := "res://game/scenes/strategy_map.tscn"
 ## 主菜单只挂"装配台"（搭车）。装配间（整队装配）属于战略地图的子功能，
 ## 锻造暂时留在这里，等战略地图迁过来再挪进去。
 const GARAGE_SCENE := "res://game/scenes/garage.tscn"
@@ -30,6 +34,8 @@ var _list: ItemList
 var _status: Label
 var _open_btn: Button
 var _dialog: FileDialog
+## 重置战役的确认框：不可逆操作，误点一下就把整局战役打回起点。
+var _reset_dialog: ConfirmationDialog
 ## 清单条目：{id, label, external, path}。external = 用户点名的本地 JSON。
 var _entries: Array = []
 
@@ -95,6 +101,13 @@ func _build_ui() -> void:
 	_open_btn.pressed.connect(_on_open)
 	row.add_child(_open_btn)
 
+	var strategy := Button.new()
+	strategy.text = "战役地图"
+	strategy.custom_minimum_size = Vector2(120, 40)
+	strategy.add_theme_font_size_override("font_size", 17)
+	strategy.pressed.connect(func() -> void: get_tree().change_scene_to_file(STRATEGY_SCENE))
+	row.add_child(strategy)
+
 	var forge := Button.new()
 	forge.text = "锻造"
 	forge.custom_minimum_size = Vector2(110, 40)
@@ -108,6 +121,13 @@ func _build_ui() -> void:
 	garage.add_theme_font_size_override("font_size", 17)
 	garage.pressed.connect(func() -> void: get_tree().change_scene_to_file(GARAGE_SCENE))
 	row.add_child(garage)
+
+	var reset := Button.new()
+	reset.text = "重置战役"
+	reset.custom_minimum_size = Vector2(120, 40)
+	reset.add_theme_font_size_override("font_size", 17)
+	reset.pressed.connect(_on_reset_campaign)
+	row.add_child(reset)
 
 	var quit := Button.new()
 	quit.text = "退出"
@@ -190,6 +210,28 @@ func _start_level(id: String, external: bool, path: String) -> void:
 
 func _on_open() -> void:
 	_dialog.popup_centered(Vector2i(900, 600))
+
+
+## 重置战役进度：删光所有已生成的战略格副本、站位、舰队账本（战役存档 = 会变化的那个地图），
+## 模板不动。走一次确认框——这是不可逆操作，误点一下就把整局战役打回起点。
+func _on_reset_campaign() -> void:
+	if _reset_dialog == null:
+		_reset_dialog = ConfirmationDialog.new()
+		_reset_dialog.title = "重置战役进度"
+		_reset_dialog.dialog_text = "删除所有已生成的战略格（敌人死活、墙体破坏、关卡进度），\n舰队账本与人站的位置也一起清空。\n关卡模板不受影响，下次访问会重新生成。\n\n确定重置？"
+		_reset_dialog.ok_button_text = "重置"
+		_reset_dialog.cancel_button_text = "取消"
+		_reset_dialog.confirmed.connect(_do_reset_campaign)
+		add_child(_reset_dialog)
+	_reset_dialog.popup_centered(Vector2i(460, 220))
+
+
+func _do_reset_campaign() -> void:
+	ContentResolver.set_level_file("")
+	GameSession.external_file = ""
+	var n: int = StrategyMapScript.reset_campaign()
+	_status.text = "已重置战役进度：删除 %d 个关卡副本" % n
+	print("[menu] 重置战役进度：删除 %d 个副本" % n)
 
 
 ## 用户选了本地关卡 JSON：直接记进会话并进对局（id 用文件名，loader 读的是整个文件）。

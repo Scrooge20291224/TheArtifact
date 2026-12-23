@@ -28,7 +28,7 @@ const EventBusScript = preload("res://engine/core/event_bus.gd")
 ## 配色 / 面板 / 标签的跨屏基线（三屏统一，改一处即可）。
 const UITheme = preload("res://engine/view/ui_theme.gd")
 
-const STRATEGY_MAP := "res://game/scenes/main_menu.tscn"
+const STRATEGY_MAP := "res://game/scenes/strategy_map.tscn"
 
 ## 两块预览的配色：第一块绿（留在原记录上），第二块橙（切出去成为新载具）。
 ## 这两色是**接缝语义**，只在这一屏有，所以不放进共用主题。

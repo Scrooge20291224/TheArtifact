@@ -111,13 +111,22 @@ func _t_entry_points() -> void:
 		var back: Vector2 = (target - at).normalized()
 		_ok(back.dot(dir) > 0.999, "方向 %s 的进场点 → 目标 与飞行方向一致" % str(dir))
 
-	# 斜着飞：进场边由先碰到的那一侧决定；沿边位置取目标点的**等比例**坐标
-	# （不再要求"进场点 → 目标"与飞行方向严格共线——用户要的是同一条边的同比例位置）
+	# 斜着飞：进场点就是射线打到的那个点（2026-12-23 用户定：斜着来就斜着进场）。
+	# 以前这里按"同一条边的同比例位置"把另一轴掰回目标坐标，于是导弹永远是正的飞进来。
 	var diag := Vector2(1.0, 1.0).normalized()
 	var at2: Vector2 = StrikePlan.entry_point(Vector2.ZERO, diag)
 	var inner := StrikePlan.ARENA_BOUNDS.grow(-StrikePlan.ENTRY_INSET)
 	_ok(absf(at2.y - inner.position.y) <= 1.0, "自左上飞入：进场点在对应边界上（%s）" % str(at2))
-	_ok(absf(at2.x - 0.0) <= 1.0, "斜飞进场点与目标同比例（x 保持目标 x）")
+	_ok(absf(at2.x - inner.position.x) <= 1.0, "斜飞落在内框角上（x 也被推到边，不再掰回目标 x）")
+	var to_target := (Vector2.ZERO - at2).normalized()
+	_ok(to_target.dot(diag) > 0.999, "进场点 → 目标 与飞行方向同向（斜的就是斜的）")
+	# 非 45° 的斜角同样不许被掰正
+	var skew := Vector2(1.0, -2.0).normalized()
+	var at3: Vector2 = StrikePlan.entry_point(Vector2.ZERO, skew)
+	var on_edge := absf(at3.x - inner.position.x) <= 1.0 or absf(at3.x - inner.end.x) <= 1.0 \
+		or absf(at3.y - inner.position.y) <= 1.0 or absf(at3.y - inner.end.y) <= 1.0
+	_ok(on_edge, "斜飞进场点落在内框边上（%s）" % str(at3))
+	_ok((Vector2.ZERO - at3).normalized().dot(skew) > 0.999, "任意斜角的进场方向都不被掰正")
 
 
 # ---------------------------------------------------------------- ④ 弹头
