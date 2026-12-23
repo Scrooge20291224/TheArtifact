@@ -70,18 +70,13 @@ var los_clear := false
 var _timer := 0.0
 
 
-## 接上墙表。`rects` 传 `game.nature_rects()`（世界坐标矩形）。
-## `_tgt` 保留只为不改调用点：目标**不再由外部指定**，每帧按 IFF 从场上现选
-## （用户 2026-12-19：NPC 不是"看到玩家就打"，而是看到**敌对 IFF**的装配体才打）。
+## 接上高度场（`body.nature`）。`rects` 保留只为不改调用点：遮挡不再由
+## 2D 墙矩形表达——墙/台地都在高度场里，判据只有一个（`Visibility`）。
 func setup(body, _tgt, rects: Array) -> void:
 	self_assembly = body
 	nature_rects = rects
 	perception = PerceptionScript.new()
-	perception.nature = body.nature  # 地形高度 LOS（批 C，DESIGN §835）
-	var segs: Array = []
-	for r in rects:
-		segs.append_array(PerceptionScript.rect_segments(r))
-	perception.set_segments(segs)
+	perception.nature = body.nature
 
 
 func poll(delta: float) -> InputFrame:

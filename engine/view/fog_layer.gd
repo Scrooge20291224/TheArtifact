@@ -1,34 +1,39 @@
 extends Node2D
 
-## 视野黑幕（DESIGN §19）：把"看不见"的地方整块涂黑，边界就是 `Perception` 算出的可见多边形。
-## 从 v0.0.6 移植到 v0.0.5 的 view 层：只负责画，不负责算；感知结果由 `vision_view.gd` 灌入。
+## 视野黑幕（DESIGN §19）：把"看不见"的地方整块涂黑。
+## 输入不是"可见多边形"，而是**逐条射线的地表可见区间**（`Visibility.ground_spans`）：
+## 一条射线可以有多段可见（坑/崖之后重新亮起），所以黑幕由"每两个相邻射线之间的
+## 不可见区间"拼出——每个不可见区间一个四边形，区间之间天然互不重叠。
 ##
-## 画法：多边形是星形的（顶点按角度围绕眼睛排序），所以只要把每一对相邻顶点
-## 沿径向拉到远处，得到一圈四边形——它们的并集正好是"多边形之外"的全部区域。
-## 不需要对多边形做布尔运算，也不需要逐像素遮罩。
+## 为什么不画"星形多边形 + 径向补集"（2026-12-23 重写的直接原因）：那种画法
+## 每个角度只能有一个距离，**从结构上**表达不了"近处黑、越过崖沿又亮"，
+## 也表达不了隔坑的对岸——用户截图里两个错误都是它的必然结果。
 ##
-## 眼睛周围留一圈 `min_radius` 不被涂黑：自己车身上挂的模块会伸出可见多边形之外，
+## 眼睛周围留一圈 `min_radius` 不被涂黑：自己车身上挂的模块会伸出可见区之外，
 ## 不留这一圈的话，自己的车会被切掉一半。
 ##
 ## **暴露挖洞（2026-12-21，用户定义）**：车心在阴影里、但车顶高出遮挡面被看见的
-## 载具，在其外接圆处挖一块亮区——"太高了反而暴露位置"。实现：与洞相交的
-## 黑幕四边形按角度细分成窄条，每条解析求与洞圆的径向交区间并跳过——
-## 精确到条宽（≈1°，600px 处弧矢差 <0.1px），无布尔运算、无"圆完全在
-## 多边形内"的退化情形。
+## 载具，在其外接圆处挖一块亮区——"太高了反而暴露位置"。洞的判据是同一个
+## `Visibility.los_ok`，不是另一套规则；这里只负责把它从黑幕里挖掉：
+## 与洞相交的四边形按角度细分成窄条，每条解析求与洞圆的径向交区间并跳过。
 
 const DrawLayers = preload("res://engine/view/draw_layers.gd")
 
 ## false = 这一关不做视野限制（全图可见）。
 var enabled := true
-## 可见多边形（世界坐标，顶点按角度升序）。
-var poly := PackedVector2Array()
+## 射线方向（世界系单位向量，按角度升序；最后一个与第一个相邻）。
+var dirs := PackedVector2Array()
+## 每条射线的有效射程（方向衰减后的最远距离）。
+var reach := PackedFloat32Array()
+## 每条射线的地表可见区间，`[d0, d1, d0, d1, …]`（世界像素）。
+var spans: Array = []
 ## 眼睛位置（世界坐标）。
 var eye := Vector2.ZERO
-## 视野半径 / 内圈保留半径
+## 涂黑半径（要盖满屏幕）/ 内圈保留半径
 var radius := 1600.0
 var min_radius := 58.0
 ## 暴露挖洞列表：每项 {"pos": Vector2 圆心, "radius": float 外接圆}。
-## 由上层（vision_view）按 LOS 判据（车顶可见）逐敌计算后灌入。
+## 由上层（vision_view）按同一个 LOS 判据（车顶可见）逐敌计算后灌入。
 var holes: Array = []
 ## 黑幕颜色与边缘宽度
 ## **必须不透明**：半透明整屏填充要让 GPU 先读一次目标像素再混合，
@@ -49,96 +54,94 @@ func _ready() -> void:
 
 
 func _draw() -> void:
-	if not enabled or poly.size() < 3:
+	if not enabled or dirs.size() < 2:
 		return
 	var t0 := Time.get_ticks_usec()
-	var n := poly.size()
-	var inner := PackedVector2Array()
-	inner.resize(n)
-	for i in n:
-		var d: Vector2 = poly[i] - eye
-		if d.length() < min_radius:
-			inner[i] = eye + d.normalized() * min_radius if d.length() > 0.001 else eye
-		else:
-			inner[i] = poly[i]
-	# **一次性提交**：把所有补集四边形拼进同一个三角形数组，
-	# 只发一个绘制命令。逐块 draw_colored_polygon 等于每块都要单独三角化 + 一个命令。
+	var n := dirs.size()
+	# **一次性提交**：所有四边形拼进同一个三角形数组，只发一个绘制命令。
 	var verts := PackedVector2Array()
 	var indices := PackedInt32Array()
 	var colors := PackedColorArray()
 	var tri := 0
 	for i in n:
 		var j := (i + 1) % n
-		# 相邻两条射线打到同一个墙点时，这条"缝"的面积为零：跳过。
-		if inner[i].distance_to(inner[j]) < 0.5:
-			continue
-		var di: Vector2 = inner[i] - eye
-		var dj: Vector2 = inner[j] - eye
-		if di.length() < 0.001 or dj.length() < 0.001:
-			continue
-		if di.length() >= radius or dj.length() >= radius:
-			continue
-		var oi: Vector2 = eye + di.normalized() * radius
-		var oj: Vector2 = eye + dj.normalized() * radius
-		if oi.distance_to(oj) < 0.5:
-			continue
-		var touched := _holes_touching(inner[i], inner[j], oj, oi)
-		if touched.is_empty():
-			var base := verts.size()
-			verts.append(inner[i])
-			verts.append(inner[j])
-			verts.append(oj)
-			verts.append(oi)
-			for _k in 4:
-				colors.append(shade)
-			indices.append(base)
-			indices.append(base + 1)
-			indices.append(base + 2)
-			indices.append(base)
-			indices.append(base + 2)
-			indices.append(base + 3)
-			tri += 2
-		else:
-			# 与暴露洞相交：细分窄条 + 解析径向挖除，碎块单独提交（洞很少，代价可忽略）
-			tri += _draw_strips(inner[i], inner[j], touched)
-	# 视野边缘那条淡线：也拼进同一个三角形数组。
-	for i in n:
-		var j := (i + 1) % n
-		var a: Vector2 = inner[i]
-		var b: Vector2 = inner[j]
-		var span: Vector2 = b - a
-		if span.length_squared() < 0.0004:
-			continue
-		var mid := (a + b) * 0.5
-		var skip := false
-		for h in holes:
-			if mid.distance_to(h["pos"]) < float(h["radius"]):
-				skip = true
-				break
-		if skip:
-			continue
-		var nrm: Vector2 = span.normalized().orthogonal() * 0.5
-		var base := verts.size()
-		verts.append(a - nrm)
-		verts.append(b - nrm)
-		verts.append(b + nrm)
-		verts.append(a + nrm)
-		for _k in 4:
-			colors.append(edge)
-		indices.append(base)
-		indices.append(base + 1)
-		indices.append(base + 2)
-		indices.append(base)
-		indices.append(base + 2)
-		indices.append(base + 3)
-		tri += 2
+		var di: Vector2 = dirs[i]
+		var dj: Vector2 = dirs[j]
+		var sp: PackedFloat32Array = spans[i]
+		var r: float = reach[i]
+		var cur := 0.0
+		for k in range(0, sp.size(), 2):
+			var a0 := clampf(sp[k], 0.0, r)
+			var a1 := clampf(sp[k + 1], 0.0, r)
+			# 两段可见之间的空档 = 阴影（坑底近侧、崖外……）
+			if a0 > cur + 0.01:
+				tri += _paint_gap(di, dj, cur, a0, verts, indices, colors, true)
+			cur = maxf(cur, a1)
+		# 射程之外一律不可见：涂到屏幕半径，镜头拉远时不会在黑幕边缘露出地形。
+		if cur < radius - 0.01:
+			tri += _paint_gap(di, dj, cur, radius, verts, indices, colors, true)
 	if tri > 0:
 		RenderingServer.canvas_item_add_triangle_array(get_canvas_item(), indices, verts, colors)
 	last_tri_count = tri
 	last_draw_usec = Time.get_ticks_usec() - t0
 
 
-## 黑幕四边形（内边 a-b、外弧端点 d-c）与哪些暴露洞相交。
+## 画一条"两射线之间、距离 d0…d1 的不可见环带"。
+func _paint_gap(di: Vector2, dj: Vector2, d0: float, d1: float,
+		verts: PackedVector2Array, indices: PackedInt32Array,
+		colors: PackedColorArray, want_edge: bool) -> int:
+	# 内圈保留：贴着车的那一小圈不涂黑（自己车身伸出去的部分）。
+	var da := maxf(d0, min_radius)
+	if d1 - da < 0.01:
+		return 0
+	var pa: Vector2 = eye + di * da
+	var pb: Vector2 = eye + dj * da
+	var pc: Vector2 = eye + dj * d1
+	var pd: Vector2 = eye + di * d1
+	var tri := 0
+	var touched := _holes_touching(pa, pb, pc, pd)
+	if touched.is_empty():
+		_add_quad(pa, pb, pc, pd, shade, verts, indices, colors)
+		tri += 2
+	else:
+		# 与暴露洞相交：细分窄条 + 解析径向挖除，碎块单独提交（洞很少，代价可忽略）
+		tri += _draw_strips(pa, pb, d1, touched)
+	# 可见/不可见边界那条淡线：沿环带内缘画 1px。
+	if want_edge and da > min_radius + 0.1:
+		var mid := (pa + pb) * 0.5
+		var skip := false
+		for h in holes:
+			if mid.distance_to(h["pos"]) < float(h["radius"]):
+				skip = true
+				break
+		var spanv: Vector2 = pb - pa
+		if not skip and spanv.length_squared() > 0.0004:
+			var nrm: Vector2 = spanv.normalized().orthogonal() * 0.5
+			_add_quad(pa - nrm, pb - nrm, pb + nrm, pa + nrm, edge, verts, indices, colors)
+			tri += 2
+	return tri
+
+
+## 把一个四边形拼进共享三角形数组（内边 a-b、外边 d-c 的环形四边形）。
+static func _add_quad(a: Vector2, b: Vector2, c: Vector2, d: Vector2, col: Color,
+		verts: PackedVector2Array, indices: PackedInt32Array,
+		colors: PackedColorArray) -> void:
+	var base := verts.size()
+	verts.append(a)
+	verts.append(b)
+	verts.append(c)
+	verts.append(d)
+	for _k in 4:
+		colors.append(col)
+	indices.append(base)
+	indices.append(base + 1)
+	indices.append(base + 2)
+	indices.append(base)
+	indices.append(base + 2)
+	indices.append(base + 3)
+
+
+## 黑幕四边形（内边 a-b、外弧端点 c-d）与哪些暴露洞相交。
 func _holes_touching(a: Vector2, b: Vector2, c: Vector2, d: Vector2) -> Array:
 	var out: Array = []
 	for h in holes:
@@ -165,7 +168,8 @@ static func _seg_closest(p: Vector2, a: Vector2, b: Vector2) -> Vector2:
 
 
 ## 四边形被暴露洞挖空：按角度细分窄条，逐条解析挖除后画碎块。
-func _draw_strips(a: Vector2, b: Vector2, touched: Array) -> int:
+## `outer` = 四边形外缘到眼的距离（普通阴影带可能在中途，不一定是 radius）。
+func _draw_strips(a: Vector2, b: Vector2, outer: float, touched: Array) -> int:
 	var tri := 0
 	var ang_a := (a - eye).angle()
 	var span := angle_difference(ang_a, (b - eye).angle())
@@ -183,7 +187,8 @@ func _draw_strips(a: Vector2, b: Vector2, touched: Array) -> int:
 			if s > 0.0:
 				in_pt = eye + dir * s
 		var cur_in := in_pt
-		var segs: Array = [[cur_in.length(), radius]]
+		# 距离一律从眼睛量（世界坐标点的 length 是到原点的距离，眼睛不在原点时会错）。
+		var segs: Array = [[cur_in.distance_to(eye), outer]]
 		for h in touched:
 			var m: Vector2 = h["pos"] - eye
 			var r: float = float(h["radius"])
@@ -192,8 +197,8 @@ func _draw_strips(a: Vector2, b: Vector2, touched: Array) -> int:
 			if disc <= 0.0:
 				continue
 			var sq := sqrt(disc)
-			var tn := maxf(pm - sq, cur_in.length())
-			var tf := minf(pm + sq, radius)
+			var tn := maxf(pm - sq, cur_in.distance_to(eye))
+			var tf := minf(pm + sq, outer)
 			if tf <= tn:
 				continue
 			var next_segs: Array = []

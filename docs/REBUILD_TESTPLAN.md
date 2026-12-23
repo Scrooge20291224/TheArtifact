@@ -56,8 +56,8 @@ wall_ballistic 11 + intercept 9 + projectile_life 8 + arc 11 + level_json 16 +
 event_nature 24 + ballistic_terrain 5 + terrain 219 + view_smoke 32 + strike 59）。
 - `wall_ballistic_unit` 断言更新到统一设计：墙砖 = no_climb 通行区域
   （body = 砖块 NatureBlocker 本体），撞墙接触结算（跳弹/撞伤墙砖 160→120）保留。
-- 微基准 `tools/tests/bench_nature.gd`：height_at 27×、los_ground_reach 11×、
-  los_ok 15×（详见 DESIGN §27.4 性能段）。
+- 微基准 `tools/tests/bench_nature.gd`：height_at 27×、视线（`Visibility.ground_spans`
+  31µs/条、`los_ok` 19µs/次，2026-12-23 重写后量级不变）。
 
 **CIWS 火控定音回归（2026-12-23 实测）**：**865 断言全绿**（intercept 19 +
 view_smoke 32 + wall_ballistic 11 + arc 11 + projectile_life 10 + strike 59 +

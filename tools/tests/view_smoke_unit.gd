@@ -80,26 +80,26 @@ func _v2_arena_loop() -> void:
 	_ok(view.get("_low_rects").size() >= 1, "矮障碍已收集（%d）"
 		% (view.get("_low_rects") as Array).size())
 	# 视野遮蔽：Perception + FogLayer 已接线，可见多边形非空且黑幕启用
+	# 视野遮蔽：Perception.rings + FogLayer 已接线，射线表与可见区间对齐且黑幕启用
 	var vision = view.get("_vision")
 	_ok(vision != null and vision.get("fog") != null, "视野层已建立（Perception + FogLayer）")
 	if vision != null and vision.get("fog") != null:
 		var fog = vision.get("fog")
 		_ok(bool(fog.get("enabled")), "黑幕处于启用状态")
-		var poly: PackedVector2Array = fog.get("poly")
-		_ok(poly.size() >= 3, "可见多边形已算出（%d 顶点）" % poly.size())
-		# 墙后必须落进阴影：取一堵墙中心，从眼睛穿过它再往外一点，该点不应可见
-		var occluded := 0
-		var eye: Vector2 = fog.get("eye")
-		for r in sim.nature_rects():
-			var c: Vector2 = (r as Rect2).get_center()
-			var dir: Vector2 = c - eye
-			if dir.length() < 1.0:
-				continue
-			var behind: Vector2 = c + dir.normalized() * (r as Rect2).size.length()
-			if not Geometry2D.is_point_in_polygon(behind, poly):
-				occluded += 1
-		_ok(occluded >= 1, "墙后点落进黑幕阴影（%d/%d 堵墙形成遮挡）"
-			% [occluded, (sim.nature_rects() as Array).size()])
+		var dirs: PackedVector2Array = fog.get("dirs")
+		var reachs: PackedFloat32Array = fog.get("reach")
+		var spans: Array = fog.get("spans")
+		_ok(dirs.size() >= 3 and spans.size() == dirs.size(),
+			"黑幕射线表已算出（%d 条）" % dirs.size())
+		# 有墙就有阴影：至少一条射线的可见区间在到达射程之前就断了
+		# （断掉的地方就是黑幕盖住的地方）。
+		var shadowed := 0
+		for i in dirs.size():
+			var sp: PackedFloat32Array = spans[i]
+			if sp.is_empty() or float(sp[sp.size() - 1]) < reachs[i] - 1.0:
+				shadowed += 1
+		_ok(shadowed >= 1, "存在被遮挡的射线（%d/%d 条）——黑幕边界不是空的"
+			% [shadowed, dirs.size()])
 	# 移动闭环：按住 W 若干物理帧，玩家必须真的位移（验 step_physics 接线）
 	var start_pos: Vector2 = player.global_position
 	Input.action_press("up")
@@ -176,7 +176,9 @@ func _v3_slope_climb() -> void:
 	Input.action_release("up")
 	InputSourcesScript.mouse_world_override = Vector2.INF
 	var h1: float = sim.nature.height_at(p.global_position)
-	_ok(h1 > 150.0, "c_sight 南坡纵向爬升到台顶（%.1f → %.1f）" % [h0, h1])
+	# 2026-12-23 高度重标定：c_sight 拔高地形最高点 180 → 40（≈2×车身高），
+	# 断言跟着改成"爬到台顶量级"（台面 40），不再写死 150。
+	_ok(h1 > 30.0, "c_sight 南坡纵向爬升到台顶（%.1f → %.1f）" % [h0, h1])
 	view.queue_free()
 	await get_tree().process_frame
 	ContentResolver.set_level_file("")

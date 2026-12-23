@@ -2,7 +2,8 @@ class_name TerrainRules
 extends RefCounted
 
 ## 地形高度规则（纯函数，无状态，无副作用）。
-## 地形三块的唯一原语都从这里出：height_at / los_ok / Δ 档位表。
+## 地形三块的原语都在这里出：height_at / Δ 档位表 / 墙高。
+## 视线判据在 `visibility.gd`（唯一判据），本文件不表达"看不看得见"。
 ## 内容层与测试都只调这些静态函数，不碰引擎内部状态。
 ##
 ## A1（本文件第一版）：height_at —— 平地恒 0，常数高度由 NatureStack 层提供。
@@ -169,10 +170,10 @@ static func slope_downhill_drag(delta_h: float, tier_height: float) -> float:
 		_: return 1.0
 
 
-## ---- 观察（批 C，DESIGN §813-851：视线 vs 分段剖面，兵棋 LOS 规则）----
-## 眼高与近距豁免（待拍数值 §851：EYE_H 建议 20 / NEAR_SIGHT 建议 120）。
+## ---- 观察（DESIGN §813-851）----
+## 视线判据本体在 `visibility.gd`（唯一判据：视线全程不低于地形顶面）。
+## 本文件只留"身高"：它是身体规则，视线起点、炮口高度、暴露判定都读它。
 const EYE_H := 20.0
-const NEAR_SIGHT := 120.0
 
 ## 载具 z 轴身高（2026-12-21，用户定义）：视线起点 = 车心地面高 + 身高——
 ## **视线不从地面出发**，从"驾驶舱"出发。悬浮最高 / 机甲次之 / 履带与轮式
@@ -196,16 +197,6 @@ static func chassis_eye(c: StringName) -> float:
 			return EYE_H
 
 
-## 可见性判据（DESIGN §815-832，兵棋 LOS）：可见(a,b) ⟺ 全程没有钻入遮挡面之下。
-## 委托 los_block_t——"挡没挡"与"挡在哪"是同一套分段端点比较的两个出口，
-## AI 索敌（los_ok）与玩家黑幕（los_block_t 截断射线）永远同源。
-## eye_a / eye_b：两端载具身高（z 轴，2026-12-21）——视线从车心地面高 + 身高
-## 出发到对方车心地面高 + 身高；默认 EYE_H 即"站在地上的单位眼"，旧调用零变化。
-static func los_ok(nature, a: Vector2, b: Vector2,
-		eye_a := EYE_H, eye_b := EYE_H) -> bool:
-	return los_block_t(nature, a, b, eye_a, eye_b) < 0.0
-
-
 ## 宽相位（broad-phase）层筛选：返回 area 包围盒与线段包围盒相交的
 ## 高度层。业界视野/光照优化同款第一步——先按包围盒剪掉"几何上根本
 ## 碰不到"的遮挡物，窄相位（逐边求交 + is_point_in_polygon）只对剩下
@@ -224,120 +215,14 @@ static func _layers_touching(nature, a: Vector2, b: Vector2) -> Array:
 	return out
 
 
-## 玩家黑幕的地表可见距离（2026-12-21 二修，用户"台上台下视野差距很大"）：
-## 沿 dir 前进，返回地表可见的最远距离——第一个"看不到该处地面"的位置，
-## 没有失效点则返回 reach。与 los_ok（单位眼高判据）的分工：黑幕问的是
-## "这块地面亮不亮"，视线终点落在地表本身（不带 EYE_H 的目标眼高）。
-## 旧黑幕直接复用 los_block_t（终点 = 虚拟单位眼）在台上系统性缩圈：
-## 从台中央向外投，终点落在台下平地 → 目标眼 20 → 视线在台面上钻到
-## 台面之下 → 每条射线被自己的台面截到 ~150px，台上台下视野差距巨大。
-## 地表判据下台面恒可见（平弦恒在地表之上），阴影只在崖/坑沿之外，
-## 贴到崖沿时崖下平地亮起（探头看到崖下）。
-##
-## 剖面扫线（精确解）：剖面 = 全层边界并集分段（同 los_block_t），段内
-## 线性。地表点 s 可见 ⟺ 从眼到 (s, h(s)) 的弦全程在剖面之上；同源点弦
-## 的清障条件等价于"弦斜率 ≥ 之前所有地形顶点的弦斜率"（线性差值的极值
-## 只在端点）。段起点顶点加入约束集后，段内弦斜率 S(u)=k+C/u 相对它单调：
-## C>0（S 递减）⟹ 整段被起点顶点压住，失效就在段起点；C≤0 ⟹ 全段可见。
-##
-## 近距豁免（§831 黑幕版）双条件：失效点距眼 < NEAR_SIGHT **且**眼下的
-## 地形高于失效边界另一侧（站在崖/坑沿探头——向下的落差不遮自己的脚边）。
-## 任一条不满足就保留阴影：缺前者，站坑沿/崖沿脚下永远一圈黑；
-## 缺后者，坑底往外看会连台面一起被点亮（失效点 100px<120 但那是大片
-## 抬升遮挡的起点，不是脚边的落差）。
-## 豁免的作用域（2026-12-21 二修，用户"眼高 88 为何看得见 180 区域"实锤）：
-## 只豁免**这一个**失效点，扫线继续、约束集保留——豁免曾直接 return reach，
-## 把失效点之后整片更高的地形一并点亮（楔面近距下落台阶触发豁免，
-## 身后 180 高台跟着全亮，而单位眼判据正确判不可见——两读数打架实锤）。
-static func los_ground_reach(nature, a: Vector2, dir: Vector2, reach: float,
-		eye_a := EYE_H) -> float:
-	if reach < NEAR_SIGHT:
-		return reach
-	var b := a + dir * reach
-	# 宽相位剔除（2026-12-21 性能批，业界 broad-phase 同款）：
-	# 每条射线先拿"段包围盒 × 层 AABB"筛一遍，不沾边的层连分段求交都
-	# 不进——平地射线（占多数）整条没有分段点，走快路径直接返回 reach。
-	# AABB 相交是保守测试：段包围盒沾层盒才做窄相位，不会漏。
-	var layers := _layers_touching(nature, a, b)
-	if layers.is_empty():
-		return reach
-	var eye_a_h := height_at(nature, a) + eye_a
-	var ts := PackedFloat32Array()
-	ts.append(0.0)
-	ts.append(1.0)
-	for layer in layers:
-		_segment_poly_ts(ts, a, b, layer.area)
-		_ramp_internal_ts(ts, layer, a, b)
-	ts.sort()
-	var m := 0.0
-	var has_m := false
-	var fail_t := -1.0
-	var fail_h0 := 0.0
-	# 有序数组上原地去重（前移写回），不再为去重建第二个数组。
-	var uniq := ts
-	var w := 0
-	for i in uniq.size():
-		var tv := uniq[i]
-		if w == 0 or absf(tv - uniq[w - 1]) > 1e-6:
-			uniq[w] = tv
-			w += 1
-	uniq.resize(w)
-	for i in w - 1:
-		var t0: float = uniq[i]
-		var t1: float = uniq[i + 1]
-		if t1 - t0 < 1e-6:
-			continue
-		# 段归属由段中点决定（段内无边界穿过 → 顶层不变），端点高度向
-		# 所属层取闭式解——端点跨在边界上时不被邻层边界带劫持。
-		# 空隙段（所有层外）h=0，**不能跳过**：扫线的段起点 s0 失效检查
-		# 正是"台上望向崖下平地"在崖沿截断的机制（2026-12-21 回归实证）。
-		var seg_layer = nature.height_layer_at(a.lerp(b, (t0 + t1) * 0.5))
-		var p0 := a.lerp(b, minf(t0 + 1e-4, t1))
-		var p1 := a.lerp(b, maxf(t1 - 1e-4, t0))
-		var h0: float = 0.0
-		var h1: float = 0.0
-		if seg_layer != null:
-			h0 = nature.height_in_layer(seg_layer, p0)
-			h1 = nature.height_in_layer(seg_layer, p1)
-		if t0 > 1e-6:
-			# 段起点右顶点（跨边界后的地面点）：用既有约束集判可见
-			var s0 := (h0 - eye_a_h) / t0
-			var fail := has_m and s0 < m
-			if not fail:
-				m = s0
-				has_m = true
-				# 段内弦斜率 S(u)=k+C/u 单调；起点顶点已占住 m：
-				# C>0（S 递减）⟹ 整段被起点顶点压住，失效就在段起点
-				var k := (h1 - h0) / (t1 - t0)
-				var c := h0 - eye_a_h - k * t0
-				fail = c > 0.0
-			if fail:
-				# 探头豁免：脚边（< NEAR_SIGHT）的向下落差只豁免**这一个**
-				# 失效点，扫线与约束集原样继续——后面的地形照常参与判决。
-				# （2026-12-21 二修：豁免曾直接 return reach，楔面近距下落
-				# 台阶触发豁免后，身后 180 高台整片跟着全亮。）
-				if t0 * reach >= NEAR_SIGHT or height_at(nature, a) <= h0:
-					fail_t = t0
-					fail_h0 = h0
-					break
-		# 段终点左顶点进入约束集（下一段的弦必须掠过它）
-		var s1 := (h1 - eye_a_h) / t1
-		if not has_m or s1 > m:
-			m = s1
-			has_m = true
-	if fail_t < 0.0:
-		return reach
-	return fail_t * reach
-
-
 ## 直射可达距离（平飞判据，2026-12-21 用户定）：直射武器（激光/直射实弹）
 ## 以**恒定高度** z = height_at(from) + eye 平飞——不沿掠弦下潜、不抬头。
 ##   * 地形**高于** z 的第一点 = 撞上面（截断/引爆）；
 ##   * 地形**低于** z 的一段 = 取消碰撞（从头顶飞过）——黑幕阴影不截断
 ##     直射，阴影后的目标照常被命中；
 ##   * 齐眼（h == z）：顶面≤视线判据（C 批）→ 越过。
-## 与 los_ground_reach（黑幕掠弦判据）的分野：黑幕问"地面亮不亮"（弦贴
-## 地表扫线，下潜即阴影），直射问"弹道撞不撞"（平飞高度线 vs 地形顶面，
+## 与 `Visibility.ground_spans`（黑幕掠弦判据）的分野：黑幕问"地面亮不亮"
+## （弦贴地表扫线，下潜即阴影），直射问"弹道撞不撞"（平飞高度线 vs 地形顶面，
 ## 只看谁高）。激光与直射实弹共用本判据（实弹接线在弹体侧，D2）。
 static func direct_fire_reach(nature, from: Vector2, dir: Vector2, length: float,
 		eye_a := EYE_H) -> float:
@@ -348,7 +233,7 @@ static func direct_fire_reach(nature, from: Vector2, dir: Vector2, length: float
 	var layers := _layers_touching(nature, from, b)
 	if layers.is_empty():
 		return length
-	# 全层边界并集分段（同 los_block_t），段内高度线性。
+	# 全层边界并集分段（与 Visibility.profile 同一套分段原语），段内高度线性。
 	var ts := PackedFloat32Array()
 	ts.append(0.0)
 	ts.append(1.0)
@@ -381,66 +266,6 @@ static func direct_fire_reach(nature, from: Vector2, dir: Vector2, length: float
 			var tc: float = t0 + (t1 - t0) * (z - h0) / (h1 - h0)
 			return clampf(tc, 0.0, 1.0) * length
 	return length
-
-
-## 视线第一遮挡点（单位眼语义，los_ok 的引擎）：沿 ab 的参数 t ∈ [0,1]，
-## 视线在该处钻入遮挡面之下；-1.0 = 全程可见。分段点 = 全层多边形边界的
-## 并集——凹坑嵌在高台层内部，单层分段拿不到层内嵌套边界，坑壁不进比较
-## （2026-12-21 用户坑形高台场景）。近距豁免、边界微收与 los_ok 一致。
-## 注意：玩家黑幕不消费本函数（单位眼语义在台上会系统性缩圈），用
-## los_ground_reach（地表判据）——两个出口共用同一套分段原语。
-## eye_a / eye_b：两端载具身高（z 轴，2026-12-21），默认 EYE_H = 旧单位眼。
-static func los_block_t(nature, a: Vector2, b: Vector2,
-		eye_a := EYE_H, eye_b := EYE_H) -> float:
-	if a.distance_to(b) < NEAR_SIGHT:
-		return -1.0
-	# 宽相位剔除（与 los_ground_reach 同款，见彼处注释）。
-	var layers := _layers_touching(nature, a, b)
-	if layers.is_empty():
-		return -1.0
-	var eye_a_h := height_at(nature, a) + eye_a
-	var eye_b_h := height_at(nature, b) + eye_b
-	var ts := PackedFloat32Array()
-	ts.append(0.0)
-	ts.append(1.0)
-	for layer in layers:
-		_segment_poly_ts(ts, a, b, layer.area)
-		_ramp_internal_ts(ts, layer, a, b)
-	ts.sort()
-	# 有序数组原地去重（前移写回），不建第二个数组。
-	var w := 0
-	for i in ts.size():
-		var tv := ts[i]
-		if w == 0 or absf(tv - ts[w - 1]) > 1e-6:
-			ts[w] = tv
-			w += 1
-	ts.resize(w)
-	var best := -1.0
-	for i in w - 1:
-		var t0: float = ts[i]
-		var t1: float = ts[i + 1]
-		if t1 - t0 < 1e-6:
-			continue
-		# 段归属由段中点决定，端点高度向所属层取闭式解（不被邻层
-		# 边界带劫持）；空隙段（所有层外）地面 0，不可能遮挡 → continue。
-		var seg_layer = nature.height_layer_at(a.lerp(b, (t0 + t1) * 0.5))
-		if seg_layer == null:
-			continue
-		# 端点向段内微收：端点恰在边界上时取层内延拓值而非层外
-		var p0 := a.lerp(b, minf(t0 + 1e-4, t1))
-		var p1 := a.lerp(b, maxf(t1 - 1e-4, t0))
-		var d0: float = lerpf(eye_a_h, eye_b_h, t0) - nature.height_in_layer(seg_layer, p0)
-		var d1: float = lerpf(eye_a_h, eye_b_h, t1) - nature.height_in_layer(seg_layer, p1)
-		if d0 < 0.0:
-			# 入段即钻到遮挡面之下：遮挡点就是段起点（竖直壁沿/陡坎）
-			if best < 0.0 or t0 < best:
-				best = t0
-		elif d1 < 0.0:
-			# 段内由可见转不可见：差值线性，零点是解析解（不采样）
-			var tc := t0 + (t1 - t0) * d0 / (d0 - d1)
-			if best < 0.0 or tc < best:
-				best = tc
-	return best
 
 
 ## 视线线段与层 area 多边形相交的参数集合（升序去重）。

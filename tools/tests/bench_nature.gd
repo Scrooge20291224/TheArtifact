@@ -4,6 +4,7 @@ extends SceneTree
 const LevelLoaderScript = preload("res://game/prefabs/level_loader.gd")
 const ContentResolverScript = preload("res://game/framework/content_resolver.gd")
 const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
+const VisibilityScript = preload("res://engine/sim/rules/visibility.gd")
 
 func _init() -> void:
 	var sim = load("res://engine/sim/arena_sim.gd").new()
@@ -28,22 +29,22 @@ func _init() -> void:
 		acc += TerrainRulesScript.height_at(nature, p)
 	print("height_at x2000: %d usec (acc %.1f)" % [Time.get_ticks_usec() - t, acc])
 
-	# los_ground_reach x200（黑幕射线同款）
+	# ground_spans x200（黑幕射线同款）
 	t = Time.get_ticks_usec()
 	var from := Vector2(-800, 0)
 	var reach := 900.0
 	for i in 200:
 		var a := TAU * i / 200.0
-		TerrainRulesScript.los_ground_reach(nature, from,
+		VisibilityScript.ground_spans(nature, from,
 			Vector2(cos(a), sin(a)), reach, 20.0)
-	print("los_ground_reach x200: %d usec" % [Time.get_ticks_usec() - t])
+	print("ground_spans x200: %d usec" % [Time.get_ticks_usec() - t])
 
 	# los_ok x200（AI 索敌同款）
 	t = Time.get_ticks_usec()
 	for i in 200:
 		var a := TAU * i / 200.0
 		var b := from + Vector2(cos(a), sin(a)) * 600.0
-		TerrainRulesScript.los_ok(nature, from, b, 20.0, 20.0)
+		VisibilityScript.los_ok(nature, from, b, 20.0, 20.0)
 	print("los_ok x200: %d usec" % [Time.get_ticks_usec() - t])
 
 	# region_at x2000（车通行探针/弹体 gated 同款）

@@ -9,6 +9,7 @@ extends Node2D
 
 ## 用 preload 而非全局类名：新文件首次 headless 运行时还不在 class cache 里。
 const TerrainRules = preload("res://engine/sim/rules/terrain_rules.gd")
+const VisibilityRules = preload("res://engine/sim/rules/visibility.gd")
 const PerceptionScript = preload("res://engine/sim/rules/perception.gd")
 const ImpactRules = preload("res://engine/sim/rules/impact_rules.gd")
 const CASES_DIR := "res://tools/tests/terrain/cases/"
@@ -36,11 +37,9 @@ func _ready() -> void:
 	_scene_b5()
 	_scene_b6()
 	_scene_c1()
-	_scene_los_block()
 	_los_cases("c2_cliff")
 	_los_cases("c3_deadzone")
 	_los_cases("c4_far_peak")
-	_los_cases("c5_near_sight")
 	_scene_c6()
 	_scene_c8()
 	_scene_c9()
@@ -558,7 +557,7 @@ func _scene_c1() -> void:
 	_los_cases("c1_basic")
 
 
-## C2-C5 / C7 通用驱动：nature 布局 + los_ok 点对断言（期望 = 可见与否）。
+## C2-C7 通用驱动：nature 布局 + los_ok 点对断言（期望 = 可见与否）。
 func _los_cases(id: String) -> void:
 	var doc := _read_cases(id)
 	if doc.is_empty():
@@ -574,34 +573,48 @@ func _los_cases(id: String) -> void:
 		var a := Vector2(float(pa[0]), float(pa[1]))
 		var b := Vector2(float(pb[0]), float(pb[1]))
 		var want := bool(c.get("expect", true))
-		var got: bool = TerrainRules.los_ok(stack, a, b)
+		var got: bool = VisibilityRules.los_ok(stack, a, b)
 		_ok(got == want, "%s → %s（期望 %s）"
 			% [String(c.get("name", "?")),
 				"可见" if got else "不可见", "可见" if want else "不可见"])
 
 
-## C6 前置：los_block_t 第一遮挡点（玩家黑幕的射线截断用，与 los_ok 同源）。
-## c1 布局：高墙45 x∈[420,460]，台地60 x∈[560,680]，平地眼高 20。
-func _scene_los_block() -> void:
-	var doc := _read_cases("c1_basic")
-	if doc.is_empty():
-		return
-	var stack := _build_stack(doc)
-	# 高墙挡：平地视线 y=180 从 x=100 到 540，入墙点 x=420 → t=320/440≈0.727
-	var t := TerrainRules.los_block_t(stack, Vector2(100, 180), Vector2(540, 180))
-	_ok(t > 0.72 and t < 0.735, "高墙入射点 t=%.3f（期望≈0.727，遮挡点在墙面 x=420）" % t)
-	_ok(not TerrainRules.los_ok(stack, Vector2(100, 180), Vector2(540, 180)),
-		"同源校验：los_ok 与 los_block_t 结论一致（不可见）")
-	# 全程可见 → -1（y=350 线在所有遮挡带之外）
-	var tc := TerrainRules.los_block_t(stack, Vector2(100, 350), Vector2(600, 350))
-	_ok(tc < 0.0, "空地射线返回 -1（实际 %.3f）" % tc)
-	# 近距豁免：< NEAR_SIGHT 一律可见 → -1（跨高墙也没用）
-	var tn := TerrainRules.los_block_t(stack, Vector2(300, 180), Vector2(380, 180))
-	_ok(tn < 0.0, "近距豁免段返回 -1（实际 %.3f）" % tn)
+## 可见区间 → [[d0,d1], …]（断言用）。
+static func _spans_of(nature, from: Vector2, dir: Vector2, reach: float,
+		eye: float) -> Array:
+	var flat := VisibilityRules.ground_spans(nature, from, dir, reach, eye)
+	var out: Array = []
+	for i in range(0, flat.size(), 2):
+		out.append([flat[i], flat[i + 1]])
+	return out
+
+
+## 断言可见区间表：容差 1px。区间数、顺序、端点全对齐才算过。
+func _ok_spans(nature, from: Vector2, dir: Vector2, reach: float, eye: float,
+		expect: Array, label: String) -> void:
+	var got := _spans_of(nature, from, dir, reach, eye)
+	var same := got.size() == expect.size()
+	if same:
+		for i in expect.size():
+			var g: Array = got[i]
+			var e: Array = expect[i]
+			if absf(float(g[0]) - float(e[0])) > 1.0 \
+					or absf(float(g[1]) - float(e[1])) > 1.0:
+				same = false
+				break
+	_ok(same, "%s → %s（期望 %s）"
+		% [label, _fmt_spans(got), _fmt_spans(expect)])
+
+
+static func _fmt_spans(list: Array) -> String:
+	var parts: PackedStringArray = []
+	for s in list:
+		parts.append("[%.1f, %.1f]" % [float(s[0]), float(s[1])])
+	return "{" + ", ".join(parts) + "}"
 
 
 ## C8 坑形高台（用户 2026-12-21 设计）：台中央嵌负高度凹坑，全层并集分段的
-## 专属场景——单层分段拿不到层内嵌套边界，坑内会被错误判可见。
+## 专属场景——单层分段拿不到层内嵌套边界，坑壁就进不了比较。
 ## 布局：台 x∈[800,1400] y∈[400,1000] h=180；坑 x∈[1000,1200] y∈[600,800] h=-40。
 ## 眼高：平地 20 / 台上 200 / 坑底 -20。
 func _scene_c8() -> void:
@@ -611,54 +624,49 @@ func _scene_c8() -> void:
 	var stack := _build_stack(doc)
 	_ok(TerrainRules.height_at(stack, Vector2(1100, 700)) == -40.0,
 		"凹坑负高度表达：坑底 height_at = -40")
-	# 平地远看高台：挡在西沿 x=800 → t = 400/1600 = 0.25（高台整体阴影）
-	var t1 := TerrainRules.los_block_t(stack, Vector2(400, 700), Vector2(2000, 700))
-	_ok(absf(t1 - 0.25) < 0.005, "平地看高台挡在西沿 t=%.3f（期望 0.250）" % t1)
-	# 台上远看坑底：视线在台面上先钻到 180 之下（近沿遮挡）→ 解析零点 20/220≈0.0909
-	var t2 := TerrainRules.los_block_t(stack, Vector2(850, 700), Vector2(1100, 700))
-	_ok(t2 > 0.085 and t2 < 0.095, "台上远看坑底挡在台面 t=%.3f（期望≈0.0909）" % t2)
-	_ok(not TerrainRules.los_ok(stack, Vector2(850, 700), Vector2(1100, 700)),
-		"台上远看坑底不可见（凹坑内依然阴影）")
-	# 贴到坑沿 12px 处看坑底：入射角变陡越过坑沿 → 可见
-	_ok(TerrainRules.los_ok(stack, Vector2(988, 700), Vector2(1160, 700)),
-		"贴近坑沿看坑底可见（靠近凹坑边缘才能看清）")
-	# 坑底看外面：远侧坑壁（竖直 180 突变）挡住一切 → 不可见
-	_ok(not TerrainRules.los_ok(stack, Vector2(1100, 700), Vector2(400, 700)),
-		"坑底看外面不可见（竖直坑壁遮挡，双向验证）")
+	_ok(not VisibilityRules.los_ok(stack, Vector2(400, 700), Vector2(2000, 700)),
+		"平地看高台：被西崖挡住（视线穿台体）")
+	_ok(not VisibilityRules.los_ok(stack, Vector2(850, 700), Vector2(1100, 700)),
+		"台上远看坑底：近沿遮挡，不可见")
+	_ok(VisibilityRules.los_ok(stack, Vector2(988, 700), Vector2(1160, 700)),
+		"贴近坑沿看坑底：可见（同一个判据，没有任何豁免）")
+	_ok(not VisibilityRules.los_ok(stack, Vector2(1100, 700), Vector2(400, 700)),
+		"坑底看外面不可见（竖直坑壁，双向验证）")
+	# 用户实锤（2026-12-23 截图二）：隔坑的**对岸台面**必须可见——
+	# 台上眼(200) → 对岸台面(180) 的弦全程在地形之上，坑只挡住坑内近段。
+	_ok(VisibilityRules.los_ok(stack, Vector2(950, 700), Vector2(1250, 700)),
+		"隔坑看对岸同高台面：可见（旧实现错误判黑）")
 
 
-## C9 黑幕地表可见距离（los_ground_reach，用户"台上台下视野差距很大"修正）。
-## 地表判据：视线终点落在地表本身；台面在台上恒可见，阴影只在崖/坑沿之外。
+## C9 黑幕：**地表可见区间表**（同一判据看地表）。区间可以多段——
+## "近处被崖沿压住、越过崖沿之后重新亮起"是判据的天然结果，不是特例。
 func _scene_c9() -> void:
 	var doc := _read_cases("c8_pit")
 	if doc.is_empty():
 		return
 	var stack := _build_stack(doc)
-	var got: float = TerrainRules.los_ground_reach(
-		stack, Vector2(400, 700), Vector2.RIGHT, 1600.0)
-	_ok(absf(got - 400.0) < 0.5, "平地看高台：地表可见到西沿 %.1f（期望 400）" % got)
-	got = TerrainRules.los_ground_reach(
-		stack, Vector2(1150, 500), Vector2.LEFT, 1000.0)
-	_ok(absf(got - 350.0) < 0.5, "台上远看西崖：阴影从崖沿起 %.1f（期望 350）" % got)
-	got = TerrainRules.los_ground_reach(
-		stack, Vector2(850, 700), Vector2.RIGHT, 1000.0)
-	_ok(absf(got - 150.0) < 0.5, "台上远看坑：阴影从近沿起 %.1f（期望 150）" % got)
-	got = TerrainRules.los_ground_reach(
-		stack, Vector2(988, 700), Vector2.RIGHT, 1000.0)
-	_ok(absf(got - 412.0) < 0.5,
-		"台上贴坑沿 12px：探头豁免坑内亮起，扫线继续止于台东崖 %.1f（期望 412；"
-			+ "旧实现 return reach 连东崖外地面一起点亮）" % got)
-	got = TerrainRules.los_ground_reach(
-		stack, Vector2(850, 700), Vector2.LEFT, 1000.0)
-	_ok(got == 1000.0, "台上贴西崖 50px：探头豁免 → 崖下平地亮起（实际 %.1f）" % got)
-	got = TerrainRules.los_ground_reach(
-		stack, Vector2(1100, 700), Vector2.LEFT, 1000.0)
-	_ok(absf(got - 100.0) < 0.5,
-		"坑底看外：失效在坑壁基部 %.1f（期望 100，向上遮挡不豁免）" % got)
-	# 探头豁免作用域回归（2026-12-21 用户 c_sight 实锤"眼高 88 为何看得见
-	# 180 区域"）：豁免曾直接 return reach，楔面近距下落台阶触发豁免后，
-	# 身后更高的高台整片跟着全亮。复刻几何：南斜坡东楔（P 地面 72.8，
-	# 眼 92.8）→ 楔缘 ~93px 处下落到 0（豁免点）→ 缝隙 → 高台南崖 ~218px。
+	# 台上（x=950，离坑沿 50）平视：台面亮到坑沿(50) → 坑内近段黑
+	# → 越过坑沿后坑底远段/对岸台面重新亮起（250 起）。
+	_ok_spans(stack, Vector2(950, 700), Vector2.RIGHT, 1000.0, 20.0,
+		[[0.0, 50.0], [250.0, 450.0]], "台上看坑：近黑远亮（两段可见区间）")
+	# 平地看高台：亮到西沿即止，崖面之后全黑（崖壁正对视线，钻不进去）。
+	_ok_spans(stack, Vector2(400, 700), Vector2.RIGHT, 1600.0, 20.0,
+		[[0.0, 400.0]], "平地看高台：亮到西沿 400 即止")
+	# 用户实锤 ①（2026-12-23 截图一）：浅坑 → 近段坑底被坑沿压住、
+	# 远段坑底看得见。平地 h=0，坑 h=-40 x∈[100,500]，眼 20 在原点。
+	# 弦斜率越过坑沿的点在 t=60/0.2=300 → 坑底 [300,500] 可见，
+	# 之后地面 s=-20/t 恒在弦之上 → 一直亮到射程尽头。
+	var sh := NatureStack.new()
+	var pit := NatureStack.Layer.new()
+	pit.id = &"pit"
+	pit.priority = 6
+	pit.height = -40.0
+	pit.area = TerrainRules.rect_poly(Rect2(100, -100, 400, 200))
+	sh.add_layer(pit)
+	_ok_spans(sh, Vector2.ZERO, Vector2.RIGHT, 1000.0, 20.0,
+		[[0.0, 100.0], [300.0, 1000.0]], "浅坑：近段黑、远段亮")
+	# 楔面 + 高台（2026-12-21 用户 c_sight 实锤"眼高 88 为何看得见 180 区域"）：
+	# 没有豁免之后，楔面之后的 180 高台就是看不见——判据只有一个答案。
 	var stack2 := NatureStack.new()
 	var wramp := NatureStack.Layer.new()
 	wramp.id = &"ramp_wedge"
@@ -679,13 +687,8 @@ func _scene_c9() -> void:
 	stack2.add_layer(wplat)
 	var wp := Vector2(30, 644)
 	var wc := Vector2(268, 434)
-	var wg: float = TerrainRules.los_ground_reach(
-		stack2, wp, (wc - wp).normalized(), (wc - wp).length(), 20.0)
-	_ok(absf(wg - 217.6) < 1.0,
-		"楔上探头豁免不越权：豁免近距下落台阶后扫线继续，止于高台南崖 %.1f（期望≈217.6，旧实现全亮 %.1f）"
-			% [wg, (wc - wp).length()])
-	_ok(not TerrainRules.los_ok(stack2, wp, wc, 20.0, 20.0),
-		"同几何单位眼判据：高台不可见（与黑幕两判据一致）")
+	_ok(not VisibilityRules.los_ok(stack2, wp, wc, 20.0, 20.0),
+		"楔上看 180 高台：不可见（同一判据，没有探头豁免）")
 
 
 ## C10 载具身高（2026-12-21，用户定义）：视线起点 = 车心地面高 + 身高
@@ -715,9 +718,9 @@ func _scene_c10() -> void:
 				var want := bool(c.get("expect", true))
 				var got: bool
 				if String(c.get("probe")) == "los_default":
-					got = TerrainRules.los_ok(stack, a, b)
+					got = VisibilityRules.los_ok(stack, a, b)
 				else:
-					got = TerrainRules.los_ok(stack, a, b,
+					got = VisibilityRules.los_ok(stack, a, b,
 						float(c.get("eye_a", TerrainRules.EYE_H)),
 						float(c.get("eye_b", TerrainRules.EYE_H)))
 				_ok(got == want, "%s（实际 %s）"
@@ -740,26 +743,30 @@ func _scene_c11() -> void:
 			continue
 		var a := Vector2(float(pa[0]), float(pa[1]))
 		var dir := Vector2(float(pd[0]), float(pd[1]))
-		var got: float = TerrainRules.los_ground_reach(stack, a, dir,
+		# `expect` = 第一段可见区间的终点（单段可见时等价于旧"地表可见最远距离"）。
+		var flat: PackedFloat32Array = VisibilityRules.ground_spans(stack, a, dir,
 			float(c.get("reach", 1600.0)), float(c.get("eye", TerrainRules.EYE_H)))
+		var got: float = float(flat[1]) if flat.size() >= 2 else 0.0
 		var want: float = float(c.get("expect", 0.0))
 		_ok(absf(got - want) < 0.5, "%s（实际 %.1f）" % [String(c.get("name", "?")), got])
-	# 黑幕多边形复核（真实 Perception 链路：扇面 + 端点射线 + 地表判据）：
-	# 站坡正南 eye20，±10° 锥内（射线全部真正越过坡面）最近顶点应在崖沿
-	# ≈400（坡面亮到坡顶）。±20° 会把掠过坡东缘的射线也算进来——坡东崖
-	# 挡住坡后方平地是正确阴影（c11 复核教训：顶点在东缘 d≈327 是对的）。
-	var perc := PerceptionScript.new(get_world_2d().direct_space_state)
+	# 真实链路复核（Perception.rings → 黑幕射线表）：站坡正南 eye20，
+	# 正北那条射线的第一段可见必须止在崖沿 ≈400（坡面亮到坡顶）。
+	var perc := PerceptionScript.new()
 	perc.nature = stack
-	var poly := perc.polygon(Vector2(-50, 900), 1600.0, Vector2(0, -1), 0.2, 1.5, 20.0)
-	var worst := INF
-	for v in poly:
-		var dv := v - Vector2(-50, 900)
-		if dv.length() < 1.0:
-			continue
-		var ang := absf(angle_difference(dv.angle(), -PI * 0.5))
-		if ang < deg_to_rad(10.0) and dv.length() < worst:
-			worst = dv.length()
-	_ok(worst > 395.0, "黑幕正前 ±10° 锥内最近顶点 %.1f（期望 ≈400 崖沿，坡面亮）" % worst)
+	var rings: Dictionary = perc.rings(Vector2(-50, 900), 1600.0,
+		Vector2(0, -1), 0.2, 1.5, 20.0)
+	var dirs: PackedVector2Array = rings["dirs"]
+	var best_i := -1
+	var best_d := INF
+	for i in dirs.size():
+		var dd := absf(angle_difference(dirs[i].angle(), -PI * 0.5))
+		if dd < best_d:
+			best_d = dd
+			best_i = i
+	var best_spans: PackedFloat32Array = rings["spans"][best_i] if best_i >= 0 else PackedFloat32Array()
+	var first_end: float = float(best_spans[1]) if best_spans.size() >= 2 else -1.0
+	_ok(absf(first_end - 400.0) < 1.0,
+		"真实链路（rings 正北射线）第一段可见止于 %.1f（期望 400 崖沿）" % first_end)
 
 
 ## C12 路堤式侧坡（side_falloff，用户 12-21 拍板，opt-in 默认 0 = 垂直侧崖）：
@@ -791,9 +798,10 @@ func _scene_c12() -> void:
 					continue
 				var a := Vector2(float(pa[0]), float(pa[1]))
 				var dir := Vector2(float(pd[0]), float(pd[1]))
-				var gr: float = TerrainRules.los_ground_reach(stack, a, dir,
-					float(c.get("reach", 1600.0)),
+				var flat: PackedFloat32Array = VisibilityRules.ground_spans(
+					stack, a, dir, float(c.get("reach", 1600.0)),
 					float(c.get("eye", TerrainRules.EYE_H)))
+				var gr: float = float(flat[1]) if flat.size() >= 2 else 0.0
 				var wr: float = float(c.get("expect", 0.0))
 				_ok(absf(gr - wr) < 0.5, "%s（实际 %.1f）"
 					% [String(c.get("name", "?")), gr])
@@ -803,7 +811,7 @@ func _scene_c12() -> void:
 				var lb: Array = c.get("b", [])
 				if la.size() < 2 or lb.size() < 2:
 					continue
-				var l_ok: bool = TerrainRules.los_ok(stack,
+				var l_ok: bool = VisibilityRules.los_ok(stack,
 					Vector2(float(la[0]), float(la[1])),
 					Vector2(float(lb[0]), float(lb[1])))
 				_ok(l_ok == bool(c.get("expect", true)), "%s（实际 %s）"
@@ -812,7 +820,7 @@ func _scene_c12() -> void:
 
 
 ## C6 两档同源（DESIGN §3398）：同一组点分别喂 Perception.line_blocked
-## （nature 接入后）与 TerrainRules.los_ok，断言结论一致——没有第二套判定。
+## 与 Visibility.los_ok，断言结论一致——没有第二套判定。
 func _scene_c6() -> void:
 	var doc := _read_cases("c6_two_tiers")
 	if doc.is_empty():
@@ -830,7 +838,7 @@ func _scene_c6() -> void:
 		var a := Vector2(float(pa[0]), float(pa[1]))
 		var b := Vector2(float(pb[0]), float(pb[1]))
 		var want := bool(c.get("expect_visible", true))
-		var by_los: bool = TerrainRules.los_ok(stack, a, b)
+		var by_los: bool = VisibilityRules.los_ok(stack, a, b)
 		var by_perc: bool = not p.line_blocked(a, b)
 		_ok(by_los == want and by_perc == want and by_los == by_perc,
 			"%s → los_ok=%s line_blocked=%s（期望 %s）"
