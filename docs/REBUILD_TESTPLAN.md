@@ -36,9 +36,10 @@ godot --headless --path . res://tools/tests/<domain>_unit.tscn
 
 **二定音回归（2026-12-22 统一弹体高度模型落地后实测）**：**830 断言全绿**（20 套件，
 在 808 基线上新增：`intercept_unit` 9 项 + `projectile_life_unit` 8 项 + `ballistic_terrain_unit` 5 项）。
-- **`intercept_unit`（新增）**：容差内相向直射弹互拦、爆点重合、aim 剖面保高平飞、
-  容差外（Δalt=180）交错穿行、对地剖面弹着点引爆（误差 < 30px）、对空剖面爬升不误炸、
-  直射弹拦上升段榴弹、高空榴弹从容差外飞过。
+- **`intercept_unit`（新增；2026-12-22 SPG 实证后 9→12 项）**：容差内相向直射弹互拦、
+  爆点重合、aim 剖面保高平飞、容差外（Δalt=180）交错穿行、对地剖面弹着点引爆
+  （误差 < 30px）、对空剖面爬升不误炸、直射弹拦上升段榴弹、高空榴弹从容差外飞过、
+  退化直射榴弹（剖面指定）按直射平飞 1s 不坠、在剖面终点（瞄准点地表）引爆。
 - **`ballistic_terrain_unit`**：跳弹用例改 12° 贴崖掠射（≤ 15° 极限）后 5/5；
   其余地形/拦截/飞越用例口径不变。
 - **`projectile_life_unit`**：直射弹无寿命只吃阻力、榴弹真空抛体，8/8。
@@ -57,6 +58,23 @@ event_nature 24 + ballistic_terrain 5 + terrain 219 + view_smoke 32 + strike 59�
   （body = 砖块 NatureBlocker 本体），撞墙接触结算（跳弹/撞伤墙砖 160→120）保留。
 - 微基准 `tools/tests/bench_nature.gd`：height_at 27×、los_ground_reach 11×、
   los_ok 15×（详见 DESIGN §27.4 性能段）。
+
+**CIWS 火控定音回归（2026-12-23 实测）**：**865 断言全绿**（intercept 19 +
+view_smoke 32 + wall_ballistic 11 + arc 11 + projectile_life 10 + strike 59 +
+**ciws_survival 8** + terrain 219 等）。
+- **`ciws_survival_unit`（8 项）**：命中区间两例（车顶上方 z=60 掠过零接触、
+  区间内 z=14 命中掉血）+ **弹种切换两例**（高空弹 z=60 → 对空弹天顶瞄准、
+  区间内弹流/榴弹 → 对地弹俯视瞄准；注意 TurretAI 出厂 `_cd=1.5s` 开火预热，
+  测试须先空转耗完）+ 生存冒烟（4 波 × 6 直射弹 + 2 高抛榴弹 vs 玩家车 CIWS）。
+  实测战报：**来袭 26 拦下 26 · CIWS 出膛 62（对空 14 / 对地 48）·
+  车体 HP 190 → 190 满血存活**——"间歇性拦截漏弹磨死玩家"失败态未复现。
+- `intercept_unit` 用例 8–10 重写：**peek vs 真实下一帧逐项对拍**（曲射/直射
+  平面 <3px、高度 <2px——物理只算一遍，peek_next_frame 与真实积分同源）+
+  `fly_time` 阻力反解闭式对拍；用例 11 弹流改直指车心（威胁判据 = 速度矢量
+  延长线与外接圆相交，直指车心的弹必穿过），出膛统计双弹种口径。
+- `projectile_life` 用例 6 新增：**动能弹撞地析构**——无爆炸战斗部
+  （`_explodes()` 假）的穿甲弹对地剖面走完即毁（析构点 = 剖面终点地表 ±40px），
+  `_detonate` 末行恒 `_destroy_self()` 与弹种无关。
 
 **暂缓项（7 个，全部 preload UI/view 场景，待 view 层里程碑回归）**：
 `deploy_place_unit`（arena.tscn）、`deploy_select_unit`、`evolution_drone_unit`、

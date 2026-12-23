@@ -298,7 +298,14 @@
 			"comment": "概念示例关的玩家车出厂清单。第一块是车体（核心），控制器挂它；其余每块的位姿都由 `mate` 端口榫接算出来（车首、侧裙、主炮、车尾近防塔）。主炮接在首上装甲的 front 口上（车体 front 口先给首上），所以炮基座落在车头外侧——这是端口对端口的必然结果，不是叠在车体里。vision = 玩家视野半径（黑幕）。wiring = 出厂接线：车体 turn 的输入改由自己的 steer 输出供给（鼠标驾驶），删掉这条就回到键盘 A/D。wiring 用角色名寻址（hull），不写下标，清单增删模块时不用改接线。车尾近防塔（w3_ciws_turret）是这台车的**固有配置**，不是某一关的赠品——放在这里，出厂/装配间/战术关三处看到的是同一台车。半自动炮（w4_semiauto）串在车尾无线模块后面（2026-12-22 用户要直射武器 + 射击模式切换）：can_aa 直射炮，X 键或左下角武器面板点击切换对空/对地。",
 			"vision": 1500,
 			"modules": [
-				{"module": "core:demo_hull", "role": "hull"},
+				{
+					"module": "core:demo_hull",
+					"role": "hull",
+					"overrides": {
+						"comment": "调试用转向增益：demo_hull 本体 steer_gain=0.3（照抄 T-001，调得很沉），这里提到 0.6（约 2 倍差速扭矩）只加在本车。注意不能拉到 1.0——鼠标转向是纯比例控制，增益拉满会过冲打转、原地画圈。",
+						"steer_gain": 0.6
+					}
+				},
 				{"module": "core:demo_cannon", "mate": {"to": 4, "self": "rear", "other": "front"}},
 				{"module": "core:demo_skirt", "mate": {"to": 0, "self": "bottom", "other": "top"}},
 				{"module": "core:demo_skirt", "mate": {"to": 0, "self": "top", "other": "bottom"}},

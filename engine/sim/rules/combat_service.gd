@@ -71,19 +71,28 @@ func spawn_bullet(
 	# 出生当帧就可能接触（炮口埋在别的刚体里），必须把"上一帧速度"同步成出膛速度，
 	# 否则第一次撞击按 0 相对速度结算，伤害恒为 0。
 	asm.prime_motion()
-	# 曲射弹的竖直初速：高度不参与 2D 物理，只能从这里注入弹体，由它自己积分。
-	# C6 曲射规则（DESIGN §898）：altitude 是**绝对高度**，出膛起点已在
-	# prime_motion 里统一取发射车中心高度（无发射车回落炮口地表）。
-	if v_altitude != 0.0 and asm.is_lob:
-		asm.v_altitude = v_altitude
-	# 直射弹的瞄准高度剖面（2026-12-22 用户定）：对地 = 瞄准点地表高、
-	# 对空 = Types.H_SKY，从发射车中心高度连一条直线，弹沿它推进高度。
-	# 负值 = 未指定（测试直发弹体），prime_motion 已回落为平飞。
+	# 轨迹跟瞄准走，不跟弹种走（2026-12-22 用户定音"除轨迹外底层机制相同"）：
+	# 瞄准剖面已指定 = 这一炮就要沿剖面直射。榴弹炮/曲射炮塔够不着退化直射时
+	# 用的还是榴弹弹种（爆炸伤害不变），但轨迹必须是剖面平推——第七码头
+	# 实证：grenade 弹种 + v_altitude=0 走重力积分，出膛 0.22s 就触地，
+	# 榴弹总在炮口前 ~145px 自爆。弹种的 grenade 只在"无剖面"（真曲射，
+	# 竖直初速交抛物线积分）时决定轨迹。
 	if aim_z0 >= 0.0 and aim_z1 >= 0.0 and aim_dist > 0.0:
 		asm.aim_z0 = aim_z0
 		asm.aim_z1 = aim_z1
 		asm.aim_dist = aim_dist
 		asm.altitude = aim_z0
+		if asm.is_lob:
+			asm.is_lob = false
+			# 直射弹的减速来自弹种空气阻力；曲射真空（damp=0）是按 lob 定的，
+			# 翻直射后按弹种重取。
+			asm.linear_damp = asm.air_drag
+		asm.v_altitude = 0.0
+	elif v_altitude != 0.0 and asm.is_lob:
+		# 曲射弹的竖直初速：高度不参与 2D 物理，只能从这里注入弹体，由它自己积分。
+		# C6 曲射规则（DESIGN §898）：altitude 是**绝对高度**，出膛起点已在
+		# prime_motion 里统一取发射车中心高度（无发射车回落炮口地表）。
+		asm.v_altitude = v_altitude
 	if bus != null:
 		bus.assembly_spawned.emit(asm)
 

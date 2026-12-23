@@ -2688,6 +2688,25 @@ func _tick_altitude(delta: float) -> bool:
 	return false
 
 
+## 下一帧坐标（2026-12-23 用户定音：物理只算一遍）：单步积分的只读窥视，
+## 返回 Vector3(平面x, 平面y, 高度)。火控雷达两帧差分（当前帧 ↔ 下一帧）
+## 求速度、解末端瞄准坐标——预测与真实积分共用同一份方程，永不分叉。
+## 方程与上面 _tick_altitude + Godot 线性阻尼（DAMP_MODE_REPLACE，每步
+## v *= 1 − damp·dt）逐条一致；不改任何状态。
+func peek_next_frame() -> Vector3:
+	var dt := 1.0 / 60.0
+	var v: Vector2 = linear_velocity
+	if not is_lob and linear_damp > 0.0:
+		v *= maxf(0.0, 1.0 - linear_damp * dt)
+	var v_alt_next := v_altitude
+	if is_lob:
+		v_alt_next -= gravity * dt
+	elif aim_dist > 1.0:
+		v_alt_next = v.length() * (aim_z1 - aim_z0) / aim_dist
+	var p: Vector2 = global_transform * center_of_mass
+	return Vector3(p.x + v.x * dt, p.y + v.y * dt, altitude + v_alt_next * dt)
+
+
 ## 弹体互相拦截（2026-12-22 用户定音第 6 条）：**高度差在 Types.INTERCEPT_TOL
 ## 以内、且俯视投影相遇**的弹体互相撞击——不管各自是怎么打出来的（曲射、
 ## 直射、对空、对地一视同仁）。被撞的双方就地引爆（有战斗部真炸，没有就地
@@ -2727,10 +2746,13 @@ func _tick_interceptions(delta: float) -> bool:
 	return false
 
 
-## 弹体的"飞越目标"例外刷新：高度够高的弹从载具/空中单位头顶飞过，
-## 不该被 2D 投影挡住。判据分两种：
-##   * 地面载具：弹高 > 车顶（当地地表 + 底盘身高）+ 自身半径 → 例外飞越；
-##     降回车顶以下（榴弹下坠 / 直射下潜）→ 移除例外交给物理结算（砸中车顶）。
+## 弹体的"飞越目标"例外刷新：**命中区间判据**（2026-12-23 用户定音）——
+## 弹高落在 [目标处地面, 地面+底盘身高] 区间内才算打中（接触、撞击伤害、
+## 跳弹/贯穿都只发生在这个区间里）；区间外一律例外飞掠。分两种：
+##   * 地面载具：区间 [地表, 地表+底盘身高]。上界之外从车顶掠过（直射下潜的
+##     弹降回区间 → 移除例外交给物理结算砸中车顶）；下界之外从车体正下方
+##     的 2D 投影穿过，不算打中——从高台下方自下而上的对空攻击爬进玩家
+##     所在地面~底盘区间时自然进入区间被击中，同一份判据无需特判。
 ##   * 空中单位（AIR 层且带高度，如巡航导弹）：高度差超容差 → 飞过；
 ##     进容差带 → 物理结算（打中）。
 ## 差分维护例外；离开邻近范围时必须把例外还回去，否则之后低飞会无声穿过。
@@ -2754,9 +2776,13 @@ func _refresh_shell_overheads() -> void:
 		if other.collision_layer == Types.LAYER_AIR and other.altitude > 0.0:
 			want_over = absf(altitude - other.altitude) > Types.INTERCEPT_TOL
 		else:
-			var top: float = TerrainRulesScript.height_at(nature, other.global_position) \
-				+ TerrainRulesScript.chassis_eye(other.chassis)
-			want_over = altitude > top + my_r
+			# 命中区间（2026-12-23 用户定音）：弹高 ∈ [目标处地面, 地面+底盘身高]
+			# 才算打中；区间外（车顶上方掠过 / 高台下的低弹从车底投影穿过）飞掠。
+			# 旧判据"弹高 > 车顶 + 弹体半径"没有下界，高台边的低弹会被 2D 投影
+			# 误撞车体；且上界多让了一个弹体半径（贴车顶 15px 的弹也算命中）。
+			var ground: float = TerrainRulesScript.height_at(nature, other.global_position)
+			var top: float = ground + TerrainRulesScript.chassis_eye(other.chassis)
+			want_over = not (altitude >= ground and altitude <= top)
 		near[other] = want_over
 	for b in _fly_over.keys():
 		if not near.has(b):

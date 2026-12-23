@@ -2059,12 +2059,12 @@ class TurretAI extends ModuleAbility:
 	## 近防门槛：低于这个速度的目标当残骸/漂移物处理，不拦。
 	## 判"接近"用的是速度在"弹→我"方向上的投影——远离的、横着飞的都不算威胁。
 	var min_target_speed := 90.0
-	## 威胁半径：把相对速度算进"最近接近点"，命中线离我超过这么远就不算打得到。
-	## 贴着侧面飞过去的弹就是被这一条剔掉的——之前只判"在接近"，于是一发擦身而过
-	## 的加农炮弹会一直占着炮口，真正的榴弹趁这个空档落到身上。
-	## 取 80：机甲半身宽的量级。偏到这个距离以外的弹已经打不中，继续追它只会
-	## 让炮口被占住——真正的下一发（比如榴弹）就趁这个空档落到身上。
-	var threat_radius := 80.0
+	## 威胁判据（2026-12-23 用户定音，一条规则管所有弹）：来袭弹**速度矢量的
+	## 俯视投影延长线**与自身**外接圆**（clearance_radius）相交 = 威胁。
+	## 不按弹种分流、不闭式解弹着点、不用相对速度：
+	##   * 用弹自己的速度——判据与玩家机动完全解耦，车怎么开都不会抖锁；
+	##   * 外接圆是车体真实占位，命中线只要穿过车身就该拦。
+	## 排序仍按"最近接近时刻"，战斗部优先（另一件事，见 prioritize_warheads）。
 	var _scan_cd := 0.0
 	var _locked = null
 
@@ -2084,23 +2084,57 @@ class TurretAI extends ModuleAbility:
 		var muzzle: Vector2 = body.global_transform * module.centroid_local() \
 			if turret_mount else xf * muzzle_offset
 		var base: Vector2 = _proj.global_transform * _proj.center_of_mass
+		var v3 := _obs_velocity(_proj)
 		var p := base
+		# 末端瞄准坐标：拦截弹按自身阻力解飞行时间（fly_time），目标位置按
+		# 两帧差分速度外推——物理只算一遍（peek_next_frame），雷达不做积分。
+		var drag := 0.0
+		var def = bullet_def_air if bullet_def_air != null else bullet_def
+		if def != null:
+			drag = def.air_drag
 		for i in 3:
-			var t: float = maxf(p.distance_to(muzzle), 1.0) / maxf(bullet_speed, 1.0)
-			p = base + _proj.linear_velocity * t
+			var t: float = fly_time(p.distance_to(muzzle), bullet_speed, drag)
+			p = base + Vector2(v3.x, v3.y) * t
 		return p
 
-	## 这条弹到底会不会打到我？返回 Vector2(最近接近时刻, 最近接近距离)。
-	## 相对速度把玩家自己的移动也抵掉，所以"我从侧面让开"会立刻让时刻变负——
-	## 那一刻起它就不再是威胁，炮口应该转去下一发。
-	## 已经远离（时刻 <= 0）返回 INF。
+	## ── 拦截预测（2026-12-23 用户定音：威胁检测用射线-外接圆；拦截瞄准
+	## **不算两遍**——弹体物理给出下一帧坐标（peek_next_frame，与真实积分
+	## 同一份代码），火控雷达两帧差分出速度，解末端瞄准坐标）──
+
+	## 拦截弹**自己**的飞行时间：s(t) = v0·(1−e^{−kt})/k 的反解（弹速边飞边衰减，
+	## 纯"距离/弹速"偏短 → 提前量落后）。drag=0 退化为 dist/v0；
+	## k·dist ≥ v0（渐近线外永远飞不到）返回大哨兵。
+	static func fly_time(dist: float, v0: float, drag: float) -> float:
+		if dist <= 0.0:
+			return 0.0
+		if drag <= 0.0:
+			return dist / maxf(v0, 1.0)
+		var x: float = 1.0 - drag * dist / maxf(v0, 1.0)
+		if x <= 0.01:
+			return 60.0
+		return -log(x) / drag
+
+	## 两帧差分速度 Vector3(planar.x, planar.y, v_alt)：当前坐标 ↔ 物理下一帧
+	## 坐标（peek_next_frame）。因为下一帧坐标出自与真实积分同一份代码，
+	## 差分出的速度天然含阻尼 / 剖面斜率 / 重力的当前值，火控不再复算物理。
+	func _obs_velocity(asm) -> Vector3:
+		var p: Vector2 = asm.global_transform * asm.center_of_mass
+		var nxt: Vector3 = asm.peek_next_frame()
+		var dt := 1.0 / 60.0
+		return Vector3((nxt.x - p.x) / dt, (nxt.y - p.y) / dt,
+			(nxt.z - asm.altitude) / dt)
+
+	## 这条弹会不会打到我？返回 Vector2(最近接近时刻, 最近接近距离)。
+	## 速度矢量取**弹自己的**（俯视投影延长线），不掺玩家速度——判据与
+	## 玩家机动完全解耦，车怎么开都不会抖锁。延长线不朝我来（时刻 <= 0）
+	## 返回 INF：那一刻起它就不再是威胁。
+	## 威胁门 = body.clearance_radius()（外接圆），由调用方判。
 	func _threat(body, asm) -> Vector2:
 		if not is_instance_valid(asm):
 			return Vector2(INF, INF)
 		var me: Vector2 = body.global_transform * body.center_of_mass
-		var p: Vector2 = asm.global_transform * asm.center_of_mass
-		var rel: Vector2 = p - me
-		var v: Vector2 = asm.linear_velocity - body.linear_velocity
+		var rel: Vector2 = (asm.global_transform * asm.center_of_mass) - me
+		var v: Vector2 = asm.linear_velocity
 		var vv: float = v.length_squared()
 		if vv < 1.0:
 			return Vector2(INF, INF)
@@ -2122,14 +2156,20 @@ class TurretAI extends ModuleAbility:
 		var q := PhysicsShapeQueryParameters2D.new()
 		q.shape = circle
 		q.transform = Transform2D(0.0, origin)
-		# 弹体统一占 LAYER_BULLET（2026-12-22 二定音：AIR 层取消）；空中单位仍在
-		# LAYER_AIR。两层都要查——榴弹、巡航弹、机炮弹全在这一条扫描里。
-		q.collision_mask = Types.LAYER_ARTIFACT | Types.LAYER_AIR | Types.LAYER_BULLET
+		# 只查 LAYER_BULLET（2026-12-23 修"间歇性开火"）。AIR 层取消后所有弹体
+		# 统一占 LAYER_BULLET（assembly bake 定音）；旧的 ARTIFACT/AIR 两层只会把
+		# 载具等"反正要被下面阵营/弹种过滤的物体"塞进结果集——intersect_shape
+		# 超上限时返回是**任取**的，围攻弹流一起挤，来袭弹被随机挤出结果集
+		# → 扫描轮空 → 锁不上 → 炮口傻站。停不停车都会发作。
+		q.collision_mask = Types.LAYER_BULLET
 		q.collide_with_bodies = true
 		var best = null
 		var best_rank := 2
 		var best_t := INF
-		for h in space.intersect_shape(q, 32):
+		# 上限 64（2026-12-23）：dock 围攻里双方弹流 + 近防塔自己 20 发/秒的弹，
+		# 900px 查询圆里弹体轻松破 32——超限的返回结果是任取的，榴弹可能恰好被
+		# 挤出结果集 → 扫描轮空 → 锁不上 → 炮口傻站，表现正是"间歇性开火"。
+		for h in space.intersect_shape(q, 64):
 			var asm = h.get("collider")
 			# 不要求 is_ballistic：榴弹血被打到 0 之后会退化成残骸，ballistic 会翻掉，
 			# 但它在落地前仍然是"朝你飞来的东西"——近防塔的职责是继续打，直到它消失。
@@ -2144,15 +2184,18 @@ class TurretAI extends ModuleAbility:
 			# 榴弹高抛时水平速度可以很小（接近垂直落下），按普通弹的门槛会被误判成"不动"
 			if not d.grenade and asm.linear_velocity.length() < min_target_speed:
 				continue
+			var warhead: bool = d.grenade or d.explode_radius > 0.0
+			# 威胁判据（一条规则管所有弹）：速度矢量俯视投影延长线与外接圆相交。
 			var th := _threat(body, asm)
-			if th.x == INF or th.y > threat_radius:
+			if th.x == INF or th.y > body.clearance_radius():
 				continue
-			var rank := 0 if (d.grenade or d.explode_radius > 0.0) else 1
+			var t_order: float = th.x
+			var rank := 0 if warhead else 1
 			if not prioritize_warheads:
 				rank = 0
-			if rank < best_rank or (rank == best_rank and th.x < best_t):
+			if rank < best_rank or (rank == best_rank and t_order < best_t):
 				best_rank = rank
-				best_t = th.x
+				best_t = t_order
 				best = asm
 		return best
 
@@ -2188,12 +2231,12 @@ class TurretAI extends ModuleAbility:
 					_proj = found
 				elif not is_instance_valid(_proj):
 					_proj = null
-			# 已锁的弹一旦飞过头、被弹开、或者本来就从侧面擦过去，就立刻释放：
-			# 继续朝它开火等于背对着下一发，玩家正是这么死的。
+			# 已锁的弹飞过头/不再朝我来/延长线已离开车身，就立刻释放。
+			# 判据与捕获同源（同一条射线-外接圆规则），且不掺玩家速度——
+			# 无抖锁可言，不需要滞回、不需要半径快照。
 			if is_instance_valid(_proj):
-				var pv: Vector2 = _proj.linear_velocity
 				var th := _threat(body, _proj)
-				if pv.length() < min_target_speed or th.x == INF or th.y > threat_radius:
+				if th.x == INF or th.y > body.clearance_radius():
 					_proj = null
 			aim = _proj_point(body, module)
 		elif use_radar:
@@ -2260,11 +2303,29 @@ class TurretAI extends ModuleAbility:
 		var muzzle: Vector2 = body.global_transform * module.centroid_local() \
 			if turret_mount else xf * muzzle_offset
 		var dir: Vector2 = (aim - muzzle).normalized()
-		# 弹种：近防模式有对空弹配置就永远用它——它的猎物是飞行弹体；
-		# 普通炮塔用对地弹。拦截看高度容差（Types.INTERCEPT_TOL），不再看物理层。
+		# 出膛眼高与平面相遇距离：不依赖弹种，提到决策前先算。
+		var z0: float = TerrainRulesScript.height_at(body.nature, body.global_position) \
+			+ TerrainRulesScript.chassis_eye(body.chassis)
+		var aim_dist: float = maxf((aim - muzzle).length(), 60.0)
+		# 弹种（2026-12-23 用户定音）：对空/对地的切换依据是**预期拦截位置**
+		# 的高度——相遇点在自身底盘眼之上 = 天顶瞄准 → 对空弹；在地面~底盘
+		# 区间（同平面瞄自己的弹、末端低于底盘的弹、打在车前地面的弹）=
+		# 俯视瞄准 → 对地弹。**不是**以弹已飞到自身边界准备撞击时的当前高度
+		# 决策：瞄准永远指向地形（脚下/天顶方向），一开始很高的弹实际落点
+		# 可能在车前地面，半路撞地析构根本到不了边界。决策遍先按对空弹参数
+		# 估 t_fly（更快 → 相遇点更近，保守）。
 		var shot_def = bullet_def
-		if projectile_only and bullet_def_air != null:
-			shot_def = bullet_def_air
+		var has_proj := projectile_only and is_instance_valid(_proj)
+		var proj_v3 := Vector3.ZERO
+		if has_proj:
+			proj_v3 = _obs_velocity(_proj)
+			if bullet_def_air != null:
+				var t_est := fly_time(aim_dist, bullet_speed, bullet_def_air.air_drag)
+				var z_est: float = _proj.altitude + proj_v3.z * t_est
+				if _proj.is_lob:
+					z_est -= 0.5 * _proj.gravity * t_est * t_est
+				if z_est > z0:
+					shot_def = bullet_def_air
 		# 抛射：按水平距离解高低角，竖直初速交给弹体自己积分高度。
 		# 高差进解算（2026-12-22 用户定）：发射点高度 = 车心地表 + 底盘身高，
 		# 与 Howitzer 同一份 solve_lob——炮台隔墙炮击也吃增程/减程。
@@ -2279,24 +2340,35 @@ class TurretAI extends ModuleAbility:
 			if theta > 0.0:
 				var v_h: float = bullet_speed * cos(theta)
 				var v_z: float = bullet_speed * sin(theta)
+				# aim 剖面三参传 -1：曲射不走剖面，高度由抛物线自己积分
+				#（信号 10 参必须齐——参数不齐 Godot 运行时报错，弹出不了膛）。
 				body.bus.bullet_requested.emit(
-					muzzle, dir, v_h, shot_def, bullet_faction, body.fire_ignore(module), v_z
+					muzzle, dir, v_h, shot_def, bullet_faction, body.fire_ignore(module),
+					v_z, -1.0, -1.0, -1.0
 				)
 				return
 		dir = dir.rotated(deg_to_rad(randf_range(-spread_deg, spread_deg)))
-		# 直射的瞄准高度剖面（2026-12-22 用户定）：
-		#   * 近防（projectile_only）：瞄准高度 = 来袭弹的**预测高度**
-		#     （当前高度 + 竖直速度 × 飞行时间）——拦截弹沿直线爬向相遇高度，
-		#     与 Types.INTERCEPT_TOL 容差配合，平射也能够到中空的弹；
+		# 直射的瞄准高度剖面（2026-12-22 用户定；2026-12-23 补两种情况）：
+		#   * 近防（projectile_only）：瞄准高度 = 来袭弹的**末端相遇高度**
+		#     （两帧差分速度外推，曲射补 ½g·t²，扎地夹持到落点地表）。分两种：
+		#       - **天顶瞄准**：相遇高度 > 出膛眼高 → 剖面爬升（对空弹）；
+		#       - **俯视瞄准**：相遇高度在地面~底盘区间（含车前落地的弹）→
+		#         剖面下扎（对地弹）——对地剖面同一机制，天然支持。
+		#     弹种切换见上面的决策遍；拦截弹沿剖面走向相遇高度，
+		#     与 Types.INTERCEPT_TOL 容差配合。
 		#   * 普通炮塔：瞄准高度 = 目标点地表高（对地，仰角 ≤ 0）。
 		# 3D 弹速沿剖面：水平分量 = bullet_speed·cos(仰角)。
-		var z0: float = TerrainRulesScript.height_at(body.nature, body.global_position) \
-			+ TerrainRulesScript.chassis_eye(body.chassis)
-		var aim_dist: float = maxf((aim - muzzle).length(), 60.0)
 		var z1: float = z0
-		if projectile_only and is_instance_valid(_proj):
-			var t_fly: float = aim_dist / maxf(bullet_speed, 1.0)
-			z1 = _proj.altitude + _proj.v_altitude * t_fly
+		if has_proj:
+			# 第二遍：用选定弹种参数精算相遇高度（决策遍的估值只用于选弹种）
+			var shot_drag: float = shot_def.air_drag if shot_def != null else 0.0
+			var t_fly := fly_time(aim_dist, bullet_speed, shot_drag)
+			var z_meet: float = _proj.altitude + proj_v3.z * t_fly
+			if _proj.is_lob:
+				z_meet -= 0.5 * _proj.gravity * t_fly * t_fly
+			# 预测扎进地表 = 目标等不到相遇就落地了：抬到落点地表高，
+			# 拦截弹至少飞向落点，而不是沿下扎剖面提前撞地自爆。
+			z1 = maxf(z_meet, TerrainRulesScript.height_at(body.nature, aim))
 		else:
 			z1 = TerrainRulesScript.height_at(body.nature, aim)
 		var v_h: float = bullet_speed * cos(atan2(z1 - z0, aim_dist))

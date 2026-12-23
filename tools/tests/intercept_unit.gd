@@ -14,6 +14,8 @@ const ArenaSimScript = preload("res://engine/sim/arena_sim.gd")
 const ContentResolverScript = preload("res://game/framework/content_resolver.gd")
 const ModuleDefsScript = preload("res://game/prefabs/module_defs.gd")
 const TypesScript = preload("res://engine/core/types.gd")
+const AbilitiesScript = preload("res://engine/sim/body/abilities.gd")
+const VehiclesScript = preload("res://game/prefabs/vehicles.gd")
 ## 纯弹体测试用无 NPC、无地形的平地图（同 projectile_life 口径）
 const LEVEL_FILE := "res://tools/tests/terrain/levels/a1_flat.json"
 const LEVEL_ID := &"a1_flat"
@@ -57,7 +59,8 @@ func _ready() -> void:
 	var dt := 1.0 / 60.0
 	sim.bus.assembly_destroyed.connect(func(body) -> void:
 		if body != null:
-			_deaths.append({"pos": body.global_position, "alt": body.altitude}))
+			_deaths.append({"pos": body.global_position, "alt": body.altitude,
+				"id": body.get_instance_id()}))
 
 	# ── 1) 容差内互拦：两发平飞直射弹相向，高度差 0 ≤ INTERCEPT_TOL ──
 	_deaths.clear()
@@ -141,6 +144,124 @@ func _ready() -> void:
 	var crossed6: bool = is_instance_valid(g6) and is_instance_valid(i6) \
 		and i6.global_position.x < g6.global_position.x
 	_ok(crossed6, "高空榴弹（Δalt≈81 > 容差）从拦截弹头顶飞过")
+
+	# ── 7) 退化直射的榴弹弹种（第七码头 SPG 实证）：剖面已指定 = 直射平飞，
+	#    不能因 grenade 弹种走重力积分出膛即坠（旧行为 0.22s / 145px 自爆）──
+	_deaths.clear()
+	sim.combat.spawn_bullet(Vector2(-500.0, 400.0), Vector2.RIGHT, 650.0,
+		grenade, TypesScript.Faction.PLAYER, null, 0.0, 20.0, 0.0, 900.0)
+	var g7 = sim.assemblies.back()
+	var g7_id: int = g7.get_instance_id()  # 出生时采：死后 freed 上调用会失败
+	_ok(is_instance_valid(g7) and not g7.is_lob,
+		"剖面指定的榴弹弹种按直射处理（is_lob 翻转，轨迹跟瞄准走）")
+	await _step(sim, 60, dt)
+	var flat_x: float = g7.global_position.x if is_instance_valid(g7) else -9999.0
+	_ok(is_instance_valid(g7) and flat_x > -100.0,
+		"退化直射榴弹平飞 1s 仍活着（x=%.0f，自爆版活不过 -355）" % flat_x)
+	# 注：用例 6 的高抛榴弹（x≈730）会在这个窗口里掉进 _deaths——死亡弹体
+	# 已 freed，freed 对象的 == 不可靠，身份用 instance_id（死亡时记录）匹配。
+	var dead7 = null
+	for f in 40:
+		await _step(sim, 1, dt)
+		if not is_instance_valid(g7):
+			break
+	for d in _deaths:
+		if d.get("id") == g7_id:
+			dead7 = d
+	var hit7: float = dead7["pos"].x if dead7 != null else -9999.0
+	var hit7_alt: float = dead7["alt"] if dead7 != null else -9999.0
+	_ok(dead7 != null and absf(hit7 - 400.0) < 30.0,
+		"退化直射榴弹在剖面终点（瞄准点地表）引爆（x=%.0f alt=%.2f，目标 400）" % [hit7, hit7_alt])
+
+	# ── 8~10) 拦截预测"物理只算一遍"（2026-12-23 用户定音）：peek 对拍真实 ──
+	#    物理给出下一帧坐标（peek_next_frame），火控两帧差分求速度。
+	#    要害回归：peek 必须与真实积分逐帧一致——物理改了预测不能分叉。
+	var TA = AbilitiesScript.TurretAI
+	# 8) 曲射榴弹：peek 的平面/高度 vs 真实飞一帧
+	sim.combat.spawn_bullet(Vector2(-400.0, 0.0), Vector2.RIGHT, 650.0,
+		grenade, TypesScript.Faction.HOSTILE, null, 480.0)
+	var g8 = sim.assemblies.back()
+	var pk8: Vector3 = g8.peek_next_frame()
+	await _step(sim, 1, dt)
+	var act8: Vector2 = g8.global_transform * g8.center_of_mass
+	_ok(is_instance_valid(g8) \
+			and act8.distance_to(Vector2(pk8.x, pk8.y)) < 3.0 \
+			and absf(g8.altitude - pk8.z) < 2.0,
+		"曲射弹 peek 与真实下一帧一致（平面 %.2fpx / 高度 %.2f）"
+			% [act8.distance_to(Vector2(pk8.x, pk8.y)), absf(g8.altitude - pk8.z)])
+	# 9) 直射弹（带阻力+剖面）：peek 的平面/高度 vs 真实飞一帧
+	sim.combat.spawn_bullet(Vector2(-400.0, -300.0), Vector2.RIGHT, 1000.0,
+		shell, TypesScript.Faction.PLAYER, null, 0.0, 20.0, 20.0, 800.0)
+	var s9 = sim.assemblies.back()
+	var pk9: Vector3 = s9.peek_next_frame()
+	await _step(sim, 1, dt)
+	var act9: Vector2 = s9.global_transform * s9.center_of_mass
+	_ok(is_instance_valid(s9) \
+			and act9.distance_to(Vector2(pk9.x, pk9.y)) < 3.0 \
+			and absf(s9.altitude - pk9.z) < 1.0,
+		"直射弹 peek 与真实下一帧一致（平面 %.2fpx / 高度 %.2f）"
+			% [act9.distance_to(Vector2(pk9.x, pk9.y)), absf(s9.altitude - pk9.z)])
+	# 10) fly_time（拦截弹自己的飞行模型）：匀速 800/1500=0.533；阻力 1.2 反解
+	#     −ln(1−1.2·800/1500)/1.2 ≈0.847（比匀速慢 59%——提前量落后就是没适配）；
+	#     渐近线外（1.2·2000 > 1500）返回哨兵
+	var t10a: float = TA.fly_time(800.0, 1500.0, 0.0)
+	var t10b: float = TA.fly_time(800.0, 1500.0, 1.2)
+	var t10c: float = TA.fly_time(2000.0, 1500.0, 1.2)
+	_ok(absf(t10a - 0.5333) < 0.01 and absf(t10b - 0.847) < 0.02 and t10c > 10.0,
+		"fly_time 阻力反解（匀速 %.3f / 阻力 %.3f / 打不到 %.1f）" % [t10a, t10b, t10c])
+	await _step(sim, 3, dt)  # 清场：8/9 的弹飞远，别掉进 case 11 的死亡记录
+
+	# ── 11) CIWS vs 普通直射弹流（"间歇性开火"主回归，2026-12-23 用户实证）──
+	#    弹流 16 发、8 发/秒、从 -700px 直指车心平飞。
+	#    威胁判据（用户定音）：弹速度矢量俯视投影延长线与车身外接圆相交。
+	#    直指车心的弹延长线必然穿过外接圆 → 必须捕获并持续开火拦截。
+	_deaths.clear()
+	var prefab: Dictionary = VehiclesScript.get_prefab(
+		&"player_demo", TypesScript.Faction.PLAYER)
+	_ok(not prefab.is_empty() and not (prefab.get("specs", []) as Array).is_empty(),
+		"player_demo 出厂烘焙规格可用")
+	var veh = null
+	if not prefab.is_empty():
+		veh = sim.bake.spawn_component(prefab["specs"])
+		sim.assemblies.append(veh)
+	if veh != null:
+		var shell12: ModuleDef = ModuleDefsScript.get_module(&"core:shell_semiauto")
+		var stream_ids := {}
+		var ciws_ids := {}
+		for s in 16:
+			var aim_dir := (Vector2.ZERO - Vector2(-700.0, 100.0)).normalized()
+			sim.combat.spawn_bullet(Vector2(-700.0, 100.0), aim_dir, 820.0,
+				shell12, TypesScript.Faction.HOSTILE)
+			var b = sim.assemblies.back()
+			stream_ids[b.get_instance_id()] = true
+			for f2 in 8:
+				await get_tree().physics_frame
+				for a in sim.assemblies:
+					if is_instance_valid(a):
+						a.step_physics(dt)
+						if a.get("is_ballistic") == true and a.modules.size() > 0 \
+								and String(a.modules[0].def.id) in ["core:ciws_bullet_air", "core:ciws_bullet"] \
+								and not ciws_ids.has(a.get_instance_id()):
+							ciws_ids[a.get_instance_id()] = true
+		# 流打完后再放 1.5s：最后一发也要有机会被拦
+		for f3 in 90:
+			await get_tree().physics_frame
+			for a in sim.assemblies:
+				if is_instance_valid(a):
+					a.step_physics(dt)
+					if a.get("is_ballistic") == true and a.modules.size() > 0 \
+							and String(a.modules[0].def.id) in ["core:ciws_bullet_air", "core:ciws_bullet"] \
+							and not ciws_ids.has(a.get_instance_id()):
+						ciws_ids[a.get_instance_id()] = true
+		var intercepted := 0
+		for d3 in _deaths:
+			if stream_ids.has(d3.get("id")):
+				intercepted += 1
+		_ok(ciws_ids.size() >= 5,
+			"CIWS 对普通弹流真的开火了（观测到对空弹 %d 发；傻站版为 0）" % ciws_ids.size())
+		_ok(intercepted >= 8,
+			"弹流 16 发拦下 %d 发（≥8）" % intercepted)
+		_ok(is_instance_valid(veh), "近防塔车全程存活")
 
 	print("[intercept] 通过 %d · 失败 %d" % [_pass, _fail])
 	ContentResolverScript.set_level_file("")

@@ -120,6 +120,30 @@ func _ready() -> void:
 		"满速直射弹在阻力衰减下正常飞行（当前 %.0f px/s）" % (
 			b.linear_velocity.length() if is_instance_valid(b) else 0.0))
 
+	# 6) 动能弹撞地析构（2026-12-23 用户确认）：无爆炸战斗部的穿甲弹同样
+	#    撞地即毁——`_detonate` 末行恒 `_destroy_self()`，`_explodes()` 只决定
+	#    要不要先结清爆炸伤害，与弹种无关。对地剖面（z0=20 → z1=0、600px）
+	#    走到落点即触发高度 ≤ 地表 → 析构，不许穿地飞走。
+	var kd := [Vector2.INF, INF]
+	sim.bus.assembly_destroyed.connect(func(body) -> void:
+		if body != null:
+			kd[0] = body.global_position
+			kd[1] = body.altitude)
+	sim.combat.spawn_bullet(Vector2(-500.0, 0.0), Vector2.RIGHT, 1000.0,
+		shell, TypesScript.Faction.PLAYER, null, 0.0, 20.0, 0.0, 600.0)
+	var kb = sim.assemblies.back()
+	var kf := 0
+	while is_instance_valid(kb) and kf < 120:
+		await get_tree().physics_frame
+		if is_instance_valid(kb):
+			kb.step_physics(dt)
+		kf += 1
+	# 阻力 0.8 下覆盖 600px 约 0.6~0.7s（36~42 帧），留余量判 60
+	_ok(not is_instance_valid(kb) and kf <= 60,
+		"动能弹（无爆炸战斗部）撞地析构（%d 帧内）" % kf)
+	_ok(kd[1] <= 1.0 and absf(kd[0].x - 100.0) < 40.0,
+		"析构点落在剖面终点地表（x=%.0f alt=%.1f，理论 x=100）" % [kd[0].x, kd[1]])
+
 	print("[projectile_life] 通过 %d · 失败 %d" % [_pass, _fail])
 	ContentResolverScript.set_level_file("")
 	await get_tree().process_frame
