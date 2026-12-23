@@ -13,10 +13,10 @@ const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const GameSession = preload("res://game/scenes/game_session.gd")
 
 const ARENA_SCENE := "res://game/scenes/arena_view.tscn"
-## 装配线场景：锻造（造模块）与装配台（搭车）。都从这里进、按返回键回这里。
-const FORGE_SCENE := "res://game/scenes/forge.tscn"
+## 主菜单只挂"装配台"（搭车）。装配间（整队装配）属于战略地图的子功能，
+## 锻造暂时留在这里，等战略地图迁过来再挪进去。
 const GARAGE_SCENE := "res://game/scenes/garage.tscn"
-const FLEET_SCENE := "res://game/scenes/fleet_config.tscn"
+const FORGE_SCENE := "res://game/scenes/forge.tscn"
 const LEVELS_PATH := "data/levels.json"
 ## 单关文件目录：菜单把这里的 *.json 也列出来（每个文件就是一关）。
 const LEVEL_DIR := "data/levels"
@@ -94,13 +94,6 @@ func _build_ui() -> void:
 	_open_btn.add_theme_font_size_override("font_size", 17)
 	_open_btn.pressed.connect(_on_open)
 	row.add_child(_open_btn)
-
-	var fleet := Button.new()
-	fleet.text = "装配间"
-	fleet.custom_minimum_size = Vector2(110, 40)
-	fleet.add_theme_font_size_override("font_size", 17)
-	fleet.pressed.connect(func() -> void: get_tree().change_scene_to_file(FLEET_SCENE))
-	row.add_child(fleet)
 
 	var forge := Button.new()
 	forge.text = "锻造"
