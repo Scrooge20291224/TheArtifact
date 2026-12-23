@@ -15,6 +15,7 @@
 - 第二批（按依赖序移植，2026-12-23）：⑤ `engine/strategy/travel.gd`（走一步：扣油 / 油不够整步不动 / 跨格才落盘）；⑥ `engine/strategy/campaign_save.gd`（格副本 + 站位 + 舰队三面一起存、一起清）；⑦ `game/scenes/strategy_map.gd|tscn`（战略层驱动者）+ 主菜单「战役地图」入口 + `fleet_config`/`deploy_select` 的返回目标改回战略图。→ 1.1/1.2/1.5/1.6/1.7/2.1 从"缺"转"已通"，P0 只剩 1.8/1.9（关前导演 + 落点布场）。
 - 第三批（2026-12-23，用户指出"关卡状态存档整块丢了"）：⑧ `arena_view` 的打击视角接线（`_strike_spectate` / `_spawn_strike_view` / `_open_phase`）——观瞄与观测打击都**不生成玩家载具**；⑨ `arena_view._exit_tree`：`Fleet.release_left` → `LevelState.dump`，把这一格的死活/塌墙/损伤/无主载具写回副本。→ 1.9/1.10/1.12 从"缺"转"已通"，并补 `tools/tests/level_state_unit`（36 项）与 `view_smoke V5`（13 项）。
 - 第四批（2026-12-23）：⑩ 主菜单「重置战役」（确认框 + `StrategyMap.reset_campaign()` 清三面），补 `tools/tests/campaign_reset_unit`（12 项）。→ 1.13 已通。
+- 第五批（2026-12-23，用户报"一进地图就直接用默认载具出击"）：⑪ 战役进关改走正确流程——主控车 = 编队第一台（`PlayerFleet.as_prefab` + `apply_rows`），进关先开空投布场（`DeployPlace`，世界挂起、主控车静音），放完才 `_spawn_placed_fleet` 摊随队车并登记 `loose`；`deploy_place_unit` 43 项全绿。→ 1.8 已通，P0 清空。
 
 ## 1. 战役与战略层
 
@@ -27,7 +28,7 @@
 | 1.5 站位持久化（`avatar.json` + 场景静态 `_saved_pos`） | 关掉游戏再打开还站在原处；跨场景回来也不从起点重走 | **已通**：`_remember()` 同时写内存静态量与 `CampaignSave.write_avatar`；进图优先级 = 内存 → 盘 → 出生点，`CampaignPlan.take_exit()` 覆盖前两者（从关卡哪条边走回来的就站在哪条边） | ✅ 建议（已完成） | 1.1 |
 | 1.6 撤离回战略层 | 撤离圈进圈 → 带战利品回图 | **已通**：`evac_point` / `entry_exit_nature` / `deploy_place` 的 `TARGET_SCENE` 指向的 `strategy_map.tscn` 现在真的存在，结算完能落地（`event_nature_unit` 24 项绿） | ✅ 必需（已完成） | 1.1 |
 | 1.7 出击编队 `deploy_select` | 选队长（活核）+ 僚机（无核 + 无线），顺带看巡航速度与载重 | 270 行完整移植；入口已接：主菜单 → 战役地图 → Enter → 本场景，返回也改回战略图（`deploy_select_unit` 52 项绿） | ✅ 必需（已完成） | 1.1 |
-| 1.8 落点布场 `deploy_place` | 进关前把编队拖进场地、校验重叠与危险区、确认才开打 | 353 行已移植，但 `ArenaSim` 仍缺 `finish_deploy_placement/abort_deploy_placement`（`deploy_place_unit` 与 `netplay_unit` 也还 preload 着不存在的 `arena.tscn`）→ 仍是死代码；`_open_phase` 已就位，只差这两个方法与 `_begin_deploy_placement` | 必需 | 1.9 |
+| 1.8 落点布场 `deploy_place` | 进关前把编队拖进场地、校验重叠与危险区、确认才开打 | **已通**（2026-12-23）：`arena_view` 补齐 `_campaign_prefab`（主控车 = 编队第一台的账本快照，不再是出厂模板）、`_begin_deploy_placement` / `_deploy_formation` / `_spawn_deploy_escorts` / `_spawn_escort` / `_spawn_placed_fleet` / `_register_loose` / `finish|abort_deploy_placement` / `suspend_world`；宿主契约用只读转发属性（`player_assembly/assemblies/bake/lifecycle/nature`）指向 `sim`。`deploy_place_unit` 修好 preload 后 43 项全绿（布场静音主控车、Q/E 切换、重叠/踩墙拒绝、放下才出击、随队车登记 loose） | ✅ 必需（已完成） | 1.9 |
 | 1.9 关前导演框架 `engine/view/level_phase.gd` | 相机贴边平移 + 顶部一行状态 + 把场上输入整段接管，arena 只认 `wants_input/handle_input/tick` | **已接**：`arena_view._open_phase(node)` 上台（`_phase = node; add_child; setup(sim)`），`_unhandled_input` 先问 `wants_input` 再决定归谁，`_physics_process` 每帧 `tick`（物理照常推，导弹/NPC 才动得起来） | ✅ 必需（已完成） | — |
 | 1.10 观瞄打击 `strike_mission` + `cruise_missile/cruise_target` | 关里点目标 → 回战略图看导弹飞过去 → 导弹从对应边界进场 | **已通**：`arena_view._strike_spectate()` 判 `StrikePlan.mode`，targeting/strike 两视角都**不生成玩家载具**（`_spawn_strike_view`），关卡地形与敌人照常摆、FxLayer 照常挂；`view_smoke V5` 13 项锁住"点格子不等于开车进去" | ✅ 建议（已完成） | 1.9 |
 | 1.11 母舰入队与离场结算 | 坞门/甲板/炮基座/舰桥无线驾驶；离场时链上接通的进账本、没带回来的 `release_left` | **离场结算已等价**：`fleet.gd` 的 `record` / `record_player` 已由 `entry_exit_nature` 在离场那一下调用，`release_left` 纯函数也在（只差 `arena_view` 的 `_exit_tree` 调用点，归 1.12）。母舰本体与 blueprint 通道在，`mothership.json` 能进关开船；唯一硬缺口是**无线配对键 `U`**（归 3.3），没有它舰桥开不动 | 不需要（结算已通）/ 键位归 3.3 | 2.1 |

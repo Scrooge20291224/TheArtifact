@@ -14,7 +14,8 @@ extends Node2D
 ## 用法：godot --headless --path . res://tools/tests/deploy_place_unit.tscn
 ## 退出码 = 失败条数（0 = 全过）。会动真实存档：先备份、测完写回。
 
-const ArenaScene = preload("res://game/scenes/arena.tscn")
+const ArenaScene = preload("res://game/scenes/arena_view.tscn")
+const NetSession = preload("res://engine/net/session/net_session.gd")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const LevelState = preload("res://engine/strategy/level_state.gd")
 const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
@@ -75,7 +76,7 @@ func _t_placement() -> void:
 	_check(is_instance_valid(player) and player.collision_layer == 0, "布场期间主控车不参与碰撞")
 	var loose0: Array = (arena.get_meta(&"level_load", {}) as Dictionary).get("loose", [])
 	_check(loose0.is_empty(), "布场期间随队载具还没生成（%d）" % loose0.size())
-	_check(not arena.get("_net_watch"), "单人布场，不在联机观看模式")
+	_check(NetSession.mode == NetSession.SOLO, "单人布场，不在联机观看模式")
 	if place == null or not is_instance_valid(player):
 		arena.free()
 		await get_tree().process_frame

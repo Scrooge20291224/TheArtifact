@@ -32,6 +32,11 @@ const StrikeMissionScript = preload("res://game/prefabs/strike_mission.gd")
 const LevelStateScript = preload("res://engine/strategy/level_state.gd")
 const FleetScript = preload("res://engine/strategy/fleet.gd")
 const NetSessionScript = preload("res://engine/net/session/net_session.gd")
+## 战役进关（§26.12 P4）：编队、账本、空投布场。
+const CampaignPlan = preload("res://engine/strategy/campaign_plan.gd")
+const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
+const FleetSpawn = preload("res://engine/strategy/fleet_spawn.gd")
+const DeployPlaceScript = preload("res://game/prefabs/deploy_place.gd")
 
 const MENU_SCENE := "res://game/scenes/main_menu.tscn"
 ## 玩家载具出厂清单（vehicles.json）。以后舰队/车库接进来后这里换编队选择。
@@ -51,6 +56,9 @@ var sim = null
 ## 关前导演（观瞄打击 / 观测打击；空投布场将来也走这里）。非 null 时它接管输入与相机。
 ## 只认三条接口：`wants_input / handle_input / tick`（`engine/view/level_phase.gd`）。
 var _phase = null
+## 关前阶段挂起世界（布场期间）：物理 / AI / 黑幕 / HUD 都停，画面归导演。
+var _world_suspended := false
+var _hud_layer: CanvasLayer = null
 var _vision = null
 var _signal = null
 var _player_vision := 0.0
@@ -73,6 +81,30 @@ var _howitzer_aim: Dictionary = {}
 var _direct_aim: Dictionary = {}
 
 
+## ---- 宿主契约（关前导演 / 离场写回读这几项） ----
+## 0.0.6 里 arena 本体就是仿真宿主；0.0.5 拆成 view + sim 两层，
+## 这里只做**只读转发**，不留第二份状态（`player_assembly` 改了要能落回 sim）。
+var player_assembly:
+	get:
+		return sim.player_assembly if sim != null else null
+
+var assemblies:
+	get:
+		return sim.assemblies if sim != null else []
+
+var bake:
+	get:
+		return sim.bake if sim != null else null
+
+var lifecycle:
+	get:
+		return sim.lifecycle if sim != null else null
+
+var nature:
+	get:
+		return sim.nature if sim != null else null
+
+
 func _ready() -> void:
 	InputSourcesScript.mouse_fire_held = false
 	sim = ArenaSimScript.new()
@@ -85,6 +117,9 @@ func _ready() -> void:
 		return
 	_spawn_player()
 	var out: Dictionary = sim.load_level(GameSession.level_id)
+	# 加载记录挂两份（同一份字典）：`sim` 上那份给 `LevelState.dump` 用，
+	# 本节点这份给关前导演 `bounds()` 与 `_register_loose` 用。
+	set_meta(&"level_load", out)
 	_bounds = _arena_bounds(out)
 	_cache_ground()
 	_collect_low_obstacles()
@@ -101,6 +136,12 @@ func _ready() -> void:
 	FxScript.clear()
 	add_child(FxLayerScript.new())
 	queue_redraw()
+	# 空投布场（§26.12 P4b）：带编队进关时**先把载具放下来，再开打**。
+	# 布场期间世界挂起、编队不摊开——进关当场摊开只保证"彼此不叠"，不看墙，
+	# 巨型载具就会落进墙里被卡死（用户实测）。
+	if not _begin_deploy_placement():
+		# 不带编队 / 已经放好：其余载具按包围盒排开（放完再开打）。
+		_spawn_deploy_escorts()
 
 
 # ---------------------------------------------------------------- 战略打击视角
@@ -116,6 +157,7 @@ func _strike_spectate() -> bool:
 ## 不走普通开局那套（相机跟车 / 黑幕 / 武器面板 / 状态读数），相机归打击导演自己管。
 func _spawn_strike_view() -> void:
 	var out: Dictionary = sim.load_level(GameSession.level_id)
+	set_meta(&"level_load", out)
 	_bounds = _arena_bounds(out)
 	# 爆炸圈 / 激光束靠 Fx 全局表 + FxLayer 才画得出来：导弹炸开的画面就是它。
 	FxScript.clear()
@@ -130,7 +172,184 @@ func _spawn_strike_view() -> void:
 func _open_phase(node) -> void:
 	_phase = node
 	add_child(_phase)
-	_phase.setup(sim)
+	_phase.setup(self)
+
+
+# ---------------------------------------------------------------- 战役进关 / 空投布场
+
+## 玩家主控车 = 编队第一台（`CampaignPlan.deploy_ids[0]` 的账本快照）。
+## 编队为空（普通单人开局 / 观瞄打击）→ 返回空，调用方回落到出厂模板，行为一字不变。
+func _campaign_prefab() -> Dictionary:
+	if CampaignPlan.deploy_ids.is_empty():
+		return {}
+	var id := String(CampaignPlan.deploy_ids[0])
+	var p: Dictionary = PlayerFleet.as_prefab(id)
+	if p.is_empty():
+		push_warning("[deploy] 编队里的 %s 不能当主控车（不在账本 / 没有核心 / 没有快照），回落到出厂模板" % id)
+		return {}
+	print("[deploy] 用舰队载具 %s：%d 块模块" % [id, (p["specs"] as Array).size()])
+	return p
+
+
+## 带编队进关：先把载具放下来，再开打。返回 true = 这一局已经进入布场模式。
+func _begin_deploy_placement() -> bool:
+	if not CampaignPlan.needs_placement():
+		return false
+	if NetSessionScript.mode != NetSessionScript.SOLO:
+		return false   # 联机没有"战略编队"这条路，进关必然直接开打
+	var dp = DeployPlaceScript.new()
+	# 布场只认"id + 包围盒"：账本长什么样是这一层的事，导演不必知道。
+	dp.formation = _deploy_formation()
+	_open_phase(dp)
+	suspend_world(true)
+	return true
+
+
+## 布场清单：`[{id, box}]`，顺序即 `CampaignPlan.deploy_ids`（第 0 台是主控车）。
+## 盒子量自账本快照里**真实的多边形列**；账本里查不到就给个摆得下的方框。
+func _deploy_formation() -> Array:
+	var out: Array = []
+	for id in CampaignPlan.deploy_ids:
+		var key := String(id)
+		var rec: Dictionary = PlayerFleet.find(key)
+		var box: Rect2 = PlayerFleet.footprint_box(rec) if not rec.is_empty() \
+			else Rect2(Vector2(-60.0, -60.0), Vector2(120.0, 120.0))
+		out.append({"id": key, "box": box})
+	return out
+
+
+## 不算布场的编队（比如没带编队、或已经放好）：其余载具按包围盒排开。
+## 主控车**留在进场点**（不重排）：玩家从哪边进场，队友就得摆在他看得见的地方。
+func _spawn_deploy_escorts() -> void:
+	var ids: Array = CampaignPlan.deploy_ids
+	print("[deploy] 出击编队：%s" % str(ids))
+	if ids.size() <= 1:
+		return
+	var entries: Array = []
+	var origin := Vector2.ZERO
+	var reserved: Array = []
+	var main = sim.player_assembly
+	if is_instance_valid(main):
+		var main_box: Rect2 = main.local_aabb()
+		origin = main.global_position + main_box.get_center()
+		reserved.append(Rect2(origin - main_box.size * 0.5, main_box.size))
+	print("[deploy] 进场点 %.0f,%.0f" % [origin.x, origin.y])
+	for i in range(1, ids.size()):
+		var e: Dictionary = _spawn_escort(String(ids[i]))
+		if not e.is_empty():
+			entries.append(e)
+	# 面积大的先摆（母舰先落中心）、每个盒子都留场内：规则都在 `PlayerFleet.layout_boxes()`
+	var boxes: Array = []
+	var ghosts: Array = []
+	for e in entries:
+		boxes.append(e["box"])
+		if bool(e.get("hull", false)):
+			ghosts.append(e["box"])   # 甲板不挡别的车（允许停在它上面）
+	var centres: Array = PlayerFleet.layout_boxes(
+		StrikePlanScript.ARENA_BOUNDS.grow(-80.0), boxes, origin, reserved, ghosts)
+	for i in entries.size():
+		_place_escort(entries[i], centres[i])
+
+
+## 生成一台随队载具（只生成、不摆位，也不登记进 `assemblies`）。
+##
+## 随队车**不走玩家主控车那条 prefab 路**：那是"带核心的车"，航母/无线机本来就没核心，
+## 会被整台跳过。"模块行 → 装配体"本身归 `FleetSpawn`（和关卡里那些 `loose` 载具同一条路），
+## 这里只补两件编队自己的事：登记成本格的无主载具、量出包围盒给布场用。
+func _spawn_escort(id: String) -> Dictionary:
+	var rec: Dictionary = PlayerFleet.find(id)
+	if rec.is_empty():
+		push_warning("[deploy] 随队载具 %s 不在账本里，跳过" % id)
+		return {}
+	var spawned: Dictionary = FleetSpawn.spawn(sim.bake, rec)
+	if spawned.is_empty():
+		return {}
+	var asm = spawned["asm"]
+	# **必须登记进这一格的加载记录**：`level_state.dump` 只遍历记录里的表，
+	# 不在表里的装配体不会被写回副本——母舰"丢在关卡里却消失"就是漏了这一步。
+	_register_loose(asm, id, rec)
+	return {"asm": asm, "id": id, "hull": bool(spawned["hull"]),
+		"box": PlayerFleet.footprint_box(rec)}
+
+
+## 按落点摆一台随队载具并登记进物理世界。
+func _place_escort(e: Dictionary, centre: Vector2) -> void:
+	var box: Rect2 = e["box"]
+	var asm = e["asm"]
+	asm.position = centre - box.get_center()
+	asm.rotation = 0.0
+	if not sim.assemblies.has(asm):
+		sim.assemblies.append(asm)
+	print("[deploy] 落点 %s：中心 %.0f,%.0f 尺寸 %.0f×%.0f" % [String(e["id"]),
+		centre.x, centre.y, box.size.x, box.size.y])
+
+
+## 按玩家放下的位置生成随队载具（主控车已经在场，不重复生成）。
+func _spawn_placed_fleet() -> void:
+	var ids: Array = CampaignPlan.deploy_ids
+	print("[deploy] 空投收编队：%d 台 · %s" % [ids.size(), str(ids)])
+	for i in range(1, ids.size()):
+		var id := String(ids[i])
+		var centre: Vector2 = CampaignPlan.spot_of(id)
+		if not centre.is_finite():
+			continue
+		var e: Dictionary = _spawn_escort(id)
+		if e.is_empty():
+			continue
+		_place_escort(e, centre)
+
+
+## 把一台编队载具登记成这一格的"无主载具"（`level_load.loose`，§25.15 / §26.12）。
+##
+## 契约只有一条：**场上不是玩家控制的东西，离场时都要被快照写回**。
+## 不登记就写不进副本，于是"丢在关卡里的母舰"下次进关凭空消失；
+## 同时舰队账本里那条还在，变成能反复带出来的幽灵载具。
+func _register_loose(asm, fleet_id: String, rec: Dictionary) -> void:
+	if not is_instance_valid(asm) or fleet_id.is_empty() or rec.is_empty():
+		return
+	var res = get_meta(&"level_load", null)
+	if not (res is Dictionary):
+		# 不是 LevelLoader 摆的场（自由任务 / 联机）：这一格没有副本可写，无需登记
+		return
+	var loose: Array = (res as Dictionary).get("loose", [])
+	loose.append({
+		"fleet_id": fleet_id,
+		"kind": String(rec.get("kind", "npc")),
+		"base": String(rec.get("base", "")),
+		"npc": String(rec.get("npc", "")),
+		"blueprint": String(rec.get("blueprint", "")),
+		"faction": int(TypesScript.Faction.PLAYER),
+		"asm": asm,
+	})
+	(res as Dictionary)["loose"] = loose
+
+
+## 挂起世界（关前阶段用）：物理 / AI / 黑幕 / HUD 都停，画面归导演。
+## 谁挂起谁恢复——`suspend_world(false)` 之后镜头仍由调用者决定交给谁。
+func suspend_world(on: bool) -> void:
+	_world_suspended = on
+	if _vision != null:
+		_vision.fog_enabled = not on
+	if is_instance_valid(_hud_layer):
+		_hud_layer.visible = not on
+
+
+## 布场结束（玩家按 Enter）：按落点生成随队载具，把镜头交还给玩家。
+## 主控车不在这里生成——它一直在场，布场期间被导演"静音"，放下的那一刻已经按落点摆回去了。
+func finish_deploy_placement() -> void:
+	_phase = null
+	_spawn_placed_fleet()
+	suspend_world(false)
+	_update_status()
+	if is_instance_valid(_cam):
+		_cam.enabled = true
+		_cam.make_current()
+
+
+## 布场取消（Esc / 主控车没放就按 Enter）：回战略地图，镜头不交还（场景马上换掉）。
+func abort_deploy_placement() -> void:
+	_phase = null
+	suspend_world(false)
 
 
 # ---------------------------------------------------------------- 离场写回
@@ -150,10 +369,10 @@ func _exit_tree() -> void:
 		return
 	# 双向结算（§26.12）：编队带出去、这一程又没开回来的载具，资产留在这一格，
 	# 账本里那条删掉。必须在 `dump` 之前——dump 要按"它还活着"把位置与损伤写进副本。
-	var left: Array = FleetScript.release_left(sim)
+	var left: Array = FleetScript.release_left(self)
 	if not left.is_empty():
 		print("[fleet] 留在关卡（不进账本）：%s" % str(left))
-	var rec: Dictionary = LevelStateScript.dump(sim)
+	var rec: Dictionary = LevelStateScript.dump(self)
 	if not bool(rec.get("ok", false)):
 		return
 	var c: Dictionary = rec.get("counts", {})
@@ -167,8 +386,11 @@ func _exit_tree() -> void:
 ## 玩家 = vehicles.json 的 player_demo 出厂清单烘焙成装配体，控制器挂车体核心。
 ## 必须赶在 load_level 之前：NPC 的 VisionAI 与出生点回写都读 host.player_assembly。
 func _spawn_player() -> void:
-	var prefab: Dictionary = VehiclePrefabsScript.get_prefab(
-		PLAYER_VEHICLE, TypesScript.Faction.PLAYER)
+	# 战役进关：玩家主控车 = 编队第一台（账本快照）；普通单人开局才回落到出厂模板。
+	var prefab: Dictionary = _campaign_prefab()
+	if prefab.is_empty():
+		prefab = VehiclePrefabsScript.get_prefab(
+			PLAYER_VEHICLE, TypesScript.Faction.PLAYER)
 	if prefab.is_empty() or prefab.get("specs", []).is_empty():
 		push_error("[view] 玩家载具 %s 造不出来（检查 vehicles.json / modules.json）"
 			% String(PLAYER_VEHICLE))
@@ -193,6 +415,10 @@ func _spawn_player() -> void:
 	# hull.steer（MouseAim 输出）= 鼠标转向；在右下角信号面板点「默认」即切回键盘 A/D。
 	_player_vision = float(prefab.get("vision", 0.0))
 	_apply_prefab_wiring(prefab, asm)
+	# 账本里的**模块状态**要落到场上那台车：打瘫的进关卡还是瘫的，打没的压根不装。
+	# 与装配间预览同一条路（`PlayerFleet.apply_rows`）。
+	if prefab.has("rows"):
+		PlayerFleet.apply_rows(asm, prefab["rows"])
 
 
 func _apply_prefab_wiring(prefab: Dictionary, asm) -> void:
@@ -231,15 +457,15 @@ func _build_camera(at: Vector2) -> void:
 
 
 func _build_hud() -> void:
-	var layer := CanvasLayer.new()
-	layer.layer = 10
-	add_child(layer)
+	_hud_layer = CanvasLayer.new()
+	_hud_layer.layer = 10
+	add_child(_hud_layer)
 	var hint := Label.new()
 	hint.text = "W/S 前进后退    A/D 转向（出厂为鼠标转向）    Q/E 横移    左键开火    X 对空/对地\n空格手刹    滚轮缩放    F3 开关黑幕    右下角「信号」改接线    Esc 返回菜单"
 	hint.add_theme_font_size_override("font_size", 15)
 	hint.add_theme_color_override("font_color", C_DIM)
 	hint.position = Vector2(18, 14)
-	layer.add_child(hint)
+	_hud_layer.add_child(hint)
 	_hud = Label.new()
 	_hud.add_theme_font_size_override("font_size", 15)
 	_hud.add_theme_color_override("font_color", C_TEXT)
@@ -247,8 +473,8 @@ func _build_hud() -> void:
 	_hud.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	_hud.offset_left = 18
 	_hud.offset_top = -34
-	layer.add_child(_hud)
-	_build_weapon_panel(layer)
+	_hud_layer.add_child(_hud)
+	_build_weapon_panel(_hud_layer)
 
 
 ## 左下角武器面板：标题 + 每把武器一行 Button。行文本每帧刷新（模式状态），
@@ -374,6 +600,9 @@ func _physics_process(delta: float) -> void:
 	# 导弹要飞、NPC 要动，都得靠下面这一段。
 	if _phase != null:
 		_phase.tick(delta)
+	# 布场期间世界挂起：物理 / AI / 读数都不推，只有导演在动（它自己管相机与放置）。
+	if _world_suspended:
+		return
 	# 控制器统一 tick：玩家 Human 与 NPC VisionAI 走同一个 InputSource 口。
 	# 旧 arena.gd 把这段揉在主循环里，重构后 view 层只做"每帧问一次"。
 	# 鼠标世界坐标：MouseAim 与瞄准口都读它，必须在 step_physics 之前刷新。

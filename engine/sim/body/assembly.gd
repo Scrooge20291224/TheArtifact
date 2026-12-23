@@ -714,10 +714,12 @@ func refresh_after_damage() -> void:
 	bake(modules)
 
 
+## 出生豁免：与"发射者那一台"的碰撞例外——见 `CombatService.spawn_bullet()`。
 ## 出生宽限：与某个刚体的碰撞例外，直到本弹体飞出该刚体的轮廓才解除。
 ## 用在"炮口埋在自家车体里"的弹体上——见 CombatService.spawn_bullet()。
 ## 语义上这条政策是：**武器有意不瞄准自己的模块，那就连碰撞也不发生**；
-## 飞出车体之后立刻恢复普通碰撞与伤害规则。
+## 飞出车体之后立刻恢复普通碰撞与伤害规则（同核心的其它刚体由
+## `_resolve_impacts` 的己方判据在首次接触时补豁免）。
 var _birth_exceptions: Array = []
 
 
@@ -725,6 +727,8 @@ func release_exception_when_clear(b) -> void:
 	if b == null or not is_instance_valid(b):
 		return
 	add_collision_exception_with(b)
+	# 登记本身不能省：`_refresh_shell_overheads` 靠它认出"这台是我自己的车、
+	# 别去抢它的例外"（否则弹体飞出近邻后，那边会把碰撞还回去）。
 	_birth_exceptions.append(b)
 
 
@@ -2179,6 +2183,12 @@ func _resolve_impacts() -> void:
 		# 强制对接后敌我同体，按刚体整块豁免会把焊上来的敌件变成无敌。
 		var ig = e.get("ignore_core")
 		if ig != null and e["other_module"] != null and o.signal_source(e["other_module"]) == ig:
+			# 己方模块：**连碰撞都不发生**（2026-12-23 用户实测：近防塔拦截迎面榴弹时，
+			# 拦截弹在自己车头前"消失"）。只跳过伤害不够——刚体接触已经把它弹飞/挤停了，
+			# 观感就是子弹凭空没了。这里顺手解除与该刚体的碰撞，后续帧直接穿过去；
+			# 判据与伤害豁免同一条（`ignore_core` = 谁写得动这一发），不做阵营特例。
+			if is_ballistic:
+				add_collision_exception_with(o)
 			continue
 		# 极限受力：一击的 Δv 超过极限的那一侧直接析构。先析构再结算伤害——
 		# 析构后模块 state 已是 DESTROYED，`lifecycle.damage` 会自己跳过，不会二次扣血。
@@ -2729,7 +2739,12 @@ func _tick_interceptions(delta: float) -> bool:
 			continue
 		if other._age < INTERCEPT_BIRTH:
 			continue
-		# 同一把枪的弹互不拦（连发的弹丸在出膛段必然彼此贴近）
+		# 同一台车打出来的弹互不拦截（2026-12-23 用户实测）：判据是"谁写得动这一发"
+		# （`ignore_core`），不是枪的实例。两座近防炮一左一右装在车尾，出膛后弹道
+		# 汇聚到同一点——按"同一把枪"判会让同车的两串弹在半空互撞自毁，
+		# 观感就是"拦截弹在自己车前方一点消失"。
+		if ignore_core != null and ignore_core == other.ignore_core:
+			continue
 		if damage_source != null and damage_source == other.damage_source:
 			continue
 		var rel_speed: float = (linear_velocity - other.linear_velocity).length()

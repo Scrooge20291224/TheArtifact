@@ -14,6 +14,7 @@ const ArenaSimScript = preload("res://engine/sim/arena_sim.gd")
 const ContentResolverScript = preload("res://game/framework/content_resolver.gd")
 const ModuleDefsScript = preload("res://game/prefabs/module_defs.gd")
 const TypesScript = preload("res://engine/core/types.gd")
+const VehiclesScript = preload("res://game/prefabs/vehicles.gd")
 const ImpactRules = preload("res://engine/sim/rules/impact_rules.gd")
 ## 纯物理生命周期测试用无 NPC、无地形的平地图：dock_demo 里开着一场
 ## NPC 实战，流弹与拦截会随机扫过测试航道（曾把测试榴弹半路打下来）。
@@ -120,7 +121,54 @@ func _ready() -> void:
 		"满速直射弹在阻力衰减下正常飞行（当前 %.0f px/s）" % (
 			b.linear_velocity.length() if is_instance_valid(b) else 0.0))
 
-	# 6) 动能弹撞地析构（2026-12-23 用户确认）：无爆炸战斗部的穿甲弹同样
+	# 6) 同一台车上的不同武器，弹与弹**不互撞**（2026-12-23 用户实测）：
+	#    车尾左右各装一座近防炮，两串弹出膛后弹道汇聚到同一点，
+	#    以前按"同一把枪"豁免（`damage_source`），两座炮是两把枪 → 在半空互撞自毁，
+	#    观感就是"拦截弹在载具前方一点消失"。判据改为"谁写得动这一发"（`ignore_core`）。
+	sim.combat.spawn_bullet(Vector2(-400.0, -700.0), Vector2.RIGHT, 1500.0,
+		shell, TypesScript.Faction.PLAYER)
+	var twin_a = sim.assemblies.back()
+	sim.combat.spawn_bullet(Vector2(400.0, -700.0), Vector2.LEFT, 1500.0,
+		shell, TypesScript.Faction.PLAYER)
+	var twin_b = sim.assemblies.back()
+	# 模拟"同一台车的两座炮"：同一个控制核心、不同的枪
+	var shared_core = twin_a.modules[0]
+	twin_a.ignore_core = shared_core
+	twin_b.ignore_core = shared_core
+	var met := false
+	for i in 40:
+		await get_tree().physics_frame
+		if is_instance_valid(twin_a):
+			twin_a.step_physics(dt)
+		if is_instance_valid(twin_b):
+			twin_b.step_physics(dt)
+		if is_instance_valid(twin_a) and is_instance_valid(twin_b) \
+				and twin_a.position.x >= twin_b.position.x:
+			met = true
+	_ok(met and is_instance_valid(twin_a) and is_instance_valid(twin_b),
+		"同车两座炮的弹迎面交汇也不互撞（%s / %s）" % [
+			"存活" if is_instance_valid(twin_a) else "消失",
+			"存活" if is_instance_valid(twin_b) else "消失"])
+
+	# 7) 不同车的弹照常互撞（拦截不能因此失效）
+	sim.combat.spawn_bullet(Vector2(-400.0, -900.0), Vector2.RIGHT, 1500.0,
+		shell, TypesScript.Faction.HOSTILE)
+	var foe = sim.assemblies.back()
+	sim.combat.spawn_bullet(Vector2(400.0, -900.0), Vector2.LEFT, 1500.0,
+		shell, TypesScript.Faction.PLAYER)
+	var mine = sim.assemblies.back()
+	foe.ignore_core = foe.modules[0]
+	mine.ignore_core = shared_core
+	for i in 40:
+		await get_tree().physics_frame
+		if is_instance_valid(foe):
+			foe.step_physics(dt)
+		if is_instance_valid(mine):
+			mine.step_physics(dt)
+	_ok(not is_instance_valid(foe) or not is_instance_valid(mine),
+		"不同来源的弹照常互相拦截（不因豁免而失去拦截能力）")
+
+	# 8) 动能弹撞地析构（2026-12-23 用户确认）：无爆炸战斗部的穿甲弹同样
 	#    撞地即毁——`_detonate` 末行恒 `_destroy_self()`，`_explodes()` 只决定
 	#    要不要先结清爆炸伤害，与弹种无关。对地剖面（z0=20 → z1=0、600px）
 	#    走到落点即触发高度 ≤ 地表 → 析构，不许穿地飞走。
