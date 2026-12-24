@@ -25,10 +25,12 @@ const C_AIMED := Color(1.0, 0.30, 0.30, 0.95)
 ## D12 子树锁（青色方框 + 锁字）
 const C_LOCK := Color(0.35, 0.90, 1.0, 0.9)
 const C_STOP := Color(0.85, 0.85, 0.85, 0.9)
-const BAR_W := 64.0
+const BAR_W := 96.0
 const BAR_H := 8.0
 ## 条子离模块中心的抬升：压住模块本体就看不见模块被打成什么状态了。
 const BAR_LIFT := 34.0
+## 多个模块贴得很近时按场序错开，避免两条完全重叠（0.0.6 同款）。
+const BAR_STACK := 3.0
 ## 标记框的半边长（模块质心周围）
 const MARK_HALF := 22.0
 
@@ -74,6 +76,7 @@ func _draw() -> void:
 				t = me.control_core()
 			if is_instance_valid(t):
 				_draw_brackets(me.module_world_position(t), C_AIMED)
+	var idx := 0
 	for d in _sim.duels.duels:
 		var t = d["target"]
 		if t == null or not is_instance_valid(t):
@@ -82,6 +85,8 @@ func _draw() -> void:
 		if asm == null or not is_instance_valid(asm):
 			continue
 		var tp: Vector2 = asm.module_world_position(t)
+		tp.y -= float(idx) * BAR_STACK
+		idx += 1
 		_draw_bar(d, tp, me)
 		if float(t.hack_lock_remaining) > 0.0:
 			_draw_lock(tp)
@@ -108,25 +113,39 @@ func _draw_selection(me) -> void:
 
 
 func _draw_bar(d: Dictionary, at: Vector2, me) -> void:
-	var r := Rect2(at + Vector2(-BAR_W * 0.5, -BAR_LIFT - BAR_H * 0.5),
-		Vector2(BAR_W, BAR_H))
+	# 0.0.6 `_draw_duel_bars` 同款：**中点起步的双向读条**。
+	# 进度 −1..1，填充从条子正中往两边长：攻方把它推向夺取端，守方把它顶回罚锁端。
+	# 中点刻度立在正中——"起点在中间"必须看得见：两边到头的敲击量一样多，
+	# 条子空着不等于失败，只是还没分出胜负（0.0.6 用左端锚条时观感恰好相反）。
+	var w := BAR_W
+	var h := BAR_H
+	var box := Rect2(at + Vector2(-w * 0.5, -BAR_LIFT - h * 0.5), Vector2(w, h))
+	var center_x: float = box.position.x + w * 0.5
 	var stopped: bool = not bool(d.get("defending", true))
-	draw_rect(r, C_BAR_BG if not stopped else Color(C_BAR_BG.r, C_BAR_BG.g, C_BAR_BG.b, 0.5), true)
-	# 进度 −1..1（0.0.6 同款）：+1 = 攻方推满（夺取），−1 = 守方反推满（罚锁）。
-	# 画给我看的一侧：我在赢 = 绿，我在输 = 红，宽度 = |progress|。
+	draw_rect(box, C_BAR_BG if not stopped else Color(C_BAR_BG.r, C_BAR_BG.g, C_BAR_BG.b, 0.5), true)
 	var p: float = clampf(float(d.get("progress", 0.0)), -1.0, 1.0)
-	if not is_zero_approx(p):
+	var fill: float = p * w * 0.5
+	if not is_zero_approx(fill):
 		var winning: bool = (p > 0.0) == (me != null and d["attacker"] == me)
 		var col: Color = C_BAR_ATK if winning else C_BAR_DEF
 		if stopped:
 			col = Color(col.r, col.g, col.b, 0.35)
-		var w: float = BAR_W * absf(p)
-		var x: float = r.position.x if p > 0.0 else r.end.x - w
-		draw_rect(Rect2(Vector2(x, r.position.y), Vector2(w, BAR_H)), col, true)
-	draw_rect(r, C_BAR_EDGE, false, 1.0)
+		if fill >= 0.0:
+			draw_rect(Rect2(Vector2(center_x, box.position.y), Vector2(fill, h)), col, true)
+		else:
+			draw_rect(Rect2(Vector2(center_x + fill, box.position.y), Vector2(-fill, h)), col, true)
+	# 中点刻度（0.0.6 的白色竖线）：起点在哪、离两端各多远，一眼可见
+	draw_line(Vector2(center_x, box.position.y - h), Vector2(center_x, box.end.y + h),
+		Color(1.0, 1.0, 1.0, 0.8), 1.0)
+	draw_rect(box, C_BAR_EDGE, false, 1.0)
+	# "谁在夺谁"：攻 = 我下手夺它，守 = 它在夺我（0.0.6 的攻/守标签）
+	var mine: bool = me != null and d["attacker"] == me
+	draw_string(ThemeDB.fallback_font, box.position + Vector2(0.0, -5.0),
+		"攻" if mine else "守", HORIZONTAL_ALIGNMENT_LEFT, -1, 11,
+		Color(0.90, 0.93, 1.0, 0.85))
 	if stopped:
-		draw_string(ThemeDB.fallback_font, r.position + Vector2(0.0, -4.0),
-			"停手", HORIZONTAL_ALIGNMENT_LEFT, -1.0, 11.0, C_STOP)
+		draw_string(ThemeDB.fallback_font, box.position + Vector2(w - 24.0, -5.0),
+			"停手", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_STOP)
 
 
 ## 四角括号（敌方瞄准标记，0.0.6 的红色四角标）
