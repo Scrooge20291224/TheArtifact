@@ -82,6 +82,9 @@ var _vision = null
 var _signal = null
 ## 电子战可视化层（入侵链路 / 拔河条），只读 `sim.duels`。
 var _ew = null
+## 右键多选的"下一拳打谁"集合（0.0.6 `hijack_sel`，黄框）：
+## 选中只是"下一拳的目标"，按 K 那一帧开成场后清空——开打后与选中无关，右键取消不了。
+var hijack_sel: Array = []
 ## 临时提示（HUD 第二行，给 U/K 这类"按了没反应"一个说法）。
 var _hint := ""
 var _hint_t := 0.0
@@ -159,6 +162,8 @@ func _ready() -> void:
 	_ew = EwViewScript.new()
 	_ew.setup(self, sim)
 	add_child(_ew)
+	# 黄框/红角标只读这里的选中集合：视图层不另存一份状态
+	_ew.host = self
 	# 爆炸圈 / 激光束：DamageNature 只往 Fx 全局表推条目，必须有 FxLayer 才画得出来。
 	# 层号在 FxLayer 里取 DrawLayers.FX_TOPMOST（> 黑幕 90），爆炸不会被阴影挡住。
 	FxScript.clear()
@@ -742,6 +747,11 @@ func _physics_process(delta: float) -> void:
 		sim.player_assembly.mouse_world = InputSourcesScript.mouse_world_override \
 			if InputSourcesScript.mouse_world_override.is_finite() \
 			else get_global_mouse_position()
+	# 选中只是"下一拳打谁"：失效的块（死了 / 超出 scope / 已有场在夺）每帧剔掉。
+	if sim.duels != null and not hijack_sel.is_empty():
+		hijack_sel = hijack_sel.filter(func(m):
+			return is_instance_valid(m) and _is_hijackable(m) \
+				and sim.duels.of_target(m).is_empty())
 	for c in sim.controllers:
 		c.tick(delta)
 	# 装配体逐帧物理步进：推力、摩擦、能力、地形触探全在 step_physics 里。
@@ -780,6 +790,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_LEFT:
 			InputSourcesScript.mouse_fire_held = mb.pressed
+		elif mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
+			_try_right_click(get_global_mouse_position())
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
 			_set_zoom(_zoom * 1.1)
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
@@ -814,9 +826,17 @@ func _set_zoom(v: float) -> void:
 ## 指针下的模块。`foreign_only = true` 时跳过玩家自己的车（U 只能指敌人）。
 ## 按模块多边形逐块判，不用物理查询：模块之间不互相碰撞，射线拿不到"是哪一块"。
 func _module_under_mouse(foreign_only := true):
+	return _module_at(get_global_mouse_position(), foreign_only)
+
+
+## 世界点 → 那一块模块（右键选中要能点自己的块，所以按点查而不是按鼠标查）。
+## 模块多边形可能互相重叠（无线模块贴装在大车体上）：命中多块时取质心离点最近的那块，
+## 否则先遍历到的车体永远盖住挂件，右键永远选不到无线模块。
+func _module_at(at: Vector2, foreign_only := true):
 	if sim == null:
 		return null
-	var at := get_global_mouse_position()
+	var best = null
+	var best_d := INF
 	for a in sim.assemblies:
 		if not is_instance_valid(a):
 			continue
@@ -827,8 +847,97 @@ func _module_under_mouse(foreign_only := true):
 				continue
 			var inv: Transform2D = (a.global_transform * m.local_xform).affine_inverse()
 			if Geometry2D.is_point_in_polygon(inv * at, m.def.polygon):
-				return m
-	return null
+				var d: float = a.module_world_position(m).distance_squared_to(at)
+				if d < best_d:
+					best_d = d
+					best = m
+	return best
+
+
+# ---------------------------------------------------------------- 右键：选目标 / 停手 / 原右键
+
+## 右键落点（0.0.6 阶段 53 冻结语义，优先级）：
+##   ① 这块正在被夺 → 我在攻：提示不可取消；我在守：停手 / 接回（条子和进度留着，退出均摊分母）；
+##   ② 可下手的块 → 加入 / 移出 `hijack_sel`（多选，按 K 时一并开打）；
+##   ③ 都不是 → 交还既有雷达锁定 / 僚机指挥。
+func _try_right_click(world_pos: Vector2) -> void:
+	if sim == null or not is_instance_valid(sim.player_assembly) or sim.duels == null:
+		return
+	var p = sim.player_assembly
+	var m = _module_at(world_pos, false)
+	if is_instance_valid(m):
+		var d = sim.duels.of_target(m)
+		if not d.is_empty():
+			if d["attacker"] == p:
+				_set_hint("右键：%s 正在被我夺取 · 进攻不能取消" % String(m.def.id))
+			else:
+				var engaged: bool = sim.duels.toggle_defense(p, m)
+				_set_hint("接回出力 · %s 的抵抗恢复" % String(m.def.id) if engaged
+					else "已停手 · %s 不出抵抗、按 K 也不算（条子留着）" % String(m.def.id))
+			return
+		if _is_hijackable(m):
+			if hijack_sel.has(m):
+				hijack_sel.erase(m)
+				_set_hint("取消 %s · 已选 %d 块" % [String(m.def.id), hijack_sel.size()])
+			else:
+				hijack_sel.append(m)
+				_set_hint("选中 %s · 已选 %d 块（连打 K 同时开打，开打后不能取消）"
+					% [String(m.def.id), hijack_sel.size()])
+			return
+	p.handle_click(m if is_instance_valid(m) else null)
+	if not is_instance_valid(m) and p.handle_command_click(world_pos):
+		_set_hint("指挥点 → (%.0f, %.0f)" % [world_pos.x, world_pos.y])
+
+
+## 这块模块能不能被我右键选成进攻目标（0.0.6 `_is_hijackable`）：
+## 活着 + 非 EMP/锁 + 不是我的人 + 在 `capture_scope` 内 + 有通道 + 我有黑客凭证。
+func _is_hijackable(m) -> bool:
+	if not is_instance_valid(m) or not m.is_active() or not m.is_live():
+		return false
+	if sim == null or sim.duels == null or sim.duels.is_locked(m):
+		return false
+	var p = sim.player_assembly
+	if not is_instance_valid(p) or p.control_core() == null:
+		return false
+	var asm = m.assembly
+	if is_instance_valid(asm) and asm.owner_root(m) == p.control_core():
+		return false
+	if not p.capture_scope.has(m):
+		return false
+	if asm != p and p.hack_capacity() <= 0.0:
+		return false
+	return _target_reachable(m)
+
+
+## 通道：焊在自己车上的（强制对接）永远成立；远处的必须有一条**我发起的**活入侵链。
+## 敌人的链路是单向的，不能反用（0.0.6 `_target_reachable`）。
+func _target_reachable(m) -> bool:
+	var asm = m.assembly
+	if not is_instance_valid(asm):
+		return false
+	var p = sim.player_assembly
+	if not is_instance_valid(p):
+		return false
+	if asm == p:
+		return true
+	return asm.has_intrusion_from(p) or _springboard_reachable(m)
+
+
+## 跳板（B3/D2′）：m 是无线模块，它的正常配对对端已被我夺下且我那条链还活着。
+func _springboard_reachable(m) -> bool:
+	if m.def.bank_size <= 0:
+		return false
+	var peer = m.get_state(&"peer", null)
+	if not is_instance_valid(peer) or peer == m:
+		return false
+	var pasm = peer.assembly
+	if not is_instance_valid(pasm):
+		return false
+	var p = sim.player_assembly
+	var my_core = p.control_core() if is_instance_valid(p) else null
+	if my_core == null:
+		return false
+	return pasm.owner_root(peer) == my_core and pasm.has_intrusion_from(p)
 
 
 ## U：无线 / 电子战的统一"就近 toggle"，**照 0.0.6 `_toggle_link` 原样搬**：
@@ -879,7 +988,8 @@ func _nearest_link_candidate():
 ## ④ 有控制源 → 建强制入侵链（电子战），起手点固定为对方的无线模块（D2）。
 func _toggle_link_with(a) -> void:
 	var p = sim.player_assembly
-	var wl = a.wireless_module()
+	# D2 起手点 = 离我最近的那块无线端点（多端点车从靠近我的一块开打，不按表序取最左）
+	var wl = a.wireless_module(p)
 	# ① 我建的入侵链 → 撤销
 	if a.intrusion_from(p) != null:
 		_erase_my_intrusions(a)
@@ -915,12 +1025,12 @@ func _toggle_link_with(a) -> void:
 	if not why.is_empty():
 		_link_log(why)
 		return
-	if sim.duels.open(p, wl, IntrusionRulesScript.CHANNEL_WIRELESS).is_empty():
-		_link_log("入侵链路没建起来")
-		return
-	# 起手点（D2）：电子战只能先夺对方的无线模块
+	# U 只建渗透信道（单向，不直接开打）——D2 起手点固定为对方无线模块，
+	# 并把它放进选中集，接下来按 K 开第一场；右键再多选别的 scope 目标。
+	a.add_intrusion(p, wl, 1.0)
 	p.capture_scope = [wl]
-	_link_log("入侵链路已建立 · 连打 K 推进 · 再按 U 解除")
+	hijack_sel = [wl]
+	_link_log("入侵链路已建立 · 右键选目标 / 连打 K 推进 · 再按 U 解除")
 
 
 ## 撤销**我**打在某台车上的那条入侵关系。别的关系（别人的、它打我的）一概不动。
@@ -935,6 +1045,8 @@ func _erase_my_intrusions(a) -> void:
 	# D2′ 信道断 → 攻击 fail、Scope 清空。
 	if is_instance_valid(p):
 		p.capture_scope = []
+	hijack_sel = hijack_sel.filter(func(m):
+		return is_instance_valid(m) and m.assembly != a)
 	# 读条跟着散场：这一台的场全部关掉
 	if sim.duels != null:
 		for d in sim.duels.duels.duplicate():
@@ -949,23 +1061,32 @@ func _link_log(msg: String) -> void:
 	_set_hint("U：%s" % msg, 3.0)
 
 
-## K：连打。指针指着的那块有场就打那块；否则打自己进度最高的那场。
-## 攻方按 K 推进，守方按 K 往回顶——同一份冲量，方向由"我是这场哪一头"决定。
+## K：连打。按下那一帧先把右键多选的目标全部开成场并清空选中（0.0.6 `_hijack_step`），
+## 然后给**所有我参与的场**各推一下（攻方推进 / 守方回顶），每场按 1/n 均摊算力。
+## 选中是"下一拳打谁"，对抗是"正在打什么"——两件事分开，开打后右键取消不了。
 func _tap_intrusion() -> void:
 	if sim == null or sim.duels == null or not is_instance_valid(sim.player_assembly):
 		return
 	var p = sim.player_assembly
-	var m = _module_under_mouse(false)
-	if m == null or sim.duels.of_target(m).is_empty():
-		var d = sim.duels.active_of(p)
-		if d.is_empty():
-			_set_hint("K：现在没有正在拔河的模块（先按 U 建链）")
-			return
-		m = d["target"]
-	if m == null:
-		return
-	if not sim.duels.tap(p, m):
-		_set_hint("K：这块模块上没有拔河场")
+	var opened := 0
+	for m in hijack_sel.duplicate():
+		if not is_instance_valid(m) or not _is_hijackable(m):
+			continue
+		var ch: StringName = IntrusionRulesScript.CHANNEL_CAPTURE \
+			if m.assembly == p else IntrusionRulesScript.CHANNEL_WIRELESS
+		var why := String(sim.duels.check_open(p, m, ch))
+		if why.is_empty() and not sim.duels.open(p, m, ch).is_empty():
+			opened += 1
+		elif not why.is_empty():
+			_set_hint("K：%s" % why)
+	hijack_sel.clear()
+	var tapped := 0
+	for d in sim.duels.duels.duplicate():
+		var t = d["target"]
+		if t != null and is_instance_valid(t) and sim.duels.tap(p, t):
+			tapped += 1
+	if tapped == 0 and opened == 0:
+		_set_hint("K：没有正在拔河的模块（右键选目标或按 U 建链）")
 
 
 ## 临时提示：HUD 第二行显示 `seconds` 秒（默认 3 秒）。

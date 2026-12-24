@@ -80,12 +80,18 @@ func _build() -> void:
 	_atk = _spawn([hull, hack, wl])
 	_tgt = _spawn([hull, wl])
 	_tgt_h = _spawn([hull, hack, wl])
+	# 判据车补物理邻接（摆位是散开的，真实车的模块是焊在一起的）：
+	# 核心 ↔ 其它模块，整台车一棵树——回拽的"子树规模"（D3）才有意义。
+	for b in [_atk, _tgt, _tgt_h]:
+		for i in range(1, b.modules.size()):
+			_arena.bake.link(b.modules[0], b.modules[i])
+		b.refresh_links()
 	for _i in 2:
 		_jammers.append(_spawn([jam, DemoDefs.fuel_tank(10.0)]))
 	_check(_atk.hacker_power() > 0.0, "攻方黑客强度 %.2f（远程入侵的资格）" % _atk.hacker_power())
-	_check(_tgt.hacker_power() <= 0.0, "守方 B 没有黑客模块（回拽只有基础 0.6）")
+	_check(_tgt.hacker_power() <= 0.0, "守方 B 没有黑客模块（回拽只有规模项 0.333）")
 	_check(absf(_tgt_h.hacker_power() - 0.8) < 0.001,
-		"守方 B′ 黑客强度 %.2f（回拽 1.4，硬推必输）" % _tgt_h.hacker_power())
+		"守方 B′ 黑客强度 %.2f（回拽 0.544 = 规模 0.5 + 黑客 0.044）" % _tgt_h.hacker_power())
 	# 摆位即事实：读条口径与物理漂移无关，全部冻住
 	for b in [_atk, _tgt, _tgt_h] + _jammers:
 		b.freeze = true
@@ -144,6 +150,16 @@ func _play(c: Dictionary) -> void:
 			for _i in int(c.get("taps", 1)):
 				_arena.sim.duels.tap(_atk, d["target"])
 			_expect_progress(label, d, float(c.get("expect_progress", 0.0)), tol)
+		"lose":
+			# 挂机不出力：守方回拽把条子顶到 −1（反推满）→ D12 罚锁 + 关系断开
+			_tick_seconds(float(c.get("seconds", 5.0)))
+			var m = d["target"]
+			_check(_arena.sim.duels.of_target(m).is_empty(),
+				"%s｜守方反推满 → 这一场散场" % label)
+			_check(_arena.sim.duels.is_locked(m),
+				"%s｜D12 目标锁写入（%.2fs）" % [label, float(m.hack_lock_remaining)])
+			_check(host.intrusion_from(_atk) == null,
+				"%s｜攻方入侵关系断开" % label)
 		"break":
 			_tick_seconds(1.0 / 60.0)
 			_check(float(d["progress"]) <= 0.0001,
@@ -153,6 +169,9 @@ func _play(c: Dictionary) -> void:
 			_check(host.intrusion_from(_atk) == null,
 				"%s｜入侵关系已断开" % label)
 		"finish":
+			# 连打推满（0.0.6：冲量过顶即结算），再等 tick 走完收场
+			for _i in int(c.get("taps", 5)):
+				_arena.sim.duels.tap(_atk, d["target"])
 			var ticks := 0
 			while not _arena.sim.duels.of_target(d["target"]).is_empty() and ticks < 1200:
 				_arena.sim.duels.tick(DT)
@@ -175,6 +194,15 @@ func _expect_progress(label: String, d: Dictionary, want: float, tol: float) -> 
 ## 每行都从干净状态起：场清空、全部车挪走、油箱加满。
 func _reset() -> void:
 	_arena.sim.duels.clear()
+	# 上一用例可能把目标核心制服（D5-1）：复位状态与关系，避免串案
+	for b in [_atk, _tgt, _tgt_h]:
+		b.intrusions.clear()
+		b.capture_scope.clear()
+		for m in b.modules:
+			m.state = TypesScript.State.ACTIVE
+			m.hack_lock_remaining = 0.0
+			m.hack_lock_core = null
+		b.refresh_links()
 	_place(_atk, FAR)
 	_place(_tgt, FAR + Vector2(0.0, 200.0))
 	_place(_tgt_h, FAR + Vector2(0.0, 400.0))

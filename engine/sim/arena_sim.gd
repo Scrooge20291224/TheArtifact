@@ -90,6 +90,7 @@ func _init() -> void:
 	combat.lifecycle = lifecycle
 	bus.bullet_requested.connect(combat.on_bullet_request)
 	duels = DuelSetScript.new()
+	duels.host = self
 
 
 ## 从内容 JSON 加载一关（关卡表 data/levels.json 或单关文件 data/levels/<id>.json）。

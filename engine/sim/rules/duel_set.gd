@@ -9,7 +9,9 @@ extends RefCounted
 ##
 ## 进度存在这里而不是 `AssemblyBody.intrusions` 里：本体只回答
 ## "这条入侵关系还成不成立"，读条是攻方的账。两者分开后，
-## 被打断链路只清关系、不动进度；读条满了才动模块状态。
+## 被打断链路只清关系、不动进度；读条满了动模块归属，但**不清关系**——
+## 夺取链路靠 `_tick_intrusion` 自然失效（超距 / 端点损坏 / 主动撤销），
+## 所以夺下无线模块后仍能继续沿 frontier 推进下一格（0.0.6 D2′ / D11）。
 ##
 ## 干扰口径（57-D1..D4）全在 `intrusion_rules.gd`，本文件只负责接线：
 ##   - 无线场：每帧现算攻方到目标的链路质量，断链 → 归零散场（干扰机 = 断路器）；
@@ -22,9 +24,13 @@ const IntrusionRules = preload("res://engine/sim/rules/intrusion_rules.gd")
 ## 锁是**子树级**的：目标或任一祖先被锁就不可选（`is_locked` 沿 connected_by 上溯）。
 const HACK_LOCK_SECONDS := 3.0
 
-## 每场 = {target 模块, attacker 装配体, channel, progress, defending, taps, done}
+## 每场 = {target 模块, attacker 装配体, channel, progress, defending, taps, window, done}
 ## `defending` = 守方这一侧还在不在出力（右键停手 → false，只是不出力，条子和进度都留着）。
+## `progress` −1..1（0.0.6 同款）：+1 攻方推满 → 夺取结算；−1 守方反推满 → D12 罚锁。
+## `window` = 连打刷新的在场窗口：条子停在 0 且窗口耗尽 → 静默散场（不罚锁）。
 var duels: Array = []
+## 仿真宿主（ArenaSim）：D12 罚锁递减要遍历全场模块，结算后要推进玩家的 capture_scope。
+var host = null
 
 
 ## 开一场。无线场要求：攻方有活黑客模块、双方无线模块都在、链路成立（`intrusion_live`）。
@@ -48,6 +54,7 @@ func open(attacker, target_module, channel := IntrusionRules.CHANNEL_WIRELESS) -
 		"progress": 0.0,
 		"defending": true,
 		"taps": 0,
+		"window": 0.0,
 		"done": false,
 	}
 	duels.append(d)
@@ -67,6 +74,8 @@ func check_open(attacker, target_module, channel := IntrusionRules.CHANNEL_WIREL
 		return "目标模块不属于任何装配体"
 	if host == attacker:
 		return "不能入侵自己的车"
+	if is_locked(target_module):
+		return "目标处于 D12 目标锁中（%.1fs）" % maxf(target_module.hack_lock_remaining, 0.0)
 	if not of_target(target_module).is_empty():
 		return ""      # 已经有场（重复按 U 由调用方当作"撤掉"）
 	if channel == IntrusionRules.CHANNEL_CAPTURE:
@@ -145,8 +154,10 @@ func clear() -> void:
 
 
 ## 连打：攻方按 K 推进，守方按 K 往回顶。不走这条场（或没有场）返回 false。
-## 攻方冲量 = TAP_GAIN × 算力 × 通道乘子 × 份额：一次按键同时推所有自己参与的场，
-## 每场只拿到 1/n，"多目标更难"就落在这一个除法上（0.0.6 阶段 41）。
+## 冲量 = TAP_GAIN × 我方算力 / 我在出力的场数（**不吃链路质量**，0.0.6 口径）：
+## 一次按键同时推所有自己参与的场（攻 + 守都算），每场只拿到 1/n——
+## "多目标更难"与"停手让出算力"全落在这一个除法上（0.0.6 阶段 41 / 阶段 53）。
+## 每次连打刷新在场窗口（0.5s）：条子被顶回 0 且窗口耗尽才静默散场。
 func tap(by, target_module) -> bool:
 	var d := of_target(target_module)
 	if d.is_empty():
@@ -155,16 +166,12 @@ func tap(by, target_module) -> bool:
 	# 守方停手的场：按 K 也不算（两边的冲量都不给）
 	if not attacking and not bool(d["defending"]):
 		return false
-	var q := 1.0
-	if attacking and d["channel"] == IntrusionRules.CHANNEL_WIRELESS:
-		var host = target_module.assembly
-		if host != null and is_instance_valid(host):
-			q = d["attacker"].link_quality_to(host)
-	var cap: float = by.hack_capacity() if attacking else 1.0
-	var share: float = _share(d) if attacking else 1.0
-	d["progress"] = IntrusionRules.tap(float(d["progress"]), d["channel"], q,
+	var cap: float = by.hack_capacity()
+	var share: float = 1.0 / float(_active_count(by))
+	d["progress"] = IntrusionRules.tap(float(d["progress"]),
 		1.0 if attacking else -1.0, cap, share)
 	d["taps"] = int(d["taps"]) + 1
+	d["window"] = IntrusionRules.WINDOW
 	return true
 
 
@@ -192,7 +199,7 @@ func sync_defense(body) -> void:
 			continue
 		var target = e["target"]
 		if target == null or not is_instance_valid(target):
-			target = body.controller_module
+			target = body.control_core()
 		if target == null or not is_instance_valid(target):
 			continue
 		if is_locked(target) or not of_target(target).is_empty():
@@ -204,6 +211,7 @@ func sync_defense(body) -> void:
 			"progress": 0.0,
 			"defending": true,
 			"taps": 0,
+			"window": 0.0,
 			"done": false,
 		})
 
@@ -222,8 +230,9 @@ func is_locked(m) -> bool:
 	return false
 
 
-## 逐帧推进。断链 / 关系失效 / 打满都在这里收场，不需要谁记得来关。
+## 逐帧推进。D12 罚锁先走一帧，断链 / 关系失效 / 打满 / 守方反推满都在这里收场。
 func tick(delta: float) -> void:
+	_tick_hack_locks(delta)
 	if duels.is_empty():
 		return
 	var keep: Array = []
@@ -233,51 +242,145 @@ func tick(delta: float) -> void:
 	duels = keep
 
 
+## D12 目标锁每帧递减；到期清掉守方核心引用（引用失效时锁也按时间照常到期）。
+func _tick_hack_locks(delta: float) -> void:
+	if host == null or not is_instance_valid(host):
+		return
+	for a in host.assemblies:
+		if not is_instance_valid(a):
+			continue
+		for m in a.modules:
+			if float(m.hack_lock_remaining) <= 0.0:
+				continue
+			m.hack_lock_remaining = maxf(0.0, float(m.hack_lock_remaining) - delta)
+			if m.hack_lock_remaining <= 0.0:
+				m.hack_lock_core = null
+
+
+## 守方反推满 / 攻方进攻失败：给目标一块 k 秒子树锁（0.0.6 D12 / `_grant_k_lock`）。
+func grant_lock(target, core) -> void:
+	if target == null or not is_instance_valid(target):
+		return
+	target.hack_lock_remaining = HACK_LOCK_SECONDS
+	target.hack_lock_core = core
+
+
 # ------------------------------------------------------------ 内部
 
 ## 推一场。返回 false = 这场结束（散场原因在这里全部消化掉）。
+## 推进口径照 0.0.6 `_advance_duel`：条子只被"出力"推动——攻方连打冲量
+## （`tap`，按键才有）、守方被动回拽（连续，叶软根难）。挂机条子自己往回漂，
+## 漂到 −1 就是守方反推满（罚锁）；停在 0 且在场窗口耗尽才静默散场（不罚锁）。
 func _step(d, delta: float) -> bool:
 	var target = d["target"]
 	if target == null or not is_instance_valid(target):
 		_drop_relation(d)
 		return false
-	var host = target.assembly
-	if host == null or not is_instance_valid(host) or not is_instance_valid(d["attacker"]):
+	var defender = target.assembly
+	if defender == null or not is_instance_valid(defender) or not is_instance_valid(d["attacker"]):
 		_drop_relation(d)
 		return false
 
 	var q := 1.0
 	if d["channel"] == IntrusionRules.CHANNEL_WIRELESS:
 		# 关系断了（超距 / 端点失效 / 攻方黑客被打瘫）不是"慢"，是这场不存在了
-		if not host.intrusion_live(d["attacker"]):
+		if not defender.intrusion_live(d["attacker"]):
 			_zero(d)
 			return false
-		q = d["attacker"].link_quality_to(host)
+		q = d["attacker"].link_quality_to(defender)
 		if IntrusionRules.is_broken(d["channel"], q):
 			_zero(d)
 			return false
 
-	var res: Dictionary = IntrusionRules.step(float(d["progress"]), delta, d["channel"], q,
-		_share(d), IntrusionRules.BASE_RATE * d["attacker"].hack_capacity(),
-		IntrusionRules.resistance(host.hacker_power(), bool(d["defending"])))
-	d["progress"] = float(res["progress"])
-	if bool(res["broken"]):
+	# 在场窗口：连打刷新（`tap`），不出力就耗尽
+	d["window"] = maxf(0.0, float(d.get("window", 0.0)) - delta)
+	# 结算先于回拽（0.0.6 的同一帧口径：冲量+回拽合起来再看输赢）——
+	# 连打把条子顶到顶的当帧必须结算，不能让守方回拽先把它拽回 0.997。
+	if float(d["progress"]) >= 1.0:
+		_finish(d, defender, target)
+		return false
+	# 守方反推满（0.0.6 D12 `_duel_win` 守方分支）：目标获 k 秒子树锁 + 关系断开
+	if float(d["progress"]) <= -1.0:
+		grant_lock(target, defender.control_core())
 		_zero(d)
 		return false
-	if float(d["progress"]) >= 1.0:
-		_finish(d, host, target)
+	# 静默散场（0.0.6：progress≈0 且窗口耗尽，只对攻方自己开的场）：
+	# 场散掉、**关系留着**、不罚锁——下次右键选中还能直接再开。
+	if absf(float(d["progress"])) <= 0.0001 and float(d.get("window", 0.0)) <= 0.0 \
+			and _is_player_attack(d):
 		return false
+	# 守方被动回拽：条子只被"出力"推动，挂机自己往回漂（叶软根难）
+	var res: Dictionary = IntrusionRules.step(float(d["progress"]), delta,
+		IntrusionRules.pull(_subtree_size(target), defender.hacker_power(),
+			float(target.hp_ratio()), bool(d["defending"])))
+	d["progress"] = float(res["progress"])
 	return true
 
 
-## 读条满了：被夺的那一块被**制服**（DISABLED，不掉血、不摧毁），
-## 走 lifecycle 的同一个出口，所以控制权/能力/染色全部自动跟着变。
-## 归属转移（被夺模块挂到攻方锚点）留到后续批次，这里只做"条子打满"这一个结果。
-func _finish(d, host, target) -> void:
+## 这一场是不是玩家自己发起的进攻（0.0.6 `Duel.is_attack`）：
+## 静默散场只给攻方玩家——守场停在这里只会被守方回拽顶向 −1，交给罚锁结算。
+func _is_player_attack(d) -> bool:
+	if host == null or not is_instance_valid(host):
+		return false
+	return is_instance_valid(host.player_assembly) and d["attacker"] == host.player_assembly
+
+
+## 被夺块的下游子树规模（0.0.6 `_subtree_size`）：叶 = 1，根 = 整棵。
+## D3 叶软根难——夺一片叶子容易，动摇整棵树难。
+func _subtree_size(m) -> int:
+	if m == null or not is_instance_valid(m):
+		return 1
+	var n := 1
+	var host = m.assembly
+	if host == null or not is_instance_valid(host):
+		return n
+	for x in host.modules:
+		if x != m and is_instance_valid(x) and x.connected_by == m:
+			n += _subtree_size(x)
+	return n
+
+
+## 读条满了：按 0.0.6 D4 落归属——非核心模块改挂攻方锚点（整棵子树一并换根），
+## 核心才走 `lifecycle.disable_core`（攻根，不掉血、不摧毁）。
+## 两种情况都**保留入侵关系**：链路是夺取边的物理依据，关系一断已夺模块就会回原主；
+## 让它靠 `_tick_intrusion` 在超距 / 端点损坏 / 主动撤销时才失效。
+func _finish(d, defender, target) -> void:
 	d["done"] = true
-	if host.lifecycle != null:
-		host.lifecycle.disable_core(host, target)
-	_drop_relation(d)
+	if target.def.is_core:
+		if defender.lifecycle != null:
+			defender.lifecycle.disable_core(defender, target)
+	else:
+		var anchor = _capture_anchor(d["attacker"])
+		if anchor != null:
+			target.connected_by = anchor
+			defender.bake(defender.modules)
+	# D2′ Scope：按新的 owner_root 重算全 frontier（攻方已夺子树的物理邻接 + 跳板 peer）。
+	if self.host != null and is_instance_valid(self.host) \
+			and is_instance_valid(self.host.player_assembly):
+		self.host.player_assembly.capture_scope = \
+			self.host.player_assembly.capture_frontier()
+
+
+## 夺取归属转移要挂到的「攻方锚点」（0.0.6 `_capture_anchor`）：
+## 强制对接捕获锚点 > 活黑客模块 > 任一活无线模块 > 控制核心。
+func _capture_anchor(attacker):
+	if is_instance_valid(attacker.capture_anchor):
+		return attacker.capture_anchor
+	var hack = _hacker_module(attacker)
+	if hack != null:
+		return hack
+	var wl = attacker.wireless_module()
+	if wl != null:
+		return wl
+	return attacker.control_core()
+
+
+func _hacker_module(attacker):
+	for e in attacker.abilities:
+		if e["ability"] is Abilities.Hacker \
+				and e["module"].is_active() and attacker.owns_module(e["module"]):
+			return e["module"]
+	return null
 
 
 ## 归零 + 散场（链路断了）。
@@ -302,26 +405,30 @@ func _drop_relation(d) -> void:
 	host.drop_intrusion(d["attacker"], target)
 
 
+## 我在出力的场数：攻 + 守都算（0.0.6 阶段 53 的 `n`）。
+## 停手的守场退出分母、算力让给别的场；连续推进与 K 连打共用这一份口径。
+func _active_count(by) -> int:
+	var n := 0
+	for x in duels:
+		var tgt = x["target"]
+		var target_host = tgt.assembly if tgt != null and is_instance_valid(tgt) else null
+		if x["attacker"] == by or (target_host == by and bool(x["defending"])):
+			n += 1
+	return maxi(n, 1)
+
+
 ## 攻方摊给这条的份额：一台车同时打几块就摊几份。
 ## 不摊的话多开一路等于凭空多一份算力（阶段 41 的均摊）。
 func _share(d) -> float:
-	var n := 0
-	for x in duels:
-		if x["attacker"] == d["attacker"]:
-			n += 1
-	return 1.0 / float(maxi(n, 1))
+	return 1.0 / float(_active_count(d["attacker"]))
 
 
 ## 把份额写回被攻方的入侵关系上：拓扑那边（父边 / 导电边）读的是那一份。
 func _sync_shares(attacker) -> void:
-	var n := 0
-	for d in duels:
-		if d["attacker"] == attacker:
-			n += 1
-	var share := 1.0 / float(maxi(n, 1))
 	for d in duels:
 		if d["attacker"] != attacker:
 			continue
+		var share := _share(d)
 		var target = d["target"]
 		if target == null or not is_instance_valid(target):
 			continue

@@ -914,9 +914,11 @@ func conducts(u, p) -> bool:
 		return true
 	if _wireless_edge_live(u, p):
 		return true
-	# 跨刚体入侵边（远程夺取 / 入侵链路）：双方装配体之间存在活入侵关系即导电。
+	# 跨刚体入侵边（远程夺取 / 入侵链路）：只看结构（两块无线模块还在、还在半径内），
+	# 与 `_tick_intrusion` 同源。被攻方核心被打掉（D6 攻根）不该把已夺模块吐回去。
 	if is_instance_valid(u.assembly) and is_instance_valid(p.assembly):
-		return u.assembly.has_intrusion_from(p.assembly) or p.assembly.has_intrusion_from(u.assembly)
+		return u.assembly.intrusion_link_alive(p.assembly) \
+			or p.assembly.intrusion_link_alive(u.assembly)
 	return false
 
 
@@ -1101,8 +1103,9 @@ func intrusion_live(attacker) -> bool:
 		return false
 	if not has_control_source():
 		return false
-	var mine = wireless_module()
-	var theirs = attacker.wireless_module()
+	# 端点就近配对：攻方先取"离我最近"的那块，我方再取"离它最近"的那块
+	var theirs = attacker.wireless_module(self)
+	var mine = wireless_module(theirs)
 	if mine == null or theirs == null:
 		return false
 	if not mine.is_active() or not theirs.is_active():
@@ -1155,8 +1158,8 @@ func drop_intrusion(by, target = null) -> void:
 
 
 ## 本车活着的黑客反制强度（没有黑客模块 = 0）。
-## 拔河的守方回拽直接读它：`IntrusionRules.resistance()` 就吃这一个数。
-## 与 `_hacker_active` 同一套判据（模块活着且仍归我），打瘫/被夺走立刻失效。
+## 拔河的守方回拽经 `IntrusionRules.pull()` 读它：与 `_hacker_active` 同一套判据
+## （模块活着且仍归我），打瘫/被夺走立刻失效。
 func hacker_power() -> float:
 	var p := 0.0
 	for e in abilities:
@@ -1181,8 +1184,8 @@ func hack_capacity() -> float:
 func intrusion_link_alive(attacker) -> bool:
 	if not is_instance_valid(attacker) or attacker == self:
 		return false
-	var mine = wireless_module()
-	var theirs = attacker.wireless_module()
+	var theirs = attacker.wireless_module(self)
+	var mine = wireless_module(theirs)
 	if mine == null or theirs == null:
 		return false
 	return wireless_in_range(mine, theirs)
@@ -1198,7 +1201,10 @@ func _tick_intrusion(_delta: float) -> void:
 	for e in intrusions:
 		if intrusion_link_alive(e["by"]):
 			keep.append(e)
-	intrusions = keep
+	if keep.size() != intrusions.size():
+		intrusions = keep
+		# D8/D11.3 断链回原主：夺取边没了入侵依据，重建时按物理邻接溯回原树。
+		refresh_links()
 
 
 ## 断开一条无线配对（D9′ 第 1 条）：清双向 peer；被配对一方自己的 parent 变 null。
@@ -1284,11 +1290,78 @@ func wireless_in_range(a, b) -> bool:
 ## 本装配体上第一块无线模块（没有返回 null）。
 ## **黑客模块也是无线模块**（用户口径：加强版无线模块，强制配对 + 基本无线功能全包），
 ## 所以它靠 `bank_size > 0` 走同一条路，不另开端点分支。
-func wireless_module():
+##
+## 端点优先级（0.0.6 口径）：**普通无线模块优先**——D2 起手点/链路端点 = 对方的
+## 无线模块（0.0.6 的"从中间开打"），黑客模块只在没有普通无线时兜底；
+## 同级多块且给了对端参照 `from`（装配体或模块）时取离对端最近的一块。
+func wireless_module(from = null):
+	var plain: Array = []
+	var banked: Array = []
 	for m in modules:
-		if m.is_active() and m.def.bank_size > 0:
-			return m
-	return null
+		if not m.is_active() or m.def.bank_size <= 0:
+			continue
+		var is_plain := true
+		for ab in m.def.abilities:
+			if ab is Abilities.Hacker:
+				is_plain = false
+				break
+		(plain if is_plain else banked).append(m)
+	var pool: Array = plain if not plain.is_empty() else banked
+	if pool.is_empty():
+		return null
+	if pool.size() == 1:
+		return pool[0]
+	var ref: Variant = _ref_pos(from)
+	if ref == null:
+		return pool[0]
+	var best = pool[0]
+	var best_d := INF
+	for m in pool:
+		var d: float = module_world_position(m).distance_squared_to(ref)
+		if d < best_d:
+			best_d = d
+			best = m
+	return best
+
+
+## 参照点解析：装配体 → 车位置；模块 → 模块世界坐标；无效 → null（退回首块）。
+func _ref_pos(x) -> Variant:
+	if x == null or not is_instance_valid(x):
+		return null
+	if x is Node2D:
+		return x.global_position
+	var asm = x.assembly
+	if asm == null or not is_instance_valid(asm):
+		return null
+	return asm.module_world_position(x)
+
+
+## 可夺取候选（D2′ frontier / 0.0.6 `_capture_frontier`）：
+## 全场已归我方（owner_root == 我方核心）的模块的**物理邻接**（`links`）里仍属敌方的节点，
+## 加上它们正常配对的对端无线模块（跳板）。
+## 跨刚体夺取之后归属沿 `connected_by` 走，所以必须全场扫，不能只看本刚体的模块。
+func capture_frontier() -> Array:
+	var me = control_core()
+	if me == null or not is_instance_valid(me):
+		return []
+	var out := {}
+	for b in _all_bodies:
+		if not is_instance_valid(b):
+			continue
+		for m in b.modules:
+			if owner_root(m) != me:
+				continue
+			for wr in m.links:
+				var n = wr.get_ref()
+				if n == null or out.has(n) or owner_root(n) == me:
+					continue
+				out[n] = true
+			var peer = m.get_state(&"peer", null)
+			if is_instance_valid(peer) and peer != m and not out.has(peer):
+				var pasm = peer.assembly
+				if is_instance_valid(pasm) and owner_root(peer) != me:
+					out[peer] = true
+	return out.keys()
 
 
 ## 电子战链路刷新节流（DESIGN §28.3）：每 `LINK_REFRESH` 秒一次。
@@ -1307,8 +1380,21 @@ func _tick_wireless_links(delta: float) -> void:
 ## 噪声取 `jam_sources_at()` 汇总的全局噪声场（干扰机 + EMP）。
 ## 没有无线模块 / 没有活配对 → 全 0，表示"不走无线"（本地驾驶据此零延迟）。
 func refresh_wireless_link() -> void:
-	var m = wireless_module()
-	var peer = m.get_state(&"peer", null) if m != null else null
+	# 多端点车（黑客 + 无线）：上行链路落在真正带配对的那一块；
+	# 没有任何活配对时回落到首块（全 0 读数，表示"不走无线"）。
+	var m = null
+	var peer = null
+	for cand in modules:
+		if not cand.is_active() or cand.def.bank_size <= 0:
+			continue
+		var p = cand.get_state(&"peer", null)
+		if is_instance_valid(p) and p.is_active():
+			m = cand
+			peer = p
+			break
+	if m == null:
+		m = wireless_module()
+		peer = m.get_state(&"peer", null) if m != null else null
 	if not is_instance_valid(peer) or not peer.is_active():
 		link_quality = 0.0
 		uplink_latency = 0.0
@@ -1326,8 +1412,9 @@ func refresh_wireless_link() -> void:
 func link_quality_to(other) -> float:
 	if not is_instance_valid(other) or other == self:
 		return 0.0
-	var mine = wireless_module()
-	var theirs = other.wireless_module()
+	# 与入侵链路同一条就近配对（`intrusion_live`）：读到的质量就是那条链路的质量
+	var theirs = other.wireless_module(self)
+	var mine = wireless_module(theirs)
 	if mine == null or theirs == null:
 		return 0.0
 	if not mine.is_active() or not theirs.is_active():
