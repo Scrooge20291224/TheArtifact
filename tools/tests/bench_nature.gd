@@ -9,8 +9,8 @@ const VisibilityScript = preload("res://engine/sim/rules/visibility.gd")
 func _init() -> void:
 	var sim = load("res://engine/sim/arena_sim.gd").new()
 	root.add_child(sim)
-	ContentResolverScript.set_level_file("res://tools/tests/terrain/levels/d_wall.json")
-	sim.load_level(&"d_wall")
+	ContentResolverScript.set_level_file("res://tools/tests/terrain/levels/wall_ballistic.json")
+	sim.load_level(&"wall_ballistic")
 	var nature = sim.nature
 	print("layers=", nature._layers.size(),
 		" height_layers=", nature.height_layers().size(),

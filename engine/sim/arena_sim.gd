@@ -35,6 +35,8 @@ const LevelLoaderScript = preload("res://game/prefabs/level_loader.gd")
 ## 重构后收进宿主构造——测试与 view 共用同一份，谁都不会漏接。
 const LifecycleServiceScript = preload("res://engine/sim/rules/lifecycle_service.gd")
 const CombatServiceScript = preload("res://engine/sim/rules/combat_service.gd")
+## 拔河读条（DESIGN §28.4）：旧 0.0.6 的 `game.duels`，进度归攻方。
+const DuelSetScript = preload("res://engine/sim/rules/duel_set.gd")
 
 ## 广播总线：系统互不持有引用，全部走这里。
 var bus: EventBusScript
@@ -50,6 +52,8 @@ var player_assembly = null
 ## 伤害结算（模块三态 / 分裂 / 解体）与弹体生成服务。
 var lifecycle = null
 var combat = null
+## 拔河读条：每场一条进度，攻守是同一场的两个视角（`engine/sim/rules/duel_set.gd`）。
+var duels = null
 ## 墙中心（loader 记账，感知/部署校验消费）。
 var _wall_centers: Array = []
 
@@ -85,6 +89,7 @@ func _init() -> void:
 	combat.bake = bake
 	combat.lifecycle = lifecycle
 	bus.bullet_requested.connect(combat.on_bullet_request)
+	duels = DuelSetScript.new()
 
 
 ## 从内容 JSON 加载一关（关卡表 data/levels.json 或单关文件 data/levels/<id>.json）。

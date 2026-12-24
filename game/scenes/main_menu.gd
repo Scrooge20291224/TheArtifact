@@ -11,6 +11,8 @@ extends Control
 
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const GameSession = preload("res://game/scenes/game_session.gd")
+## 单机进关也能选自己的车（DESIGN §23.9）：下拉列 `data/builds/*.json`（装配台产物）。
+const BuildFile = preload("res://game/prefabs/build_file.gd")
 ## 只为了调它的 static `reset_campaign()`（重置战役进度）。
 const StrategyMapScript = preload("res://game/scenes/strategy_map.gd")
 
@@ -34,6 +36,10 @@ var _list: ItemList
 var _status: Label
 var _open_btn: Button
 var _dialog: FileDialog
+## 载具下拉：第 0 项「出厂模板」，其余 = 装配台导出的 build 文件名。
+var _vehicle_opt: OptionButton
+## 下拉第 1 项起对应的 build 名字（下标 0 是「出厂模板」，没有名字）。
+var _vehicle_names: Array = []
 ## 重置战役的确认框：不可逆操作，误点一下就把整局战役打回起点。
 var _reset_dialog: ConfirmationDialog
 ## 清单条目：{id, label, external, path}。external = 用户点名的本地 JSON。
@@ -43,6 +49,7 @@ var _entries: Array = []
 func _ready() -> void:
 	_build_ui()
 	_refresh_list()
+	_refresh_vehicles()
 
 
 # ---------------------------------------------------------------- 界面
@@ -67,11 +74,30 @@ func _build_ui() -> void:
 	tip.position = Vector2(122, 104)
 	add_child(tip)
 
+	# 载具选择（DESIGN §23.9）：第 0 项出厂模板，其余是 `data/builds/*.json`。
+	# 装配台拼完导出，回到这里就能选到——进关时优先用这台车，不经过战役账本。
+	var vrow := HBoxContainer.new()
+	vrow.position = Vector2(120, 124)
+	vrow.add_theme_constant_override("separation", 10)
+	add_child(vrow)
+
+	var vlabel := Label.new()
+	vlabel.text = "载具"
+	vlabel.add_theme_font_size_override("font_size", 15)
+	vlabel.add_theme_color_override("font_color", C_DIM)
+	vrow.add_child(vlabel)
+
+	_vehicle_opt = OptionButton.new()
+	_vehicle_opt.custom_minimum_size = Vector2(320, 32)
+	_vehicle_opt.add_theme_font_size_override("font_size", 15)
+	_vehicle_opt.item_selected.connect(_on_vehicle_selected)
+	vrow.add_child(_vehicle_opt)
+
 	_list = ItemList.new()
 	_list.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_list.offset_left = 120
 	_list.offset_right = -120
-	_list.offset_top = 140
+	_list.offset_top = 176
 	_list.offset_bottom = -96
 	_list.add_theme_font_size_override("font_size", 17)
 	_list.item_selected.connect(func(_i: int) -> void: _on_start())
@@ -185,6 +211,49 @@ func _refresh_list() -> void:
 
 
 # ---------------------------------------------------------------- 动作
+
+## 载具下拉：现扫 `data/builds/*.json`（装配台产物）。选中的名字记进
+## `BuildFile.selected`，跨场景存活，进关时 `arena_view` 优先用它。
+## 选「出厂模板」= 清空，回落到关卡点名 / 战役编队 / 出厂 player_demo。
+func _refresh_vehicles() -> void:
+	if _vehicle_opt == null:
+		return
+	_vehicle_names.clear()
+	_vehicle_opt.clear()
+	_vehicle_opt.add_item("出厂模板")
+	for rel in ContentResolver.list_files(BuildFile.DIR):
+		if not rel.ends_with(".json"):
+			continue
+		var n := rel.get_file().get_basename()
+		_vehicle_names.append(n)
+		_vehicle_opt.add_item(n)
+	var sel := 0
+	var found := false
+	for i in _vehicle_names.size():
+		if String(_vehicle_names[i]) == BuildFile.selected:
+			sel = i + 1
+			found = true
+			break
+	# 上次选的那份已经不在了（删了 / 换机器）：清掉，别让一个不存在的名字一路传下去
+	if not found:
+		BuildFile.selected = ""
+	_vehicle_opt.select(sel)
+
+
+func _on_vehicle_selected(idx: int) -> void:
+	BuildFile.selected = "" if idx <= 0 else String(_vehicle_names[idx - 1])
+	if BuildFile.selected.is_empty():
+		_status.add_theme_color_override("font_color", C_DIM)
+		_status.text = "载具：出厂模板"
+		return
+	var bad := BuildFile.check(BuildFile.selected)
+	if bad.is_empty():
+		_status.add_theme_color_override("font_color", C_DIM)
+		_status.text = "载具：%s（%s）" % [BuildFile.selected, BuildFile.rel_path(BuildFile.selected)]
+	else:
+		_status.text = "载具 %s 不可用：%s" % [BuildFile.selected, bad]
+		_status.add_theme_color_override("font_color", Color(1.0, 0.75, 0.4))
+
 
 func _on_start() -> void:
 	var sel := _list.get_selected_items()

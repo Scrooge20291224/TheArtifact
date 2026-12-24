@@ -53,6 +53,14 @@
 			"module": "core:hull_hover",
 			"ai": "static",
 			"relation": "hostile"
+		},
+		{
+			"id": "pull_target",
+			"label": "拔河靶车（静止 · 敌对）",
+			"comment": "电子战手测脚手架（TESTPLAN 57-D）：player_demo 出厂清单 = 有核 + core:wl1_link，正好构成一条能入侵的链路。静止不还手、不移动，只当 U/K 的靶子。",
+			"vehicle": "player_demo",
+			"ai": "static",
+			"relation": "hostile"
 		}
 	]
 }

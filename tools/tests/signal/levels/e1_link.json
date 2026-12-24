@@ -1,0 +1,16 @@
+{
+	"schema": 1,
+	"comment": "E1 链路·平地（DESIGN §28.3）：两台带 core:wl1_link（wireless_range=620 → d0=310）的 player_demo 摆在同一水平线上，间距由测试脚本给（默认 310 = 半量程）。车不写进 npcs：它们不是敌人，是待测链路的两端，由脚本 bake 后摆位。本关只提供地形。",
+	"id": "e1_link",
+	"label": "E1 链路·平地",
+	"map": "e1_link",
+	"mode": "freeplay",
+	"regions": [
+		{"material": "ground", "rect": [-1200, -900, 2400, 1800]},
+		{"material": "wall_boundary", "rect": [-1200, -900, 2400, 40]},
+		{"material": "wall_boundary", "rect": [-1200, 860, 2400, 40]},
+		{"material": "wall_boundary", "rect": [-1200, -900, 40, 1800]},
+		{"material": "wall_boundary", "rect": [1160, -900, 40, 1800]}
+	],
+	"npcs": []
+}

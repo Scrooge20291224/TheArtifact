@@ -1,0 +1,10 @@
+{
+	"schema": 1,
+	"comment": "墙弹道测试专用关（随 wall_ballistic_unit 一起属于脚手架，删测试时可一并删）：直接引用正式地图 dock（第七码头），不带 NPC——弹体飞越/判挡要在真实墙数据上跑。墙高 100（maps.json 厂房墙统一满高），高抛榴弹（顶点 >100）应越墙，低伸榴弹（到墙时 <100）应撞墙引爆并打伤墙砖。原名 d_wall，2026-12-23 改名以标明归属。",
+	"id": "wall_ballistic",
+	"label": "墙弹道测试",
+	"map": "dock",
+	"mode": "freeplay",
+	"player_rot": 0,
+	"npcs": []
+}

@@ -132,6 +132,18 @@ var _fall_cd := 0.0
 ## 矮障碍重叠查询用的临时形状（复用，避免每帧 new）。
 var _low_query_shape: ConvexPolygonShape2D = null
 var nature = null
+
+# ---------------------------------------------------------------- 电子战链路（DESIGN §28）
+# 本刚体对外那条无线上行链路。只写读数，不消费——消费方（Human 延迟队列、
+# 黑客拔河）在后续步骤接，接之前这些值没有任何行为影响。
+const LINK_REFRESH := 0.25              # 刷新节流（秒）；建链/断链时立即刷一次
+var link_quality: float = 0.0           # 0 = 不走无线或未配对；1 = 满质量
+var uplink_latency: float = 0.0         # 毫秒；-1 = 断链
+var downlink_latency: float = 0.0       # 毫秒；预留（目前无模块消费）
+var _link_t: float = 0.0                # 刷新计时
+## 是否被**远端**遥控（舰桥 / 联机客户端 / 配对接管时置位）。
+## 延迟只作用于这种端：本车本地驾驶没有这条链路，`uplink_latency` 有值也不生效。
+var remote_controlled := false
 var lifecycle = null
 var bus = null
 ## 玩家槽位表：默认输入源要沿逻辑树找根核心，再取它绑定的槽位帧。
@@ -1132,6 +1144,36 @@ func add_intrusion(by, target = null, share := 1.0) -> void:
 	intrusions.append({"by": by, "target": target, "share": share})
 
 
+## 断开一条入侵关系（拔河打赢 / 链路被打断）。`target` 为空 = 清掉这台车在本体上的全部关系。
+func drop_intrusion(by, target = null) -> void:
+	var keep: Array = []
+	for e in intrusions:
+		if e["by"] == by and (target == null or e["target"] == target):
+			continue
+		keep.append(e)
+	intrusions = keep
+
+
+## 本车活着的黑客反制强度（没有黑客模块 = 0）。
+## 拔河的守方回拽直接读它：`IntrusionRules.resistance()` 就吃这一个数。
+## 与 `_hacker_active` 同一套判据（模块活着且仍归我），打瘫/被夺走立刻失效。
+func hacker_power() -> float:
+	var p := 0.0
+	for e in abilities:
+		if not (e["ability"] is Abilities.Hacker):
+			continue
+		if e["module"].is_active() and owns_module(e["module"]):
+			p += float(e["ability"].power)
+	return p
+
+
+## 攻方"按 K"能提供的总推进力（0.0.6 `_hack_capacity`）：1.0 = 光靠手速，
+## 每块还归我、还活着的黑客模块再加它的强度。多开一场就按场数均摊这份力——
+## "多目标更难"的唯一来源在这里，而不是给多目标单加惩罚。
+func hack_capacity() -> float:
+	return 1.0 + hacker_power()
+
+
 ## 入侵关系的**结构**是否还成立：只问两块无线模块还在不在、还在不在链路半径内。
 ## 与 `intrusion_live` 的区别：这里**不问**被攻方是否还有控制源。
 ## 已夺取的模块靠这条关系维系跨刚体的父边，被攻方核心被打掉（D6 攻根）
@@ -1240,11 +1282,118 @@ func wireless_in_range(a, b) -> bool:
 
 
 ## 本装配体上第一块无线模块（没有返回 null）。
+## **黑客模块也是无线模块**（用户口径：加强版无线模块，强制配对 + 基本无线功能全包），
+## 所以它靠 `bank_size > 0` 走同一条路，不另开端点分支。
 func wireless_module():
 	for m in modules:
 		if m.is_active() and m.def.bank_size > 0:
 			return m
 	return null
+
+
+## 电子战链路刷新节流（DESIGN §28.3）：每 `LINK_REFRESH` 秒一次。
+## 放在 `step_physics` 末尾调用，纯读——不影响任何既有行为。
+func _tick_wireless_links(delta: float) -> void:
+	_link_t += delta
+	if _link_t < LINK_REFRESH:
+		return
+	_link_t = 0.0
+	refresh_wireless_link()
+
+
+## 立即重算本刚体对外那条无线上行链路（配对 / 断链时调用，不等 0.25 s）。
+##
+## 口径（DESIGN §28.3）：`d0 = 量程/2`、遮挡按现有视线判据（无人机不豁免）、
+## 噪声取 `jam_sources_at()` 汇总的全局噪声场（干扰机 + EMP）。
+## 没有无线模块 / 没有活配对 → 全 0，表示"不走无线"（本地驾驶据此零延迟）。
+func refresh_wireless_link() -> void:
+	var m = wireless_module()
+	var peer = m.get_state(&"peer", null) if m != null else null
+	if not is_instance_valid(peer) or not peer.is_active():
+		link_quality = 0.0
+		uplink_latency = 0.0
+		downlink_latency = 0.0
+		return
+	var l: Dictionary = _link_readings(m, peer)
+	link_quality = float(l["quality"])
+	uplink_latency = float(l["uplink_latency"])
+	downlink_latency = float(l["downlink_latency"])
+
+
+## 本刚体到另一台装配体的无线链路质量（0–1，按**本车无线模块**当天线）。
+## 与 `refresh_wireless_link` 同一条公式、同一份噪声场，区别只在于**不要求 peer 配对**：
+## 黑客拔河（入侵链路）不是配对，攻击方也得能读到"自己这条链路有多好"（DESIGN §28.4）。
+func link_quality_to(other) -> float:
+	if not is_instance_valid(other) or other == self:
+		return 0.0
+	var mine = wireless_module()
+	var theirs = other.wireless_module()
+	if mine == null or theirs == null:
+		return 0.0
+	if not mine.is_active() or not theirs.is_active():
+		return 0.0
+	return float(_link_readings(mine, theirs)["quality"])
+
+
+## 一条无线上行链路的全部读数（DESIGN §28.3）。`mine` 是**接收端**：
+## 噪声按它到各干扰源的距离量，抗干扰取两端较小值。
+func _link_readings(mine, theirs) -> Dictionary:
+	var sf = preload("res://engine/sim/rules/signal_field.gd")
+	var pa := module_world_position(mine)
+	var pb := module_world_position(theirs)
+	var occ := 1.0
+	if nature != null:
+		var vis = preload("res://engine/sim/rules/visibility.gd")
+		if not vis.los_ok(nature, pa, pb):
+			occ = sf.OCCLUDED
+	# 抗干扰是接收端属性，而一条链路要两端都听得见才算通：取两端较小的那个。
+	var resist: float = minf(mine.def.jam_resist, theirs.def.jam_resist)
+	return sf.link(pa.distance_to(pb), _link_limit(mine, theirs) * 0.5,
+		mine.def.tx_power, occ, jam_sources_at(mine), resist)
+
+
+## 链路量程：两端取较小；一端为 0 表示该端不限距（与 `wireless_in_range` 同口径）。
+func _link_limit(a, b) -> float:
+	var ra: float = a.def.wireless_range
+	var rb: float = b.def.wireless_range
+	if ra > 0.0 and rb > 0.0:
+		return minf(ra, rb)
+	return maxf(ra, rb)
+
+
+# ---------------------------------------------------------------- 电子战噪声场（DESIGN §28.5）
+
+## 场上所有噪声源相对 `from_module` 的读数，`[{dist, power}]`，直接喂给 `SignalField.link()`。
+## 两个来源，**同一份噪声场**：
+##   1. 干扰机：`jam_power > 0` 的活模块，常开，按本车燃料供电（断油即从场上消失）；
+##   2. EMP：被打那块模块现有的干扰条 `jam`（0..1）直接当作这一帧的噪声功率——
+##      §28.5 定的"不新增第二套数值"，脉冲就是干扰条的抬升，`lifecycle.jam()` 的累积照旧。
+## 干扰是**全局**的（含自己人、含自己）：一台干扰机是双刃剑，不是"只坑敌人"的装置。
+static func jam_sources_at(from_module) -> Array:
+	var out: Array = []
+	if from_module == null or not is_instance_valid(from_module):
+		return out
+	var host = from_module.assembly
+	if host == null or not is_instance_valid(host):
+		return out
+	var at: Vector2 = host.module_world_position(from_module)
+	for b in _all_bodies:
+		if not is_instance_valid(b):
+			continue
+		# 断油：这台车见底的油箱不再给干扰机供电，它的噪声当场从场上消失
+		var gate: float = b._fuel_gate()
+		for m in b.modules:
+			if not m.is_active() and m.jam <= 0.0:
+				continue
+			var pw := 0.0
+			if m.is_active():
+				pw += m.def.jam_power * gate
+			# 停机（被打满）的模块仍然热着：EMP 的尾巴照常发声，直到干扰条回落归零
+			pw += m.jam
+			if pw <= 0.0:
+				continue
+			out.append({"dist": at.distance_to(b.module_world_position(m)), "power": pw})
+	return out
 
 
 ## 逻辑树范围：本刚体 + 沿活着的无线配对可达的其他刚体。
@@ -2921,6 +3070,8 @@ func step_physics(delta: float) -> void:
 	_tick_intrusion(delta)
 	# 链路超距/端点失效要当帧就生效：失控立刻停出力，不等谁发事件
 	_refresh_control()
+	# 电子战链路读数（DESIGN §28）：只写不消费，0.25 s 节流
+	_tick_wireless_links(delta)
 	_resolve_impacts()
 	# 无害析构（2026-12-22 用户定音）：直射弹的消亡不看时钟，看物理能力。
 	# ImpactRules.MIN_SPEED 是伤害公式的零伤线——低于它的命中恒为 0 伤害。
@@ -3148,6 +3299,19 @@ func _fuel_gate() -> float:
 	return 1.0 if fuel_left() > 0.0 else 0.0
 
 
+## 干扰机的"出力当量"（0..1）：常开、没有触发键，与推进共用同一个燃料桶。
+## 断油时归零——"断油即停止干扰"是 §28.4 的红线，不存在靠惯性继续压制。
+## 多处叠加后按 1 封顶：油耗曲线上限就是满推，装两台也不额外加罚。
+func jam_load() -> float:
+	var s := 0.0
+	for m in modules:
+		if m.is_active() and m.def.jam_power > 0.0:
+			s += m.def.jam_power
+	if s <= 0.0:
+		return 0.0
+	return clampf(s, 0.0, 1.0) * _fuel_gate()
+
+
 ## 油耗：按**实际出力比例**扣，且超线性（0.25x + 0.45x²）。
 ## 满推 1 秒烧 0.7 秒油；两成出力只烧 0.068 秒/秒，续航约 10 倍。
 ## 多油箱按各自余量等比例抽：不按容量摊，否则空箱先被抽干、满箱一直满着，
@@ -3156,7 +3320,7 @@ func _burn_fuel(delta: float) -> void:
 	var tanks := fuel_tanks()
 	if tanks.is_empty():
 		return
-	var out := maxf(_output_fraction, 0.0)
+	var out := clampf(maxf(_output_fraction, 0.0) + jam_load(), 0.0, 1.0)
 	if out <= 0.0:
 		return
 	var burn := (0.25 * out + 0.45 * out * out) * delta

@@ -19,12 +19,17 @@ const InputSourcesScript = preload("res://engine/sim/input/input_sources.gd")
 const VehiclePrefabsScript = preload("res://game/prefabs/vehicles.gd")
 const VisionViewScript = preload("res://engine/view/vision_view.gd")
 const SignalViewScript = preload("res://engine/view/signal_view.gd")
+## 电子战可视化：入侵链路虚线 + 拔河条（自己一层，每帧重绘）。
+const EwViewScript = preload("res://engine/view/ew_view.gd")
 const FxLayerScript = preload("res://engine/net/view/fx_layer.gd")
 const FxScript = preload("res://engine/net/view/fx.gd")
 const AbilitiesScript = preload("res://engine/sim/body/abilities.gd")
 const ModuleDefsScript = preload("res://game/prefabs/module_defs.gd")
 const GameSession = preload("res://game/scenes/game_session.gd")
 const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
+## 电子战入口（U 建入侵链 / K 连打）：通道常量与推进口径都在规则文件里，
+## 这里只负责"按哪个键、指哪块模块"。
+const IntrusionRulesScript = preload("res://engine/sim/rules/intrusion_rules.gd")
 ## 战略打击（DESIGN §25.14）：计划是会话，导演是关前阶段，两者都不属于 arena。
 const StrikePlanScript = preload("res://engine/strategy/strike_plan.gd")
 const StrikeMissionScript = preload("res://game/prefabs/strike_mission.gd")
@@ -37,8 +42,18 @@ const CampaignPlan = preload("res://engine/strategy/campaign_plan.gd")
 const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
 const FleetSpawn = preload("res://engine/strategy/fleet_spawn.gd")
 const DeployPlaceScript = preload("res://game/prefabs/deploy_place.gd")
+## 关卡点名的玩家载具（`player.build`）：装配台导出的 `data/builds/<名字>.json`。
+## 与单人战役账本是两条路——自定义关卡 / 多人房主建关由关卡自己说"这一局用哪台车"。
+const BuildFileScript = preload("res://game/prefabs/build_file.gd")
+const LevelLoaderScript = preload("res://game/prefabs/level_loader.gd")
+## 局内读数（DESIGN §17）：视图模型 + 出力控制台（燃料条 / 总出力 / 分模块限幅）。
+const ViewBuilderScript = preload("res://engine/view/model/view_builder.gd")
+const PowerConsoleScript = preload("res://engine/view/hud/power_console.gd")
 
 const MENU_SCENE := "res://game/scenes/main_menu.tscn"
+## U 的选取量程（0.0.6 原值 260）：不是无线量程，而是"伸手够得着"的距离。
+## 无线量程管链路成不成立，这个只管"站位太远就别让我误点"。
+const LINK_PICK_RANGE := 260.0
 ## 玩家载具出厂清单（vehicles.json）。以后舰队/车库接进来后这里换编队选择。
 const PLAYER_VEHICLE := &"player_demo"
 ## 地面采样步长：50px 一格，3000² 场地 = 3600 次采样，只在加载时算一次。
@@ -59,8 +74,17 @@ var _phase = null
 ## 关前阶段挂起世界（布场期间）：物理 / AI / 黑幕 / HUD 都停，画面归导演。
 var _world_suspended := false
 var _hud_layer: CanvasLayer = null
+var _power = null
+## 视图模型刷新节流：HUD 只念数字，不必每帧重建一份
+var _view_tick := 0.0
+var _model_name := ""
 var _vision = null
 var _signal = null
+## 电子战可视化层（入侵链路 / 拔河条），只读 `sim.duels`。
+var _ew = null
+## 临时提示（HUD 第二行，给 U/K 这类"按了没反应"一个说法）。
+var _hint := ""
+var _hint_t := 0.0
 var _player_vision := 0.0
 var _cam: Camera2D = null
 var _zoom := 0.8
@@ -131,6 +155,10 @@ func _ready() -> void:
 		_vision.radius = _player_vision
 	_signal = SignalViewScript.new()
 	_signal.setup(self, sim)
+	# 电子战可视化（链路虚线 / 拔河条）：只读 `sim.duels`，自己每帧重绘
+	_ew = EwViewScript.new()
+	_ew.setup(self, sim)
+	add_child(_ew)
 	# 爆炸圈 / 激光束：DamageNature 只往 Fx 全局表推条目，必须有 FxLayer 才画得出来。
 	# 层号在 FxLayer 里取 DrawLayers.FX_TOPMOST（> 黑幕 90），爆炸不会被阴影挡住。
 	FxScript.clear()
@@ -332,6 +360,21 @@ func suspend_world(on: bool) -> void:
 		_vision.fog_enabled = not on
 	if is_instance_valid(_hud_layer):
 		_hud_layer.visible = not on
+	if _power != null:
+		_power.visible = not on
+
+
+## 出力写路径：面板只管"滑条被拖到多少"，落点在这里（联机时改走命令通道）。
+func _set_output_scale(v: float) -> void:
+	var asm = sim.player_assembly
+	if is_instance_valid(asm):
+		asm.output_scale = v
+
+
+func _set_module_output(uid: int, v: float) -> void:
+	var asm = sim.player_assembly
+	if is_instance_valid(asm):
+		asm.module_output[uid] = v
 
 
 ## 布场结束（玩家按 Enter）：按落点生成随队载具，把镜头交还给玩家。
@@ -386,8 +429,14 @@ func _exit_tree() -> void:
 ## 玩家 = vehicles.json 的 player_demo 出厂清单烘焙成装配体，控制器挂车体核心。
 ## 必须赶在 load_level 之前：NPC 的 VisionAI 与出生点回写都读 host.player_assembly。
 func _spawn_player() -> void:
-	# 战役进关：玩家主控车 = 编队第一台（账本快照）；普通单人开局才回落到出厂模板。
-	var prefab: Dictionary = _campaign_prefab()
+	# 优先级：入口选的车（主菜单下拉）→ 关卡点名（player.build）→ 战役编队第一台 → 出厂模板。
+	# 前两条都是"玩家/关卡自己点名的装配台产物"（`data/builds/<名字>.json`），**不读单人账本**。
+	var prefab: Dictionary = _selected_build_prefab()
+	if prefab.is_empty():
+		prefab = _level_player_prefab()
+	if prefab.is_empty():
+		# 战役进关：玩家主控车 = 编队第一台（账本快照）；普通单人开局才回落到出厂模板。
+		prefab = _campaign_prefab()
 	if prefab.is_empty():
 		prefab = VehiclePrefabsScript.get_prefab(
 			PLAYER_VEHICLE, TypesScript.Faction.PLAYER)
@@ -414,11 +463,58 @@ func _spawn_player() -> void:
 	# 出厂接线（vehicles.json 的 wiring）：player_demo 默认把 hull.turn 接到
 	# hull.steer（MouseAim 输出）= 鼠标转向；在右下角信号面板点「默认」即切回键盘 A/D。
 	_player_vision = float(prefab.get("vision", 0.0))
+	_model_name = String(prefab.get("npc", prefab.get("base", PLAYER_VEHICLE)))
 	_apply_prefab_wiring(prefab, asm)
 	# 账本里的**模块状态**要落到场上那台车：打瘫的进关卡还是瘫的，打没的压根不装。
 	# 与装配间预览同一条路（`PlayerFleet.apply_rows`）。
 	if prefab.has("rows"):
 		PlayerFleet.apply_rows(asm, prefab["rows"])
+
+
+## 主菜单下拉选的车（`BuildFile.selected`，DESIGN §23.9）。
+## 空 / 文件不在 → 空字典并**静默**回落："没配过车"不是失败。
+func _selected_build_prefab() -> Dictionary:
+	var build_name := String(BuildFileScript.selected).strip_edges()
+	if build_name.is_empty() or not BuildFileScript.exists(build_name):
+		return {}
+	return _build_prefab(build_name, "入口选的载具", false)
+
+
+## 关卡里点名的玩家载具：`"player": {"build": "<名字>"}`。
+## `<名字>` 是装配台导出到 `data/builds/<名字>.json` 的那台车（默认名 `player`）。
+## 没有这个字段 / 读不出来 → 返回空，调用方回落到战役编队或出厂模板。
+func _level_player_prefab() -> Dictionary:
+	var lv: Dictionary = LevelLoaderScript.level_def(GameSession.level_id)
+	var pl = lv.get("player", null)
+	if not (pl is Dictionary):
+		return {}
+	var build_name := String((pl as Dictionary).get("build", "")).strip_edges()
+	if build_name.is_empty():
+		return {}
+	return _build_prefab(build_name, "关卡点名的载具", true)
+
+
+## build 名字 → prefab。`loud_missing` = 文件不在也报错：关卡写错了要喊出来，
+## 入口选的那份不在只当"没配过车"。坏文件一律报错并回落（BuildFile 的纪律：
+## 宁可开局报错，也不带半台车进战场）。
+func _build_prefab(build_name: String, what: String, loud_missing: bool) -> Dictionary:
+	if not BuildFileScript.exists(build_name):
+		if loud_missing:
+			push_error("[view] %s %s 不存在（%s）"
+				% [what, build_name, BuildFileScript.rel_path(build_name)])
+		return {}
+	var bad: String = BuildFileScript.check(build_name)
+	if not bad.is_empty():
+		push_error("[view] %s %s 不可用：%s（回落到下一档）" % [what, build_name, bad])
+		return {}
+	var prefab: Dictionary = BuildFileScript.load_build(build_name, TypesScript.Faction.PLAYER)
+	if prefab.is_empty():
+		push_error("[view] %s %s 读不出来（%s）"
+			% [what, build_name, BuildFileScript.rel_path(build_name)])
+		return {}
+	print("[view] 玩家载具 ← %s %s（%d 块模块）"
+		% [what, BuildFileScript.rel_path(build_name), (prefab.get("specs", []) as Array).size()])
+	return prefab
 
 
 func _apply_prefab_wiring(prefab: Dictionary, asm) -> void:
@@ -469,12 +565,19 @@ func _build_hud() -> void:
 	_hud = Label.new()
 	_hud.add_theme_font_size_override("font_size", 15)
 	_hud.add_theme_color_override("font_color", C_TEXT)
-	_hud.position = Vector2(18, 0)
 	_hud.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	_hud.offset_left = 18
-	_hud.offset_top = -34
+	_hud.offset_bottom = -8
+	# 多行状态从屏幕底线**向上**长：默认向下长的话，第二行就被裁到屏幕外，
+	# "拔河 xx%" 和 U/K 的提示永远看不见（实测踩过）。
+	_hud.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	_hud_layer.add_child(_hud)
 	_build_weapon_panel(_hud_layer)
+	# 左侧常驻出力控制台：燃料条 / 满推剩余秒数 / 总出力 / 分模块限幅
+	_power = PowerConsoleScript.new()
+	add_child(_power)
+	_power.on_output_scale = _set_output_scale
+	_power.on_module_output = _set_module_output
 
 
 ## 左下角武器面板：标题 + 每把武器一行 Button。行文本每帧刷新（模式状态），
@@ -588,7 +691,28 @@ func _update_status() -> void:
 	_hud.text = "速度 %4.0f px/s    地面高度 %5.1f    场上装配体 %d\n指针 (%.0f, %.0f)  地表高 %5.1f  %s  距离 %.0f  %s" % [
 		speed, h, sim.assemblies.size(),
 		mouse.x, mouse.y, sim.nature.height_at(mouse), reg_txt, dist, fire_txt]
+	# 拔河读条的文字版：条子还没画（那要一层带自己重绘节拍的画布），
+	# 但 U/K 必须有可读反馈，否则手动验收只能靠猜。
+	var duels := _duel_text()
+	if not duels.is_empty():
+		_hud.text += "\n" + duels
+	if _hint_t > 0.0 and not _hint.is_empty():
+		_hud.text += "\n" + _hint
 	_hud.add_theme_color_override("font_color", C_TEXT)
+
+
+## 玩家参与的拔河场（攻/守两种视角）压成一行。没有场返回空串。
+func _duel_text() -> String:
+	if sim == null or sim.duels == null or not is_instance_valid(sim.player_assembly):
+		return ""
+	var parts: Array = []
+	for d in sim.duels.of_body(sim.player_assembly):
+		var t = d["target"]
+		if t == null or not is_instance_valid(t):
+			continue
+		var role := "攻" if d["attacker"] == sim.player_assembly else "守"
+		parts.append("%s %s %.0f%%" % [role, String(t.def.id), float(d["progress"]) * 100.0])
+	return "拔河  " + " / ".join(parts) if not parts.is_empty() else ""
 
 
 # ---------------------------------------------------------------- 主循环
@@ -603,6 +727,12 @@ func _physics_process(delta: float) -> void:
 	# 布场期间世界挂起：物理 / AI / 读数都不推，只有导演在动（它自己管相机与放置）。
 	if _world_suspended:
 		return
+	# 视图模型每 0.1s 重建一次：HUD 只读纯数据，不直读刚体（联机时换成快照填同一份结构）
+	_view_tick += delta
+	if _power != null and _view_tick >= 0.1:
+		_view_tick = 0.0
+		_power.view = ViewBuilderScript.build(sim.player_assembly, {
+			"model_name": _model_name, "score": 0, "kills_goal": 0, "destroyed": 0})
 	# 控制器统一 tick：玩家 Human 与 NPC VisionAI 走同一个 InputSource 口。
 	# 旧 arena.gd 把这段揉在主循环里，重构后 view 层只做"每帧问一次"。
 	# 鼠标世界坐标：MouseAim 与瞄准口都读它，必须在 step_physics 之前刷新。
@@ -619,6 +749,12 @@ func _physics_process(delta: float) -> void:
 	sim.assemblies = sim.assemblies.filter(func(a): return is_instance_valid(a))
 	for a in sim.assemblies:
 		a.step_physics(delta)
+	# 拔河读条：装配体步进之后推——链路质量、守方回拽读的都是这一帧的现状。
+	# 断链 / 打满都在 `duels.tick` 里收场，漏这一步的表现是"按 K 有冲量、进度却不动"。
+	if sim.duels != null:
+		sim.duels.tick(delta)
+	if _hint_t > 0.0:
+		_hint_t = maxf(_hint_t - delta, 0.0)
 	if _vision != null:
 		_vision.update(delta, _zoom)
 	if _signal != null:
@@ -658,6 +794,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			# 全部能力，只有 can_aa 的武器会响应（单模式武器按了没效果）。
 			if is_instance_valid(sim.player_assembly):
 				sim.player_assembly.try_abilities(KEY_X)
+		elif k.physical_keycode == KEY_U or k.keycode == KEY_U:
+			_toggle_link()
+		elif k.physical_keycode == KEY_K or k.keycode == KEY_K:
+			_tap_intrusion()
 		elif k.physical_keycode == KEY_ESCAPE or k.keycode == KEY_ESCAPE:
 			InputSourcesScript.mouse_fire_held = false
 			get_tree().change_scene_to_file(MENU_SCENE)
@@ -667,6 +807,171 @@ func _set_zoom(v: float) -> void:
 	_zoom = clampf(v, 0.3, 2.5)
 	if is_instance_valid(_cam):
 		_cam.zoom = Vector2(_zoom, _zoom)
+
+
+# ---------------------------------------------------------------- 电子战入口（U 建链 / K 连打）
+
+## 指针下的模块。`foreign_only = true` 时跳过玩家自己的车（U 只能指敌人）。
+## 按模块多边形逐块判，不用物理查询：模块之间不互相碰撞，射线拿不到"是哪一块"。
+func _module_under_mouse(foreign_only := true):
+	if sim == null:
+		return null
+	var at := get_global_mouse_position()
+	for a in sim.assemblies:
+		if not is_instance_valid(a):
+			continue
+		if foreign_only and a == sim.player_assembly:
+			continue
+		for m in a.modules:
+			if not m.is_active():
+				continue
+			var inv: Transform2D = (a.global_transform * m.local_xform).affine_inverse()
+			if Geometry2D.is_point_in_polygon(inv * at, m.def.polygon):
+				return m
+	return null
+
+
+## U：无线 / 电子战的统一"就近 toggle"，**照 0.0.6 `_toggle_link` 原样搬**：
+## 指针指着一台 → 对它下手；否则 → 离我最近的那台（带无线模块的，或我建过入侵链的）。
+## 配对是"发起点 toggle 最近一个无线/黑客模块的状态"，不按类别排序——否则"靠近 B 建 B"
+## 会变成"先撤掉更近的 A"。
+func _toggle_link() -> void:
+	if sim == null or not is_instance_valid(sim.player_assembly):
+		return
+	var p = sim.player_assembly
+	var a = _assembly_under_mouse()
+	if a != null and a != p:
+		_toggle_link_with(a)
+		return
+	var target = _nearest_link_candidate()
+	if target == null:
+		_link_log("附近没有可操作的无线目标")
+		return
+	_toggle_link_with(target)
+
+
+## 世界点 → 那一块模块所属的装配体（点空地返回 null）。
+func _assembly_under_mouse():
+	var m = _module_under_mouse()
+	return null if m == null else m.assembly
+
+
+## 最近的可操作对象：我建的链、已配对、空闲件、能入侵的车**一视同仁**，只按距离排。
+func _nearest_link_candidate():
+	var p = sim.player_assembly
+	var best = null
+	var best_d := INF
+	for a in sim.assemblies:
+		if not is_instance_valid(a) or a == p or a.modules.is_empty():
+			continue
+		# 我建过链的也算候选——哪怕它的无线模块已经废了，这条关系仍然要能撤
+		if a.wireless_module() == null and a.intrusion_from(p) == null:
+			continue
+		var d: float = p.global_position.distance_to(a.global_position)
+		if d < best_d:
+			best_d = d
+			best = a
+	return best
+
+
+## 对某一台执行一次连 / 断（0.0.6 `_toggle_link_with` 的四支，语义一字不改）：
+## ① 我建的入侵链 → 撤销；② 已配对 → 断开；③ 空闲无核件 → 配对（遥控驾驶）；
+## ④ 有控制源 → 建强制入侵链（电子战），起手点固定为对方的无线模块（D2）。
+func _toggle_link_with(a) -> void:
+	var p = sim.player_assembly
+	var wl = a.wireless_module()
+	# ① 我建的入侵链 → 撤销
+	if a.intrusion_from(p) != null:
+		_erase_my_intrusions(a)
+		_link_log("已解除我方发起的入侵链路")
+		return
+	var mine = p.wireless_module()
+	# ② 已经和我的无线模块配对 → 断开（配对是发起方的契约，只有发起方能主动解）
+	if wl != null and mine != null and wl.get_state(&"peer", null) == mine:
+		a.unpair_wireless()
+		_link_log("已断开无线链路")
+		return
+	# ③ 空闲无核件 → 配对（配对完直接当车开，这是遥控驾驶，不是电子战）
+	if wl != null and not a.has_control_source() and wl.get_state(&"peer", null) == null:
+		if p.pair_wireless(wl):
+			_link_log("已配对无线链路 · 可以遥控驾驶")
+		else:
+			_link_log("配对失败：对方的无线模块不可用")
+		return
+	# ④ 有控制源（核心 / 正常配对遥控）→ 建强制入侵链（D11，跳板）
+	if sim.duels == null:
+		return
+	if p.hacker_power() <= 0.0:
+		_link_log("没有黑客模块：建不了渗透信道（只能防守）")
+		return
+	if wl == null:
+		_link_log("这台车没有可用的无线模块")
+		return
+	var d: float = p.global_position.distance_to(a.global_position)
+	if d > LINK_PICK_RANGE:
+		_link_log("太远了（%.0f / %.0f）：开近一点再按 U" % [d, LINK_PICK_RANGE])
+		return
+	var why := String(sim.duels.check_open(p, wl, IntrusionRulesScript.CHANNEL_WIRELESS))
+	if not why.is_empty():
+		_link_log(why)
+		return
+	if sim.duels.open(p, wl, IntrusionRulesScript.CHANNEL_WIRELESS).is_empty():
+		_link_log("入侵链路没建起来")
+		return
+	# 起手点（D2）：电子战只能先夺对方的无线模块
+	p.capture_scope = [wl]
+	_link_log("入侵链路已建立 · 连打 K 推进 · 再按 U 解除")
+
+
+## 撤销**我**打在某台车上的那条入侵关系。别的关系（别人的、它打我的）一概不动。
+func _erase_my_intrusions(a) -> void:
+	var p = sim.player_assembly
+	var entry = a.intrusion_from(p)
+	if entry == null:
+		return
+	a.intrusions.erase(entry)
+	# D8/D11.3 断链回原主：夺取边不再有入侵依据，重建时按物理邻接溯回原树。
+	a.refresh_links()
+	# D2′ 信道断 → 攻击 fail、Scope 清空。
+	if is_instance_valid(p):
+		p.capture_scope = []
+	# 读条跟着散场：这一台的场全部关掉
+	if sim.duels != null:
+		for d in sim.duels.duels.duplicate():
+			var t = d["target"]
+			if t != null and is_instance_valid(t) and t.assembly == a and d["attacker"] == p:
+				sim.duels.close(t)
+
+
+## U/K 的日志：屏幕上留一句，控制台也留一行——排查"按了没反应"先看输出面板。
+func _link_log(msg: String) -> void:
+	print("[link] ", msg)
+	_set_hint("U：%s" % msg, 3.0)
+
+
+## K：连打。指针指着的那块有场就打那块；否则打自己进度最高的那场。
+## 攻方按 K 推进，守方按 K 往回顶——同一份冲量，方向由"我是这场哪一头"决定。
+func _tap_intrusion() -> void:
+	if sim == null or sim.duels == null or not is_instance_valid(sim.player_assembly):
+		return
+	var p = sim.player_assembly
+	var m = _module_under_mouse(false)
+	if m == null or sim.duels.of_target(m).is_empty():
+		var d = sim.duels.active_of(p)
+		if d.is_empty():
+			_set_hint("K：现在没有正在拔河的模块（先按 U 建链）")
+			return
+		m = d["target"]
+	if m == null:
+		return
+	if not sim.duels.tap(p, m):
+		_set_hint("K：这块模块上没有拔河场")
+
+
+## 临时提示：HUD 第二行显示 `seconds` 秒（默认 3 秒）。
+func _set_hint(text: String, seconds := 3.0) -> void:
+	_hint = text
+	_hint_t = seconds
 
 
 # ---------------------------------------------------------------- 榴弹炮瞄准预览

@@ -19,8 +19,8 @@ const TypesScript = preload("res://engine/core/types.gd")
 const NatureBlockerScript = preload("res://engine/sim/world/nature_blocker.gd")
 const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
 ## 正式第七码头地图（dock），无 NPC——真实墙数据回归
-const LEVEL_FILE := "res://tools/tests/terrain/levels/d_wall.json"
-const LEVEL_ID := &"d_wall"
+const LEVEL_FILE := "res://tools/tests/terrain/levels/wall_ballistic.json"
+const LEVEL_ID := &"wall_ballistic"
 
 ## 第三堵墙（x∈[590,650] y∈[-150,150]）与检验点
 const PAST_WALL := 660.0

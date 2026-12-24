@@ -137,6 +137,25 @@ func _v2_arena_loop() -> void:
 	_ok(ov != null and String(ov["semantic"]) == "steer",
 		"出厂接线 hull.turn ← hull.steer（鼠标转向）；hull=%s ov=%s"
 			% [str(hull_mod.def.id if hull_mod != null else null), str(ov)])
+	# 出力控制台（DESIGN §17）：左侧常驻，只读视图模型；写回走两个回调
+	var power = view.get("_power")
+	_ok(power != null, "出力控制台已常驻（燃料条 + 总出力 + 分模块）")
+	if power != null:
+		var pv = power.get("view")
+		_ok(pv != null and bool(pv.has_vehicle), "视图模型读到焦点车")
+		if pv != null and bool(pv.has_vehicle):
+			_ok(pv.module_count == player.modules.size(),
+				"视图模型模块数 = 刚体模块数（%d）" % pv.module_count)
+			_ok(absf(float(pv.output_scale) - float(player.output_scale)) < 0.01,
+				"总出力读数跟随刚体（%.2f）" % float(pv.output_scale))
+			if bool(pv.has_fuel):
+				_ok(pv.fuel_ratio > 0.0 and pv.fuel_ratio <= 1.0,
+					"燃料比例在 (0,1]（%.2f）" % float(pv.fuel_ratio))
+			else:
+				_ok(true, "该车没油箱 → 面板显示“无油箱（不限燃料）”")
+		view._set_output_scale(0.5)
+		_ok(absf(float(player.output_scale) - 0.5) < 0.01, "总出力滑条写回刚体（0.50）")
+		view._set_output_scale(1.0)
 	view.queue_free()
 	await get_tree().process_frame
 

@@ -1,0 +1,20 @@
+{
+	"schema": 1,
+	"comment": "E5 黑客拔河判据表（TESTPLAN 57-D1..D4 · DESIGN §28.4）。一行 = 一种摆场 + 一条期望，加口径只改表。kind：rate 按秒推进 / tap 连打 N 次 / break 断链归零 / finish 打满结算。channel：wireless 远程入侵（U 建的链路，攻方吃 quality）/ capture 强制对接后的捕获拔河（双方都不吃）。link_dist 是两台车无线模块的距离（d0=310，310px → quality 0.50，620px → 0.20）；jammers 是在**攻方无线模块上**重合的干扰机台数（每台 0.35，global 噪声含自己）。defending=false = 守方停手（回拽归零），用来单独量攻方推进速率。target=hacker 表示目标车上带一块活黑客模块（回拽 0.6+0.8=1.4，硬推必输）。基准数值：攻方 0.8/秒、守方 0.6/秒、一次连打 0.08。",
+	"d0": 310,
+	"cases": [
+		{"name": "D1-1 基准：无干扰、守方停手 → 1 秒推 0.8", "kind": "rate", "channel": "wireless", "link_dist": 10, "jammers": 0, "defending": false, "start": 0.0, "seconds": 1.0, "expect_quality": 0.999, "expect_progress": 0.8, "tol": 0.02},
+		{"name": "D1-2 攻方 quality 0.5 → 推进减半（1 秒 0.4）", "kind": "rate", "channel": "wireless", "link_dist": 310, "jammers": 0, "defending": false, "start": 0.0, "seconds": 1.0, "expect_quality": 0.5, "expect_progress": 0.4, "tol": 0.02},
+		{"name": "D1-3 连打 5 次 @quality 1.0 → 0.40", "kind": "tap", "channel": "wireless", "link_dist": 10, "jammers": 0, "defending": true, "taps": 5, "expect_progress": 0.4, "tol": 0.02},
+		{"name": "D1-4 连打 5 次 @quality 0.5 → 0.20（次数不变，冲量减半）", "kind": "tap", "channel": "wireless", "link_dist": 310, "jammers": 0, "defending": true, "taps": 5, "expect_progress": 0.2, "tol": 0.02},
+		{"name": "D1-5 干扰到 0.15 且守方在抵抗 → 净推进为负（0.5 秒 −0.24）", "kind": "rate", "channel": "wireless", "link_dist": 310, "jammers": 1, "defending": true, "start": 0.5, "seconds": 0.5, "expect_quality": 0.15, "expect_progress": 0.26, "tol": 0.02},
+		{"name": "D2-1 守方不吃（无干扰 0.999）→ 净 0.199/秒", "kind": "rate", "channel": "wireless", "link_dist": 10, "jammers": 0, "defending": true, "start": 0.5, "seconds": 1.0, "expect_quality": 0.999, "expect_progress": 0.699, "tol": 0.02},
+		{"name": "D2-2 守方不吃（攻方 0.5）→ 净 −0.2/秒（守方 0.6 一分没削）", "kind": "rate", "channel": "wireless", "link_dist": 310, "jammers": 0, "defending": true, "start": 0.5, "seconds": 1.0, "expect_quality": 0.5, "expect_progress": 0.3, "tol": 0.02},
+		{"name": "D2-3 守方带黑客（回拽 1.4）：攻方满质量也倒退", "kind": "rate", "channel": "wireless", "link_dist": 10, "jammers": 0, "defending": true, "target": "hacker", "start": 0.5, "seconds": 0.25, "expect_progress": 0.35, "tol": 0.02},
+		{"name": "D3-1 捕获拔河 @quality 1.0 → 1 秒 0.8", "kind": "rate", "channel": "capture", "link_dist": 10, "jammers": 0, "defending": false, "start": 0.0, "seconds": 1.0, "expect_progress": 0.8, "tol": 0.02},
+		{"name": "D3-2 捕获拔河 @quality 0.5 → 仍是 0.8（物理通道不吃干扰）", "kind": "rate", "channel": "capture", "link_dist": 310, "jammers": 0, "defending": false, "start": 0.0, "seconds": 1.0, "expect_progress": 0.8, "tol": 0.02},
+		{"name": "D3-3 捕获拔河 + 干扰机贴脸 → 攻守速率都不变（0.5 → 0.7）", "kind": "rate", "channel": "capture", "link_dist": 310, "jammers": 1, "defending": true, "start": 0.5, "seconds": 1.0, "expect_quality": 0.15, "expect_progress": 0.7, "tol": 0.02},
+		{"name": "D4-1 攻方质量跌破 0.05 → 进度归零、关系断开", "kind": "break", "channel": "wireless", "link_dist": 620, "jammers": 1, "defending": false, "start": 0.6, "expect_quality": 0.0},
+		{"name": "D5-1 读条打满 → 那一块被制服（DISABLED，不掉血）", "kind": "finish", "channel": "capture", "link_dist": 10, "jammers": 0, "defending": false, "seconds": 2.0}
+	]
+}
