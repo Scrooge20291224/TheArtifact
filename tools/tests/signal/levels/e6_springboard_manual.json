@@ -1,6 +1,6 @@
 {
 	"schema": 1,
-	"comment": "E6 跳板手测场（TESTPLAN 57-F7 手测前置）：平地 + 边界墙。玩家起点 [0,0] 附近；右侧 200px 摆**中继子机**（relay_drone 载具，missing:[0] 去核 = 单块无主天线：0.0.6 口径无人机无核，是被遥控的空体）；再右侧 750px 摆**锚点车（pull_target = player_demo 载具，有核 + wl1_link，static AI = 有人但静止不还手，摆在 [640,0]：player_demo 的天线挂车尾、世界位置比装配体原点偏出约 114px，620 量程要按天线算）。2026-12-25 用户定音的世界观：有核 = 有人在驾驶（包括敌人），无人机无核——0.0.6 D9 配对判据（链路成立 = 只有一端有活跃核心）正是它的形式化，所以配对链 = 有核锚点车遥控无核子机（发起方 = 锚点侧）。两端都无核的配对同样会被 D9′ 拆掉，别摆成双无核。锚点不用母舰（2026-12-25 用户定音：母舰不该被轻松夺取）。几何：锚点距子机 550px ≤ 620（D9′ 超距会解除配对，物理腿必须待在量程内）；距玩家 750px > 620，玩家直连 U 够不着锚点——跳板是唯一路径。手测流程：①按 U 对子机（无核空体）建链 → K 连打夺下子机无线（归属转移、链路不断）→ ②右键选中锚点车的无线模块（scope 淡黄框会给出它）→ K 开打：链式信道固化为直接入侵，连打推进 → ③打满 = 锚点车无线归属转移（配对链路接管，0.0.6 同款）。注意：玩家车需要装配台导出的 hacker build（data/builds/player.json，与 e5_pull_manual 同一要求），回落出厂 player_demo 没有黑客模块打不了。启动：godot --path . --level tools/tests/signal/levels/e6_springboard_manual.json res://game/scenes/arena_view.tscn",
+	"comment": "E6 跳板手测场（TESTPLAN 57-F7 手测前置）：平地 + 边界墙。玩家起点 [0,0] 附近；右侧 200px 摆**中继子机**（relay_drone 载具，missing:[0] 去核 = 单块无主天线：0.0.6 口径无人机无核，是被遥控的空体）；再右侧 460px 摆**锚点车（pull_target = player_demo 载具，有核 + wl1_link，static AI = 有人但静止不还手，摆在 [460,0]：player_demo 的天线挂车尾、世界位置比装配体原点偏出约 114px，620 量程要按天线算）。2026-12-25 用户定音的世界观：有核 = 有人在驾驶（包括敌人），无人机无核——0.0.6 D9 配对判据（链路成立 = 只有一端有活跃核心）正是它的形式化，所以配对链 = 有核锚点车遥控无核子机（发起方 = 锚点侧）。两端都无核的配对同样会被 D9′ 拆掉，别摆成双无核。锚点不用母舰（2026-12-25 用户定音：母舰不该被轻松夺取）。几何：锚点距子机 260px ≤ 620（D9′ 超距会解除配对，物理腿必须待在量程内）；玩家天线↔锚点天线 604px ≤ 620（0.0.6 `intrusion_live` / `conducts` 按天线算量程，超距时跳板夺下的模块 `owner_root` 判空、`_capture_frontier` 为空，核心就进不了 scope）；玩家车↔锚点车 460px > LINK_PICK_RANGE(260)，直连 U 够不着锚点——跳板仍是唯一路径。手测流程：①按 U 对子机（无核空体）建链 → K 连打夺下子机无线（归属转移、链路不断）→ ②右键选中锚点车的无线模块（scope 淡黄框会给出它）→ K 开打：链式信道固化为直接入侵，连打推进 → ③打满 = 锚点车无线归属转移（配对链路接管，0.0.6 同款）→ ④沿 D2′ frontier 逐格右键 + K 夺下子模块，直到 demo_hull 核心进 scope → 右键核心 + K 打满 = 攻根 DISABLED。注意：玩家车需要装配台导出的 hacker build（data/builds/player.json，与 e5_pull_manual 同一要求），回落出厂 player_demo 没有黑客模块打不了。启动：godot --path . --level tools/tests/signal/levels/e6_springboard_manual.json res://game/scenes/arena_view.tscn",
 	"id": "e6_springboard_manual",
 	"label": "E6 跳板手测场",
 	"mode": "freeplay",
@@ -15,6 +15,6 @@
 	"npcs": [
 		{"npc": "relay_drone", "pos": [200, 0], "face": "center", "missing": [0],
 			"pair_with": {"kind": "npc", "index": 1}},
-		{"npc": "pull_target", "pos": [640, 0], "face": "center"}
+		{"npc": "pull_target", "pos": [460, 0], "face": "center"}
 	]
 }

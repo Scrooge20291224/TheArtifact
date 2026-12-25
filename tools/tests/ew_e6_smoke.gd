@@ -46,11 +46,17 @@ func _ready() -> void:
 			has_hacker = true
 	print("[e6_smoke] 玩家装了黑客模块 = %s（出厂回落没有，false 是预期）" % has_hacker)
 	_ok(not has_hacker, "出厂回落 player_demo 无黑客模块（提示玩家带 build 进场）")
-	# 几何：玩家 ↔ 子机 ≤ 620（能建链）；玩家 ↔ 锚点 > 620（直连 U 够不着，跳板是唯一路径）
+	# 几何：玩家 ↔ 子机 ≤ 620（能建链）；玩家天线 ↔ 锚点天线 ≤ 620（0.0.6 intrusion_live /
+	# conducts 按天线算量程，超距时跳板夺下的模块 owner_root 判空、D2′ frontier 为空，
+	# 核心就进不了候选集）；玩家车 ↔ 锚点车 > LINK_PICK_RANGE(260)（U 直连够不着，跳板是唯一路径）
 	var d_drone: float = p.global_position.distance_to(drone.module_world_position(drone_wl))
 	var d_anchor: float = p.global_position.distance_to(anchor.module_world_position(anchor_wl))
+	var d_anchor_body: float = p.global_position.distance_to(anchor.global_position)
 	_ok(d_drone <= 620.0, "玩家距子机 %.0f px ≤ 620（U 能建链）" % d_drone)
-	_ok(d_anchor > 620.0, "玩家距锚点 %.0f px > 620（直连 U 够不着，跳板是唯一路径）" % d_anchor)
+	_ok(d_anchor <= 620.0,
+		"玩家天线距锚点天线 %.0f px ≤ 620（跳板夺取后主权与 frontier 可维系）" % d_anchor)
+	_ok(d_anchor_body > 260.0,
+		"玩家车距锚点车 %.0f px > 260（直连 U 够不着，跳板是唯一路径）" % d_anchor_body)
 	# 物理腿在量程内：子机 ↔ 锚点 ≤ 620（D9′ 超距会解除配对）
 	var d_leg: float = drone.module_world_position(drone_wl).distance_to(
 		anchor.module_world_position(anchor_wl))
