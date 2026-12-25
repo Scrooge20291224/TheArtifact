@@ -914,11 +914,13 @@ func conducts(u, p) -> bool:
 		return true
 	if _wireless_edge_live(u, p):
 		return true
-	# 跨刚体入侵边（远程夺取 / 入侵链路）：只看结构（两块无线模块还在、还在半径内），
-	# 与 `_tick_intrusion` 同源。被攻方核心被打掉（D6 攻根）不该把已夺模块吐回去。
+	# 跨刚体入侵边（远程夺取 / 入侵链路）：双方装配体之间存在入侵**关系**即导电
+	# （0.0.6 原口径：`has_intrusion_from`）。关系的结构存续由 `_tick_intrusion`
+	# 每帧维护（超距 / 端点损坏 → 关系掉，这里自然断）；在关系还在期间，
+	# 已夺模块无论多远都归攻方——母舰跳板链夺来的模块就靠这一条维系归属。
 	if is_instance_valid(u.assembly) and is_instance_valid(p.assembly):
-		return u.assembly.intrusion_link_alive(p.assembly) \
-			or p.assembly.intrusion_link_alive(u.assembly)
+		return u.assembly.intrusion_from(p.assembly) != null \
+			or p.assembly.intrusion_from(u.assembly) != null
 	return false
 
 

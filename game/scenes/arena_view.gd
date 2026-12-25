@@ -85,6 +85,9 @@ var _ew = null
 ## 右键多选的"下一拳打谁"集合（0.0.6 `hijack_sel`，黄框）：
 ## 选中只是"下一拳的目标"，按 K 那一帧开成场后清空——开打后与选中无关，右键取消不了。
 var hijack_sel: Array = []
+## 鼠标悬停命中的模块（物理帧里算一次，悬浮层只读）与顶层悬浮层节点（0.0.6 HoverLayer）。
+var _hover_module = null
+var _hover_layer = null
 ## 临时提示（HUD 第二行，给 U/K 这类"按了没反应"一个说法）。
 var _hint := ""
 var _hint_t := 0.0
@@ -164,6 +167,10 @@ func _ready() -> void:
 	add_child(_ew)
 	# 黄框/红角标只读这里的选中集合：视图层不另存一份状态
 	_ew.host = self
+	# 悬浮归属提示 + 全场配对箭头（0.0.6 HoverLayer，顶层 z=100）
+	_hover_layer = HoverLayer.new()
+	_hover_layer.game = self
+	add_child(_hover_layer)
 	# 爆炸圈 / 激光束：DamageNature 只往 Fx 全局表推条目，必须有 FxLayer 才画得出来。
 	# 层号在 FxLayer 里取 DrawLayers.FX_TOPMOST（> 黑幕 90），爆炸不会被阴影挡住。
 	FxScript.clear()
@@ -752,6 +759,9 @@ func _physics_process(delta: float) -> void:
 		hijack_sel = hijack_sel.filter(func(m):
 			return is_instance_valid(m) and _is_hijackable(m) \
 				and sim.duels.of_target(m).is_empty())
+	# 悬停命中（0.0.6 `_update_hover_layer` 的输入）：不筛敌我，自己的模块也显示。
+	_hover_module = _module_at(get_global_mouse_position(), false)
+	_update_hover_layer()
 	for c in sim.controllers:
 		c.tick(delta)
 	# 装配体逐帧物理步进：推力、摩擦、能力、地形触探全在 step_physics 里。
@@ -854,6 +864,36 @@ func _module_at(at: Vector2, foreign_only := true):
 	return best
 
 
+## 鼠标指示：悬停到模块时在指针旁写"模块名 + 归属 + 血量"（0.0.6 同款）。
+## 归属看 `signal_source`（逻辑树写入者）：受控 = 我的写入者；敌方 = 别人的；
+## 无写入者 = 失根游离；已失效 = 模块死了。打模块的时候要能看出"还差几发"。
+func _update_hover_layer() -> void:
+	if _hover_layer == null:
+		return
+	var m = _hover_module
+	if m == null or not is_instance_valid(m) or m.def == null:
+		if _hover_layer.text != "":
+			_hover_layer.text = ""
+			_hover_layer.jam = 0.0
+		return
+	var tag := "受控"
+	if not m.is_active():
+		tag = "已失效"
+	elif m.assembly == null:
+		tag = "无写入者"
+	else:
+		var src = m.assembly.signal_source(m)
+		if src == null:
+			tag = "无写入者"
+		elif not is_instance_valid(sim.player_assembly) \
+				or src != sim.player_assembly.controller_module:
+			tag = "敌方"
+	var hp_now := int(round(maxf(float(m.hp), 0.0)))
+	var hp_max := int(round(maxf(float(m.def.hp), 0.0)))
+	_hover_layer.text = "%s  ·  %s  ·  HP %d/%d" % [String(m.def.id), tag, hp_now, hp_max]
+	_hover_layer.jam = clampf(float(m.jam), 0.0, 1.0)
+
+
 # ---------------------------------------------------------------- 右键：选目标 / 停手 / 原右键
 
 ## 右键落点（0.0.6 阶段 53 冻结语义，优先级）：
@@ -923,21 +963,12 @@ func _target_reachable(m) -> bool:
 	return asm.has_intrusion_from(p) or _springboard_reachable(m)
 
 
-## 跳板（B3/D2′）：m 是无线模块，它的正常配对对端已被我夺下且我那条链还活着。
+## 跳板（B3/D2′）：判据在 sim 层（`DuelSet.springboard_ok`），视图只问一句——
+## 开打资格、场续活、右键可达性用的是同一份，不会出现"能选却开不了场"。
 func _springboard_reachable(m) -> bool:
-	if m.def.bank_size <= 0:
+	if sim == null or sim.duels == null or not is_instance_valid(sim.player_assembly):
 		return false
-	var peer = m.get_state(&"peer", null)
-	if not is_instance_valid(peer) or peer == m:
-		return false
-	var pasm = peer.assembly
-	if not is_instance_valid(pasm):
-		return false
-	var p = sim.player_assembly
-	var my_core = p.control_core() if is_instance_valid(p) else null
-	if my_core == null:
-		return false
-	return pasm.owner_root(peer) == my_core and pasm.has_intrusion_from(p)
+	return sim.duels.springboard_ok(sim.player_assembly, m)
 
 
 ## U：无线 / 电子战的统一"就近 toggle"，**照 0.0.6 `_toggle_link` 原样搬**：
@@ -1336,3 +1367,90 @@ func _draw() -> void:
 		draw_line(muzzle, end_pt, Color(1.0, 0.32, 0.28, 0.9), 2.0)
 		draw_circle(end_pt, 7.0, Color(1.0, 0.32, 0.28, 0.22))
 		draw_arc(end_pt, 7.0, 0.0, TAU, 20, Color(1.0, 0.32, 0.28, 0.95), 2.0)
+
+
+## 悬浮指示层（0.0.6 HoverLayer，z=100 顶层）：两件事——
+##   ① 指针旁的悬停标签（模块名 · 归属 · HP + 干扰条），内容由 arena 每物理帧更新；
+##   ② **全场**跨刚体无线配对的绿色虚线箭头（0.0.6 `_draw` 2380-2413）：
+##      不只是玩家可达的那些——"母舰 ↔ 无人机"这种与自己无关的配对也必须看得见，
+##      否则读不出对方是不是靠遥控驱动机（57-F7 跳板场景尤其致命——
+##      看不到那条配对就不知道从哪儿跳）。方向 = 发起方。
+class HoverLayer extends Node2D:
+	var game = null
+	var text := ""
+	var jam := 0.0
+
+	func _ready() -> void:
+		z_index = 100
+
+	func _process(_delta: float) -> void:
+		# 每帧重绘：箭头端点跟着车动、归属标签跟着归属变，没有便宜的"脏了才画"判据。
+		queue_redraw()
+
+	func _draw() -> void:
+		if game == null or not is_instance_valid(game) or game.sim == null:
+			return
+		_draw_pairing_arrows()
+		if text == "":
+			return
+		var font := ThemeDB.fallback_font
+		var p := get_global_mouse_position() + Vector2(16.0, -8.0)
+		var sz := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13)
+		draw_rect(Rect2(p + Vector2(-5.0, -13.0), Vector2(sz.x + 10.0, 20.0)),
+			Color(0.0, 0.0, 0.0, 0.72), true)
+		draw_string(font, p, text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.95, 0.95, 0.90))
+		if jam > 0.0:
+			var bar := Rect2(p + Vector2(0.0, 8.0), Vector2(72.0, 4.0))
+			draw_rect(bar, Color(0.0, 0.0, 0.0, 0.65), true)
+			draw_rect(Rect2(bar.position, Vector2(bar.size.x * jam, bar.size.y)),
+				Color(1.0, 0.86, 0.30) if jam < 0.999 else Color(1.0, 0.35, 0.30), true)
+
+	## 全场无线配对箭头（0.0.6 原样）：绿色虚线，方向取发起方（`peer_initiator`），
+	## 量程外的配对不画（那种配对按 D9′ 本来就活不过下一帧）。
+	func _draw_pairing_arrows() -> void:
+		var seen := {}
+		for b in game.sim.assemblies:
+			if not is_instance_valid(b):
+				continue
+			for m in b.modules:
+				if not m.is_active():
+					continue
+				var peer = m.get_state(&"peer", null)
+				if not is_instance_valid(peer) or not peer.is_active():
+					continue
+				var other = peer.assembly
+				if other == null or other == b:
+					continue
+				if not b.wireless_in_range(m, peer):
+					continue
+				var ka := int(m.get_instance_id())
+				var kb := int(peer.get_instance_id())
+				var key := "%d|%d" % [mini(ka, kb), maxi(ka, kb)]
+				if seen.has(key):
+					continue
+				seen[key] = true
+				# 方向取发起方；没有标记的老配对按"m 这一侧发起"处理
+				var from_m = m
+				var to_m = peer
+				if not bool(m.get_state(&"peer_initiator", true)):
+					from_m = peer
+					to_m = m
+				_dashed_arrow(
+					from_m.assembly.module_world_position(from_m),
+					to_m.assembly.module_world_position(to_m),
+					Color(0.45, 0.95, 0.60, 0.80))
+
+	func _dashed_arrow(a: Vector2, b: Vector2, col: Color) -> void:
+		var d := b - a
+		var dist := d.length()
+		if dist < 10.0:
+			return
+		var dir := d / dist
+		var n := dir.orthogonal()
+		var t := 10.0
+		while t <= dist - 2.0:
+			var tip: Vector2 = a + dir * t
+			var back: Vector2 = tip - dir * 7.0
+			draw_line(back + n * 4.0, tip, col, 2.0)
+			draw_line(back - n * 4.0, tip, col, 2.0)
+			t += 22.0

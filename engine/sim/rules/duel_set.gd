@@ -92,14 +92,42 @@ func check_open(attacker, target_module, channel := IntrusionRules.CHANNEL_WIREL
 		return "攻方没有活核心"
 	if not host.has_control_source():
 		return "目标没有控制源（核心已瘫 / 链路已断）"
-	if theirs.get_state(&"peer", null) != null:
-		return "目标的无线模块正被配对占用"
-	var endpoint = attacker.wireless_module()
-	if not host.wireless_in_range(endpoint, theirs):
-		return "超出无线链路半径（%.0f px）" % maxf(endpoint.def.wireless_range, theirs.def.wireless_range)
+	# 跳板（0.0.6 B3/D2′）：目标无线模块的正常配对 peer 已被我夺下、且那条链还活着。
+	# 链式信道在 `open` 落盘成直接入侵（0.0.6 `_ensure_attack_channel`），所以这里
+	# 不再要求直连量程——被占用的 peer 正是我夺下的那块跳板。
+	if springboard_ok(attacker, target_module):
+		return ""
+	# 0.0.6 `_is_hijackable` 没有"配对占用"这道闸：**配对中的无线模块本来就是
+	# 合法的夺取目标**（跳板链的第一格就是它）。"已配对 → 断开"是 U 配对流程
+	# 自己的分支（`_toggle_link_with`），与开打资格无关。
+	if not attacker.wireless_in_range(attacker.wireless_module(), theirs):
+		return "超出无线链路半径（%.0f px）" % maxf(
+			attacker.wireless_module().def.wireless_range, theirs.def.wireless_range)
 	if not host.intrusion_live(attacker):
 		return "入侵链路不成立（端点失效或超出量程）"
 	return ""
+
+
+## 跳板（0.0.6 B3/D2′ `_springboard_reachable`）：target 是一块无线模块，
+## 它的正常配对 peer 已被攻方夺下（owner_root == 攻方核心），且 peer 所在的装配体
+## 还挂着攻方发起的活入侵关系。链 = 攻方 →（无线链路）→ 被夺的跳板 →（物理配对）→ 目标。
+## 落在 sim 层：开打资格（`check_open`）、场续活（`_step`）、右键可达性共用这一份判据。
+func springboard_ok(attacker, target_module) -> bool:
+	if not is_instance_valid(attacker) or target_module == null \
+			or not is_instance_valid(target_module):
+		return false
+	if target_module.def.bank_size <= 0:
+		return false
+	var peer = target_module.get_state(&"peer", null)
+	if not is_instance_valid(peer) or peer == target_module:
+		return false
+	var pasm = peer.assembly
+	if not is_instance_valid(pasm):
+		return false
+	var core = attacker.control_core()
+	if core == null:
+		return false
+	return pasm.owner_root(peer) == core and pasm.has_intrusion_from(attacker)
 
 
 ## 某块模块上的场（没有返回空字典）。
@@ -283,11 +311,21 @@ func _step(d, delta: float) -> bool:
 
 	var q := 1.0
 	if d["channel"] == IntrusionRules.CHANNEL_WIRELESS:
-		# 关系断了（超距 / 端点失效 / 攻方黑客被打瘫）不是"慢"，是这场不存在了
-		if not defender.intrusion_live(d["attacker"]):
+		# 通道存活（0.0.6 `_duel_channel_live` 攻方分支 = `_target_reachable`）：
+		# 直连链路活着，或跳板成立（目标无线模块的配对 peer 已被我夺下）。
+		# 两者都不成立才是"这场不存在了"——不是"慢"，当场散。
+		if defender.intrusion_live(d["attacker"]):
+			q = d["attacker"].link_quality_to(defender)
+		elif springboard_ok(d["attacker"], target):
+			# 跳板场的链路质量只算"我 → 被夺跳板"那一段：后一段是物理配对，不吃干扰；
+			# 跳板断链（超距 / 被打掉）时 springboard_ok 掉 false，走下面 else 散场。
+			var relay = target.get_state(&"peer", null)
+			q = d["attacker"].link_quality_to(relay.assembly) \
+					if is_instance_valid(relay) and is_instance_valid(relay.assembly) \
+					else 0.0
+		else:
 			_zero(d)
 			return false
-		q = d["attacker"].link_quality_to(defender)
 		if IntrusionRules.is_broken(d["channel"], q):
 			_zero(d)
 			return false

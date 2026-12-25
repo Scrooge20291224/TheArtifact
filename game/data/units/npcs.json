@@ -61,6 +61,14 @@
 			"vehicle": "player_demo",
 			"ai": "static",
 			"relation": "hostile"
+		},
+		{
+			"id": "relay_drone",
+			"label": "中继子机（静止 · 敌对）",
+			"comment": "电子战手测脚手架（TESTPLAN 57-F7）：relay_drone 载具 = drone_hull 核心 + core:wl1_link，没有武器。关卡里用 missing:[0] 把子机去核成单块无主天线（2026-12-25 用户定音：有核 = 有人在驾驶，无人机无核），用 pair_with 跟锚点车（pull_target，有核有人敌车）正常配对——正常配对只连无核游离体，构成 0.0.6 B3 链的物理腿：玩家 U/K 夺下子机天线 → 跳板入侵锚点车。",
+			"vehicle": "relay_drone",
+			"ai": "static",
+			"relation": "hostile"
 		}
 	]
 }

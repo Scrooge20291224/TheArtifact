@@ -53,7 +53,10 @@ static func pull(subtree_size: int, hacker_power: float, hp_ratio: float,
 		defending := true) -> float:
 	if not defending:
 		return 0.0
-	return (SHRUG * maxf(float(subtree_size), 1.0)
+	## 0.0.6 原口径（2026-12-25 用户定音撤销 PULL_SIZE_CAP 特例）："根最难"是刻意的——
+	## 母舰这种大体量就不该被轻松夺取；测试场要跳板终点就摆小体量单位，不给公式开洞。
+	var size: float = maxf(float(subtree_size), 1.0)
+	return (SHRUG * size
 		+ maxf(hacker_power, 0.0) * HACKER_RESIST_K) \
 		/ PULL_TIME * clampf(hp_ratio, 0.0, 1.0)
 

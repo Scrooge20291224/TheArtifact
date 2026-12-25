@@ -201,11 +201,53 @@ static func load_level(host, level_id: StringName, mode := "") -> Dictionary:
 			out["hunters"].append(rec["ai"])
 			out["hunter_asms"].append(rec["asm"])
 
+	_apply_pairings(lv, out)
 	_respawn_player(host, lv, map_res["spawns"], mode, out)
 	# 把这次加载的现场记录挂在 host 上：离开战术图时持久化要按它回写副本
 	# （哪面墙对应哪条区域、哪些事件已经触发过、哪些装配体是谁生的）。
 	host.set_meta(&"level_load", out)
 	return out
+
+
+## 编队预配对（关卡数据能力，2026-12-25）：hull / npc 的 placement 上写
+## `pair_with: {"kind": "hull"/"npc", "index": n}` → 这台装配体的无线模块
+## 与目标装配体的无线模块走 `pair_wireless` **正常配对**（双向 peer + 发起方向，
+## 不发入侵关系、不建拔河场）。这是 0.0.6 测试场里
+## `mother.pair_wireless(drone.wireless_module())` 那一步落到数据驱动关卡上：
+## 母舰子机 / 中继链这类"物理腿"由关卡作者摆出来，跑规则不靠脚本场。
+## 发起方 = `pair_with` 指向的那一台（母舰侧发起，0.0.6 同向——只有发起方能主动断开）。
+## 下标按同类 placement 数组的**加载顺序**数（生成失败被跳过的条目会错位——
+## 关卡作者摆的是能生成的场，错位时控制台有报错可查）。
+static func _apply_pairings(lv: Dictionary, out: Dictionary) -> void:
+	for kind in ["hulls", "npcs"]:
+		var placements: Array = lv.get(kind, [])
+		var spawned: Array = out[kind]
+		for i in range(mini(spawned.size(), placements.size())):
+			var p: Dictionary = placements[i]
+			if not p.has("pair_with"):
+				continue
+			var spec: Dictionary = p.get("pair_with", {})
+			var other_kind := String(spec.get("kind", ""))
+			# kind 用单数（"hull"/"npc"），加载表键是复数——这里归一
+			var table_key := other_kind + "s" if other_kind in ["hull", "npc"] else other_kind
+			var j := int(spec.get("index", -1))
+			var others: Array = out.get(table_key, [])
+			if j < 0 or j >= others.size():
+				push_error("[level] pair_with 指向不存在：kind=%s index=%d" % [other_kind, j])
+				continue
+			var a = spawned[i]["asm"]
+			var b = others[j]["asm"]
+			if a == null or b == null or not is_instance_valid(a) or not is_instance_valid(b):
+				continue
+			var wl_a = a.wireless_module()
+			var wl_b = b.wireless_module()
+			if wl_a == null or wl_b == null:
+				push_error("[level] pair_with 有一侧没有活着的无线模块，跳过")
+				continue
+			if b.pair_wireless(wl_a):
+				print("[level] 预配对：%s ↔ %s（发起方 = pair_with 侧）" % [wl_a, wl_b])
+			else:
+				push_error("[level] 预配对失败：%s ↔ %s" % [wl_a, wl_b])
 
 
 ## 允许驶出地图的大型载具（刚体 meta `out_of_bounds`，由母舰蓝图自己打）与场地边界免碰撞。

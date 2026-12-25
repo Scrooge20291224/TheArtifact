@@ -26,6 +26,8 @@ var _atk = null   # 攻方（玩家车 A）：hull + hacker + wl（算力 1.8）
 var _tgt = null   # 守方 B：hull + wl + aim（三块物理邻接，供 frontier 判据）
 var _tgt_h = null # 守方 B′：hull + hacker + wl（回拽 1.4）
 var _other = null # 另一台可入侵目标（用于两场并行均摊）
+var _ship = null  # 锚点替身：hull + wl（与无人机的 wl 正常配对，跳板场景的终点；
+                  # 2026-12-25 用户定音：大体量母舰不该被轻松夺取，测试终点用小体量单位）
 
 
 func _ready() -> void:
@@ -61,8 +63,9 @@ func _build() -> void:
 	_tgt = _spawn([hull, wl, aim])
 	_tgt_h = _spawn([hull, hack, wl])
 	_other = _spawn([hull, wl])
+	_ship = _spawn([hull, wl])
 	# 工装摆位是偏离的（为量链路距离），手动补物理邻接 links 供 D2′ frontier 与归属上溯判据
-	for b in [_atk, _tgt, _tgt_h, _other]:
+	for b in [_atk, _tgt, _tgt_h, _other, _ship]:
 		for i in range(1, b.modules.size()):
 			_arena.bake.link(b.modules[0], b.modules[i])
 	for b in [_atk, _tgt, _tgt_h, _other]:
@@ -87,12 +90,14 @@ func _run() -> void:
 	_t6_frontier_scope_after_capture()
 	_reset()
 	_t7_broken_link_restores_topology()
+	_reset()
+	_t8_springboard_chain_channel()
 
 
 func _reset() -> void:
 	_arena.sim.duels.clear()
 	_arena.hijack_sel.clear()
-	for b in [_atk, _tgt, _tgt_h, _other]:
+	for b in [_atk, _tgt, _tgt_h, _other, _ship]:
 		b.intrusions.clear()
 		b.capture_scope.clear()
 		for m in b.modules:
@@ -104,6 +109,7 @@ func _reset() -> void:
 	_place(_tgt, Vector2(80.0, 0.0))
 	_place(_tgt_h, Vector2(0.0, -80.0))
 	_place(_other, Vector2(-80.0, 0.0))
+	_place(_ship, Vector2(900.0, 0.0))
 
 
 ## ① U 只建渗透信道 + D2 起手点 scope=[wl]，不直接开打；K 才开第一场。
@@ -237,6 +243,54 @@ func _t7_broken_link_restores_topology() -> void:
 	_tgt._tick_intrusion(0.0)
 	_check(_tgt.intrusion_from(_atk) == null, "超距 → 入侵关系自然失效")
 	_check(_tgt.owner_root(wl) == _tgt.control_core(), "断链回原主：wl 重归守方核心")
+
+
+## ⑧ 跳板落盘（0.0.6 B3/D2′ `_ensure_attack_channel`）：夺下无人机的无线模块后，
+## 锚点车无线模块（它的正常配对 peer、超出直连量程）经链式信道可选中、可开打、可夺取；
+## 跳板断链 → 跳板场散场。
+func _t8_springboard_chain_channel() -> void:
+	var a = _arena.sim.duels
+	var drone_wl = _tgt.wireless_module()
+	var ship_wl = _ship.wireless_module()
+	_check(not _ship.intrusion_live(_atk), "锚点车在直连量程外，直连链路不成立")
+	_check(_tgt.pair_wireless(ship_wl), "无人机 wl ↔ 锚点车 wl 正常配对（跳板的物理腿）")
+	# 先夺下无人机的无线模块（真实 K 流程：U 建链把 wl 放进选中集，K 开打并清空选中）
+	_arena._toggle_link_with(_tgt)
+	_arena._tap_intrusion()
+	var d = a.of_target(drone_wl)
+	_check(not d.is_empty(), "跳板链第一格：无人机 wl 开打")
+	d["progress"] = 0.9
+	a.tap(_atk, drone_wl)
+	for _i in 10:
+		a.tick(DT)
+	_check(_tgt.owner_root(drone_wl) == _atk.control_core(), "跳板已夺下：无人机 wl 归攻方")
+	_check(_atk.capture_scope.has(ship_wl), "D2′ frontier 含跳板对端（锚点车 wl）")
+	# 右键选中母舰 wl + 按 K：链式信道固化成直接入侵并开打
+	_arena._try_right_click(_ship.module_world_position(ship_wl))
+	_check(_arena.hijack_sel == [ship_wl], "跳板目标可右键选中（reachability 含跳板）")
+	_arena._tap_intrusion()
+	var d2 = a.of_target(ship_wl)
+	_check(not d2.is_empty(), "跳板场开成（check_open 放行链式信道）")
+	_check(_ship.intrusion_from(_atk) != null,
+		"0.0.6 _ensure_attack_channel：链式信道落盘成直接入侵")
+	# 通道按跳板续活：连打推进、不会第一帧被散掉
+	a.tap(_atk, ship_wl)
+	_check(float(d2["progress"]) > 0.0, "跳板场连打推进（进度 %.3f）" % float(d2["progress"]))
+	for _i in 5:
+		a.tick(DT)
+	_check(not a.of_target(ship_wl).is_empty(), "跳板场续活（0.0.6 _duel_channel_live）")
+	# 打满结算：母舰 wl 归攻方
+	d2["progress"] = 0.9
+	a.tap(_atk, ship_wl)
+	for _i in 10:
+		a.tick(DT)
+	_check(_ship.owner_root(ship_wl) == _atk.control_core(), "跳板夺取结算：锚点车 wl 归攻方")
+	# 跳板断链（无人机超距 → 关系失效）→ 跳板场不再成立
+	_place(_tgt, Vector2(900.0, 900.0))
+	_tgt._tick_intrusion(0.0)
+	for _i in 5:
+		a.tick(DT)
+	_check(a.of_target(ship_wl).is_empty(), "跳板断链 → 跳板场散场")
 
 
 func _spawn(defs: Array):
