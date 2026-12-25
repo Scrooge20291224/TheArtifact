@@ -86,6 +86,7 @@ var _hover_layer = null
 ## 临时提示（HUD 第二行，给 U/K 这类"按了没反应"一个说法）。
 var _hint := ""
 var _link_log_lines: Array = []
+var _pulse := 0.0
 var _hint_t := 0.0
 var _player_vision := 0.0
 var _cam: Camera2D = null
@@ -723,6 +724,7 @@ func _duel_text() -> String:
 func _physics_process(delta: float) -> void:
 	if sim == null:
 		return
+	_pulse += delta
 	# 关前导演（观瞄 / 观测打击）：它接管的只是输入与相机，物理照常推——
 	# 导弹要飞、NPC 要动，都得靠下面这一段。
 	if _phase != null:
@@ -1444,6 +1446,11 @@ func _draw() -> void:
 	if not sim.duels.is_empty() and not _ew_blocked():
 		_draw_duel_bars()
 	_draw_link_arrows()
+	_draw_jam()
+	# 0.0.6 dock_demo `_draw()`：电子战被内容层屏蔽时，归属旗 / 入侵链路 / 选中框一律不画；
+	# EMP 干扰条不属于电子战，照画。
+	if not _ew_blocked():
+		_draw_hijack()
 	_draw_fulton()
 	# 瞄准预览：白线 = 意图（炮口 → 鼠标投影），红线 = 弹道实际终点（障碍拦截线）
 	var preview := _howitzer_aim if not _howitzer_aim.is_empty() else _direct_aim
@@ -1457,16 +1464,25 @@ func _draw() -> void:
 		draw_arc(end_pt, 7.0, 0.0, TAU, 20, Color(1.0, 0.32, 0.28, 0.95), 2.0)
 
 
-## 悬浮指示层（0.0.6 HoverLayer，z=100 顶层）：两件事——
-##   ① 指针旁的悬停标签（模块名 · 归属 · HP + 干扰条），内容由 arena 每物理帧更新；
-##   ② **全场**跨刚体无线配对的绿色虚线箭头（0.0.6 `_draw` 2380-2413）：
-##      不只是玩家可达的那些——"母舰 ↔ 无人机"这种与自己无关的配对也必须看得见，
-##      否则读不出对方是不是靠遥控驱动机（57-F7 跳板场景尤其致命——
-##      看不到那条配对就不知道从哪儿跳）。方向 = 发起方。
+## 悬浮指示层（0.0.6 `arena.gd` HoverLayer 原文，z=100 顶层）：
+##   ① 逻辑树箭头（父→子，按父模块 uid 定色，确定性不闪烁）——夺取后归属一眼可读；
+##   ② 指针旁的悬停标签（模块名 · 归属 · HP + 干扰条），内容由 arena 每物理帧更新。
+## 全场无线配对绿色虚线箭头 / 入侵橙色箭头已由 0.0.6 `_draw_link_arrows` 在底层绘制，
+## 不在这里重复画（0.0.5 自研的 `_draw_pairing_arrows` 已作废）。
 class HoverLayer extends Node2D:
-	var game = null
 	var text := ""
 	var jam := 0.0
+	var game = null
+	## 逻辑树箭头的固定高对比色板：和车体/靶子的 HSV 散列 tint 刻意错开，避免撞色。
+	const ARROW_COLORS := [
+		Color(1.0, 0.30, 0.30),
+		Color(1.0, 0.62, 0.18),
+		Color(0.95, 0.85, 0.20),
+		Color(0.28, 0.90, 0.40),
+		Color(0.25, 0.80, 1.0),
+		Color(0.55, 0.45, 1.0),
+		Color(1.0, 0.35, 0.90),
+	]
 
 	func _ready() -> void:
 		z_index = 100
@@ -1476,9 +1492,7 @@ class HoverLayer extends Node2D:
 		queue_redraw()
 
 	func _draw() -> void:
-		if game == null or not is_instance_valid(game) or game.sim == null:
-			return
-		_draw_pairing_arrows()
+		_draw_tree_arrows()
 		if text == "":
 			return
 		var font := ThemeDB.fallback_font
@@ -1493,59 +1507,33 @@ class HoverLayer extends Node2D:
 			draw_rect(Rect2(bar.position, Vector2(bar.size.x * jam, bar.size.y)),
 				Color(1.0, 0.86, 0.30) if jam < 0.999 else Color(1.0, 0.35, 0.30), true)
 
-	## 全场无线配对箭头（0.0.6 原样）：绿色虚线，方向取发起方（`peer_initiator`），
-	## 量程外的配对不画（那种配对按 D9′ 本来就活不过下一帧）。
-	func _draw_pairing_arrows() -> void:
-		var seen := {}
-		for b in game.sim.assemblies:
-			if not is_instance_valid(b):
-				continue
-			for m in b.modules:
-				# 0.0.6 `_draw_link_arrows` 原样：只认 is_active——EMP 打满的无线
-				# 模块当帧不画（干扰只是暂时的，配对结构由 _prune_dead_peers 的
-				# is_live 判据保住，干扰退去箭头原样回来）。箭头永远锚在
-				# m ↔ m.peer 两块真实无线/黑客模块之间，不做任何重选。
-				if not m.is_active():
-					continue
-				var peer = m.get_state(&"peer", null)
-				if not is_instance_valid(peer) or not peer.is_active():
-					continue
-				var other = peer.assembly
-				if other == null or other == b:
-					continue
-				if not b.wireless_in_range(m, peer):
-					continue
-				var ka := int(m.get_instance_id())
-				var kb := int(peer.get_instance_id())
-				var key := "%d|%d" % [mini(ka, kb), maxi(ka, kb)]
-				if seen.has(key):
-					continue
-				seen[key] = true
-				# 方向取发起方；没有标记的老配对按"m 这一侧发起"处理
-				var from_m = m
-				var to_m = peer
-				if not bool(m.get_state(&"peer_initiator", true)):
-					from_m = peer
-					to_m = m
-				_dashed_arrow(
-					from_m.assembly.module_world_position(from_m),
-					to_m.assembly.module_world_position(to_m),
-					Color(0.45, 0.95, 0.60, 0.80))
-
-	func _dashed_arrow(a: Vector2, b: Vector2, col: Color) -> void:
-		var d := b - a
-		var dist := d.length()
-		if dist < 10.0:
+	## 逻辑树箭头：从父指向子；每段父子关系按父模块 uid 取不同颜色（确定性散列，不闪烁）。
+	func _draw_tree_arrows() -> void:
+		if game == null or not is_instance_valid(game):
 			return
-		var dir := d / dist
-		var n := dir.orthogonal()
-		var t := 10.0
-		while t <= dist - 2.0:
-			var tip: Vector2 = a + dir * t
-			var back: Vector2 = tip - dir * 7.0
-			draw_line(back + n * 4.0, tip, col, 2.0)
-			draw_line(back - n * 4.0, tip, col, 2.0)
-			t += 22.0
+		for a in game.assemblies:
+			if not is_instance_valid(a):
+				continue
+			for m in a.modules:
+				var p = m.connected_by
+				if p == null or not is_instance_valid(p) or p.assembly != a:
+					continue
+				var col: Color = ARROW_COLORS[posmod(p.uid, ARROW_COLORS.size())]
+				var from: Vector2 = a.global_transform * p.local_xform.origin
+				var to: Vector2 = a.global_transform * m.local_xform.origin
+				var d := to - from
+				var dist := d.length()
+				if dist < 10.0:
+					continue
+				var dir := d / dist
+				var n := dir.orthogonal()
+				var t := 10.0
+				while t <= dist - 2.0:
+					var tip: Vector2 = from + dir * t
+					var back: Vector2 = tip - dir * 7.0
+					draw_line(back + n * 4.0, tip, col, 2.0)
+					draw_line(back - n * 4.0, tip, col, 2.0)
+					t += 22.0
 
 
 
@@ -2823,3 +2811,192 @@ var _fulton_flash: Array = []
 var _shield_asms: Array = []
 var caps = null
 var _orbit_uav = null
+
+# ---------------------------------------------------------------- 电子战手测绘图（0.0.6 dock_demo.gd 原文搬运）
+## 来源：0.0.6 `tools/testbench/dock_demo.gd` 的 `_draw()` / `_draw_jam` / `_draw_hijack` /
+## `_draw_intrusion_links` / `_draw_arrow_chain` / `_captured_by_player` / `_captured_by_foe` /
+## `_foreign_active_modules`。机械适配：`host.` 去掉（本视图即 host）、
+## `host.assemblies/player_assembly/duels` → `sim.*`、`Types.` → `TypesScript.`。
+## 拔河条不重复搬：0.0.6 `arena.gd` 的 `_draw_duel_bars()` 已在本视图 `_draw()` 里画。
+func _draw_jam() -> void:
+	for a in sim.assemblies:
+		if not is_instance_valid(a) or a.modules.is_empty():
+			continue
+		for m in a.modules:
+			if m.jam <= 0.0:
+				continue
+			var p: Vector2 = a.module_world_position(m) + Vector2(0.0, -26.0)
+			var w := 36.0
+			draw_rect(Rect2(p - Vector2(w * 0.5, 3.0), Vector2(w, 6.0)), Color(0.08, 0.08, 0.10, 0.85))
+			var fill: Color = Color(0.95, 0.75, 0.2) if m.jam < 1.0 else Color(0.95, 0.28, 0.22)
+			draw_rect(Rect2(p - Vector2(w * 0.5, 3.0), Vector2(w * m.jam, 6.0)), fill)
+			if m.jam >= 1.0:
+				draw_circle(a.module_world_position(m), 22.0, Color(0.95, 0.28, 0.22, 0.9), false, 2.0)
+
+
+func _draw_intrusion_links() -> void:
+	# 先按"无线模块对"分组：同一条链可能只画一次，也可能正反各一条
+	var groups := {}
+	for a in sim.assemblies:
+		if not is_instance_valid(a):
+			continue
+		for e in a.intrusions:
+			var attacker = e["by"]
+			if not is_instance_valid(attacker) or not a.intrusion_live(attacker):
+				continue
+			var mine = a.wireless_module()
+			var theirs = attacker.wireless_module()
+			if mine == null or theirs == null:
+				continue
+			var key := "%d-%d" % [mini(mine.uid, theirs.uid), maxi(mine.uid, theirs.uid)]
+			if not groups.has(key):
+				groups[key] = []
+			# [被入侵方无线, 攻方无线, 偏移方向]；方向符号由 uid 决定，正反两条必然相反
+			groups[key].append([
+				a.module_world_position(mine),
+				attacker.module_world_position(theirs),
+				1.0 if theirs.uid < mine.uid else -1.0,
+			])
+	var col := Color(0.95, 0.32, 0.28, 0.55)
+	for key in groups:
+		var list: Array = groups[key]
+		var side := 0.0 if list.size() == 1 else 5.0
+		for item in list:
+			var p0: Vector2 = item[0]
+			var p1: Vector2 = item[1]
+			# 整条链平移开，两条反向链就不会叠在一起；箭头仍然指向 p0
+			var nrm: Vector2 = (p1 - p0).normalized().orthogonal() * side * float(item[2])
+			_draw_arrow_chain(p0 + nrm, p1 + nrm, col)
+
+
+## 把一段"虚线"画成一串小箭头：箭头尖落在 `to` 那一端。
+func _draw_arrow_chain(to: Vector2, from: Vector2, col: Color) -> void:
+	var n := int(to.distance_to(from) / 14.0)
+	for i in n:
+		if i % 2 == 0:
+			continue
+		var a0: Vector2 = to.lerp(from, float(i) / maxf(float(n), 1.0))
+		var a1: Vector2 = to.lerp(from, float(i + 1) / maxf(float(n), 1.0))
+		draw_line(a0, a1, col, 2.0)
+		# 箭头尖在靠目标的那一端，两臂朝来源方向张开
+		var back := (a1 - a0).normalized()
+		draw_line(a0, a0 + back.rotated(0.5) * 6.0, col, 2.0)
+		draw_line(a0, a0 + back.rotated(-0.5) * 6.0, col, 2.0)
+
+
+## 不受控的模块打红斜线（焊在你车上，但不听你的）；右键选中的下手目标画黄框。
+func _draw_hijack() -> void:
+	_draw_intrusion_links()
+	for a in sim.assemblies:
+		if not is_instance_valid(a):
+			continue
+		for m in a.modules:
+			if m.state == TypesScript.State.DISABLED:
+				draw_rect(Rect2(a.module_world_position(m) - Vector2(13.0, 13.0), Vector2(26.0, 26.0)),
+					Color(0.55, 0.92, 1.0, 0.75), false, 2.0)
+			# 已经被你夺取的那一块（归属指向你方核心）：蓝框 + 头顶插一面小旗。
+			# 只描边不够用——边框跟"禁用"的青框、跟选中框都太像，远处根本分不出；
+			# 旗是"占领"的通用记号，扫一眼就知道这块已经易主，而不是坏在原车主手里。
+			if _captured_by_player(m):
+				var cp: Vector2 = a.module_world_position(m)
+				draw_rect(Rect2(cp - Vector2(16.0, 16.0), Vector2(32.0, 32.0)),
+					Color(0.35, 0.78, 1.0, 0.9), false, 2.0)
+				var foot := cp + Vector2(13.0, -13.0)
+				var head := foot + Vector2(0.0, -17.0)
+				# 杆先画深色打底，旗面再压上去，压在敌方底色上也不会糊成一团
+				draw_line(foot, head, Color(0.08, 0.13, 0.18, 0.95), 3.0)
+				draw_colored_polygon(PackedVector2Array([
+					head, head + Vector2(15.0, 5.0), head + Vector2(0.0, 10.0),
+				]), Color(0.35, 0.78, 1.0, 0.98))
+			if _captured_by_foe(m):
+				# 被敌人夺走的：红框 + 红旗。与你夺来的蓝旗正好一对，
+				# 玩家扫一眼就能分清"这块归谁"。
+				var ep: Vector2 = a.module_world_position(m)
+				draw_rect(Rect2(ep - Vector2(16.0, 16.0), Vector2(32.0, 32.0)),
+					Color(0.95, 0.42, 0.32, 0.9), false, 2.0)
+				var efoot := ep + Vector2(13.0, -13.0)
+				var ehead := efoot + Vector2(0.0, -17.0)
+				draw_line(efoot, ehead, Color(0.10, 0.08, 0.08, 0.95), 3.0)
+				draw_colored_polygon(PackedVector2Array([
+					ehead, ehead + Vector2(15.0, 5.0), ehead + Vector2(0.0, 10.0),
+				]), Color(0.95, 0.42, 0.32, 0.98))
+			var _r1 = a.owner_root(m)
+			if _r1 == null or _r1 == a.controller_module or not _r1.is_live():
+				continue
+			var p: Vector2 = a.module_world_position(m)
+			var r := 18.0
+			draw_line(p + Vector2(-r, -r), p + Vector2(r, r), Color(0.95, 0.42, 0.32, 0.85), 2.0)
+			draw_line(p + Vector2(-r, r), p + Vector2(r, -r), Color(0.95, 0.42, 0.32, 0.85), 2.0)
+	# 自主运作中的敌方模块：脉动圈说明"它自己有动力源，黑别处不会停"
+	var pulse_r := 20.0 + 2.0 * sin(_pulse * 6.0)
+	for m in _foreign_active_modules():
+		draw_arc(m.assembly.module_world_position(m), pulse_r, 0.0, TAU, 28,
+			Color(0.98, 0.62, 0.25, 0.85), 2.0)
+	# 右键选中的下手目标：黄框，**多选**就画好几个。它只是"下一拳打谁"，还没开打，
+	# 所以画得比读条轻——一旦按 K 开打，这圈就换成一条挂在该模块上的读条，并且再也取消不了。
+	for sel in hijack_sel:
+		if not is_instance_valid(sel) or not is_instance_valid(sel.assembly):
+			continue
+		var sp: Vector2 = sel.assembly.module_world_position(sel)
+		draw_rect(Rect2(sp - Vector2(22.0, 22.0), Vector2(44.0, 44.0)),
+			Color(0.98, 0.85, 0.35, 0.95), false, 2.0)
+	# 反过来：**敌人也在我车上选目标**（`intrusions[].target`），一样要画出来。
+	# 用"四角括号"而不是实心框：实心框在这套画里已经是"归属/夺走"的记号，
+	# 角标才是"瞄准了、还没结算"，和我的黄框天然区分得开。
+	if is_instance_valid(sim.player_assembly):
+		for e in sim.player_assembly.intrusions:
+			var attacker = e["by"]
+			if not is_instance_valid(attacker) or not sim.player_assembly.intrusion_live(attacker):
+				continue
+			var tgt = e["target"] if is_instance_valid(e["target"]) else sim.player_assembly.controller_module
+			if not is_instance_valid(tgt) or not is_instance_valid(tgt.assembly):
+				continue
+			var tp: Vector2 = tgt.assembly.module_world_position(tgt)
+			var c := Color(0.95, 0.42, 0.32, 0.95)
+			for corner in [Vector2(-28.0, -28.0), Vector2(28.0, -28.0),
+					Vector2(-28.0, 28.0), Vector2(28.0, 28.0)]:
+				draw_line(tp + corner, tp + corner - Vector2(signf(corner.x) * 12.0, 0.0), c, 3.0)
+				draw_line(tp + corner, tp + corner - Vector2(0.0, signf(corner.y) * 12.0), c, 3.0)
+	# 拔河条由 0.0.6 arena.gd 的 `_draw_duel_bars()` 在 `_draw()` 里统一绘制，不重复画。
+
+
+## 这一块是不是**已经被我方夺取**：归属指向我方的核心（不要求那颗核心还活着——
+## 打完仗车瘫了，"谁拿了这块"这个事实不会因此消失）。
+## 用"owner_root 落在我方哪台车"判断，而不是"归属 == 当前控制核心"：
+## 核心一旦 DISABLED，`controller_module` 会变 null，标记就会凭空消失。
+func _captured_by_player(m) -> bool:
+	if not is_instance_valid(sim.player_assembly) or not is_instance_valid(m) or not is_instance_valid(m.assembly):
+		return false
+	var root = m.assembly.owner_root(m)
+	return root != null and root.def.is_core and root.assembly == sim.player_assembly
+
+
+## 被敌人夺走的模块：还挂在**你的车**上，但归属是别的车的活核心。
+## 和 `_captured_by_player` 正好相反，所以画成红旗——一眼分得清是谁的。
+func _captured_by_foe(m) -> bool:
+	var me = sim.player_assembly
+	if not is_instance_valid(me) or not is_instance_valid(m) or not is_instance_valid(m.assembly):
+		return false
+	var root = m.assembly.owner_root(m)
+	return root != null and root.def.is_core and root.is_live() and root.assembly != me
+
+
+func _foreign_active_modules() -> Array:
+	var out: Array = []
+	var me = sim.player_assembly
+	if not is_instance_valid(me):
+		return out
+	for a in sim.assemblies:
+		if not is_instance_valid(a):
+			continue
+		for m in a.modules:
+			if not m.is_live():
+				continue
+			var _r0 = a.owner_root(m)
+			if a == me and (_r0 == null or _r0 == me.controller_module):
+				continue
+			for ab in m.def.abilities:
+				if ab.self_driven:
+					out.append(m)
+					break
+	return out
