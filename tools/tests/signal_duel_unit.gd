@@ -316,7 +316,8 @@ func _t6_frontier_scope_after_capture() -> void:
 		"攻根后已夺模块仍挂攻方锚点（D6 拓扑归属，重建不吐回守方）")
 
 
-## ⑦ 链路自然失效（超距）→ 已夺模块脱管（0.0.6：断链后成游离根，D8/A4 自愈）。
+## ⑦ 物理链路失效（无线模块被打坏/EMP）→ 已夺模块脱管（D8/A4 自愈）。
+## 2026-12-26 用户定音：距离不拆入侵关系，只有无线模块本体失效才算链路断了。
 func _t7_broken_link_restores_topology() -> void:
 	var wl = _tgt.wireless_module()
 	_arena._toggle_link_with(_tgt, _atk.wireless_module())
@@ -325,9 +326,17 @@ func _t7_broken_link_restores_topology() -> void:
 	for _i in 7:
 		_arena._hijack_step(DT, true)
 	_check(_tgt.owner_root(wl) == _atk.control_core(), "夺下后 wl 归攻方")
+	# 距离拉开不拆关系（夺取纯拓扑）
 	_place(_tgt, Vector2(900.0, 0.0))
 	_tgt._tick_intrusion(0.0)
-	_check(_tgt.intrusion_from(_atk) == null, "超距 → 入侵关系自然失效")
+	_check(_tgt.intrusion_from(_atk) != null, "超距 → 入侵关系仍活（夺取纯拓扑）")
+	# 无线模块本体失效 = 物理链路断了 → 关系自然失效
+	# （hacker 也是 bank 模块，wireless_module() 取表序第一块，须把攻方 bank 全打坏）
+	for m in _atk.modules:
+		if m.def.bank_size > 0:
+			m.state = TypesScript.State.DISABLED
+	_tgt._tick_intrusion(0.0)
+	_check(_tgt.intrusion_from(_atk) == null, "无线模块失效 → 入侵关系失效")
 	# 0.0.6 口径：夺取边失去入侵依据 → 重建时清掉（_rebuild_connected_by），
 	# wl 沿物理邻接 BFS 重新挂回守方核心树下（它仍焊在守方 hull 上）。
 	_tgt.refresh_links()
@@ -342,7 +351,7 @@ func _t7_broken_link_restores_topology() -> void:
 func _t8_springboard_chain_channel() -> void:
 	var drone_wl = _tgt.wireless_module()
 	var ship_wl = _ship.wireless_module()
-	_check(not _ship.intrusion_live(_atk), "锚点车在直连量程外，直连链路不成立")
+	_check(_ship.intrusion_from(_atk) == null, "锚点车尚无入侵关系（需走跳板）")
 	_check(_tgt.pair_wireless(ship_wl), "无人机 wl ↔ 锚点车 wl 正常配对（跳板的物理腿）")
 	# 先夺下无人机的无线模块：U 建链 → 右键选中 → K 连打 7 下
 	_arena._toggle_link_with(_tgt, _atk.wireless_module())
@@ -362,14 +371,11 @@ func _t8_springboard_chain_channel() -> void:
 	_check(_ship.intrusion_from(_atk) != null,
 		"0.0.6 `_ensure_attack_channel`：链式信道落盘成直接入侵")
 	_check(d2.progress > 0.0, "跳板场连打推进（进度 %.4f）" % d2.progress)
-	# 先打满结算（跳板通道活着时 7 下打满；落盘条目本身在量程外不导电，
-	# 通道判活走的是 `_springboard_reachable` 这条腿）
+	# 打满结算：落盘条目让夺取边的 connected_by 能在 bake/重建里被结构判断保留。
+	# 2026-12-26 定音：夺取纯拓扑，超距不再让 intrusion_live 判死。
 	for _i in 7:
 		_arena._hijack_step(DT, true)
-	# 0.0.6 固化语义（`_ensure_attack_channel` 注释原义）：落盘条目让夺取边的
-	# connected_by 能在 bake/重建里被结构判断保留。断跳板后归属不掉回守方。
-	# owner_root 的导电检查要求 intrusion_live（量程内）——锚点车在直连量程外，
-	# 上溯判 null 是 0.0.6 原文行为，归属断言落在 connected_by 上。
+	# 断跳板后归属不掉回守方（落盘的直接入侵关系仍在）
 	_tgt.unpair_wireless()
 	_ship.refresh_links()
 	_check(ship_wl.connected_by == _arena._capture_anchor(ship_wl),

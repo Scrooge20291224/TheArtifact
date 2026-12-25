@@ -1170,7 +1170,10 @@ func intrusion_live(attacker) -> bool:
 	# D12 攻方失效：攻方黑客/捕获模块被 EMP 打满或 disabled → 链路当场死。
 	if not _hacker_active(attacker):
 		return false
-	return wireless_in_range(mine, theirs)
+	# 2026-12-26 用户定音（对 0.0.6 原文的有意偏离，已登记）：
+	# 距离只管「建立连接」（U 建链 LINK_PICK_RANGE / 无线配对 wireless_in_range 与干扰）；
+	# 夺取与归属（网络战）纯看逻辑/物理链路，已落盘的入侵关系不因天线拉开距离而失效。
+	return true
 
 
 ## 攻方是否还有电子战发起能力：装了黑客模块就要求它 is_active（没装则不适用，退回 true）。
@@ -1217,10 +1220,12 @@ func add_intrusion(by, target = null, share := 1.0) -> void:
 	intrusions.append({"by": by, "target": target, "share": share})
 
 
-## 入侵关系的**结构**是否还成立：只问两块无线模块还在不在、还在不在链路半径内。
+## 入侵关系的**结构**是否还成立：只问两块无线模块还在不在（物理链路在不在）。
 ## 与 `intrusion_live` 的区别：这里**不问**被攻方是否还有控制源。
 ## 已夺取的模块靠这条关系维系跨刚体的父边，被攻方核心被打掉（D6 攻根）
 ## 不该让已经归攻方的模块跟着掉线——它们本来就是靠无线配对挂过去的。
+## 2026-12-26 用户定音（对 0.0.6 原文的有意偏离，已登记）：夺取/归属纯拓扑，
+## 不看天线距离；距离只管建链与正常配对（D9′）。
 func intrusion_link_alive(attacker) -> bool:
 	if not is_instance_valid(attacker) or attacker == self:
 		return false
@@ -1228,7 +1233,7 @@ func intrusion_link_alive(attacker) -> bool:
 	var theirs = attacker.wireless_module()
 	if mine == null or theirs == null:
 		return false
-	return wireless_in_range(mine, theirs)
+	return true
 
 
 ## 链路失效就当帧断开关系。进度本身不在这里：它是攻方推的，回落也归攻方

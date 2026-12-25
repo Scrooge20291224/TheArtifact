@@ -3,11 +3,11 @@ extends Node2D
 ## 【E6 跳板全链回归】从 0.0.6 原文入口驱动，验 2026-12-26 用户手测反馈：
 ## "demo_hull 的子模块被夺取后，demo_hull 无法被选中为夺取目标，预期能够夺取并在成功后 disable"。
 ##
-## 根因不是引擎实现（assembly.gd / arena_view.gd 与 0.0.6 逐字节一致），而是 E6 场景几何：
-## 0.0.6 `intrusion_live` / `conducts` 按天线算 620 量程，原锚点 [640,0] 使玩家天线↔锚点天线
-## 达 784px > 620 → 跳板夺下子模块后 `owner_root` 判空 → `_capture_frontier` 为空 → 核心不进 scope。
-## 场景锚点改到 [460,0] 后：天线距 604 ≤ 620（主权与 D2′ frontier 可维系），
-## 车距 460 > LINK_PICK_RANGE(260)（U 直连够不着，跳板仍是唯一路径）。
+## 2026-12-26 用户定音：距离只管建链/配对与干扰，夺取（网络战）纯看逻辑/物理链路。
+## 锚点 [640,0] 下玩家天线↔锚点天线 784px > 620，但已落盘的入侵关系不因距离失效，
+## 跳板夺下子模块后 `owner_root` 仍归玩家 → `_capture_frontier` 沿 links 把原 parent 链
+## 逐格带进 scope → demo_hull 进 scope、可选、打满攻根 DISABLED。
+## 车距 640 > LINK_PICK_RANGE(260)（U 直连够不着，跳板仍是唯一路径）。
 ##
 ## 用法：godot --headless --path . res://tools/tests/ew_e6_springboard_unit.tscn
 ## 退出码 = 失败条数（0 = 全过）。
@@ -57,7 +57,7 @@ func _ready() -> void:
 	var d_anchor: float = player.module_world_position(host_wl).distance_to(
 		anchor.module_world_position(anchor_wl))
 	var d_anchor_body: float = player.global_position.distance_to(anchor.global_position)
-	_check(d_anchor <= 620.0, "玩家天线距锚点天线 %.0f px ≤ 620（0.0.6 量程）" % d_anchor)
+	_check(d_anchor > 620.0, "玩家天线距锚点天线 %.0f px > 620（夺取纯拓扑，不受距离约束）" % d_anchor)
 	_check(d_anchor_body > 260.0, "玩家车距锚点车 %.0f px > 260（直连 U 够不着）" % d_anchor_body)
 
 	# ① U 直连锚点被拒（跳板是唯一路径）
@@ -79,7 +79,7 @@ func _ready() -> void:
 	_check(arena.hijack_sel.has(anchor_wl), "右键选中锚点车的无线模块")
 	_hammer_to_capture(arena, anchor_wl, anchor, player)
 	_check(anchor.owner_root(anchor_wl) == player.controller_module,
-		"跳板夺下锚点无线后归属仍归玩家（intrusion_live 成立）")
+		"跳板夺下锚点无线后归属仍归玩家（超距不影响纯拓扑夺取）")
 	_check(anchor.has_intrusion_from(player), "落盘的直接入侵关系仍活")
 
 	# ④ D2′ frontier 逐格推进，直到核心进 scope
