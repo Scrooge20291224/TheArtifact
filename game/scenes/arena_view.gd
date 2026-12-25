@@ -767,6 +767,10 @@ func _physics_process(delta: float) -> void:
 	# 敌方登舰：自己开过来强焊，然后反过来敲你的核心（0.0.6 顺序）
 	if not _ew_blocked() and not _dock_blocked():
 		_foe_boarding_step(delta)
+	# 0.0.6 `dock_demo.tick` 原文 1200：每帧重绘。这同时覆盖 `arena.gd` `_physics_process`
+	# 5484-5512 的按需条件（富尔顿窗口 / 对抗条 / 链路箭头 / 最后一场断开那一帧）。
+	# 漏掉这一句，画在 `_draw()` 里的选中黄框 / 归属旗 / 有向链路虚线就会钉在旧坐标。
+	queue_redraw()
 	if _hint_t > 0.0:
 		_hint_t = maxf(_hint_t - delta, 0.0)
 	if _vision != null:
