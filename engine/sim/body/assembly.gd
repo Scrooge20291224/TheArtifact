@@ -902,6 +902,8 @@ func is_hostile_to(mine: int) -> bool:
 	return false
 
 
+
+
 ## 逻辑边 u → p 是否导电（§16.2）：两端都没被 EMP 打满，且物理上还连通。
 ## 同刚体 = 同一物理分量（一块 RigidBody2D 就是一个分量）直接导通；
 ## 跨刚体 = 活着的无线配对（双向 peer 互指、在半径内）。
@@ -914,14 +916,14 @@ func conducts(u, p) -> bool:
 		return true
 	if _wireless_edge_live(u, p):
 		return true
-	# 跨刚体入侵边（远程夺取 / 入侵链路）：双方装配体之间存在入侵**关系**即导电
-	# （0.0.6 原口径：`has_intrusion_from`）。关系的结构存续由 `_tick_intrusion`
-	# 每帧维护（超距 / 端点损坏 → 关系掉，这里自然断）；在关系还在期间，
-	# 已夺模块无论多远都归攻方——母舰跳板链夺来的模块就靠这一条维系归属。
+	# 跨刚体入侵边（远程夺取 / 入侵链路）：双方装配体之间存在活入侵关系即导电。
 	if is_instance_valid(u.assembly) and is_instance_valid(p.assembly):
-		return u.assembly.intrusion_from(p.assembly) != null \
-			or p.assembly.intrusion_from(u.assembly) != null
+		return u.assembly.has_intrusion_from(p.assembly) or p.assembly.has_intrusion_from(u.assembly)
 	return false
+
+
+## 跨刚体的无线边：两端都是无线模块、双向 peer 互指、且在半径内。
+
 
 
 ## 跨刚体的无线边：两端都是无线模块、双向 peer 互指、且在半径内。
@@ -939,8 +941,23 @@ func _wireless_edge_live(a, b) -> bool:
 ## 场景装配专用：`spawn_component` 先 bake（此刻 links 还是空的），调用方再手动 `link` 边；
 ## 不补这一次重建，非核心模块的 connected_by 就停在 null → owner_root 上溯不到核心，
 ## 悬停标签误报「无写入者」。
+
+
+
+## 物理连接图（links）变了之后，只重建逻辑树（connected_by），不重烘焙形状/质量。
+## 场景装配专用：`spawn_component` 先 bake（此刻 links 还是空的），调用方再手动 `link` 边；
+## 不补这一次重建，非核心模块的 connected_by 就停在 null → owner_root 上溯不到核心，
+## 悬停标签误报「无写入者」。
 func refresh_links() -> void:
 	_rebuild_connected_by()
+
+
+## 重烘焙时重建本刚体内部的逻辑树（connected_by）。
+## 显式逻辑边（跨刚体无线边 B3 / 跨树夺取边 D4）是"事件写入"的事实，重建时保留；
+## 只有"物理邻接推导的默认边"（含失效让位 D9）才重算。
+## 树按物理邻接（links）做**多源 BFS**（链式，非星形）：每颗活核心是各自那棵树的根，
+## 每块模块被离它最近的核心划走（Voronoi），强制对接的 seam 边自然在领地中间切断（B2）。
+
 
 
 ## 重烘焙时重建本刚体内部的逻辑树（connected_by）。
@@ -1012,6 +1029,13 @@ func _rebuild_connected_by() -> void:
 ## 已有显式边（跨树夺取 / 跨刚体无线）的模块不覆盖其 connected_by，只继续向下扩展。
 ## D9 失效让位：WRECK/DISABLED 模块退出逻辑树（parent = null），children 改挂 grandparent。
 ## EMP（offline）不写 null——connected_by 照旧，导电性由 conducts() 现算（jam 满 → 断）。
+
+
+
+## 多源 BFS：所有根同时逐层扩展，给每块模块建链式 connected_by。
+## 已有显式边（跨树夺取 / 跨刚体无线）的模块不覆盖其 connected_by，只继续向下扩展。
+## D9 失效让位：WRECK/DISABLED 模块退出逻辑树（parent = null），children 改挂 grandparent。
+## EMP（offline）不写 null——connected_by 照旧，导电性由 conducts() 现算（jam 满 → 断）。
 func _span_chain(roots: Array) -> void:
 	var assigned := {}
 	var q: Array = []
@@ -1043,11 +1067,23 @@ func _span_chain(roots: Array) -> void:
 ## 这块模块在本刚体里听不听本车的控制核心。直接问 `signal_source`：
 ## 默认（没有写入者）听；写入者是本车核心听；
 ## 本车没有核心（链路驱动的浮动件 / 无线僚机）时，写入者来自链路对端，也算本侧。
+
+
+
+## 这块模块在本刚体里听不听本车的控制核心。直接问 `signal_source`：
+## 默认（没有写入者）听；写入者是本车核心听；
+## 本车没有核心（链路驱动的浮动件 / 无线僚机）时，写入者来自链路对端，也算本侧。
 func owns_module(m) -> bool:
 	var src = signal_source(m)
 	if src == null:
 		return true
 	return src == controller_module or controller_module == null
+
+
+## 是否有任何控制源：内部分量里的活跃核心，或者一条仍然有效的无线链路。
+## 执行端只认这一条——"油门从哪来"与"有没有人开"是同一件事。
+## 链路是派生的：peer 写在模块上，每帧现算有效性，不存"已连接"这种状态。
+
 
 
 ## 是否有任何控制源：内部分量里的活跃核心，或者一条仍然有效的无线链路。
@@ -1059,6 +1095,11 @@ func has_control_source() -> bool:
 		return true
 	remote_host = _link_host()
 	return remote_host != null
+
+
+## 一条有效链路的宿主：对端模块所在装配体，且那一端必须还有活跃核心。
+## 没有核心的一端不可能是根，所以这里只朝"有核的那一端"看。
+
 
 
 ## 一条有效链路的宿主：对端模块所在装配体，且那一端必须还有活跃核心。
@@ -1083,6 +1124,11 @@ func _link_host():
 
 ## 每帧按"控制源是否还在"刷新 controlled：链路超距/端点失效都不需要额外事件，
 ## 下一帧自动失速，不依赖谁记得来关。
+
+
+
+## 每帧按"控制源是否还在"刷新 controlled：链路超距/端点失效都不需要额外事件，
+## 下一帧自动失速，不依赖谁记得来关。
 func _refresh_control() -> void:
 	controlled = has_control_source()
 	# 本车的控制核心死了就不受控：焊在车上的敌方核心还活着，不代表**你**有控制源。
@@ -1091,6 +1137,12 @@ func _refresh_control() -> void:
 	# 无线僚机）本来就该受控，此前靠"拿第一块模块冒充核心"才跑起来，那是测试遗留。
 	if controller_module != null and not controller_module.is_live():
 		controlled = false
+
+
+## 入侵链路的成立条件（每帧现算，和 peer 一样不存"已连上"这种布尔量）：
+## 两端都得有活跃核心（攻方自己是根，本体是目标）、两端无线模块都活着且空闲、
+## 且仍在链路半径内。任一条件掉了就当帧断开。
+
 
 
 ## 入侵链路的成立条件（每帧现算，和 peer 一样不存"已连上"这种布尔量）：
@@ -1105,8 +1157,6 @@ func intrusion_live(attacker) -> bool:
 		return false
 	if not has_control_source():
 		return false
-	# 0.0.6 原样：端点每帧现算（wireless_module 只认 is_active——EMP 打满的
-	# 模块当帧不在候选里，这就是"EMP 打断拔河"的通道判据），不钉死在关系上。
 	var mine = wireless_module()
 	var theirs = attacker.wireless_module()
 	if mine == null or theirs == null:
@@ -1124,11 +1174,19 @@ func intrusion_live(attacker) -> bool:
 
 
 ## 攻方是否还有电子战发起能力：装了黑客模块就要求它 is_active（没装则不适用，退回 true）。
+
+
+
+## 攻方是否还有电子战发起能力：装了黑客模块就要求它 is_active（没装则不适用，退回 true）。
 func _hacker_active(a) -> bool:
 	for e in a.abilities:
 		if e["ability"] is Abilities.Hacker:
 			return e["module"].is_active() and a.owns_module(e["module"])
 	return true
+
+
+## 某台车对本体的入侵关系（没有就 null）。同一台车可能挂了多条（各盯一块）。
+
 
 
 ## 某台车对本体的入侵关系（没有就 null）。同一台车可能挂了多条（各盯一块）。
@@ -1140,55 +1198,29 @@ func intrusion_from(attacker):
 
 
 ## 某台车是不是正在（链路仍然成立地）入侵本体。
+
+
+
+## 某台车是不是正在（链路仍然成立地）入侵本体。
 func has_intrusion_from(attacker) -> bool:
 	return intrusion_from(attacker) != null and intrusion_live(attacker)
 
 
 ## 登记一条入侵关系。`target` 是对方要夺走的本体模块，空 = 核心。
 ## `share` 由攻方分配：一台车同时打几块时，每条分到的份额加起来不超过 1。
-## 0.0.6 原样（2026-12-25 核对）：只存 by/target/share 三个字段——端点不钉死在
-## 关系上，每帧由 `wireless_module()` 现算（0.0.6 `intrusion_link_alive` 同款）。
+
+
+
+## 登记一条入侵关系。`target` 是对方要夺走的本体模块，空 = 核心。
+## `share` 由攻方分配：一台车同时打几块时，每条分到的份额加起来不超过 1。
 func add_intrusion(by, target = null, share := 1.0) -> void:
 	intrusions.append({"by": by, "target": target, "share": share})
-
-
-## 断开一条入侵关系（拔河打赢 / 链路被打断）。`target` 为空 = 清掉这台车在本体上的全部关系。
-func drop_intrusion(by, target = null) -> void:
-	var keep: Array = []
-	for e in intrusions:
-		if e["by"] == by and (target == null or e["target"] == target):
-			continue
-		keep.append(e)
-	intrusions = keep
-
-
-## 本车活着的黑客反制强度（没有黑客模块 = 0）。
-## 拔河的守方回拽经 `IntrusionRules.pull()` 读它：与 `_hacker_active` 同一套判据
-## （模块活着且仍归我），打瘫/被夺走立刻失效。
-func hacker_power() -> float:
-	var p := 0.0
-	for e in abilities:
-		if not (e["ability"] is Abilities.Hacker):
-			continue
-		if e["module"].is_active() and owns_module(e["module"]):
-			p += float(e["ability"].power)
-	return p
-
-
-## 攻方"按 K"能提供的总推进力（0.0.6 `_hack_capacity`）：1.0 = 光靠手速，
-## 每块还归我、还活着的黑客模块再加它的强度。多开一场就按场数均摊这份力——
-## "多目标更难"的唯一来源在这里，而不是给多目标单加惩罚。
-func hack_capacity() -> float:
-	return 1.0 + hacker_power()
 
 
 ## 入侵关系的**结构**是否还成立：只问两块无线模块还在不在、还在不在链路半径内。
 ## 与 `intrusion_live` 的区别：这里**不问**被攻方是否还有控制源。
 ## 已夺取的模块靠这条关系维系跨刚体的父边，被攻方核心被打掉（D6 攻根）
 ## 不该让已经归攻方的模块跟着掉线——它们本来就是靠无线配对挂过去的。
-## 0.0.6 原样（2026-12-25 核对）：端点每帧经 `wireless_module()` 现算——它只认
-## is_active，EMP 打满端点后若本体还有别的 bank 模块，结构判据落在那块上；
-## 一个 bank 模块都不剩就当帧断关系（EMP 打断拔河）。
 func intrusion_link_alive(attacker) -> bool:
 	if not is_instance_valid(attacker) or attacker == self:
 		return false
@@ -1202,6 +1234,12 @@ func intrusion_link_alive(attacker) -> bool:
 ## 链路失效就当帧断开关系。进度本身不在这里：它是攻方推的，回落也归攻方
 ## （`game._advance_duel` 在没有推手时按速率清），本体只负责"这条关系还成不成立"。
 ## 注意用**结构**判定：被攻方核心没了不等于这条线断了（见 `intrusion_link_alive`）。
+
+
+
+## 链路失效就当帧断开关系。进度本身不在这里：它是攻方推的，回落也归攻方
+## （`game._advance_duel` 在没有推手时按速率清），本体只负责"这条关系还成不成立"。
+## 注意用**结构**判定：被攻方核心没了不等于这条线断了（见 `intrusion_link_alive`）。
 func _tick_intrusion(_delta: float) -> void:
 	if intrusions.is_empty():
 		return
@@ -1209,10 +1247,13 @@ func _tick_intrusion(_delta: float) -> void:
 	for e in intrusions:
 		if intrusion_link_alive(e["by"]):
 			keep.append(e)
-	if keep.size() != intrusions.size():
-		intrusions = keep
-		# D8/D11.3 断链回原主：夺取边没了入侵依据，重建时按物理邻接溯回原树。
-		refresh_links()
+	intrusions = keep
+
+
+## 断开一条无线配对（D9′ 第 1 条）：清双向 peer；被配对一方自己的 parent 变 null。
+## children 不动（还挂它，沿它失根）。children 的清 null 是 D9′ 第 3 条
+## （被配对无线模块 disabled 时的让位特例），由 `_span_chain` 处理。
+
 
 
 ## 断开一条无线配对（D9′ 第 1 条）：清双向 peer；被配对一方自己的 parent 变 null。
@@ -1236,6 +1277,13 @@ func _break_wireless(m, peer) -> void:
 	# 看到 peer 已被清空就不会再处理，不在这里补一次就永远留在旧父指针上。
 	if is_instance_valid(other_body) and other_body != self:
 		other_body._rebuild_connected_by()
+
+
+## 配对自动解除：链路成立的判据是"**只有一端有活跃核心**"（见 `_prune_dead_peers`）。
+## 两端核状态一旦相同——根死了（两端都没核），或两端都有核（被并体、长出第二个根）——
+## 这条链路就永远不可能再成立。D9′ 超距 / 一端 disabled 同样解除配对（不搞临时失效）。
+## 断开走 D9′ 第 1 条：被配对一方自己的 parent 变 null（children 不动，沿它失根）。
+
 
 
 ## 配对自动解除：链路成立的判据是"**只有一端有活跃核心**"（见 `_prune_dead_peers`）。
@@ -1272,11 +1320,21 @@ func _prune_dead_peers() -> void:
 ## 模块在世界里的位置（用质心，不用刚体原点）。
 ## 必须用**模块自己所属装配体**的变换：跨体查询（链路距离）时，
 ## 拿本刚体的变换去乘对端模块的局部点算出来的不是世界坐标，距离会永远偏小。
+
+
+
+## 模块在世界里的位置（用质心，不用刚体原点）。
+## 必须用**模块自己所属装配体**的变换：跨体查询（链路距离）时，
+## 拿本刚体的变换去乘对端模块的局部点算出来的不是世界坐标，距离会永远偏小。
 func module_world_position(m) -> Vector2:
 	var asm = m.assembly
 	if asm != null and is_instance_valid(asm):
 		return asm.global_transform * m.centroid_local()
 	return global_transform * m.centroid_local()
+
+
+## 两端距离是否还在链路半径内。0 表示该端不限距，两端都限距时取较小值。
+
 
 
 ## 两端距离是否还在链路半径内。0 表示该端不限距，两端都限距时取较小值。
@@ -1296,199 +1354,19 @@ func wireless_in_range(a, b) -> bool:
 
 
 ## 本装配体上第一块无线模块（没有返回 null）。
-## **黑客模块也是无线模块**（用户口径：加强版无线模块，强制配对 + 基本无线功能全包），
-## 所以它靠 `bank_size > 0` 走同一条路，不另开端点分支。
-##
-## 端点优先级（0.0.6 口径）：**普通无线模块优先**——D2 起手点/链路端点 = 对方的
-## 无线模块（0.0.6 的"从中间开打"），黑客模块只在没有普通无线时兜底；
-## 同级多块且给了对端参照 `from`（装配体或模块）时取离对端最近的一块。
-func wireless_module(from = null):
-	var plain: Array = []
-	var banked: Array = []
+func wireless_module():
 	for m in modules:
-		if not m.is_active() or m.def.bank_size <= 0:
-			continue
-		var is_plain := true
-		for ab in m.def.abilities:
-			if ab is Abilities.Hacker:
-				is_plain = false
-				break
-		(plain if is_plain else banked).append(m)
-	var pool: Array = plain if not plain.is_empty() else banked
-	if pool.is_empty():
-		return null
-	if pool.size() == 1:
-		return pool[0]
-	var ref: Variant = _ref_pos(from)
-	if ref == null:
-		return pool[0]
-	var best = pool[0]
-	var best_d := INF
-	for m in pool:
-		var d: float = module_world_position(m).distance_squared_to(ref)
-		if d < best_d:
-			best_d = d
-			best = m
-	return best
+		if m.is_active() and m.def.bank_size > 0:
+			return m
+	return null
 
 
-## 参照点解析：装配体 → 车位置；模块 → 模块世界坐标；无效 → null（退回首块）。
-func _ref_pos(x) -> Variant:
-	if x == null or not is_instance_valid(x):
-		return null
-	if x is Node2D:
-		return x.global_position
-	var asm = x.assembly
-	if asm == null or not is_instance_valid(asm):
-		return null
-	return asm.module_world_position(x)
+## 逻辑树范围：本刚体 + 沿活着的无线配对可达的其他刚体。
+## 这是 §16 的 connected_by 森林落地前的临时等价物——只给信号面板/调试这类
+## “看范围”的读取用，不参与控制判定（控制仍由 controlled / 核心派生）。
+## 不缓存：配对随时可能断，按需现算。
 
 
-## 可夺取候选（D2′ frontier / 0.0.6 `_capture_frontier`）：
-## 全场已归我方（owner_root == 我方核心）的模块的**物理邻接**（`links`）里仍属敌方的节点，
-## 加上它们正常配对的对端无线模块（跳板）。
-## 跨刚体夺取之后归属沿 `connected_by` 走，所以必须全场扫，不能只看本刚体的模块。
-func capture_frontier() -> Array:
-	var me = control_core()
-	if me == null or not is_instance_valid(me):
-		return []
-	var out := {}
-	for b in _all_bodies:
-		if not is_instance_valid(b):
-			continue
-		for m in b.modules:
-			if owner_root(m) != me:
-				continue
-			for wr in m.links:
-				var n = wr.get_ref()
-				if n == null or out.has(n) or owner_root(n) == me:
-					continue
-				out[n] = true
-			var peer = m.get_state(&"peer", null)
-			if is_instance_valid(peer) and peer != m and not out.has(peer):
-				var pasm = peer.assembly
-				if is_instance_valid(pasm) and owner_root(peer) != me:
-					out[peer] = true
-	return out.keys()
-
-
-## 电子战链路刷新节流（DESIGN §28.3）：每 `LINK_REFRESH` 秒一次。
-## 放在 `step_physics` 末尾调用，纯读——不影响任何既有行为。
-func _tick_wireless_links(delta: float) -> void:
-	_link_t += delta
-	if _link_t < LINK_REFRESH:
-		return
-	_link_t = 0.0
-	refresh_wireless_link()
-
-
-## 立即重算本刚体对外那条无线上行链路（配对 / 断链时调用，不等 0.25 s）。
-##
-## 口径（DESIGN §28.3）：`d0 = 量程/2`、遮挡按现有视线判据（无人机不豁免）、
-## 噪声取 `jam_sources_at()` 汇总的全局噪声场（干扰机 + EMP）。
-## 没有无线模块 / 没有活配对 → 全 0，表示"不走无线"（本地驾驶据此零延迟）。
-func refresh_wireless_link() -> void:
-	# 多端点车（黑客 + 无线）：上行链路落在真正带配对的那一块；
-	# 没有任何活配对时回落到首块（全 0 读数，表示"不走无线"）。
-	var m = null
-	var peer = null
-	for cand in modules:
-		if not cand.is_active() or cand.def.bank_size <= 0:
-			continue
-		var p = cand.get_state(&"peer", null)
-		if is_instance_valid(p) and p.is_active():
-			m = cand
-			peer = p
-			break
-	if m == null:
-		m = wireless_module()
-		peer = m.get_state(&"peer", null) if m != null else null
-	if not is_instance_valid(peer) or not peer.is_active():
-		link_quality = 0.0
-		uplink_latency = 0.0
-		downlink_latency = 0.0
-		return
-	var l: Dictionary = _link_readings(m, peer)
-	link_quality = float(l["quality"])
-	uplink_latency = float(l["uplink_latency"])
-	downlink_latency = float(l["downlink_latency"])
-
-
-## 本刚体到另一台装配体的无线链路质量（0–1，按**本车无线模块**当天线）。
-## 与 `refresh_wireless_link` 同一条公式、同一份噪声场，区别只在于**不要求 peer 配对**：
-## 黑客拔河（入侵链路）不是配对，攻击方也得能读到"自己这条链路有多好"（DESIGN §28.4）。
-func link_quality_to(other) -> float:
-	if not is_instance_valid(other) or other == self:
-		return 0.0
-	# 与入侵链路同一条就近配对（`intrusion_live`）：读到的质量就是那条链路的质量
-	var theirs = other.wireless_module(self)
-	var mine = wireless_module(theirs)
-	if mine == null or theirs == null:
-		return 0.0
-	if not mine.is_active() or not theirs.is_active():
-		return 0.0
-	return float(_link_readings(mine, theirs)["quality"])
-
-
-## 一条无线上行链路的全部读数（DESIGN §28.3）。`mine` 是**接收端**：
-## 噪声按它到各干扰源的距离量，抗干扰取两端较小值。
-func _link_readings(mine, theirs) -> Dictionary:
-	var sf = preload("res://engine/sim/rules/signal_field.gd")
-	var pa := module_world_position(mine)
-	var pb := module_world_position(theirs)
-	var occ := 1.0
-	if nature != null:
-		var vis = preload("res://engine/sim/rules/visibility.gd")
-		if not vis.los_ok(nature, pa, pb):
-			occ = sf.OCCLUDED
-	# 抗干扰是接收端属性，而一条链路要两端都听得见才算通：取两端较小的那个。
-	var resist: float = minf(mine.def.jam_resist, theirs.def.jam_resist)
-	return sf.link(pa.distance_to(pb), _link_limit(mine, theirs) * 0.5,
-		mine.def.tx_power, occ, jam_sources_at(mine), resist)
-
-
-## 链路量程：两端取较小；一端为 0 表示该端不限距（与 `wireless_in_range` 同口径）。
-func _link_limit(a, b) -> float:
-	var ra: float = a.def.wireless_range
-	var rb: float = b.def.wireless_range
-	if ra > 0.0 and rb > 0.0:
-		return minf(ra, rb)
-	return maxf(ra, rb)
-
-
-# ---------------------------------------------------------------- 电子战噪声场（DESIGN §28.5）
-
-## 场上所有噪声源相对 `from_module` 的读数，`[{dist, power}]`，直接喂给 `SignalField.link()`。
-## 两个来源，**同一份噪声场**：
-##   1. 干扰机：`jam_power > 0` 的活模块，常开，按本车燃料供电（断油即从场上消失）；
-##   2. EMP：被打那块模块现有的干扰条 `jam`（0..1）直接当作这一帧的噪声功率——
-##      §28.5 定的"不新增第二套数值"，脉冲就是干扰条的抬升，`lifecycle.jam()` 的累积照旧。
-## 干扰是**全局**的（含自己人、含自己）：一台干扰机是双刃剑，不是"只坑敌人"的装置。
-static func jam_sources_at(from_module) -> Array:
-	var out: Array = []
-	if from_module == null or not is_instance_valid(from_module):
-		return out
-	var host = from_module.assembly
-	if host == null or not is_instance_valid(host):
-		return out
-	var at: Vector2 = host.module_world_position(from_module)
-	for b in _all_bodies:
-		if not is_instance_valid(b):
-			continue
-		# 断油：这台车见底的油箱不再给干扰机供电，它的噪声当场从场上消失
-		var gate: float = b._fuel_gate()
-		for m in b.modules:
-			if not m.is_active() and m.jam <= 0.0:
-				continue
-			var pw := 0.0
-			if m.is_active():
-				pw += m.def.jam_power * gate
-			# 停机（被打满）的模块仍然热着：EMP 的尾巴照常发声，直到干扰条回落归零
-			pw += m.jam
-			if pw <= 0.0:
-				continue
-			out.append({"dist": at.distance_to(b.module_world_position(m)), "power": pw})
-	return out
 
 
 ## 逻辑树范围：本刚体 + 沿活着的无线配对可达的其他刚体。
@@ -1515,11 +1393,28 @@ func linked_bodies(acc: Array = []) -> Array:
 
 
 ## 两块模块之间有没有直接物理接缝（links 是双向登记的，查一端即可）。
+
+
+
+## 两块模块之间有没有直接物理接缝（links 是双向登记的，查一端即可）。
 func _physically_linked(a, b) -> bool:
 	for wr in a.links:
 		if wr.get_ref() == b:
 			return true
 	return false
+
+
+## 把这颗无线模块顶成整块的**逻辑根**（配对时用，显式旋转，不依赖 bake 的隐式选根）。
+## 做法：
+##   ① 它原来的子节点全部跳过它，改挂到它原来的父节点上；
+##   ② 原来的根反过来挂到它下面。
+## 例：甲(根)→B→C→W→D  ⟹  W→甲→B→C→D（C 的子从 W 换成 D，W 的子变成甲）。
+## 返回 true = 真的旋转了；false = 它本来就是根（或参数非法），无需处理。
+## 边界：
+##   - 它本来就是根 → 直接返回 false，调用方接着写 `connected_by` 即可；
+##   - 它有多个子节点 → 全部改挂到它的父，不会漏；
+##   - 它的父是 null（既不是根又不合法）→ 视为非法，不旋转，交给后续重建兜底。
+
 
 
 ## 把这颗无线模块顶成整块的**逻辑根**（配对时用，显式旋转，不依赖 bake 的隐式选根）。
@@ -1566,9 +1461,12 @@ func reroot_at(w) -> bool:
 ## 配对：双向写 peer。只写运行时状态，不改拓扑。
 ## 同时记**方向**（`peer_initiator`）：这套配对是谁先伸手的。
 ## 配对是一份单向契约——只有发起方能主动断开；被发起方想解，只能夺下对方的无线模块。
-## 0.0.6 原样（2026-12-25 核对）：**不删旧约**——U 键注释"再靠近 B 按 U = 连 B
-## （不会顺手把 A 撤掉）；回到 A 旁边按 U 才撤 A"。旧对端留着它那一侧的 peer
-## （单边悬挂），U 走②号分支（对端 peer == 我的 host）就能干净解掉、再重新配。
+
+
+
+## 配对：双向写 peer。只写运行时状态，不改拓扑。
+## 同时记**方向**（`peer_initiator`）：这套配对是谁先伸手的。
+## 配对是一份单向契约——只有发起方能主动断开；被发起方想解，只能夺下对方的无线模块。
 func pair_wireless(other_module) -> bool:
 	var mine = wireless_module()
 	if mine == null or not is_instance_valid(other_module):
@@ -1600,11 +1498,25 @@ func pair_wireless(other_module) -> bool:
 
 ## 断开本装配体的全部无线配对（对称清除，不留单边悬挂）。
 ## D9′ 第 1 条：被配对一方自己的 parent 变 null；children 不动（还挂它，沿它失根）。
+
+
+
+## 断开本装配体的全部无线配对（对称清除，不留单边悬挂）。
+## D9′ 第 1 条：被配对一方自己的 parent 变 null；children 不动（还挂它，沿它失根）。
 func unpair_wireless() -> void:
 	for m in modules:
 		var peer = m.get_state(&"peer", null)
 		if peer != null:
 			_break_wireless(m, peer)
+
+
+## 信号接口清单（P1 只读，不做任何执行）。
+## 输入口带"当前解析到哪个来源"：本阶段还没有绑定表，所以只有两种结果——
+## 默认来源（player.<semantic>），或者"未接入"（模块没接输入组 / 分量失控 / 模块已成残骸）。
+## 输出口只列口本身，不记录它连给了谁：输出是扇出的，去向只是后台日志，不是机制。
+## `subset` 传了模块清单就只列这些模块：面板列的是**逻辑树上的模块**，
+## 而被夺取的模块可能嵌在别人的刚体里，不能把同刚体的其他模块一起列出来。
+
 
 
 ## 信号接口清单（P1 只读，不做任何执行）。
@@ -1641,6 +1553,11 @@ func signal_report(subset = null) -> Dictionary:
 			})
 	return {"inputs": inputs, "outputs": outputs}
 
+
+# ---------------------------------------------------------------- 信号路由
+
+## 端口的当前语义/形态：generic 口绑定源之后由模块的运行时状态给出，
+## 平时就回落到定义里的值。核心只按"这个口现在是什么"分派，不按模块类型分派。
 
 # ---------------------------------------------------------------- 信号路由
 
@@ -3168,8 +3085,6 @@ func step_physics(delta: float) -> void:
 	_tick_intrusion(delta)
 	# 链路超距/端点失效要当帧就生效：失控立刻停出力，不等谁发事件
 	_refresh_control()
-	# 电子战链路读数（DESIGN §28）：只写不消费，0.25 s 节流
-	_tick_wireless_links(delta)
 	_resolve_impacts()
 	# 无害析构（2026-12-22 用户定音）：直射弹的消亡不看时钟，看物理能力。
 	# ImpactRules.MIN_SPEED 是伤害公式的零伤线——低于它的命中恒为 0 伤害。
@@ -3397,19 +3312,6 @@ func _fuel_gate() -> float:
 	return 1.0 if fuel_left() > 0.0 else 0.0
 
 
-## 干扰机的"出力当量"（0..1）：常开、没有触发键，与推进共用同一个燃料桶。
-## 断油时归零——"断油即停止干扰"是 §28.4 的红线，不存在靠惯性继续压制。
-## 多处叠加后按 1 封顶：油耗曲线上限就是满推，装两台也不额外加罚。
-func jam_load() -> float:
-	var s := 0.0
-	for m in modules:
-		if m.is_active() and m.def.jam_power > 0.0:
-			s += m.def.jam_power
-	if s <= 0.0:
-		return 0.0
-	return clampf(s, 0.0, 1.0) * _fuel_gate()
-
-
 ## 油耗：按**实际出力比例**扣，且超线性（0.25x + 0.45x²）。
 ## 满推 1 秒烧 0.7 秒油；两成出力只烧 0.068 秒/秒，续航约 10 倍。
 ## 多油箱按各自余量等比例抽：不按容量摊，否则空箱先被抽干、满箱一直满着，
@@ -3418,7 +3320,7 @@ func _burn_fuel(delta: float) -> void:
 	var tanks := fuel_tanks()
 	if tanks.is_empty():
 		return
-	var out := clampf(maxf(_output_fraction, 0.0) + jam_load(), 0.0, 1.0)
+	var out := maxf(_output_fraction, 0.0)
 	if out <= 0.0:
 		return
 	var burn := (0.25 * out + 0.45 * out * out) * delta
@@ -3429,7 +3331,6 @@ func _burn_fuel(delta: float) -> void:
 		return
 	for m in tanks:
 		m.fuel = maxf(0.0, m.fuel - burn * (maxf(m.fuel, 0.0) / total))
-
 
 func _apply_thrust(raw: InputFrame) -> void:
 	var applied: Array = []

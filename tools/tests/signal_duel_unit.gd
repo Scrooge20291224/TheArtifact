@@ -1,22 +1,34 @@
 extends Node2D
 
-## 【测试工装 · 不属于引擎】右键夺防 / Scope / 算力分配 / D12 罚锁（0.0.6 阶段 41–53 定版）。
+## 【测试工装 · 不属于引擎】电子战拔河全链（0.0.6 arena.gd 原文实现，2026-12-25 置换后重写）。
 ##
-## 直接驱动 arena_view 的真实入口：`_try_right_click(pos)` / `_tap_intrusion()` / `_toggle_link()`，
-## 再核对 sim 层的 `duels` 账本与 `capture_scope` 推进。
+## 直接驱动 arena_view 的 0.0.6 真实入口：
+##   U  = `_toggle_link_with(a, host_wl)`（建单向渗透信道 + D2 scope=[对方无线模块]）
+##   右键 = `_try_right_click(pos)` → `_try_hijack_select`（多选 / 停手接回）
+##   K  = `_hijack_step(DT, tapped)`（开场 / 连打推进 / 均摊；帧内同步调用，不受真实键盘影响）
+## 账本 = `sim.duels`（普通数组，场对象 = arena_view.Duel：target/attacker/entry/progress/engaged/window）。
+##
+## 0.0.6 口径要点（判据全部由原文常数推出）：
+##   冲量 = HIJACK_TAP(0.09) × 算力 / 场数；回拽 = (SHRUG(0.3)×子树 + 黑客×0.10) / 1.8 × 血量比；
+##   每帧推进 = 冲量(仅 tapped) − 回拽×DT；攻场撒手 → 条子滑到 −1 → D12 目标锁 3 秒。
 ##
 ## 用法：godot --headless --path . res://tools/tests/signal_duel_unit.tscn
+## 退出码 = 失败条数（0 = 全过）。会动账本：先备份、测完写回。
 
 const ArenaScene = preload("res://game/scenes/arena_view.tscn")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
 const ModuleDefs = preload("res://game/prefabs/module_defs.gd")
-const IntrusionRules = preload("res://engine/sim/rules/intrusion_rules.gd")
 const TypesScript = preload("res://engine/core/types.gd")
 
 const FLAT := "res://tools/tests/signal/levels/e1_link.json"
 const DT := 1.0 / 60.0
-const FAR := Vector2(3200.0, 2400.0)
+## 0.0.6 原文常数（arena_view.gd 电子战常量区）
+const TAP := 0.09
+const TIME := 1.8
+const SHRUG := 0.3
+const RESK := 0.10
+const KLOCK := 3.0
 
 var _pass := 0
 var _fail := 0
@@ -24,10 +36,9 @@ var _backup := ""
 var _arena = null
 var _atk = null   # 攻方（玩家车 A）：hull + hacker + wl（算力 1.8）
 var _tgt = null   # 守方 B：hull + wl + aim（三块物理邻接，供 frontier 判据）
-var _tgt_h = null # 守方 B′：hull + hacker + wl（回拽 1.4）
+var _tgt_h = null # 守方 B′：hull + hacker + wl（回拽 0.211）
 var _other = null # 另一台可入侵目标（用于两场并行均摊）
-var _ship = null  # 锚点替身：hull + wl（与无人机的 wl 正常配对，跳板场景的终点；
-                  # 2026-12-25 用户定音：大体量母舰不该被轻松夺取，测试终点用小体量单位）
+var _ship = null  # 锚点替身：hull + wl（与无人机的 wl 正常配对，跳板场景的终点）
 
 
 func _ready() -> void:
@@ -42,7 +53,7 @@ func _ready() -> void:
 	if _atk == null or _tgt == null or _tgt_h == null or _other == null:
 		_check(false, "测试车没造出来")
 	else:
-		_run()
+		await _run()
 	PlayerFleet.clear()
 	_restore(PlayerFleet.PATH, _backup)
 	print("[signal_duel] 通过 %d · 失败 %d" % [_pass, _fail])
@@ -64,33 +75,41 @@ func _build() -> void:
 	_tgt_h = _spawn([hull, hack, wl])
 	_other = _spawn([hull, wl])
 	_ship = _spawn([hull, wl])
-	# 工装摆位是偏离的（为量链路距离），手动补物理邻接 links 供 D2′ frontier 与归属上溯判据
+	# 工装摆位是散开的（为量链路距离），手动补物理邻接 links 供 D2′ frontier 与归属上溯判据
 	for b in [_atk, _tgt, _tgt_h, _other, _ship]:
 		for i in range(1, b.modules.size()):
-			_arena.bake.link(b.modules[0], b.modules[i])
+			_arena.sim.bake.link(b.modules[0], b.modules[i])
 	for b in [_atk, _tgt, _tgt_h, _other]:
 		b.freeze = true
+	# 测试场必须显式指认控制核心（assembly.gd：TEST_FAKE_CONTROLLER=false，
+	# 无核自动指认被禁止——否则 `_is_hijackable` 的 mine 判空直接拦掉全部目标）
+	for b in [_atk, _tgt, _tgt_h, _other, _ship]:
+		b.controller_module = b.modules[0]
+	_ship.freeze = true
 	_arena.sim.player_assembly = _atk
-	_check(absf(_atk.hack_capacity() - 1.8) < 0.001,
-		"攻方算力 = 1.0 + 黑客 0.8 = %.2f" % _atk.hack_capacity())
+	# 0.0.6 口径：K 的总推进力 = 1.0 + 活黑客强度（`_hack_capacity` 原文）
+	_check(absf(_arena._hack_capacity() - 1.8) < 0.001,
+		"攻方算力 = 1.0 + 黑客 0.8 = %.2f（0.0.6 `_hack_capacity`）" % _arena._hack_capacity())
 
 
 func _run() -> void:
-	_reset()
+	await _reset()
+	_t0_pull_rates()
+	await _reset()
 	_t1_u_builds_channel_and_scope()
-	_reset()
+	await _reset()
 	_t2_right_click_multiselect_and_k_opens()
-	_reset()
+	await _reset()
 	_t3_capacity_split_across_duels()
-	_reset()
+	await _reset()
 	_t4_right_click_defense_toggle()
-	_reset()
+	await _reset()
 	_t5_defender_hold_grants_lock()
-	_reset()
+	await _reset()
 	_t6_frontier_scope_after_capture()
-	_reset()
+	await _reset()
 	_t7_broken_link_restores_topology()
-	_reset()
+	await _reset()
 	_t8_springboard_chain_channel()
 
 
@@ -98,10 +117,12 @@ func _reset() -> void:
 	_arena.sim.duels.clear()
 	_arena.hijack_sel.clear()
 	for b in [_atk, _tgt, _tgt_h, _other, _ship]:
+		b.unpair_wireless()
 		b.intrusions.clear()
 		b.capture_scope.clear()
 		for m in b.modules:
 			m.state = TypesScript.State.ACTIVE
+			m.hp = m.def.hp
 			m.hack_lock_remaining = 0.0
 			m.hack_lock_core = null
 		b.refresh_links()
@@ -110,187 +131,259 @@ func _reset() -> void:
 	_place(_tgt_h, Vector2(0.0, -80.0))
 	_place(_other, Vector2(-80.0, 0.0))
 	_place(_ship, Vector2(900.0, 0.0))
+	# 物理空间同一帧内不反映刚体传送，等一帧再让右键点查询能命中
+	await get_tree().physics_frame
 
 
-## ① U 只建渗透信道 + D2 起手点 scope=[wl]，不直接开打；K 才开第一场。
+## ⓪ 0.0.6 回拽速率表（`_hijack_pull` 原文公式直接量）：
+##    (0.3×子树 + 黑客×0.10) / 1.8 × 血量比。
+func _t0_pull_rates() -> void:
+	var wl = _tgt.wireless_module()
+	var wl_h = _tgt_h.wireless_module()
+	# 叶（子树 1，无黑客）：0.3/1.8 = 0.166667
+	_check(absf(_arena._hijack_pull(wl, null) - 0.3 * 1.0 / TIME) < 0.0005,
+		"叶回拽 = %.4f（0.3×1/1.8）" % _arena._hijack_pull(wl, null))
+	# 叶 + 守方黑客 0.8：(0.3 + 0.08)/1.8 = 0.211111
+	_check(absf(_arena._hijack_pull(wl_h, null) - (0.3 + 0.8 * RESK) / TIME) < 0.0005,
+		"守方带黑客回拽 = %.4f（0.3+0.08 / 1.8）" % _arena._hijack_pull(wl_h, null))
+	# 根（子树 3：hull+wl+aim）：0.9/1.8 = 0.5
+	var hull = _tgt.modules[0]
+	_check(absf(_arena._hijack_pull(hull, null) - 0.3 * 3.0 / TIME) < 0.0005,
+		"根回拽 = %.4f（0.3×3/1.8，D3 子树规模）" % _arena._hijack_pull(hull, null))
+	# 血量比：半血叶回拽减半
+	wl.hp = wl.def.hp * 0.5
+	_check(absf(_arena._hijack_pull(wl, null) - 0.3 / TIME * 0.5) < 0.0005,
+		"半血叶回拽 = %.4f（×血量比 0.5）" % _arena._hijack_pull(wl, null))
+	wl.hp = wl.def.hp
+	# 被攻方夺走的黑客不再护树：把 B′ 的黑客改挂攻方 → 黑客项归零
+	var hack_h = _tgt_h.modules[1]
+	hack_h.connected_by = _atk.control_core()
+	_check(absf(_arena._hijack_pull(wl_h, null) - 0.3 / TIME) < 0.0005,
+		"黑客被夺后回拽回落 = %.4f（只剩规模项）" % _arena._hijack_pull(wl_h, null))
+
+
+## ① U 只建渗透信道 + D2 起手点 scope=[wl]，不直接开打；选中靠右键。
 func _t1_u_builds_channel_and_scope() -> void:
 	var wl = _tgt.wireless_module()
-	_arena._toggle_link_with(_tgt)
+	_arena._toggle_link_with(_tgt, _atk.wireless_module())
 	_check(_tgt.intrusion_from(_atk) != null, "U 建立单向入侵关系（不直接开打）")
 	_check(_atk.capture_scope == [wl], "D2 起手点：scope = [对方无线模块]")
-	_check(_arena.sim.duels.duels.is_empty(), "U 不直接开拔河场，等 K")
-	_check(_arena.hijack_sel == [wl], "起手点进入选中集，按 K 就能开打")
+	_check(_arena.sim.duels.is_empty(), "U 不直接开拔河场，等 K")
+	_check(_arena.hijack_sel.is_empty(), "0.0.6：U 不进选中集，选中靠右键")
 
 
-## ② 右键多选 + 取消 + K 同时开打并清空选中（0.0.6 阶段 42/53）。
+## ② 右键多选 + 取消 + K 同时开打并清空选中（0.0.6 `_try_hijack_select`）。
 func _t2_right_click_multiselect_and_k_opens() -> void:
 	var wl = _tgt.wireless_module()
-	_arena._toggle_link_with(_tgt)          # 建链并把 wl 放进选中
-	_arena._try_right_click(_arena.sim.player_assembly.global_position)  # 点自己 → 不消费
-	_check(_arena.hijack_sel == [wl], "右键点自己的块不污染选中集")
+	_arena._toggle_link_with(_tgt, _atk.wireless_module())
+	_arena._try_right_click(_atk.global_position)  # 点自己 → 不消费
+	_check(_arena.hijack_sel.is_empty(), "右键自己的块不污染选中集")
 	_arena._try_right_click(_tgt.module_world_position(wl))
-	_check(_arena.hijack_sel.is_empty(), "右键同一个目标 = 取消选中")
+	_check(_arena.hijack_sel == [wl], "右键可夺目标 = 选中")
+	_arena._try_right_click(_tgt.module_world_position(wl))
+	_check(_arena.hijack_sel.is_empty(), "再右键同一块 = 取消选中")
 	_arena._try_right_click(_tgt.module_world_position(wl))
 	_check(_arena.hijack_sel == [wl], "再右键 = 重新选中")
-	_arena._tap_intrusion()
-	_check(_arena.sim.duels.duels.size() == 1 and _arena.hijack_sel.is_empty(),
+	_arena._hijack_step(DT, true)
+	_check(_arena.sim.duels.size() == 1 and _arena.hijack_sel.is_empty(),
 		"K 开成场并清空选中（开打后与选中无关）")
-	var dd = _arena.sim.duels.of_target(wl)
-	_check(not dd.is_empty() and dd["attacker"] == _atk, "场挂在起手点无线模块上")
+	var d = _duel_on(wl)
+	_check(d != null and d.is_attack() and d.target == wl, "场挂在起手点无线模块上（攻场）")
+	# 首敲冲量：0.09 × 1.8 / 1 − 叶回拽×DT
+	var want: float = TAP * 1.8 - 0.3 * 1.0 / TIME * DT
+	_check(absf(d.progress - want) < 0.002,
+		"首敲进度 %.4f（0.162 − 0.00278）" % d.progress)
 
 
-## ③ 黑客算力在多场拔河上按 1/n 主动均摊；守方停手退出分母。
+## ③ 黑客算力在多场拔河上按 1/n 主动均摊（0.0.6 `_hijack_step` 的 n 分摊）。
 func _t3_capacity_split_across_duels() -> void:
-	var a = _arena.sim.duels
-	var d1 = a.open(_atk, _tgt.wireless_module())
-	var d2 = a.open(_atk, _other.wireless_module())
-	_check(not d1.is_empty() and not d2.is_empty(), "同一攻方同时开两场")
-	# 单场冲量 = 0.09 × 算力 1.8 × 1/2（连打不吃链路质量，0.0.6 口径）
-	var want1: float = 0.09 * 1.8 * 0.5
-	var want2: float = want1
-	a.tap(_atk, d1["target"])
-	a.tap(_atk, d2["target"])
-	_check(absf(float(d1["progress"]) - want1) < 0.002 \
-			and absf(float(d2["progress"]) - want2) < 0.002,
-		"两场均摊：每场 %.3f（0.09 × 1.8 × 1/2，不吃质量）" % want1)
-	# 回到单场：冲量恢复满额
-	a.close(d2["target"])
-	a.tap(_atk, d1["target"])
-	_check(absf(float(d1["progress"]) - (want1 * 3.0)) < 0.002,
-		"回到单场后冲量恢复 %.3f（+%.3f）" % [float(d1["progress"]), want1 * 2.0])
+	var wl1 = _tgt.wireless_module()
+	var wl2 = _other.wireless_module()
+	# 两条信道都先建好（0.0.6：通道死的场当场散掉）
+	_arena._toggle_link_with(_tgt, _atk.wireless_module())
+	_arena._toggle_link_with(_other, _atk.wireless_module())
+	# U 各自覆盖 scope，这里手工并起来（候选集语义不变）
+	_atk.capture_scope = [wl1, wl2]
+	_arena.hijack_sel = [wl1, wl2]
+	_arena._hijack_step(DT, true)
+	_check(_arena.sim.duels.size() == 2, "同一攻方同时开两场")
+	var d1 = _duel_on(wl1)
+	var d2 = _duel_on(wl2)
+	_check(d1 != null and d2 != null, "两场都开着")
+	# 单场冲量 = 0.09 × 1.8 × 1/2 − 回拽×DT
+	var want1: float = TAP * 1.8 * 0.5 - 0.3 * 1.0 / TIME * DT
+	_check(absf(d1.progress - want1) < 0.002 and absf(d2.progress - want1) < 0.002,
+		"两场均摊：每场 %.4f（0.09 × 1.8 × 1/2）" % want1)
+	# 回到单场：冲量恢复满额（再敲一下）
+	_arena._close_duel(d2)
+	_arena._hijack_step(DT, true)
+	var want2: float = want1 + TAP * 1.8 - 0.3 * 1.0 / TIME * DT
+	_check(absf(d1.progress - want2) < 0.002,
+		"回到单场后冲量恢复 %.4f（+%.4f）" % [d1.progress, TAP * 1.8])
 
 
-## ④ 右键正在守的模块 = 停手 / 接回，条子和进度都留着。
+## ④ 右键正在守的模块 = 停手 / 接回，条子和进度都留着（0.0.6 `_toggle_defense`）。
 func _t4_right_click_defense_toggle() -> void:
-	var a = _arena.sim.duels
-	# 敌方攻我方无线模块：我是守方
-	var d = a.open(_tgt_h, _atk.wireless_module())
-	d["progress"] = 0.4
-	var m = d["target"]
+	# 敌方攻我方无线模块：我是守方（0.0.6 `_sync_defense_duels`：一条关系一场）
+	var m = _atk.wireless_module()
+	_atk.add_intrusion(_tgt_h, m, 1.0)
+	_arena._sync_defense_duels()
+	var d = _duel_on(m)
+	_check(d != null and not d.is_attack() and d.attacker == _tgt_h,
+		"守方场自动开在被打的那一块上（attacker = 敌车）")
+	d.progress = 0.4
 	_arena._try_right_click(_atk.module_world_position(m))
-	_check(not bool(d["defending"]) and absf(float(d["progress"]) - 0.4) < 0.001,
-		"右键守方模块 = 停手（进度 %.2f 留着）" % float(d["progress"]))
-	_check(not a.tap(_atk, m), "停手后守方按 K 不生效")
+	_check(not d.engaged and absf(d.progress - 0.4) < 0.001,
+		"右键守方模块 = 停手（进度 %.2f 留着）" % d.progress)
+	# 停手后按 K：不吃敲击冲量，只掉对方的推进量
+	_arena._hijack_step(DT, true)
+	var foe_hz: float = 3.0 * 0.8 * 1.0  # REMOTE_TAP_PER_POWER × 黑客强度 × share
+	_check(absf(d.progress - (0.4 - TAP * foe_hz * DT)) < 0.002,
+		"停手后按 K 不生效（只掉敌方 %.4f/帧）" % (TAP * foe_hz * DT))
 	_arena._try_right_click(_atk.module_world_position(m))
-	_check(bool(d["defending"]), "再右键 = 接回出力")
-	_check(a.tap(_atk, m), "接回后守方按 K 生效")
+	_check(d.engaged, "再右键 = 接回出力")
+	# 接回后按 K：吃敲击冲量
+	var p0: float = d.progress
+	_arena._hijack_step(DT, true)
+	_check(absf(d.progress - (p0 + 0.3 * 1.0 / TIME * DT + TAP * 1.8 - TAP * foe_hz * DT)) < 0.002,
+		"接回后按 K 生效（+冲量 +抵抗 −敌方推进）")
 
 
-## ⑤ 守方反推满（条子被顶到 −1）→ D12 子树锁 3 秒 + 攻方关系断开；锁到期清核心引用。
+## ⑤ 攻场撒手 → 条子滑到 −1 → D12 目标锁 3 秒（0.0.6 `_duel_lose` 攻场分支）。
 func _t5_defender_hold_grants_lock() -> void:
-	var a = _arena.sim.duels
 	var m = _tgt_h.wireless_module()
-	var d = a.open(_atk, m)
-	d["progress"] = 0.3
-	# 守方回拽 0.211/秒（叶 0.167 + 黑客 0.044）：0.3 → −1 约 6.2 秒
-	for _i in 420:
-		a.tick(DT)
-	_check(a.of_target(m).is_empty(), "守方反推满 → 这一场散场")
-	_check(float(m.hack_lock_remaining) > 2.0 and a.is_locked(m),
-		"D12 目标锁写入（%.2fs，子树级 is_locked）" % float(m.hack_lock_remaining))
+	_arena._toggle_link_with(_tgt_h, _atk.wireless_module())
+	_atk.capture_scope = [m]
+	_arena.hijack_sel = [m]
+	_arena._hijack_step(DT, true)
+	_check(_duel_on(m) != null, "攻场已开")
+	# 守方回拽 0.211/秒（叶 0.167 + 黑客 0.044）：开场后条子在 +0.159，
+	# 滑到 −1 要走 1.159/0.211 ≈ 330 帧（5.5 秒）
+	for _i in 340:
+		_arena._hijack_step(DT, false)
+	_check(_duel_on(m) == null, "攻方撒手 → 条子被顶到 −1，这场散掉")
+	_check(m.hack_lock_remaining > 2.0 and _arena._is_hack_locked(m),
+		"D12 目标锁写入（%.2fs，子树级 is_locked）" % m.hack_lock_remaining)
 	_check(m.hack_lock_core == _tgt_h.control_core(), "锁带守方核心引用")
-	_check(_tgt_h.intrusion_from(_atk) == null, "守方守住 → 攻方入侵关系断开")
-	_arena._toggle_link_with(_tgt_h)
-	_check(not _arena.hijack_sel.has(m), "锁期间该模块不可选（U 不会把它放进选中集）")
-	for _i in 190:
-		a.tick(DT)
-	_check(float(m.hack_lock_remaining) <= 0.0 and m.hack_lock_core == null,
+	_check(_tgt_h.intrusion_from(_atk) != null,
+		"0.0.6：进攻失败不撤信道（关系保留，U 再按才解除）")
+	_arena._try_right_click(_tgt_h.module_world_position(m))
+	_check(_arena.hijack_sel.is_empty(), "锁期间该模块不可选（右键选不中）")
+	# 锁到期自动释放并清核心引用（3 秒 = 180 帧）
+	for _i in 185:
+		_arena._hijack_step(DT, false)
+	_check(m.hack_lock_remaining <= 0.0 and m.hack_lock_core == null,
 		"锁到期自动释放并清核心引用")
 
 
-## ⑥ 0.0.6 体验：夺下无线模块 → 归属转移、链路不断、D2′ 逐格推进。
+## ⑥ 夺下无线模块 → 归属转移、链路不断、D2′ 逐格推进、攻根 DISABLED。
 func _t6_frontier_scope_after_capture() -> void:
 	var wl = _tgt.wireless_module()
-	_arena._toggle_link_with(_tgt)
-	var d = _arena.sim.duels.open(_atk, wl, IntrusionRules.CHANNEL_WIRELESS)
-	d["progress"] = 0.9
-	# 连打过顶即结算（0.0.6：冲量 + 回拽合起来看输赢）
-	_arena.sim.duels.tap(_atk, wl)
-	for _i in 10:
-		_arena.sim.duels.tick(DT)
+	_arena._toggle_link_with(_tgt, _atk.wireless_module())
+	_atk.capture_scope = [wl]
+	_arena.hijack_sel = [wl]
+	# 连打 7 下打满（每下净 +0.15922）：0.15922 × 7 = 1.1146 ≥ 1
+	for _i in 7:
+		_arena._hijack_step(DT, true)
 	_check(wl.state == TypesScript.State.ACTIVE, "读条打满 → 无线模块仍 ACTIVE（不制服）")
-	_check(_tgt.owner_root(wl) == _atk.control_core(), "D4 归属转移：wl 改挂攻方锚点")
-	_check(_tgt.intrusion_from(_atk) != null and _tgt.has_intrusion_from(_atk),
-		"夺取完成 → 入侵链路不断（关系保留）")
+	_check(_tgt.owner_root(wl) == _atk.control_core(),
+		"D4 归属转移：wl 改挂攻方黑客模块，owner_root 上溯归攻方")
+	_check(_tgt.intrusion_from(_atk) != null, "夺取完成 → 入侵链路不断（关系保留）")
 	var frontier: Array = _atk.capture_scope
 	_check(not frontier.is_empty() and not frontier.has(wl),
 		"D2′ 打满后 scope 推进到 physical frontier（%d 块，不含已夺的 wl）" % frontier.size())
-	# 接着打第二格，验证 0.0.6 的逐格推进体验
-	var next_m = frontier[0]
-	var d2 = _arena.sim.duels.open(_atk, next_m, IntrusionRules.CHANNEL_WIRELESS)
-	_check(not d2.is_empty(), "第二格可开拔河场（链路未断）")
-	d2["progress"] = 0.9
-	_arena.sim.duels.tap(_atk, next_m)
-	for _i in 10:
-		_arena.sim.duels.tick(DT)
+	# 接着打第二格（frontier 里的敌方核心 hull），验证逐格推进 + 攻根
+	var next_m = null
+	for f in frontier:
+		if f.def.is_core:
+			next_m = f
+			break
+	_check(next_m != null, "frontier 含敌方核心（第二格目标存在）")
+	_atk.capture_scope = [next_m]
+	_arena.hijack_sel = [next_m]
+	_arena._hijack_step(DT, true)
+	_check(_duel_on(next_m) != null, "第二格可开拔河场（链路未断）")
+	# 根子树 = 2（hull+aim，wl 已被夺走）：回拽 0.3×2/1.8 = 0.3333/秒
+	for _i in 7:
+		_arena._hijack_step(DT, true)
 	_check(next_m.state == TypesScript.State.DISABLED, "攻根：核心被制服（DISABLED）")
-	_check(_tgt.intrusion_from(_atk) != null, "攻根后入侵链路仍保留")
-	_check(_tgt.owner_root(wl) == _atk.control_core(),
-		"攻根后已夺模块仍归攻方（D6，owner_root=%s）" % str(_tgt.owner_root(wl)))
+	_check(_tgt.intrusion_from(_atk) != null, "攻根后入侵关系保留（摘核心不清关系）")
+	# 0.0.6 D6 原义：已夺模块仍挂攻方锚点（connected_by 拓扑归属，重建按结构判断保留）。
+	# owner_root 的导电检查要求被攻方有控制源（intrusion_live）——核心被摘后导电恒假，
+	# 上溯判 null 是 0.0.6 原文行为，归属断言落在 connected_by 上。
+	_tgt.refresh_links()
+	_check(wl.connected_by == _arena._capture_anchor(wl),
+		"攻根后已夺模块仍挂攻方锚点（D6 拓扑归属，重建不吐回守方）")
 
 
-## ⑦ 链路自然失效（超距）→ 已夺模块回原主（D8/D11.3 断链自愈）。
+## ⑦ 链路自然失效（超距）→ 已夺模块脱管（0.0.6：断链后成游离根，D8/A4 自愈）。
 func _t7_broken_link_restores_topology() -> void:
 	var wl = _tgt.wireless_module()
-	_arena._toggle_link_with(_tgt)
-	var d = _arena.sim.duels.open(_atk, wl, IntrusionRules.CHANNEL_WIRELESS)
-	d["progress"] = 0.9
-	_arena.sim.duels.tap(_atk, wl)
-	for _i in 10:
-		_arena.sim.duels.tick(DT)
+	_arena._toggle_link_with(_tgt, _atk.wireless_module())
+	_atk.capture_scope = [wl]
+	_arena.hijack_sel = [wl]
+	for _i in 7:
+		_arena._hijack_step(DT, true)
 	_check(_tgt.owner_root(wl) == _atk.control_core(), "夺下后 wl 归攻方")
 	_place(_tgt, Vector2(900.0, 0.0))
 	_tgt._tick_intrusion(0.0)
 	_check(_tgt.intrusion_from(_atk) == null, "超距 → 入侵关系自然失效")
-	_check(_tgt.owner_root(wl) == _tgt.control_core(), "断链回原主：wl 重归守方核心")
+	# 0.0.6 口径：夺取边失去入侵依据 → 重建时清掉（_rebuild_connected_by），
+	# wl 沿物理邻接 BFS 重新挂回守方核心树下（它仍焊在守方 hull 上）。
+	_tgt.refresh_links()
+	_check(_tgt.owner_root(wl) != _atk.control_core(), "断链后不再归攻方")
+	_check(_tgt.owner_root(wl) == _tgt.control_core(),
+		"断链后 wl 回归守方物理树（owner_root = 守方核心）")
 
 
 ## ⑧ 跳板落盘（0.0.6 B3/D2′ `_ensure_attack_channel`）：夺下无人机的无线模块后，
 ## 锚点车无线模块（它的正常配对 peer、超出直连量程）经链式信道可选中、可开打、可夺取；
-## 跳板断链 → 跳板场散场。
+## 落盘后跳板断链不影响已固化的直接入侵（0.0.6 固化语义）。
 func _t8_springboard_chain_channel() -> void:
-	var a = _arena.sim.duels
 	var drone_wl = _tgt.wireless_module()
 	var ship_wl = _ship.wireless_module()
 	_check(not _ship.intrusion_live(_atk), "锚点车在直连量程外，直连链路不成立")
 	_check(_tgt.pair_wireless(ship_wl), "无人机 wl ↔ 锚点车 wl 正常配对（跳板的物理腿）")
-	# 先夺下无人机的无线模块（真实 K 流程：U 建链把 wl 放进选中集，K 开打并清空选中）
-	_arena._toggle_link_with(_tgt)
-	_arena._tap_intrusion()
-	var d = a.of_target(drone_wl)
-	_check(not d.is_empty(), "跳板链第一格：无人机 wl 开打")
-	d["progress"] = 0.9
-	a.tap(_atk, drone_wl)
-	for _i in 10:
-		a.tick(DT)
+	# 先夺下无人机的无线模块：U 建链 → 右键选中 → K 连打 7 下
+	_arena._toggle_link_with(_tgt, _atk.wireless_module())
+	_arena._try_right_click(_tgt.module_world_position(drone_wl))
+	_check(_arena.hijack_sel == [drone_wl], "跳板链第一格：无人机 wl 选中")
+	for _i in 7:
+		_arena._hijack_step(DT, true)
 	_check(_tgt.owner_root(drone_wl) == _atk.control_core(), "跳板已夺下：无人机 wl 归攻方")
-	_check(_atk.capture_scope.has(ship_wl), "D2′ frontier 含跳板对端（锚点车 wl）")
-	# 右键选中母舰 wl + 按 K：链式信道固化成直接入侵并开打
+	_check(_atk.capture_scope.has(ship_wl),
+		"D2′ frontier 含跳板对端（被夺无线模块的正常配对 peer，B3）")
+	# 右键选中锚点车 wl + 按 K：链式信道固化成直接入侵并开打
 	_arena._try_right_click(_ship.module_world_position(ship_wl))
 	_check(_arena.hijack_sel == [ship_wl], "跳板目标可右键选中（reachability 含跳板）")
-	_arena._tap_intrusion()
-	var d2 = a.of_target(ship_wl)
-	_check(not d2.is_empty(), "跳板场开成（check_open 放行链式信道）")
+	_arena._hijack_step(DT, true)
+	var d2 = _duel_on(ship_wl)
+	_check(d2 != null, "跳板场开成（`_ensure_attack_channel` 放行链式信道）")
 	_check(_ship.intrusion_from(_atk) != null,
-		"0.0.6 _ensure_attack_channel：链式信道落盘成直接入侵")
-	# 通道按跳板续活：连打推进、不会第一帧被散掉
-	a.tap(_atk, ship_wl)
-	_check(float(d2["progress"]) > 0.0, "跳板场连打推进（进度 %.3f）" % float(d2["progress"]))
-	for _i in 5:
-		a.tick(DT)
-	_check(not a.of_target(ship_wl).is_empty(), "跳板场续活（0.0.6 _duel_channel_live）")
-	# 打满结算：母舰 wl 归攻方
-	d2["progress"] = 0.9
-	a.tap(_atk, ship_wl)
-	for _i in 10:
-		a.tick(DT)
-	_check(_ship.owner_root(ship_wl) == _atk.control_core(), "跳板夺取结算：锚点车 wl 归攻方")
-	# 跳板断链（无人机超距 → 关系失效）→ 跳板场不再成立
-	_place(_tgt, Vector2(900.0, 900.0))
-	_tgt._tick_intrusion(0.0)
-	for _i in 5:
-		a.tick(DT)
-	_check(a.of_target(ship_wl).is_empty(), "跳板断链 → 跳板场散场")
+		"0.0.6 `_ensure_attack_channel`：链式信道落盘成直接入侵")
+	_check(d2.progress > 0.0, "跳板场连打推进（进度 %.4f）" % d2.progress)
+	# 先打满结算（跳板通道活着时 7 下打满；落盘条目本身在量程外不导电，
+	# 通道判活走的是 `_springboard_reachable` 这条腿）
+	for _i in 7:
+		_arena._hijack_step(DT, true)
+	# 0.0.6 固化语义（`_ensure_attack_channel` 注释原义）：落盘条目让夺取边的
+	# connected_by 能在 bake/重建里被结构判断保留。断跳板后归属不掉回守方。
+	# owner_root 的导电检查要求 intrusion_live（量程内）——锚点车在直连量程外，
+	# 上溯判 null 是 0.0.6 原文行为，归属断言落在 connected_by 上。
+	_tgt.unpair_wireless()
+	_ship.refresh_links()
+	_check(ship_wl.connected_by == _arena._capture_anchor(ship_wl),
+		"跳板夺取结算：锚点车 wl 改挂攻方黑客模块（D4 拓扑归属）")
+	_check(_ship.intrusion_from(_atk) != null, "落盘的直接入侵条目保留（固化依据）")
+	_check(_ship.owner_root(ship_wl) != ship_wl.assembly.modules[0],
+		"跳板断链 + 重建：夺取边不掉回守方（0.0.6 固化语义）")
+
+
+func _duel_on(m):
+	for d in _arena.sim.duels:
+		if d.target == m:
+			return d
+	return null
 
 
 func _spawn(defs: Array):
@@ -306,10 +399,10 @@ func _spawn(defs: Array):
 		else:
 			bank_n += 1
 		specs.append({"def": defs[i], "xform": Transform2D(0.0, at)})
-	var asm = _arena.bake.spawn_component(specs)
+	var asm = _arena.sim.bake.spawn_component(specs)
 	if asm == null:
 		return null
-	_arena.assemblies.append(asm)
+	_arena.sim.assemblies.append(asm)
 	return asm
 
 

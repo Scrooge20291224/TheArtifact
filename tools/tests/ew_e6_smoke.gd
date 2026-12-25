@@ -7,6 +7,7 @@ extends Node2D
 
 const ArenaViewScene = preload("res://game/scenes/arena_view.tscn")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
+const AbilitiesScript = preload("res://engine/sim/body/abilities.gd")
 
 var _pass := 0
 var _fail := 0
@@ -38,9 +39,13 @@ func _ready() -> void:
 		and anchor_wl.get_state(&"peer", null) == drone_wl, "预配对 peer 双向成立")
 	var p = sim.player_assembly
 	_ok(is_instance_valid(p), "玩家车就位（build 回落 = %s）" % str(p.modules.size() > 0))
-	var hack = p.control_core() != null and p.hacker_power() > 0.0
-	print("[e6_smoke] 玩家黑客强度 = %.2f（出厂回落没有黑客模块，0.0 是预期）" % p.hacker_power())
-	_ok(not hack, "出厂回落 player_demo 无黑客模块（提示玩家带 build 进场）")
+	# build 内容检查：出厂回落 player_demo 没装黑客模块（Hacker 能力不在 abilities 里）
+	var has_hacker := false
+	for e in p.abilities:
+		if e["ability"] is AbilitiesScript.Hacker:
+			has_hacker = true
+	print("[e6_smoke] 玩家装了黑客模块 = %s（出厂回落没有，false 是预期）" % has_hacker)
+	_ok(not has_hacker, "出厂回落 player_demo 无黑客模块（提示玩家带 build 进场）")
 	# 几何：玩家 ↔ 子机 ≤ 620（能建链）；玩家 ↔ 锚点 > 620（直连 U 够不着，跳板是唯一路径）
 	var d_drone: float = p.global_position.distance_to(drone.module_world_position(drone_wl))
 	var d_anchor: float = p.global_position.distance_to(anchor.module_world_position(anchor_wl))

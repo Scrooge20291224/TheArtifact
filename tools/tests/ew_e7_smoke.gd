@@ -45,8 +45,14 @@ func _ready() -> void:
 	_ok(String(npcs[0]["npc"]) == "pull_target" and String(npcs[1]["npc"]) == "e7_orphan_target",
 		"拔河靶 = pull_target · EMP 靶 = e7_orphan_target（竖链三块）")
 	_ok(chain.has_active_core(), "EMP 靶车核心活着（链式结构的前提）")
-	# 链式结构：hull → hacker → wl（connected_by 逐级上挂）
-	var wl = chain.wireless_module()
+	# 链式结构：hull → hacker → wl（connected_by 逐级上挂）。
+	# 0.0.6 口径：`wireless_module()` 取模块表序第一块 is_active 的 bank 模块——
+	# 黑客模块 bank_size > 0（加强版无线），所以在这台车上它先于 wl1_link 被选中。
+	# 断言改按 def id 直查 wl1_link 的 connected_by（拓扑意图不变）。
+	var wl = null
+	for m in chain.modules:
+		if String(m.def.id) == "core:wl1_link":
+			wl = m
 	_ok(wl != null and wl.connected_by != null
 		and wl.connected_by != chain.control_core(),
 		"wl1_link 挂在 hacker（中间块）下，不是直接挂核心——EMP 打满中间块才有下游游离段")
@@ -62,7 +68,12 @@ func _ready() -> void:
 			cap_ok = true
 	_ok(gun_ok, "玩家带武器（EMP 枪，build e7_tool 生效）")
 	_ok(cap_ok, "玩家带捕获模块（F 强制对接资格）")
-	_ok(p.hacker_power() > 0.0, "玩家带黑客模块（U 能建入侵链，强度 %.2f）" % p.hacker_power())
+	var hacker_ok := false
+	for e in p.abilities:
+		if e["ability"] is AbilitiesScript.Hacker and e["module"].is_active() \
+				and p.owns_module(e["module"]):
+			hacker_ok = true
+	_ok(hacker_ok, "玩家带活的黑客模块（0.0.6 `_hacker_active` 口径：U 能建入侵链）")
 	# 几何：两台靶车都在 EMP 枪射程内（弹速 520 × 寿命 2.0 ≈ 1040px）
 	if is_instance_valid(p) and wl != null:
 		var d_tug: float = p.global_position.distance_to(tug.global_position)
