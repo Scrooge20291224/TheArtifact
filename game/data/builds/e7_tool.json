@@ -1,0 +1,12 @@
+{
+	"schema": 1,
+	"label": "E7 电子战工具车（EMP 枪 + 捕获模块 + 黑客）",
+	"comment": "TESTPLAN 57-H 手测专用 build：demo_hull 车体 + 车首 EMP 枪（发 core:emp_round 干扰弹）+ 车顶黑客模块（U 建入侵链）+ 车底捕获模块（F 强制对接资格）。落位按端口几何现算：emp_gun 尾口 (-20,0) 对车体首口 (34,0) → pos [54,0]；hacker 底口 (0,15) 对车体顶口 (0,-16) → pos [0,-31]；capture_unit 顶口 (0,-15) 对车体底口 (0,16) → pos [0,31]。mate 表做 1:1 校验（一个端口只接一次）。",
+	"vision": 1500,
+	"modules": [
+		{"module": "core:demo_hull", "role": "hull", "pos": [0, 0], "rot": 0},
+		{"module": "core:emp_gun", "pos": [54, 0], "rot": 0, "mate": {"to": 0, "self": "rear", "other": "front"}},
+		{"module": "core:hacker", "pos": [0, -31], "rot": 0, "mate": {"to": 0, "self": "bottom", "other": "top"}},
+		{"module": "core:capture_unit", "pos": [0, 31], "rot": 0, "mate": {"to": 0, "self": "top", "other": "bottom"}}
+	]
+}

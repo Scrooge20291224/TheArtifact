@@ -196,6 +196,25 @@
 			}
 		},
 		{
+			"id": "core:emp_round",
+			"label": "干扰弹",
+			"comment": "EMP 干扰弹（0.0.6 demo_defs.emp_bullet 原数值搬运）：靠 emp_charge 给命中模块加干扰条，**没有预设伤害值**——物理伤害完全由质量 0.02 / 装甲 30 / 弹速 520 经 ImpactRules.split 推出，天然很小，不需要\"不打伤害\"的特例。弹速压到 520 是为了看清\"贴上去\"的过程。",
+			"draw": {
+				"polygon": [[-4, -3], [4, -3], [4, 3], [-4, 3]],
+				"color": [0.55, 0.85, 1.00]
+			},
+			"sim": {
+				"mass": 0.02,
+				"armor": 30.0,
+				"hp": 0.6,
+				"grip_scale": 0.0,
+				"ballistic": true,
+				"emp_charge": 0.34,
+				"projectile_lifetime": 2.0,
+				"min_speed": 8.0
+			}
+		},
+		{
 			"id": "core:grenade",
 			"label": "榴弹",
 			"draw": {
@@ -504,6 +523,47 @@
 						"bullet_speed": 820.0,
 						"spread_deg": 1.0,
 						"muzzle_offset": [38, 0]
+					}
+				]
+			},
+			"wiring": {
+				"inputs": [
+					{"id": "trigger", "semantic": "fire"}
+				],
+				"outputs": [
+					{"id": "muzzle", "semantic": "muzzle_speed", "shape": "point"},
+					{"id": "damaged", "semantic": "damaged"},
+					{"id": "destroyed", "semantic": "destroyed"}
+				]
+			}
+		},
+		{
+			"id": "core:emp_gun",
+			"label": "EMP 枪",
+			"material": "weapon",
+			"comment": "EMP 枪（0.0.6 demo_defs.emp_gun 原数值搬运）：发 core:emp_round 的普通武器，命中模块加干扰条。EMP 只是干扰条灌满——打断拔河、切断链路、把下游打成无写入者的游离段（可按 F 游离片段对接）都走既有规则涌现，没有 EMP 专用分支。",
+			"mount": {
+				"ports": [
+					{ "id": "front", "angle": 0 },
+					{ "id": "rear", "angle": 180 }
+				]
+			},
+			"draw": {
+				"polygon": [[-20, -15], [20, -15], [20, 15], [-20, 15]],
+				"color": [0.55, 0.85, 1.00]
+			},
+			"sim": {
+				"mass": 1.2,
+				"armor": 12.0,
+				"hp": 40.0,
+				"abilities": [
+					{
+						"type": "weapon",
+						"bullet": "core:emp_round",
+						"cooldown": 0.55,
+						"bullet_speed": 520.0,
+						"spread_deg": 1.5,
+						"muzzle_offset": [26, 0]
 					}
 				]
 			},
@@ -1045,6 +1105,62 @@
 				"abilities": [
 					{"type": "wireless"},
 					{"type": "hacker", "power": 0.8}
+				]
+			}
+		},
+		{
+			"id": "core:capture_unit",
+			"label": "捕获模块",
+			"material": "electric",
+			"comment": "捕获模块（0.0.6 demo_defs.capture_unit 原数值搬运）：**强制对接**专用的资格装置（F 把有核装配体焊上来）。和黑客模块长得像、机制同构，但用途不同：黑客做远程入侵（U），捕获只能贴身硬接（F，且必须让捕获模块自己的空闲面对准对方——can_force_dock 把关）。夺取锚点也归它：强制对接后 capture_anchor = 贴住对方的那块捕获模块。",
+			"mount": {
+				"ports": [
+					{"id": "front", "angle": 0},
+					{"id": "rear", "angle": 180},
+					{"id": "top", "angle": -90},
+					{"id": "bottom", "angle": 90}
+				]
+			},
+			"draw": {
+				"polygon": [[-15, -15], [15, -15], [15, 15], [-15, 15]],
+				"color": [0.85, 0.55, 0.35]
+			},
+			"sim": {
+				"mass": 0.4,
+				"grip": 0.0,
+				"fallback_grip": 0.0,
+				"hp": 12.0,
+				"armor": 6.0,
+				"abilities": [
+					{"type": "capture"}
+				]
+			}
+		},
+		{
+			"id": "core:osc_struggle",
+			"label": "震荡器（挣扎靶）",
+			"material": "machine",
+			"comment": "电子战/回收手测脚手架：装一台往复震荡能力（0.0.6 hostile_oscillator 同款数值）——它没有输入口，完全不听任何人的油门，这正是\"没被制服\"的样子：被富尔顿钩住后它带着整车上下晃，挣扎越凶回收窗口的结算越有利。能力随模块一起停摆：打瘫/打掉它就不晃了。",
+			"mount": {
+				"ports": [
+					{"id": "front", "angle": 0},
+					{"id": "rear", "angle": 180},
+					{"id": "top", "angle": -90},
+					{"id": "bottom", "angle": 90}
+				]
+			},
+			"draw": {
+				"polygon": [[-10, -10], [10, -10], [10, 10], [-10, 10]],
+				"color": [0.86, 0.36, 0.34]
+			},
+			"sim": {
+				"mass": 0.5,
+				"grip": 0.0,
+				"fallback_grip": 0.0,
+				"hp": 20.0,
+				"armor": 6.0,
+				"abilities": [
+					{"type": "oscillate", "force": 1400.0, "period": 2.2}
 				]
 			}
 		},

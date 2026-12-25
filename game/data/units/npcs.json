@@ -69,6 +69,22 @@
 			"vehicle": "relay_drone",
 			"ai": "static",
 			"relation": "hostile"
+		},
+		{
+			"id": "e7_orphan_target",
+			"label": "EMP 靶车（静止 · 敌对）",
+			"comment": "EMP/对接手测靶（TESTPLAN 57-H）：hull 核心 → hacker → wl1_link 竖链，静止不还手。EMP 打满中间块验游离片段对接（F + emp_dock），打满核心验无核散件常规对接（F）。",
+			"vehicle": "e7_orphan_target",
+			"ai": "static",
+			"relation": "hostile"
+		},
+		{
+			"id": "e9_struggle_target",
+			"label": "挣扎靶车（静止 · 敌对）",
+			"comment": "富尔顿手测靶（TESTPLAN 57-I）：demo_hull + 震荡器，静止不还手，但被富尔顿钩住后带整车上下晃——窗口内挣扎折算进回收结算。",
+			"vehicle": "e9_struggle_target",
+			"ai": "static",
+			"relation": "hostile"
 		}
 	]
 }

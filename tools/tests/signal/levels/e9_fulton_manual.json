@@ -1,0 +1,19 @@
+{
+	"schema": 1,
+	"comment": "E9 富尔顿手测场（TESTPLAN 57-I）：平地 + 边界墙。玩家车走 `player.build` = data/builds/e9_tool.json（富尔顿回收装置，本仓库自带）。靶车两台并排对照：pull_target [220,0]（静止靶——弹头贴上后 3 秒窗口平缓，回收成功率基准）；e9_struggle_target [480,0]（挣扎靶——震荡器带整车上下晃，窗口内挣扎折算进结算）。手测流程：①对静止靶开火（左键，射程 ≈250px，弹速 280 很慢能看清贴上去）→ 3 秒窗口结束结算 → 回收成功 = 目标入库（fleet），失败 = 按结算表掉损伤。②对挣扎靶同样打一发，对比成功率/损伤差异——挣扎越凶越有利是 FultonRules 的口径。③距离/脱钩：站在 leash（560px）外打，弹头够不着；钩住后开跑出 leash = 脱钩，什么都没发生。启动：godot --path . --level tools/tests/signal/levels/e9_fulton_manual.json res://game/scenes/arena_view.tscn",
+	"id": "e9_fulton_manual",
+	"label": "E9 富尔顿手测场",
+	"mode": "freeplay",
+	"player": {"build": "e9_tool"},
+	"regions": [
+		{"material": "ground", "rect": [-1200, -900, 2400, 1800]},
+		{"material": "wall_boundary", "rect": [-1200, -900, 2400, 40]},
+		{"material": "wall_boundary", "rect": [-1200, 860, 2400, 40]},
+		{"material": "wall_boundary", "rect": [-1200, -900, 40, 1800]},
+		{"material": "wall_boundary", "rect": [1160, -900, 40, 1800]}
+	],
+	"npcs": [
+		{"npc": "pull_target", "pos": [220, 0], "face": "center"},
+		{"npc": "e9_struggle_target", "pos": [480, 0], "face": "center"}
+	]
+}

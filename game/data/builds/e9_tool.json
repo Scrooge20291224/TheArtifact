@@ -1,0 +1,10 @@
+{
+	"schema": 1,
+	"label": "E9 富尔顿工具车（回收装置）",
+	"comment": "TESTPLAN 57-I 手测专用 build：demo_hull 车体 + 车首富尔顿回收装置（core:fulton，武器路开火，弹头 core:fulton_bomb 射程 ≈250px）。落位按端口几何现算：fulton 尾口 (-14,0) 对车体首口 (34,0) → pos [48,0]。mate 表做 1:1 校验。",
+	"vision": 1500,
+	"modules": [
+		{"module": "core:demo_hull", "role": "hull", "pos": [0, 0], "rot": 0},
+		{"module": "core:fulton", "pos": [48, 0], "rot": 0, "mate": {"to": 0, "self": "rear", "other": "front"}}
+	]
+}

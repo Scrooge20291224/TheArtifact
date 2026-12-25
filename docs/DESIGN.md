@@ -1944,6 +1944,15 @@ H 说"驱动一个刚体只需要控制源"，这里的 `owner` 是它的**归�
 - `game._hijack_core()`：两条通道（入侵链路 / 强制对接组）收口成"一颗活核心"同一出口；
   `_capture(core)` 对强制组只做两件事：清 `owner`、`disable_core`。
 
+> **入口搬家（2026-12-25，0.0.6 机制搬运）**：数据驱动关卡体系里 F/G 对接入口落在
+> `arena_view.gd`（`_try_dock` / `_try_undock` / `_orphan_dock_target` / `_has_capture` /
+> `_surface_gap` 照 0.0.6 `arena.gd` 原样搬，引擎 `bake.merge / can_force_dock / undock_last`
+> 原样调用）；内容层补 `core:capture_unit`（捕获模块）、`core:emp_round`（干扰弹
+> emp_charge=0.34）、`core:emp_gun`（EMP 枪）——数值全部照抄 0.0.6 demo_defs，
+> 没有新引擎特例。EMP 打断拔河走既有规则（53-10 单测口径），游离片段对接走
+> `merge(emp_dock=true)`（C1 判据：贴住的那块溯源找不到活核心）。手测场
+> `e7_emp_capture_manual.json` / `e9_fulton_manual.json`（TESTPLAN 57-H / 57-I）。
+
 **没做的**：模块级无线入侵、`owner` 在"被黑模块"意义上的反向占用。
 强制组在你这台车里不会还手（武器与输入类推进器都不登记），
 但**自带动力源的能力照常跑**（`self_driven`），所以它会挣扎而不是变成死铁。
@@ -6202,7 +6211,26 @@ quality < 0.05 → latency = -1                 # 断链
   `signal_source`（逻辑树写入者）；② **全场**跨刚体无线配对的绿色虚线箭头
   （方向 = 发起方，量程外不画）——不只是玩家可达的那些，"母舰 ↔ 无人机"
   这种与己无关的配对也必须看得见，否则读不出对方是不是遥控驱动机。
+- **配对 / 入侵端点 / Scope 全部按 0.0.6 原样**（2026-12-25 二次核对——上一版
+  "端点钉死 + 配对一对一契约 + Scope 累积"是**自创口径**，用户指正后逐条对照
+  0.0.6 撤销。0.0.6 的原文依据）：
+  ① `pair_wireless` **不删旧约**——只双向写 peer + 方向标记。U 键注释原话：
+  "靠近 A 按 U = 连 A；再靠近 B 按 U = 连 B（**不会顺手把 A 撤掉**）；回到 A
+  旁边按 U 才撤 A"。契约是**单向**的（只有发起方能主动解除），不是一对一排斥；
+  旧对端留单边 peer，U 走②号分支（对端 peer == 我的 host）就能干净解掉再重配。
+  ② 端点**每帧现算**，不钉死：`wireless_module()` 只认 `is_active`（0.0.6 原样）
+  ——EMP 把端点打满的当帧，本体还剩别的 bank 模块就落它上面（仍是无线/黑客
+  模块，**不会**落到 hull/核心：bank_size > 0 只有无线/黑客有）；一个 bank 都
+  不剩就断（`intrusion_link_alive` 假 → `_tick_intrusion` 当帧拆关系，这就是
+  "EMP 打断（重置）拔河"）。橙虚线端点带 `tgt` 兜底（`_draw_link_arrows`）：
+  `wireless_module()` 为空时锚回被夺的那块本体——线仍落在无线/黑客模块之间。
+  绿配对箭头判据 `is_active`：EMP 打满的当帧**隐藏**（不漂移），干扰退去原样
+  回来；配对结构本身由 `_prune_dead_peers` 的 `is_live` 判据保住。
+  ③ Scope 是 0.0.6 的**整包覆盖**语义：U 建信道 `capture_scope = [wl]`、
+  撤信道 `= []`；scope 的常规内容归夺取后的 frontier 重算（`_capture`）。
+  对抗通道判据 = `intrusion_live`（每帧现算）：端点被 EMP 打满 → 通道死 →
+  对抗散场（0.0.6 `_close_duel` 只删场不动关系；关系归 `_tick_intrusion` 管）。
 - **回归**：`signal_pull_unit` 24 项（判据表 `e5_pull.json` 按新口径重写：
   连打 0.81 不吃质量、挂机回拽 −0.333/−0.544、反推满罚锁、连打推满结算）+
-  `signal_duel_unit` 35 项，其余电子战 / 拓扑 / 视图套件全绿。
+  `signal_duel_unit` 47 项，其余电子战 / 拓扑 / 视图套件全绿。
 

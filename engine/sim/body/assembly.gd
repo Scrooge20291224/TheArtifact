@@ -1105,9 +1105,10 @@ func intrusion_live(attacker) -> bool:
 		return false
 	if not has_control_source():
 		return false
-	# 端点就近配对：攻方先取"离我最近"的那块，我方再取"离它最近"的那块
-	var theirs = attacker.wireless_module(self)
-	var mine = wireless_module(theirs)
+	# 0.0.6 原样：端点每帧现算（wireless_module 只认 is_active——EMP 打满的
+	# 模块当帧不在候选里，这就是"EMP 打断拔河"的通道判据），不钉死在关系上。
+	var mine = wireless_module()
+	var theirs = attacker.wireless_module()
 	if mine == null or theirs == null:
 		return false
 	if not mine.is_active() or not theirs.is_active():
@@ -1145,6 +1146,8 @@ func has_intrusion_from(attacker) -> bool:
 
 ## 登记一条入侵关系。`target` 是对方要夺走的本体模块，空 = 核心。
 ## `share` 由攻方分配：一台车同时打几块时，每条分到的份额加起来不超过 1。
+## 0.0.6 原样（2026-12-25 核对）：只存 by/target/share 三个字段——端点不钉死在
+## 关系上，每帧由 `wireless_module()` 现算（0.0.6 `intrusion_link_alive` 同款）。
 func add_intrusion(by, target = null, share := 1.0) -> void:
 	intrusions.append({"by": by, "target": target, "share": share})
 
@@ -1183,11 +1186,14 @@ func hack_capacity() -> float:
 ## 与 `intrusion_live` 的区别：这里**不问**被攻方是否还有控制源。
 ## 已夺取的模块靠这条关系维系跨刚体的父边，被攻方核心被打掉（D6 攻根）
 ## 不该让已经归攻方的模块跟着掉线——它们本来就是靠无线配对挂过去的。
+## 0.0.6 原样（2026-12-25 核对）：端点每帧经 `wireless_module()` 现算——它只认
+## is_active，EMP 打满端点后若本体还有别的 bank 模块，结构判据落在那块上；
+## 一个 bank 模块都不剩就当帧断关系（EMP 打断拔河）。
 func intrusion_link_alive(attacker) -> bool:
 	if not is_instance_valid(attacker) or attacker == self:
 		return false
-	var theirs = attacker.wireless_module(self)
-	var mine = wireless_module(theirs)
+	var mine = wireless_module()
+	var theirs = attacker.wireless_module()
 	if mine == null or theirs == null:
 		return false
 	return wireless_in_range(mine, theirs)
@@ -1560,6 +1566,9 @@ func reroot_at(w) -> bool:
 ## 配对：双向写 peer。只写运行时状态，不改拓扑。
 ## 同时记**方向**（`peer_initiator`）：这套配对是谁先伸手的。
 ## 配对是一份单向契约——只有发起方能主动断开；被发起方想解，只能夺下对方的无线模块。
+## 0.0.6 原样（2026-12-25 核对）：**不删旧约**——U 键注释"再靠近 B 按 U = 连 B
+## （不会顺手把 A 撤掉）；回到 A 旁边按 U 才撤 A"。旧对端留着它那一侧的 peer
+## （单边悬挂），U 走②号分支（对端 peer == 我的 host）就能干净解掉、再重新配。
 func pair_wireless(other_module) -> bool:
 	var mine = wireless_module()
 	if mine == null or not is_instance_valid(other_module):

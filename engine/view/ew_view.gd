@@ -57,15 +57,26 @@ func _draw() -> void:
 	var me = _sim.player_assembly
 	_draw_selection(me)
 	if is_instance_valid(me):
-		# 持续入侵链路：我方发起的每条活关系一条虚线（两端都取"离对端最近"的无线端点）
+		# 持续入侵链路：我方发起的每条关系一条虚线。0.0.6 `_draw_link_arrows` 原样：
+		# 端点 = 双方 `wireless_module()` 现算，攻方端兜底无 → 不画；
+		# 被攻方端兜底：无线模块不在（被 EMP 打满且无别的 bank 模块）时锚回
+		# **被夺的那块本体**（e.target）——线仍落在无线/黑客模块上，不漂。
 		for b in _sim.assemblies:
-			if not is_instance_valid(b) or b == me or b.intrusion_from(me) == null:
+			if not is_instance_valid(b) or b == me:
 				continue
-			var theirs = b.wireless_module(me)
-			var mine = me.wireless_module(theirs)
-			if mine != null and theirs != null:
-				draw_dashed_line(me.module_world_position(mine),
-					b.module_world_position(theirs), C_LINK, 2.0, 10.0)
+			for e in b.intrusions:
+				if e.get("by") != me:
+					continue
+				var host_wl = me.wireless_module()
+				var tgt = e.get("target")
+				var anchor = b.wireless_module()
+				if anchor == null:
+					anchor = tgt if is_instance_valid(tgt) else b.controller_module
+				if host_wl == null or anchor == null \
+						or not is_instance_valid(anchor.assembly):
+					continue
+				draw_dashed_line(me.module_world_position(host_wl),
+					b.module_world_position(anchor), C_LINK, 2.0, 10.0)
 		# 敌方在我车上的瞄准（还没结算，红四角括号）
 		for e in me.intrusions:
 			var foe = e["by"]

@@ -314,6 +314,9 @@ func _step(d, delta: float) -> bool:
 		# 通道存活（0.0.6 `_duel_channel_live` 攻方分支 = `_target_reachable`）：
 		# 直连链路活着，或跳板成立（目标无线模块的配对 peer 已被我夺下）。
 		# 两者都不成立才是"这场不存在了"——不是"慢"，当场散。
+		# 0.0.6 原样（2026-12-25 核对）：`intrusion_live` 的端点现算只认 is_active，
+		# EMP 把端点打满的当帧通道就死 → `_close_duel`（正是"EMP 打断（重置）拔河"）；
+		# 关系本身的存续归 `_tick_intrusion`/`intrusion_link_alive`，不在这里保。
 		if defender.intrusion_live(d["attacker"]):
 			q = d["attacker"].link_quality_to(defender)
 		elif springboard_ok(d["attacker"], target):
@@ -421,7 +424,7 @@ func _hacker_module(attacker):
 	return null
 
 
-## 归零 + 散场（链路断了）。
+## 条子清零 + 拆关系（真散场）。
 func _zero(d) -> void:
 	d["progress"] = 0.0
 	_drop_relation(d)

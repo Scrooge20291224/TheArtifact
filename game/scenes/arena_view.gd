@@ -818,6 +818,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				sim.player_assembly.try_abilities(KEY_X)
 		elif k.physical_keycode == KEY_U or k.keycode == KEY_U:
 			_toggle_link()
+		elif k.physical_keycode == KEY_F or k.keycode == KEY_F:
+			_try_dock()
+		elif k.physical_keycode == KEY_G or k.keycode == KEY_G:
+			_try_undock()
 		elif k.physical_keycode == KEY_K or k.keycode == KEY_K:
 			_tap_intrusion()
 		elif k.physical_keycode == KEY_ESCAPE or k.keycode == KEY_ESCAPE:
@@ -1059,6 +1063,8 @@ func _toggle_link_with(a) -> void:
 	# U 只建渗透信道（单向，不直接开打）——D2 起手点固定为对方无线模块，
 	# 并把它放进选中集，接下来按 K 开第一场；右键再多选别的 scope 目标。
 	a.add_intrusion(p, wl, 1.0)
+	# 0.0.6 原样（2026-12-25 核对 4555 行）：`capture_scope = [wl]` 整包覆盖，
+	# 不做累积——scope 的常规内容归夺取后的 frontier 重算（`_capture` 4422 行）。
 	p.capture_scope = [wl]
 	hijack_sel = [wl]
 	_link_log("入侵链路已建立 · 右键选目标 / 连打 K 推进 · 再按 U 解除")
@@ -1073,7 +1079,7 @@ func _erase_my_intrusions(a) -> void:
 	a.intrusions.erase(entry)
 	# D8/D11.3 断链回原主：夺取边不再有入侵依据，重建时按物理邻接溯回原树。
 	a.refresh_links()
-	# D2′ 信道断 → 攻击 fail、Scope 清空。
+	# 0.0.6 原样（2026-12-25 核对 4570 行）：D2′ 信道断 → 攻击 fail、Scope 整包清空。
 	if is_instance_valid(p):
 		p.capture_scope = []
 	hijack_sel = hijack_sel.filter(func(m):
@@ -1090,6 +1096,183 @@ func _erase_my_intrusions(a) -> void:
 func _link_log(msg: String) -> void:
 	print("[link] ", msg)
 	_set_hint("U：%s" % msg, 3.0)
+
+
+# ---------------------------------------------------------------- 对接入口（F 捡散件 / 强制对接 / 游离片段对接；G 解除）
+## 0.0.6 `arena.gd` 的 `_try_dock` / `_try_undock` 原样搬进数据驱动关卡体系：
+## 引擎的 `bake.merge` / `can_force_dock` / `undock_last` 全部原样调用，
+## 本视图只补"按键 → 目标挑选 → 提示"。候选分两档，**先礼后兵**（0.0.6 同口径）：
+##   ① 常规对接：场上「没有活跃核心」的装配体——野外散件、被切断的分量、残骸车；
+##   ② 游离片段对接（C1）：贴着的有核敌车上「溯源找不到活核心」的那一段（EMP 断链 / 上游被打瘫）；
+##   ③ 强制对接：贴着的是别人还在开的车（有活跃核心），**捕获模块**的职责。
+## 0.0.6 由 demo 层自管装配体清单；这里沿用 `sim.assemblies` 登记簿，
+## merge/undock 之后手动补登记（EventBus 只在 spawn/destroyed 时收账，
+## 对接拆装不走那两个事件——0.0.6 的 demo 层也是这样手工维护的）。
+
+## 两块装配体的表面间隙：模块多边形顶点两两求最近距离（0.0.6 `_surface_gap` 原样）。
+func _surface_gap(a, b) -> float:
+	var best := INF
+	for ma in a.modules:
+		var xa: Transform2D = a.global_transform * ma.local_xform
+		var pa: PackedVector2Array = ma.def.polygon
+		for mb in b.modules:
+			var xb: Transform2D = b.global_transform * mb.local_xform
+			var pb: PackedVector2Array = mb.def.polygon
+			for i in pa.size():
+				var va: Vector2 = xa * pa[i]
+				for j in pb.size():
+					best = minf(best, va.distance_to(xb * pb[j]))
+	return best
+
+
+## 对接候选（0.0.6 `_docking_candidates`）：无活跃核心、非遥控、非空壳的装配体。
+func _docking_candidates() -> Array:
+	var out: Array = []
+	for a in sim.assemblies:
+		if not is_instance_valid(a) or a == sim.player_assembly:
+			continue
+		if a.remote_host != null or a.modules.is_empty() or a.has_active_core():
+			continue
+		out.append(a)
+	return out
+
+
+## 这台车上有没有一块还活着、还归它出的捕获模块（0.0.6 `_has_capture` 原样）。
+func _has_capture(asm) -> bool:
+	for e in asm.abilities:
+		if not (e["ability"] is AbilitiesScript.Capture):
+			continue
+		if e["module"].is_live() and asm.owns_module(e["module"]):
+			return true
+	return false
+
+
+## 游离片段对接的目标（0.0.6 `_orphan_dock_target` 原样）：贴着玩家、且**贴住的那块
+## 沿 connected_by 上溯找不到活核心**的有核敌车。判据只有这一条：被 EMP 打瘫、
+## 或上游被打瘫/打掉而自成游离段的，都算无写入者。不需要再单独认 emp_effect。
+func _orphan_dock_target():
+	var best_foe = null
+	var best_d := 60.0
+	for a in sim.assemblies:
+		if not is_instance_valid(a) or a == sim.player_assembly or a.modules.is_empty():
+			continue
+		if not a.has_active_core():
+			continue
+		var gap: float = _surface_gap(sim.player_assembly, a)
+		if gap >= best_d:
+			continue
+		var seam = sim.bake._best_edge_pair(sim.player_assembly, a)
+		if seam.is_empty():
+			continue
+		var donor = seam.get("donor_module")
+		if donor == null or not is_instance_valid(donor):
+			continue
+		# EMP 只是把 parent 临时置空；溯源找不到活核心就是游离件，与它是不是被 EMP 打的无。
+		if a.signal_source(donor) != null:
+			continue
+		best_d = gap
+		best_foe = a
+	return best_foe
+
+
+## F：对接三档（0.0.6 `_try_dock` 原样，去掉内容层屏蔽分支——本视图没有这个概念）。
+func _try_dock() -> void:
+	if sim == null or not is_instance_valid(sim.player_assembly):
+		return
+	var p = sim.player_assembly
+	# 核心被 disable 之后既不能发起对接，也不能强制对接（controlled 已为假）
+	if not p.controlled:
+		_set_hint("F：你的核心已经瘫痪，无法对接")
+		return
+	# ① 常规对接：先找无核散件，旁边既有散件又有敌车时 F 还是捡散件（不改原有手感）
+	var best = null
+	var best_d := 60.0
+	for d in _docking_candidates():
+		var dist: float = _surface_gap(p, d)
+		if dist < best_d:
+			best_d = dist
+			best = d
+	if best != null:
+		var n: int = best.modules.size()
+		if sim.bake.merge(p, best):
+			sim.assemblies.erase(best)
+			_set_hint("F：已合并 %d 个模块" % n)
+		else:
+			_set_hint("F：合并被拒绝")
+		return
+	# ② 游离片段对接（C1）：贴住「自己已经没有写入者」的那段，普通车也能焊上并当场占有；
+	# 可夺取候选 = 游离树的物理邻接中尚未夺取的节点（frontier）。它不需要捕获模块。
+	var emp_foe = _orphan_dock_target()
+	if emp_foe != null:
+		var en: int = emp_foe.modules.size()
+		if sim.bake.merge(p, emp_foe, true, null, true):
+			sim.assemblies.erase(emp_foe)
+			p.capture_scope = p.capture_frontier()
+			hijack_sel = p.capture_scope.duplicate()
+			_set_hint("F：游离片段对接 %d 个模块 · 无写入者的那一段已归你 · 右键选物理邻接的敌方节点连打 K" % en)
+		else:
+			_set_hint("F：游离片段对接被拒绝")
+		return
+	# ③ 强制对接：贴着的是别人还在开的车。捕获模块资格 + 捕获模块自己的空闲面对准它。
+	var foe = null
+	var foe_d := 60.0
+	for a in sim.assemblies:
+		if not is_instance_valid(a) or a == p or a.modules.is_empty():
+			continue
+		if not a.has_active_core():
+			continue
+		var gap: float = _surface_gap(p, a)
+		if gap < foe_d:
+			foe_d = gap
+			foe = a
+	if foe == null:
+		_set_hint("F：附近没有可对接的装配体")
+		return
+	# 强制对接是**捕获模块**的职责；黑客模块只能远程入侵（U），不能硬接。
+	if not _has_capture(p):
+		_set_hint("F：强制对接需要捕获模块（黑客模块只能远程入侵）")
+		return
+	# 装了捕获模块还不够：接口长在模块表面上，必须让**捕获模块自己那一面**去贴对方。
+	if not sim.bake.can_force_dock(p, foe):
+		_set_hint("F：换一面——只有捕获模块自己的空闲面对准它，才能强制对接")
+		return
+	var fn: int = foe.modules.size()
+	if sim.bake.merge(p, foe, true):
+		sim.assemblies.erase(foe)
+		# §16 D2 起手点不许跳：初始可夺候选 = 被贴住的那块（merge 里已写进 capture_scope）。
+		hijack_sel = p.capture_scope.duplicate()
+		_set_hint("F：强制对接 %d 个模块 · 只能夺贴住的那一块（连打 K）" % fn)
+	else:
+		_set_hint("F：强制对接被拒绝（附近没有能落边的接缝或对方没有活核心）")
+
+
+## G：解除最近一次合并进来的**整组**（严格后进先出，0.0.6 `_try_undock` 原样；
+## 0.0.6 里的导弹锁定发射分支不搬——导弹内容还没进数据层，搬过来也是死代码）。
+func _try_undock() -> void:
+	if sim == null or not is_instance_valid(sim.player_assembly):
+		return
+	var p = sim.player_assembly
+	if p.dock_groups.is_empty():
+		_set_hint("G：没有可解除的模块")
+		return
+	# 对接是发起方的契约：被并进来的一方解不开（对手也一样，反之亦然）。
+	if not p.dock_by.is_empty() and p.dock_by.back() != p.controller_module:
+		_set_hint("G：这份对接不是你发起的，你解不开")
+		return
+	# 发起方的核心被 disable 之后契约锁死：拆不开，也不能再对接新的
+	if not p.controlled:
+		_set_hint("G：你的核心已经瘫痪，接头锁死，解不开")
+		return
+	var n: int = p.dock_groups.back().size()
+	var nb = sim.bake.undock_last(p)
+	if nb != null:
+		sim.assemblies.append(nb)
+		if p.last_released > 0:
+			_set_hint("G：已解除 %d 个模块（%d 路输入已恢复默认）" % [n, p.last_released])
+		else:
+			_set_hint("G：已解除 %d 个模块" % n)
+	else:
+		_set_hint("G：解除失败")
 
 
 ## K：连打。按下那一帧先把右键多选的目标全部开成场并清空选中（0.0.6 `_hijack_step`），
@@ -1413,6 +1596,10 @@ class HoverLayer extends Node2D:
 			if not is_instance_valid(b):
 				continue
 			for m in b.modules:
+				# 0.0.6 `_draw_link_arrows` 原样：只认 is_active——EMP 打满的无线
+				# 模块当帧不画（干扰只是暂时的，配对结构由 _prune_dead_peers 的
+				# is_live 判据保住，干扰退去箭头原样回来）。箭头永远锚在
+				# m ↔ m.peer 两块真实无线/黑客模块之间，不做任何重选。
 				if not m.is_active():
 					continue
 				var peer = m.get_state(&"peer", null)

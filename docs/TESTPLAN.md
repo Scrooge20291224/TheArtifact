@@ -3032,6 +3032,7 @@ PASS ③ 链路断开：炮立刻失控
 | 57-F5 | D12 目标锁 | 条子被守方顶到 −1（真反推满）→ 散场 + 断关系 + 3 秒子树锁 + 带守方核心引用；锁中不可选；到期清引用 | ✅ |
 | 57-F6 | D2′ Scope 推进 / 链路续存 | 打满后归属转移（wl 仍 ACTIVE、链路不断），`capture_frontier()` 推进到下一格且可接着开打；攻根不掉已夺模块；超距断链回原主 | ✅ |
 | 57-F7 | 跳板落盘（B3/D2′） | 夺下无人机 wl 后：锚点车 wl（配对 peer、直连量程外）可右键选中、K 开打时链式信道固化成直接入侵、场按跳板续活、连打可夺取、跳板断链场散 | ✅ |
+| 57-F8 | 配对/端点/Scope 按 0.0.6 原样（2026-12-25 二次核对，撤销自创口径） | ①先后配对两台无核件：不删旧约（0.0.6"连 B 不撤 A"），旧对端 U 可解、可重配；②EMP 打满目标唯一 bank 模块：对抗当场散场（EMP 打断拔河）、关系当帧拆；本体还有别的 bank 模块时橙线落那块上（仍是无线/黑客模块）；绿箭头打满当帧隐藏不漂移；③端点被打烂才真断线；④U 建信道 scope 整包覆盖、撤信道整包清空（0.0.6 原样） | ✅ |
 
 > **手测入口**：拔河手感走 `tools/tests/signal/levels/e5_pull_manual.json`；
 > 跳板链（57-F7）走 `e6_springboard_manual.json`——中继子机（去核 relay_drone，200px，
@@ -3043,6 +3044,38 @@ PASS ③ 链路断开：炮立刻失控
 > 有核锚点车遥控无核子机（发起方 = 锚点侧）；母舰不该被轻松夺取，不用母舰当终点。
 > 加载冒烟 `tools/tests/ew_e6_smoke.tscn`。
 > 两关都要求玩家带装配台导出的 hacker build（`data/builds/player.json`），出厂回落没有黑客模块。
+
+### 57-H EMP / 对接（⏳ 手测场已备 · 引擎单测全绿）
+
+> 0.0.6 机制 2026-12-25 搬进数据驱动关卡体系：F/G 键接进 `arena_view`（`_try_dock` /
+> `_try_undock` 原样搬，引擎 `bake.merge / can_force_dock / undock_last` 原样调用）；
+> 内容层补 `core:capture_unit`（捕获模块）、`core:emp_round`（干扰弹，emp_charge=0.34）、
+> `core:emp_gun`（EMP 枪）——数值全部照抄 0.0.6 demo_defs。
+> 手测场 `tools/tests/signal/levels/e7_emp_capture_manual.json`（玩家 build 自带
+> `data/builds/e7_tool.json`：EMP 枪 + 捕获模块 + 黑客），加载冒烟 `tools/tests/ew_e7_smoke.tscn` 13/0。
+
+| # | 验证点 | 判据（0.0.6 口径） | 状态 |
+|---|---|---|---|
+| 57-H1 | EMP 打断（重置）拔河 | U/K 拔河进行中，EMP 打满我方黑客 → 场当场中断、进度清零、锁释放 | ⏳ 手测 |
+| 57-H2 | EMP 打满链路中间块 → 游离片段对接 | 下游模块溯源找不到活核心（无写入者）→ 按 F 焊上、当场占有，**不需要捕获模块**；可夺取候选 = 游离树的物理邻接 frontier | ⏳ 手测 |
+| 57-H3 | EMP 打满核心 → 无核散件对接 | 整车变无核散件 → 按 F 走第一档直接合并 | ⏳ 手测 |
+| 57-H4 | 捕获模块强制对接 | F 对有核敌车：需捕获模块资格 + 捕获模块自己的空闲面对准它（can_force_dock）；焊上后 capture_scope = 贴住的那块，capture_anchor = 捕获模块 | ⏳ 手测 |
+| 57-H5 | G 解除对接 | 整组后进先出；只发起方能解；核心瘫痪接头锁死 | ⏳ 手测 |
+| 57-H6 | F 分档先礼后兵 | 无核散件 → 游离片段 → 强制对接；旁边既有散件又有敌车时 F 还是捡散件（不改原有手感） | ⏳ 手测 |
+
+### 57-I 富尔顿（⏳ 手测场已备 · 单测全绿 `fulton_unit` 53 + `fulton_ability_unit` 37）
+
+> 富尔顿入口本来就在（core:fulton 武器路开火），这次补手测场
+> `tools/tests/signal/levels/e9_fulton_manual.json`（玩家 build 自带
+> `data/builds/e9_tool.json`），靶车：pull_target（静止基准）+ e9_struggle_target
+> （震荡器 0.0.6 hostile_oscillator 同款数值，挣扎折算进结算）。加载冒烟
+> `tools/tests/ew_e9_smoke.tscn` 7/0。
+
+| # | 验证点 | 判据 | 状态 |
+|---|---|---|---|
+| 57-I1 | 静止靶回收 | 弹头贴上 → 3 秒窗口 → 结算入库（fleet） | ⏳ 手测 |
+| 57-I2 | 挣扎靶对比 | 窗口内挣扎越凶结算越有利（FultonRules 口径） | ⏳ 手测 |
+| 57-I3 | 脱钩 | 窗口内跑出 leash 560px = 脱钩，什么都没发生 | ⏳ 手测 |
 
 ### 57-E 干扰机与噪声场（✅ 已通过 · `signal_jam_unit` 31 项）
 

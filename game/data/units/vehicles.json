@@ -337,6 +337,27 @@
 				{"module": "core:drone_hull", "role": "hull"},
 				{"module": "core:wl1_link", "mate": {"to": 0, "self": "rear", "other": "front"}}
 			]
+		},
+		{
+			"id": "e7_orphan_target",
+			"label": "EMP 靶车（链式三块）",
+			"comment": "EMP/对接手测靶（TESTPLAN 57-H）：demo_hull 核心 → hacker（链路中间块）→ wl1_link（叶），竖链。三条用途：EMP 打满 hacker（中间块）→ 下游 wl 自成无写入者的游离段 → 按 F 游离片段对接；EMP 打满 hull 核心 → 整车变无核散件 → 按 F 常规对接捡走；EMP 打满叶 wl → 它自己失写入者（下游为空的最小情形）。静止不还手。",
+			"vision": 900,
+			"modules": [
+				{"module": "core:demo_hull", "role": "hull"},
+				{"module": "core:hacker", "mate": {"to": 0, "self": "bottom", "other": "top"}},
+				{"module": "core:wl1_link", "mate": {"to": 1, "self": "bottom", "other": "top"}}
+			]
+		},
+		{
+			"id": "e9_struggle_target",
+			"label": "挣扎靶车",
+			"comment": "富尔顿手测靶（TESTPLAN 57-I）：demo_hull + 震荡器（core:osc_struggle，0.0.6 hostile_oscillator 同款数值）——被富尔顿弹头贴上后它带着整车上下晃，窗口内挣扎越凶结算越有利。静止不还手、不移动，只提供\"还在挣扎\"的物理。",
+			"vision": 900,
+			"modules": [
+				{"module": "core:demo_hull", "role": "hull"},
+				{"module": "core:osc_struggle", "mate": {"to": 0, "self": "top", "other": "bottom"}}
+			]
 		}
 	]
 }
