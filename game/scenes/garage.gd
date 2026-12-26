@@ -22,6 +22,8 @@ const BuildPlan = preload("res://game/prefabs/build_plan.gd")
 ## 产出与回读都走它（DESIGN §23.9）：装配台只负责"这辆车现在长什么样"，
 ## 文件格式、校验、写盘全在那一处，进场时读的是同一份代码。
 const BuildFile = preload("res://game/prefabs/build_file.gd")
+## 内容根读文件：与 `BuildFile` 同一条纪律（data/builds 可能来自外置目录或 pck）。
+const ContentResolver = preload("res://game/framework/content_resolver.gd")
 
 ## 吸附半径（屏幕像素）。太小手感黏不上，太大又会隔空吸。
 const SNAP_DIST := 46.0
@@ -41,8 +43,9 @@ var _plan := BuildPlan.new()
 var _held: Dictionary = {}
 var _hint: Label
 var _mouse := Vector2.ZERO
-## 导出：载具名与结果提示（成功显示真实路径，失败显示原因）
+## 读写配置：载具名、已导出列表、结果提示（成功显示真实路径，失败显示原因）
 var _name_edit: LineEdit
+var _saved_opt: OptionButton
 var _export_label: Label
 ## 画布缩放：只影响"看"，所有几何运算都在装配坐标系里做，所以放大不会让吸附变难
 var _zoom := 1.0
@@ -106,19 +109,32 @@ func _build_ui() -> void:
 		b.pressed.connect(_spawn.bind(id))
 		list.add_child(b)
 
-	# 导出：装配台唯一会写文件的地方（DESIGN §23.9）
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 4)
-	col.add_child(row)
+	# 读写配置：装配台唯一会写文件的地方（DESIGN §23.9）；同名保存即覆盖。
 	_name_edit = LineEdit.new()
 	_name_edit.text = BuildFile.DEFAULT_NAME
 	_name_edit.placeholder_text = "载具名"
-	_name_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(_name_edit)
+	col.add_child(_name_edit)
+
+	var io_row := HBoxContainer.new()
+	io_row.add_theme_constant_override("separation", 4)
+	col.add_child(io_row)
+	var load := Button.new()
+	load.text = "加载 JSON"
+	load.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	load.pressed.connect(_on_import)
+	io_row.add_child(load)
 	var save := Button.new()
 	save.text = "导出 JSON"
+	save.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	save.pressed.connect(_on_export)
-	row.add_child(save)
+	io_row.add_child(save)
+
+	# 已导出的配置：与入口界面载具下拉同一份清单，点选即填名并加载
+	_saved_opt = OptionButton.new()
+	_saved_opt.tooltip_text = "已导出的配置：选中即载入装配台"
+	_saved_opt.item_selected.connect(_on_saved_selected)
+	col.add_child(_saved_opt)
+	_refresh_saved()
 
 	_export_label = Label.new()
 	_export_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -132,7 +148,7 @@ func _build_ui() -> void:
 	col.add_child(back)
 
 	_hint = Label.new()
-	_hint.text = "点托盘 → 跟着鼠标 · 靠近绿点自动吸附 · 拿着滚轮转 15° · H 镜像（翻哪个轴自动选） · 空手滚轮缩放 · 按住已装好的拖远=拆下 · 空处松手=丢弃 · 左侧下方「导出 JSON」存成 data/builds/<名字>.json"
+	_hint.text = "点托盘 → 跟着鼠标 · 靠近绿点自动吸附 · 拿着滚轮转 15° · H 镜像（翻哪个轴自动选） · 空手滚轮缩放 · 按住已装好的拖远=拆下 · 空处松手=丢弃 · 左侧下方按名字「加载 JSON」或点已导出列表回读，「导出 JSON」同名保存即覆盖 data/builds/<名字>.json"
 	_hint.modulate = Color(1.0, 1.0, 1.0, 0.75)
 	add_child(_hint)
 
@@ -144,18 +160,85 @@ func _port_text(d) -> String:
 	return "/".join(names)
 
 
-# ---------------------------------------------------------------- 导出
+# ---------------------------------------------------------------- 读写 build 文件
 
 func _on_export() -> void:
 	var err := _export_json(_name_edit.text)
 	if err.is_empty():
 		# 显示真实路径（不是 user:// 那种），玩家要能直接去文件夹里找到它
-		_export_label.text = "已导出 → %s" % ProjectSettings.globalize_path(
+		_export_label.text = "已导出 → %s（同名覆盖）" % ProjectSettings.globalize_path(
 			BuildFile.abs_path(_name_edit.text))
 		_export_label.modulate = Color(0.70, 0.90, 0.75)
+		_refresh_saved()
 	else:
 		_export_label.text = "导出失败：%s" % err
 		_export_label.modulate = Color(1.0, 0.55, 0.45)
+
+
+func _on_import() -> void:
+	var err := _import_json(_name_edit.text)
+	if err.is_empty():
+		_export_label.text = "已加载 → %s（同名导出即覆盖）" % ProjectSettings.globalize_path(
+			BuildFile.abs_path(_name_edit.text))
+		_export_label.modulate = Color(0.70, 0.90, 0.75)
+	else:
+		_export_label.text = "加载失败：%s" % err
+		_export_label.modulate = Color(1.0, 0.55, 0.45)
+
+
+## 列出 `data/builds/*.json`（与入口界面的载具下拉同一份清单）。
+## 每次进装配台都会重建场景，新导出的文件自动出现，不用手动刷新。
+func _refresh_saved() -> void:
+	if _saved_opt == null:
+		return
+	_saved_opt.clear()
+	_saved_opt.add_item("已导出的配置（点选加载）")
+	for rel in ContentResolver.list_files(BuildFile.DIR):
+		if not rel.ends_with(".json"):
+			continue
+		_saved_opt.add_item(rel.get_file().get_basename())
+
+
+func _on_saved_selected(idx: int) -> void:
+	if idx <= 0:
+		return
+	_name_edit.text = _saved_opt.get_item_text(idx)
+	_on_import()
+
+
+## 读一份已导出的 json → 还原到 `_plan`。"" = 成功，否则是给人看的原因。
+## 读走 ContentResolver、校验走 BuildFile.validate（与进场读的是同一条纪律），
+## 还原顺序照 json 里的 modules（下次导出 mate.to 下标仍然对得上）；
+## role=hull 标 fixed，保持"基准车体固定不动"的交互语义。
+func _import_json(name: String) -> String:
+	var rel := BuildFile.rel_path(name)
+	if not ContentResolver.exists(rel):
+		return "没有 %s" % rel
+	var text := ContentResolver.read_text(rel)
+	if text.strip_edges().is_empty():
+		return "%s 读不出来或内容为空" % rel
+	var parsed = JSON.parse_string(text)
+	if not (parsed is Dictionary):
+		return "%s 不是合法的 JSON 对象" % rel
+	var bad := BuildFile.validate(parsed)
+	if not bad.is_empty():
+		return "这份配置不可用：%s" % bad
+	var items: Array = []
+	for m in parsed.get("modules", []):
+		var mid := StringName(String(m.get("module", "")))
+		var axis := ModuleDefs.mirror_axis_of(m.get("mirror", false))
+		var d = ModuleDefs.get_module(mid, {}, -1, axis)
+		if d == null:
+			return "%s 的模块 %s 造不出来" % [rel, String(mid)]
+		var p = m.get("pos", [0.0, 0.0])
+		var xf := Transform2D(deg_to_rad(float(m.get("rot", 0.0))),
+			Vector2(float(p[0]), float(p[1])))
+		items.append({"def": d, "xform": xf, "row": {},
+			"fixed": String(m.get("role", "")) == "hull"})
+	_plan.items = items
+	_held = {}
+	queue_redraw()
+	return ""
 
 
 ## 把当前车写成 `data/builds/<名字>.json`。"" = 成功，否则是给人看的原因。
