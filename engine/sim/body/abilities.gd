@@ -123,9 +123,13 @@ class Fulton extends Weapon:
 			return
 		if target == module.assembly:
 			return
-		# 归属不是自己的才吊（配对过来 / 焊上来 / 被夺过来的都按引擎自己的归属判据排除）
+		# 归属不是自己的才吊（配对过来 / 焊上来 / 被夺过来的都按引擎自己的归属判据排除）。
+		# 2026-12-26 口径（有意偏离 0.0.6 的整机 _owned_by）：豁免与判定都按**被击中的
+		# 那一块模块**走——黑客模块控了敌人一部分后，打在已归入我逻辑树的模块上会穿过去
+		# （撞击结算的 ignore_core 分支），打在其余模块上则一定起窗口；成功后整车离场入队，
+		# 与"部分模块被控的车进入边界 Nature 离场自动加入舰队"同一口径。
 		var my_core = module.assembly.control_core() if module.assembly != null else null
-		if my_core != null and _owned_by(target, my_core):
+		if my_core != null and target.owner_root(target_module) == my_core:
 			return
 		if module.get_state(&"fulton_target", null) != null:
 			return
@@ -324,14 +328,6 @@ class Fulton extends Weapon:
 		return rows
 
 	# ------------------------------------------------------------ 归属
-
-	## "这台车是不是我这边管的"。完全按引擎自己的归属判据（`owner_root`）算，
-	## 不新造"敌方"标记——于是配对过来的、焊上来的、被电子战夺过来的，全都自动排除。
-	static func _owned_by(b, core) -> bool:
-		for m in b.modules:
-			if b.owner_root(m) == core:
-				return true
-		return false
 
 	static func _distance(body, module, target) -> float:
 		var from: Vector2 = body.global_transform * module.centroid_local()
