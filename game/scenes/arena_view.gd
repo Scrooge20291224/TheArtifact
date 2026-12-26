@@ -19,6 +19,10 @@ const InputSourcesScript = preload("res://engine/sim/input/input_sources.gd")
 const VehiclePrefabsScript = preload("res://game/prefabs/vehicles.gd")
 const VisionViewScript = preload("res://engine/view/vision_view.gd")
 const SignalViewScript = preload("res://engine/view/signal_view.gd")
+## 地形高度视觉层（0.0.6 terrain_view 移植）：等高线/崖线/边界裁剪色带。
+## 只读 height_at + height_layers 两个原语，地形本体不动（0.0.5 口径）。
+const TerrainViewScript = preload("res://engine/view/terrain_view.gd")
+const TerrainProbeScript = preload("res://engine/view/terrain_probe.gd")
 const AbilitiesScript = preload("res://engine/sim/body/abilities.gd")
 const FxLayerScript = preload("res://engine/net/view/fx_layer.gd")
 const FxScript = preload("res://engine/net/view/fx.gd")
@@ -79,6 +83,10 @@ var _view_tick := 0.0
 var _model_name := ""
 var _vision = null
 var _signal = null
+## 地形高度视觉层（RefCounted，不进场景树，由本节点 _draw 驱动）
+## 与数值探针（Node2D HUD，F9 切换）。0.0.6 terrain_view/terrain_probe 移植。
+var _terrain_view = null
+var _terrain_probe = null
 ## 电子战可视化层（入侵链路 / 拔河条），只读 `sim.duels`。
 var _ew = null
 ## 右键多选的"下一拳打谁"集合（0.0.6 `hijack_sel`，黄框）：
@@ -170,6 +178,23 @@ func _ready() -> void:
 		_vision.radius = _player_vision
 	_signal = SignalViewScript.new()
 	_signal.setup(self, sim)
+	# 地形高度视觉层（0.0.6 terrain_view）：等高线/崖线/色带贴在地面之上、
+	# 网格之下。只读 height_at + height_layers，地形本体不动。平地零开销。
+	# 可损墙被打矮时 nature_blocker.height_changed → invalidate 重烘焙。
+	_terrain_view = TerrainViewScript.new()
+	for c in sim.get_children():
+		if c is NatureBlocker:
+			(c as NatureBlocker).height_changed.connect(_terrain_view.invalidate)
+	# 地形数值探针（0.0.6 terrain_probe）：鼠标指向任意点 → 实时读
+	# height_at/friction + 玩家到该点的黑幕地表视线与 los_ok。默认开启，F9 切换。
+	_terrain_probe = TerrainProbeScript.new()
+	add_child(_terrain_probe)
+	_terrain_probe.setup(sim.nature, func() -> Array:
+		var car = sim.player_assembly
+		if car == null or not is_instance_valid(car):
+			return []
+		return [car.global_transform * car.center_of_mass,
+			TerrainRulesScript.EYE_H, car.get_control_forward()])
 	# 黄框/红角标只读这里的选中集合：视图层不另存一份状态
 	# 悬浮归属提示 + 全场配对箭头（0.0.6 HoverLayer，顶层 z=100）
 	_hover_layer = HoverLayer.new()
@@ -862,6 +887,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				_hint = "解除对接已由内容层屏蔽（当前 demo 不提供；引擎保留）"
 			else:
 				_try_undock()
+		elif k.physical_keycode == KEY_F9 or k.keycode == KEY_F9:
+			# 地形数值探针开关（0.0.6 F9 同键）：鼠标处高度/摩擦读数 + 视线诊断。
+			if _terrain_probe != null:
+				_terrain_probe.toggle()
 		elif k.physical_keycode == KEY_5 or k.keycode == KEY_5:
 			# 阶段 55-6 测试键：加满燃料（§17 本轮不做补给点，测试用 5 键）。
 			if is_instance_valid(sim.player_assembly):
@@ -1468,6 +1497,11 @@ func _collect_low_obstacles() -> void:
 func _draw() -> void:
 	for cell in _ground_cells:
 		draw_rect(cell["r"], cell["col"], true)
+	# 地形高度视觉（0.0.6 `_draw` 同序）：贴在地面之上、网格之下。
+	# 只读 height_at，平地关卡一行都不画；采样缓存首次绘制时建立，
+	# 地形变动（可损墙被打矮）由 height_changed 信号 invalidate()。
+	if _terrain_view != null and sim.nature != null and OS.get_environment("TERRAIN_OFF") != "1":
+		_terrain_view.draw_into(self, sim.nature)
 	# 淡网格：300px 一格，跟战略图"一格 = 一个战术关"的尺度对齐
 	var gx := _bounds.position.x
 	while gx <= _bounds.end.x:
