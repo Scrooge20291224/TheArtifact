@@ -111,6 +111,10 @@ func _run() -> void:
 	_t7_broken_link_restores_topology()
 	await _reset()
 	_t8_springboard_chain_channel()
+	await _reset()
+	_t9_emp_unparent_then_readopt()
+	await _reset()
+	_t10_destroy_middle_orphan_adopt_or_null()
 
 
 func _reset() -> void:
@@ -288,6 +292,8 @@ func _t6_frontier_scope_after_capture() -> void:
 	_check(wl.state == TypesScript.State.ACTIVE, "读条打满 → 无线模块仍 ACTIVE（不制服）")
 	_check(_tgt.owner_root(wl) == _atk.control_core(),
 		"D4 归属转移：wl 改挂攻方黑客模块，owner_root 上溯归攻方")
+	_check(wl.connected_by == _arena._capture_anchor(wl) and wl.connected_by != _atk.control_core(),
+		"D4 挂树：wl 的父 = 攻方黑客/捕获模块本身（不是核心）——它被从原逻辑树摘下、挂到入侵方名下")
 	_check(_tgt.intrusion_from(_atk) != null, "夺取完成 → 入侵链路不断（关系保留）")
 	var frontier: Array = _atk.capture_scope
 	_check(not frontier.is_empty() and not frontier.has(wl),
@@ -390,6 +396,64 @@ func _duel_on(m):
 		if d.target == m:
 			return d
 	return null
+
+
+## 拆一条物理对接边（测试工装专用）：把星形链接改成链式 核心→A→B。
+func _unlink(a, b) -> void:
+	a.links = a.links.filter(func(w): return w.get_ref() != b)
+	b.links = b.links.filter(func(w): return w.get_ref() != a)
+
+
+## ⑨ EMP 去父（C1′）与归零认亲（0.0.6 已实现，2026-12-26 用户点名补钉）：
+## 失去父节点的模块在干扰归零后要沿物理接缘认一次亲——认（有对接的）邻居当父；
+## 树重建后子树重挂。机制必须游戏里看得到，不能只在测试账本里成立。
+func _t9_emp_unparent_then_readopt() -> void:
+	var hull = _tgt.modules[0]
+	var a = _tgt.modules[1]
+	var b = _tgt.modules[2]
+	_unlink(hull, b)
+	_arena.sim.bake.link(a, b)
+	_check(hull.connected_by == null and a.connected_by == hull and b.connected_by == a,
+		"链式树就位：核心(根) → A → B（物理对接边两条）")
+	# EMP 打满 A：当场去父（C1′：写 null + 记标记），不触发重建、子树不动
+	a.add_jam(1.0)
+	_check(a.jam >= 1.0 and a.emp_effect != null, "EMP 打满：A 进入去父状态")
+	_check(a.connected_by == null, "C1′ 去父：A 的父指针当场置空（游离树根）")
+	_check(b.connected_by == a, "子树跟随：B 仍挂 A（EMP 只动被击中那一块的父）")
+	_check(_tgt.owner_root(a) == null and _tgt.owner_root(b) == null,
+		"导电断：A/B 上溯不到活核心 → 无写入者（游戏表现 = 这两块脱管）")
+	# 干扰归零：_release_emp → assembly.refresh_links() → 沿物理接缘认一次亲
+	# （jam_hold 0.6s 静默 + 0.45/s 回落，逐步喂到清零）
+	for _i in 10:
+		if a.jam <= 0.0:
+			break
+		a.tick_jam(1.0)
+	_check(a.jam <= 0.0 and a.emp_effect == null, "干扰归零：A 复活")
+	_check(a.connected_by == hull,
+		"归零认亲：A 沿物理接缝认（有对接的）邻居核心当父")
+	_check(b.connected_by == a, "树重建重挂：B 的默认边重算后仍挂 A（链式 BFS）")
+	_check(_tgt.owner_root(a) == hull and _tgt.owner_root(b) == hull,
+		"归属恢复：A/B 的写入者重新上溯到守方核心")
+
+
+## ⑩ 打碎中间块：下游孤儿沿物理接缘认亲；**找不到（有对接的）活邻居父才是 null**
+## （0.0.6 D9 失效让位 / D8-A4 自愈，2026-12-26 用户点名补钉）。
+func _t10_destroy_middle_orphan_adopt_or_null() -> void:
+	var hull = _tgt.modules[0]
+	var a = _tgt.modules[1]
+	var b = _tgt.modules[2]
+	_unlink(hull, b)
+	_arena.sim.bake.link(a, b)
+	_check(b.connected_by == a, "链式树就位：B 挂 A（B 的唯一对接邻居是 A）")
+	# 真实入口打碎 A：断边 + 按连接图重算分量（lifecycle._destroy_module → bake）
+	_arena.sim.lifecycle.break_module(_tgt, a)
+	_check(a.state == TypesScript.State.DESTROYED, "A 被析构")
+	_check(b.connected_by == null,
+		"孤儿无亲可认：B 的对接邻居没了，找不到父 → 父指针 null（游离根）")
+	_check(_tgt.owner_root(b) == null, "无写入者：孤儿的上游没有活核心")
+	var body_b = b.assembly
+	_check(body_b != null and body_b.chain_root(b) == b,
+		"孤儿自成为游离树的根（可被其它有核车对接收编）")
 
 
 func _spawn(defs: Array):
