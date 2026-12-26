@@ -31,6 +31,8 @@ const StrikeMissionScript = preload("res://game/prefabs/strike_mission.gd")
 ## 离场写回（DESIGN §25.15）：关卡副本 + 双向舰队结算，两条都只在离开战术图那一下。
 const LevelStateScript = preload("res://engine/strategy/level_state.gd")
 const FleetScript = preload("res://engine/strategy/fleet.gd")
+## 富尔顿结算层号（与 `fleet.gd` 同源，不复制数字）
+const FultonRulesScript = preload("res://engine/sim/rules/fulton_rules.gd")
 const NetSessionScript = preload("res://engine/net/session/net_session.gd")
 ## 战役进关（§26.12 P4）：编队、账本、空投布场。
 const CampaignPlan = preload("res://engine/strategy/campaign_plan.gd")
@@ -144,6 +146,8 @@ func _ready() -> void:
 	InputSourcesScript.mouse_fire_held = false
 	sim = ArenaSimScript.new()
 	add_child(sim)
+	# 富尔顿命中后结算（`bus.fulton_resolved`）：引擎只广播，入账 / 撤场 / 提示在这里接。
+	sim.bus.fulton_resolved.connect(_on_fulton_resolved)
 	# 战略打击的两个视角（观瞄 / 观测打击）都**不生成玩家载具**（§25.14）：
 	# 前者是"看这一格的地形，点一个打击点"，后者是"看导弹飞进来炸"——
 	# 都不是玩家下车打架。判据只有 `StrikePlan.mode`，普通开局永远是 false。
@@ -2533,6 +2537,37 @@ func _draw_fulton() -> void:
 			continue
 		draw_string(font, e["pos"] + Vector2(-42.0, -46.0), String(e["text"]),
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 13, e["col"])
+
+
+## 结算（`bus.fulton_resolved`）：**先入账、再撤场**。
+## 归属唯一入口是 `Fleet.fulton`——它决定这一格该不该收、记成什么（并把车写进玩家舰队）。
+## 入账是立刻发生的，所以哪怕这局输了、重开，这台车也已经属于你了：捕获是既成事实，
+## 不随战局回滚（`level_state.dump` 见到 `captured` 就不再写回这一格）。
+func _on_fulton_resolved(_by, _module, target, result: Dictionary) -> void:
+	if target == null or not is_instance_valid(target):
+		return
+	# 位置必须在 `queue_free()` 之前抄：提示要贴在它原来的位置上
+	var pos: Vector2 = target.global_position
+	var layer := int(result.get("layer", 1))
+	var got: Dictionary = FleetScript.fulton(self, target, result)
+	var text := "富尔顿：脱钩未成"
+	var col := Color(0.72, 0.74, 0.78, 0.95)
+	if bool(got.get("claimed", false)):
+		if layer == FultonRulesScript.LAYER_RUIN:
+			text = "富尔顿：收容失败（已损毁）"
+			col = Color(1.0, 0.42, 0.34, 0.98)
+		elif layer == FultonRulesScript.LAYER_DAMAGED:
+			text = "富尔顿：到手（路上挨了打）"
+			col = Color(1.0, 0.72, 0.25, 0.98)
+		else:
+			text = "富尔顿：到手"
+			col = Color(0.55, 0.98, 0.62, 0.98)
+		# 当场撤场：它已经被吊走了，不该还停在原地挨打/挡路
+		sim.assemblies.erase(target)
+		target.queue_free()
+	_fulton_flash.append({"pos": pos, "text": text,
+		"col": col, "until": Time.get_ticks_msec() + 1600})
+
 
 ## 场上还有没有富尔顿窗口在跑。视图只读状态，不另存一份。
 func _has_fulton_window() -> bool:
