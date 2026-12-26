@@ -13,7 +13,7 @@ const ArenaViewScene = preload("res://game/scenes/arena_view.tscn")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const GameSession = preload("res://game/scenes/game_session.gd")
 
-const LEVEL_FILE := "res://tools/tests/terrain/levels/c_sight.json"
+const LEVEL_FILE := "res://game/data/levels/c_sight.json"
 
 
 func _ready() -> void:

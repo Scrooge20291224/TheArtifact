@@ -17,7 +17,7 @@ const TypesScript = preload("res://engine/core/types.gd")
 const AbilitiesScript = preload("res://engine/sim/body/abilities.gd")
 const VehiclesScript = preload("res://game/prefabs/vehicles.gd")
 ## 纯弹体测试用无 NPC、无地形的平地图（同 projectile_life 口径）
-const LEVEL_FILE := "res://tools/tests/terrain/levels/a1_flat.json"
+const LEVEL_FILE := "res://game/data/levels/a1_flat.json"
 const LEVEL_ID := &"a1_flat"
 
 const GRENADE_G := 800.0  # 榴弹重力（modules.json），alt(t)=z0+v_a·t−½g·t²
