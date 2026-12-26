@@ -59,6 +59,15 @@ func rings(from: Vector2, radius: float, facing := Vector2.ZERO,
 					angles.append(ta - VERTEX_EPS)
 					angles.append(ta)
 					angles.append(ta + VERTEX_EPS)
+			# 坡体内部折痕（路堤肩线/交叠脊线）端点：凸高度棱投出的阴影
+			# 同样需要补射线锚定，否则坡侧面的影子只能靠扇面插值。
+			for cp in TerrainRulesScript.ramp_crease_points(layer):
+				var dv2: Vector2 = cp - from
+				if dv2.length_squared() <= (radius + 8.0) * (radius + 8.0):
+					var ta2 := atan2(dv2.y, dv2.x)
+					angles.append(ta2 - VERTEX_EPS)
+					angles.append(ta2)
+					angles.append(ta2 + VERTEX_EPS)
 	angles.sort()
 	var prev := -INF
 	for ang in angles:

@@ -367,6 +367,69 @@ static func _ramp_internal_ts(ts: PackedFloat32Array, layer, a: Vector2,
 	return
 
 
+## 坡层内部折痕（路堤肩线 / 两带交叠的脊线）与层多边形交段的端点（世界坐标）。
+## 这些折痕是凸高度棱——从低侧看会投出阴影，但不在层多边形边界上，
+## Perception 的顶点补射线盖不到它们，阴影边界只能靠扇面插值（坡侧面发毛）。
+## 端点补上射线后，黑幕的弦配对能把折痕阴影边界精确贴线。
+## 折痕与多边形边界重合（w=0、纵向 t=0/L 线）时不产生点——那些边界已有顶点射线。
+static func ramp_crease_points(layer) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	var h = layer.height
+	if not (h is Dictionary):
+		return out
+	var r: Dictionary = h
+	if String(r.get("kind", "")) != "ramp":
+		return out
+	var a_arr: Array = r.get("a", [])
+	var d_arr: Array = r.get("dir", [])
+	if a_arr.size() < 2 or d_arr.size() < 2:
+		return out
+	var w := float(r.get("side_falloff", 0.0))
+	if w <= 0.0 or layer.area.size() < 3:
+		return out
+	var o := Vector2(float(a_arr[0]), float(a_arr[1]))
+	var d := Vector2(float(d_arr[0]), float(d_arr[1]))
+	var n := Vector2(-d.y, d.x)
+	var s_min := INF
+	var s_max := -INF
+	for v in layer.area:
+		var sv: float = (Vector2(v) - o).dot(n)
+		s_min = minf(s_min, sv)
+		s_max = maxf(s_max, sv)
+	var lines: Array = []
+	if w < (s_max - s_min) * 0.5:
+		lines = [s_min + w, s_max - w]
+	else:
+		lines = [(s_min + s_max) * 0.5]
+	var poly = layer.area
+	var m: int = poly.size()
+	for c in lines:
+		var cf: float = c
+		# 折痕直线 {dot(p-o,n)=c} 与多边形各边求交，按纵向参数排序；
+		# 相邻交点的中点在层内 → 该段在层内，两端点即折痕端点。
+		var ts := PackedFloat32Array()
+		for i in m:
+			var p0 := Vector2(poly[i])
+			var p1 := Vector2(poly[(i + 1) % m])
+			var c0: float = (p0 - o).dot(n) - cf
+			var c1: float = (p1 - o).dot(n) - cf
+			if absf(c0 - c1) < 1e-9:
+				continue  # 边与折痕平行（重合或永不相交）
+			var f: float = c0 / (c0 - c1)
+			if f < 0.0 or f > 1.0:
+				continue
+			ts.append((p0.lerp(p1, f) - o).dot(d))
+		if ts.size() < 2:
+			continue
+		ts.sort()
+		for k in ts.size() - 1:
+			var mid_p := o + n * cf + d * ((ts[k] + ts[k + 1]) * 0.5)
+			if Geometry2D.is_point_in_polygon(mid_p, poly):
+				out.append(o + n * cf + d * ts[k])
+				out.append(o + n * cf + d * ts[k + 1])
+	return out
+
+
 ## 跌落伤害派生（DESIGN §786-788）：跌落伤害是上坡通过表的镜像——
 ## 能上去的坡（档 0-2）下来不扣血；上不去的坡（档 ≥3）硬下来才受伤。
 ## 每块模块受同样伤害（总伤害随模块数自然增长，等价于随质量增长）；
