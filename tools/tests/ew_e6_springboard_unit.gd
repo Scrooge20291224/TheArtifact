@@ -17,7 +17,7 @@ const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const ModuleDefs = preload("res://game/prefabs/module_defs.gd")
 const TypesScript = preload("res://engine/core/types.gd")
 
-const FLAT := "res://tools/tests/signal/levels/e6_springboard_manual.json"
+const FLAT := "res://game/data/levels/e6_springboard_manual.json"
 const DT := 1.0 / 60.0
 
 var _pass := 0

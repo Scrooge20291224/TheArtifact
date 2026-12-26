@@ -16,7 +16,7 @@ var _fail := 0
 
 func _ready() -> void:
 	ContentResolver.set_level_file(
-		"res://tools/tests/signal/levels/e7_emp_capture_manual.json")
+		"res://game/data/levels/e7_emp_capture_manual.json")
 	var arena = ArenaViewScene.instantiate()
 	add_child(arena)
 	# 等 load_level 与首帧物理稳定

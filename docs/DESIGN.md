@@ -6094,7 +6094,7 @@ quality < 0.05 → latency = -1                 # 断链
   建立入侵的距离门槛 `LINK_PICK_RANGE = 260`（0.0.6 原值）——它不是无线量程，只防"站太远误点"。
   HUD 第二行给文字版进度，`_link_log` 同时把每次 U 的结果打到控制台。
 - **内容件**：`core:hacker`（黑客模块）。它一件顶三个角色——装攻方是发起凭证 + **链路端点**，
-  装守方是反制强度（`hacker_power()`）。手测场 `tools/tests/signal/levels/e5_pull_manual.json`
+  装守方是反制强度（`hacker_power()`）。手测场 `game/data/levels/e5_pull_manual.json`
   摆一台静止 `pull_target`。
 - **设计铁律（2026-12-24 用户定，纠正前几轮的错误实现）：黑客模块 = 加强版无线模块。**
   它 `bank_size > 0`、`wireless_range` 与普通无线模块同档，因此**强制配对与基本无线功能全包**：

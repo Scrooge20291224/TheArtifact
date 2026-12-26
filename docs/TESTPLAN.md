@@ -2986,9 +2986,9 @@ PASS ③ 链路断开：炮立刻失控
 >   并且**本身就是无线模块**（`bank_size > 0`、量程 620）：强制配对 + 基本无线功能全包，
 >   车上装着它就够了，**不需要再挂 `core:wl1_link`**。
 >   装在守方车上时是反制强度（回拽加 (0.8×0.10)/1.8 ≈ +0.044/秒，主战场是发起凭证）。
-> - 关卡：`tools/tests/signal/levels/e5_pull_manual.json`（平地 + 边界墙，右侧 200px 一台静止
+> - 关卡：`game/data/levels/e5_pull_manual.json`（平地 + 边界墙，右侧 200px 一台静止
 >   `pull_target` = player_demo 出厂车：有核 + `core:wl1_link`）。
->   启动：`godot --path . --level tools/tests/signal/levels/e5_pull_manual.json res://game/scenes/arena_view.tscn`
+>   启动：`godot --path . --level game/data/levels/e5_pull_manual.json res://game/scenes/arena_view.tscn`
 > - 步骤与预期：
 >   1. 装配台拼一台车，带 **核心 + `core:hacker`**（黑客模块即无线模块，不用另挂 wl1），
 >      导出成 `data/builds/player.json`
@@ -3034,7 +3034,7 @@ PASS ③ 链路断开：炮立刻失控
 | 57-F7 | 跳板落盘（B3/D2′） | 夺下无人机 wl 后：锚点车 wl（配对 peer、直连量程外）可右键选中、K 开打时链式信道固化成直接入侵、场按跳板续活、连打可夺取、跳板断链场散 | ✅ |
 | 57-F8 | 配对/端点/Scope 按 0.0.6 原样（2026-12-25 二次核对，撤销自创口径） | ①先后配对两台无核件：不删旧约（0.0.6"连 B 不撤 A"），旧对端 U 可解、可重配；②EMP 打满目标唯一 bank 模块：对抗当场散场（EMP 打断拔河）、关系当帧拆；本体还有别的 bank 模块时橙线落那块上（仍是无线/黑客模块）；绿箭头打满当帧隐藏不漂移；③端点被打烂才真断线；④U 建信道 scope 整包覆盖、撤信道整包清空（0.0.6 原样） | ✅ |
 
-> **手测入口**：拔河手感走 `tools/tests/signal/levels/e5_pull_manual.json`；
+> **手测入口**：拔河手感走 `game/data/levels/e5_pull_manual.json`；
 > 跳板链（57-F7）走 `e6_springboard_manual.json`——中继子机（去核 relay_drone，200px，
 > 无核空体：无人机口径）与锚点车（pull_target，[640,0]，有核有人敌车、static 不还手）
 > 用关卡 `pair_with` 预配对（天线↔天线 440 ≤ 620，D9′ 超距解除配对，物理腿必须待在
@@ -3054,7 +3054,7 @@ PASS ③ 链路断开：炮立刻失控
 > `_try_undock` 原样搬，引擎 `bake.merge / can_force_dock / undock_last` 原样调用）；
 > 内容层补 `core:capture_unit`（捕获模块）、`core:emp_round`（干扰弹，emp_charge=0.34）、
 > `core:emp_gun`（EMP 枪）——数值全部照抄 0.0.6 demo_defs。
-> 手测场 `tools/tests/signal/levels/e7_emp_capture_manual.json`（玩家 build 自带
+> 手测场 `game/data/levels/e7_emp_capture_manual.json`（玩家 build 自带
 > `data/builds/e7_tool.json`：EMP 枪 + 捕获模块 + 黑客），加载冒烟 `tools/tests/ew_e7_smoke.tscn` 13/0。
 
 | # | 验证点 | 判据（0.0.6 口径） | 状态 |
@@ -3069,7 +3069,7 @@ PASS ③ 链路断开：炮立刻失控
 ### 57-I 富尔顿（⏳ 手测场已备 · 单测全绿 `fulton_unit` 53 + `fulton_ability_unit` 37）
 
 > 富尔顿入口本来就在（core:fulton 武器路开火），这次补手测场
-> `tools/tests/signal/levels/e9_fulton_manual.json`（玩家 build 自带
+> `game/data/levels/e9_fulton_manual.json`（玩家 build 自带
 > `data/builds/e9_tool.json`），靶车：pull_target（静止基准）+ e9_struggle_target
 > （震荡器 0.0.6 hostile_oscillator 同款数值，挣扎折算进结算）。加载冒烟
 > `tools/tests/ew_e9_smoke.tscn` 7/0。
