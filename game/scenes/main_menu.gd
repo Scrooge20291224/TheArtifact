@@ -16,6 +16,7 @@ const BuildFile = preload("res://game/prefabs/build_file.gd")
 ## 只为了调它的 static `reset_campaign()`（重置战役进度）。
 const StrategyMapScript = preload("res://game/scenes/strategy_map.gd")
 
+const MENU_SCENE := "res://game/scenes/main_menu.tscn"
 const ARENA_SCENE := "res://game/scenes/arena_view.tscn"
 ## 战役地图（战略层）：进关 / 编队 / 装配间都从那里走，本菜单只留一个入口。
 const STRATEGY_SCENE := "res://game/scenes/strategy_map.tscn"
@@ -38,10 +39,14 @@ var _open_btn: Button
 var _dialog: FileDialog
 ## 载具下拉：第 0 项「出厂模板」，其余 = 装配台导出的 build 文件名。
 var _vehicle_opt: OptionButton
+## 载具下拉旁的「删除」按钮：删掉已导出的 build JSON（BuildFile.discard）。
+var _del_vehicle_btn: Button
 ## 下拉第 1 项起对应的 build 名字（下标 0 是「出厂模板」，没有名字）。
 var _vehicle_names: Array = []
 ## 重置战役的确认框：不可逆操作，误点一下就把整局战役打回起点。
 var _reset_dialog: ConfirmationDialog
+## 删除载具的确认框：删文件不可逆，误点一下玩家的车就没了。
+var _delete_vehicle_dialog: ConfirmationDialog
 ## 清单条目：{id, label, external, path}。external = 用户点名的本地 JSON。
 var _entries: Array = []
 
@@ -92,6 +97,13 @@ func _build_ui() -> void:
 	_vehicle_opt.add_theme_font_size_override("font_size", 15)
 	_vehicle_opt.item_selected.connect(_on_vehicle_selected)
 	vrow.add_child(_vehicle_opt)
+
+	_del_vehicle_btn = Button.new()
+	_del_vehicle_btn.text = "删除"
+	_del_vehicle_btn.tooltip_text = "删除下拉里选中的载具 JSON（data/builds/<名字>.json）"
+	_del_vehicle_btn.custom_minimum_size = Vector2(70, 32)
+	_del_vehicle_btn.pressed.connect(_on_delete_vehicle)
+	vrow.add_child(_del_vehicle_btn)
 
 	_list = ItemList.new()
 	_list.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -238,10 +250,14 @@ func _refresh_vehicles() -> void:
 	if not found:
 		BuildFile.selected = ""
 	_vehicle_opt.select(sel)
+	if _del_vehicle_btn != null:
+		_del_vehicle_btn.disabled = _vehicle_opt.selected <= 0
 
 
 func _on_vehicle_selected(idx: int) -> void:
 	BuildFile.selected = "" if idx <= 0 else String(_vehicle_names[idx - 1])
+	if _del_vehicle_btn != null:
+		_del_vehicle_btn.disabled = idx <= 0
 	if BuildFile.selected.is_empty():
 		_status.add_theme_color_override("font_color", C_DIM)
 		_status.text = "载具：出厂模板"
@@ -253,6 +269,43 @@ func _on_vehicle_selected(idx: int) -> void:
 	else:
 		_status.text = "载具 %s 不可用：%s" % [BuildFile.selected, bad]
 		_status.add_theme_color_override("font_color", Color(1.0, 0.75, 0.4))
+
+
+## 删掉下拉里选的那份载具 JSON。与锻造间的「删除」同一条纪律：
+## 文件删掉就找不回来，所以走一次确认框，实际删除仍交给 BuildFile.discard。
+func _on_delete_vehicle() -> void:
+	var idx := _vehicle_opt.selected
+	if idx <= 0 or idx > _vehicle_names.size():
+		return
+	var name := String(_vehicle_names[idx - 1])
+	if _delete_vehicle_dialog == null:
+		_delete_vehicle_dialog = ConfirmationDialog.new()
+		_delete_vehicle_dialog.title = "删除载具"
+		_delete_vehicle_dialog.ok_button_text = "删除"
+		_delete_vehicle_dialog.cancel_button_text = "取消"
+		_delete_vehicle_dialog.confirmed.connect(_do_delete_vehicle)
+		add_child(_delete_vehicle_dialog)
+	_delete_vehicle_dialog.dialog_text = "删除载具「%s」？\n\n文件：%s\n\n删掉之后撤不回来；引用了这台车的关卡会读不到它。" % [
+		name, BuildFile.rel_path(name)]
+	# 确认时按弹框那一刻点名的那份删，别因为中途改了下拉而误删别的车
+	_delete_vehicle_dialog.set_meta(&"target", name)
+	_delete_vehicle_dialog.popup_centered(Vector2i(460, 200))
+
+
+func _do_delete_vehicle() -> void:
+	var name := String(_delete_vehicle_dialog.get_meta(&"target", ""))
+	if name.is_empty():
+		return
+	var err := BuildFile.discard(name)
+	if not err.is_empty():
+		_status.text = "删除失败：%s" % err
+		_status.add_theme_color_override("font_color", Color(1.0, 0.55, 0.45))
+		return
+	if BuildFile.selected == name:
+		BuildFile.selected = ""
+	_refresh_vehicles()
+	_status.text = "已删除 %s" % BuildFile.rel_path(name)
+	_status.add_theme_color_override("font_color", C_DIM)
 
 
 func _on_start() -> void:
@@ -274,6 +327,7 @@ func _start_level(id: String, external: bool, path: String) -> void:
 		ContentResolver.set_level_file("")
 	GameSession.external_file = path if external else ""
 	GameSession.level_id = StringName(id)
+	GameSession.return_scene = MENU_SCENE
 	get_tree().change_scene_to_file(ARENA_SCENE)
 
 

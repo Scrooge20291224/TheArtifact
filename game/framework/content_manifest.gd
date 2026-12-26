@@ -20,6 +20,9 @@ extends RefCounted
 ## 不能因为它跑一遍就改变引擎状态。
 
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
+const BuildFile = preload("res://game/prefabs/build_file.gd")
+const ForgeFile = preload("res://game/prefabs/forge_file.gd")
+const ModuleDefs = preload("res://game/prefabs/module_defs.gd")
 
 const F_LEVEL := "data/levels.json"
 ## 单关文件：`data/levels/<id>.json`（整个文件就是一关）。与 level_loader 同一套约定；
@@ -56,6 +59,8 @@ const KINDS := {
 
 ## 弹药类字段：值都是 modules.json 里的模块 id，要跟着递归查（空手会漏掉没登记的弹种）。
 const BULLET_KEYS := ["bullet", "bullet_def", "payload", "bullet_aa", "bullet_air"]
+## 锻造件 id 前缀（`forged:<名字>` → `data/forged/<名字>.json`）。
+const FORGED_PREFIX := "forged:"
 
 
 ## 单关文件的位置（相对 `content/`）。
@@ -131,6 +136,12 @@ static func build(level_id: StringName) -> Dictionary:
 		_walk_npcs(ctx, e.get("npcs", []), root)
 		_walk_hulls(ctx, e.get("hulls", []), root)
 		_walk_vehicle(ctx, PLAYER_VEHICLE, root)
+		# 玩家点名的载具（关卡 `player.build` / 入口下拉选的车）：同样顺着
+		# build JSON → modules.json → artifact_materials.json 走，删了哪一层都能报出来。
+		var pl = e.get("player", null)
+		if pl is Dictionary:
+			_walk_build(ctx, String((pl as Dictionary).get("build", "")), root)
+		_walk_build(ctx, BuildFile.selected, root)
 	# 形态表与关卡无关（装配间里才会读），但它决定"进化"能不能用，所以永远带上
 	_json(ctx, F_EVOLUTIONS, root)
 	return _result(ctx, StringName(lid))
@@ -173,6 +184,20 @@ static func is_clean(m: Dictionary) -> bool:
 	var miss: Array = m.get("missing", [])
 	var broken: Array = m.get("broken", [])
 	return miss.is_empty() and broken.is_empty()
+
+
+## 进关前的资源体检：返回给人看的「找不到资源 xxx」列表。
+## 只拦**JSON 文件本身找不到**（missing）：关卡表、载具表、模块表、材质表、
+## 锻造件单文件……少哪一份都报路径并退回；文件还在只是某个 id 没登记（broken）
+## 属于既有回落语义（手测关常由脚本补造 id），不拦在门外。
+static func missing_resources(level_id: StringName) -> PackedStringArray:
+	var m := build(level_id)
+	var out := PackedStringArray()
+	for x in m.get("missing", []):
+		var line := "找不到资源 %s" % String(x["name"])
+		if not out.has(line):
+			out.append(line)
+	return out
 
 
 # ---------------------------------------------------------------- 遍历
@@ -244,6 +269,36 @@ static func _walk_vehicle(ctx: Dictionary, vid: String, chain: PackedStringArray
 		_walk_module(ctx, String(m.get("module", "")), _child(chain, F_VEHICLES))
 
 
+## 玩家点名的 build JSON（入口下拉 / 关卡 player.build）：
+## 顺着它的 modules 再走模块表与材质表。build 文件不存在按既有语义静默回落
+## （手测关卡里 `player.build` 常指向"手测者自己导出"的车），不拦；
+## 但文件存在时它引用的模块/材质 **JSON 文件**缺失（如锻造件被删）就是真缺资源。
+static func _walk_build(ctx: Dictionary, build_name: String, chain: PackedStringArray) -> void:
+	if build_name.strip_edges().is_empty():
+		return
+	var rel := BuildFile.rel_path(build_name)
+	if ContentResolver.source_of(rel).is_empty():
+		return
+	var doc = _json(ctx, rel, chain)
+	if not (doc is Dictionary):
+		return
+	var deeper := _child(chain, rel)
+	var mods = doc.get("modules", [])
+	if not (mods is Array):
+		_broken(ctx, "%s 缺 modules 数组" % rel, deeper)
+		return
+	for m in mods:
+		if m is Dictionary:
+			_walk_module(ctx, String(m.get("module", "")), deeper)
+
+
+## 锻造件 id（`forged:<名字>`）→ 它那份单文件 JSON。"" = 不是锻造件。
+static func _forged_rel(mid: String) -> String:
+	if not mid.begins_with(FORGED_PREFIX):
+		return ""
+	return ForgeFile.DIR.path_join("%s.json" % mid.substr(FORGED_PREFIX.length()))
+
+
 static func _walk_module(ctx: Dictionary, mid: String, chain: PackedStringArray) -> void:
 	if mid.is_empty() or ctx.modules.has(mid):
 		return
@@ -253,8 +308,23 @@ static func _walk_module(ctx: Dictionary, mid: String, chain: PackedStringArray)
 		return
 	var e = _find(db, "modules", mid)
 	if e == null:
-		_broken(ctx, "模块 %s" % mid, chain)
-		return
+		# 锻造件**不在 modules.json 里**：一个文件一条，按 id 同名去找。
+		var frel := _forged_rel(mid)
+		if not frel.is_empty() and not ContentResolver.source_of(frel).is_empty():
+			var fdoc = _json(ctx, frel, chain)
+			if fdoc is Dictionary:
+				var raw = fdoc
+				if fdoc.has("modules") and fdoc["modules"] is Array \
+						and not (fdoc["modules"] as Array).is_empty():
+					raw = (fdoc["modules"] as Array)[0]
+				if raw is Dictionary:
+					e = ModuleDefs.flatten(raw)
+		if e == null:
+			if not frel.is_empty() and ContentResolver.source_of(frel).is_empty():
+				# 锻造件是"一个文件一条模块"：文件被删了就是资源缺失，不只是 id 断引用
+				_add_missing(ctx, frel, chain)
+			_broken(ctx, "模块 %s" % mid, chain)
+			return
 	var deeper := _child(chain, F_MODULES)
 	# 材质：同一条模块的"多沉/什么颜色"全在材质表里
 	var mat := String(e.get("material", ""))

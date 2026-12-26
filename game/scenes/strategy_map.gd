@@ -352,6 +352,7 @@ func _pick_cell(cell: Vector2i) -> void:
 	_load_level(String(res["path"]))
 	print("[strategy] 进关卡点目标：格 %d,%d · 弹头 %s · %s"
 		% [cell.x, cell.y, StrikePlan.warhead_label(), String(res["path"])])
+	GameSession.return_scene = scene_file_path
 	get_tree().change_scene_to_file(ARENA)
 
 
@@ -410,6 +411,7 @@ func _arrive() -> void:
 	_load_level(String(res["path"]))
 	print("[strategy] 导弹抵达格 %d,%d → 进关（进场方向 %s）· %s"
 		% [cell.x, cell.y, str(dir), String(res["path"])])
+	GameSession.return_scene = scene_file_path
 	get_tree().change_scene_to_file(ARENA)
 
 

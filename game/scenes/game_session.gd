@@ -13,3 +13,5 @@ extends RefCounted
 static var level_id: StringName = &"dock_demo"
 ## 外部关卡文件（绝对路径）。空 = 用内置关卡表。
 static var external_file := ""
+## 资源缺失/需要原路退回时回哪个场景。进关前由入口设置，默认主菜单。
+static var return_scene := "res://game/scenes/main_menu.tscn"

@@ -16,6 +16,7 @@ const CampaignPlan = preload("res://engine/strategy/campaign_plan.gd")
 const UITheme = preload("res://engine/view/ui_theme.gd")
 const StrategyMapScene := "res://game/scenes/strategy_map.tscn"
 const ARENA := "res://game/scenes/arena_view.tscn"
+const GameSession = preload("res://game/scenes/game_session.gd")
 
 var _list: VBoxContainer
 var _summary: Label
@@ -304,6 +305,7 @@ func _launch() -> void:
 	CampaignPlan.deploy_ids = plan["ids"]
 	print("[deploy] 出击 %d 台（队长 %s）：%s" % [(plan["ids"] as Array).size(),
 		String(plan["leader"]), ", ".join(plan["ids"])])
+	GameSession.return_scene = StrategyMapScene
 	get_tree().change_scene_to_file(ARENA)
 
 

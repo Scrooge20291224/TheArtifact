@@ -46,6 +46,8 @@ var _mouse := Vector2.ZERO
 ## 读写配置：载具名、已导出列表、结果提示（成功显示真实路径，失败显示原因）
 var _name_edit: LineEdit
 var _saved_opt: OptionButton
+var _del_saved_btn: Button
+var _delete_saved_dialog: ConfirmationDialog
 var _export_label: Label
 ## 画布缩放：只影响"看"，所有几何运算都在装配坐标系里做，所以放大不会让吸附变难
 var _zoom := 1.0
@@ -130,10 +132,19 @@ func _build_ui() -> void:
 	io_row.add_child(save)
 
 	# 已导出的配置：与入口界面载具下拉同一份清单，点选即填名并加载
+	var saved_row := HBoxContainer.new()
+	saved_row.add_theme_constant_override("separation", 4)
+	col.add_child(saved_row)
 	_saved_opt = OptionButton.new()
+	_saved_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_saved_opt.tooltip_text = "已导出的配置：选中即载入装配台"
 	_saved_opt.item_selected.connect(_on_saved_selected)
-	col.add_child(_saved_opt)
+	saved_row.add_child(_saved_opt)
+	_del_saved_btn = Button.new()
+	_del_saved_btn.text = "删除"
+	_del_saved_btn.tooltip_text = "删除下拉里选中的已导出载具 JSON"
+	_del_saved_btn.pressed.connect(_on_delete_saved)
+	saved_row.add_child(_del_saved_btn)
 	_refresh_saved()
 
 	_export_label = Label.new()
@@ -197,13 +208,52 @@ func _refresh_saved() -> void:
 		if not rel.ends_with(".json"):
 			continue
 		_saved_opt.add_item(rel.get_file().get_basename())
+	if _del_saved_btn != null:
+		_del_saved_btn.disabled = _saved_opt.selected <= 0
 
 
 func _on_saved_selected(idx: int) -> void:
+	if _del_saved_btn != null:
+		_del_saved_btn.disabled = idx <= 0
 	if idx <= 0:
 		return
 	_name_edit.text = _saved_opt.get_item_text(idx)
 	_on_import()
+
+
+## 删掉下拉里选中的已导出配置：与主菜单载具下拉、锻造间删除同一条纪律。
+func _on_delete_saved() -> void:
+	var idx := _saved_opt.selected
+	if idx <= 0:
+		return
+	var name := _saved_opt.get_item_text(idx)
+	if _delete_saved_dialog == null:
+		_delete_saved_dialog = ConfirmationDialog.new()
+		_delete_saved_dialog.title = "删除已导出的配置"
+		_delete_saved_dialog.ok_button_text = "删除"
+		_delete_saved_dialog.cancel_button_text = "取消"
+		_delete_saved_dialog.confirmed.connect(_do_delete_saved)
+		add_child(_delete_saved_dialog)
+	_delete_saved_dialog.dialog_text = "删除载具「%s」？\n\n文件：%s\n\n删掉之后撤不回来；引用了这台车的关卡会读不到它。" % [
+		name, BuildFile.rel_path(name)]
+	_delete_saved_dialog.set_meta(&"target", name)
+	_delete_saved_dialog.popup_centered(Vector2i(460, 200))
+
+
+func _do_delete_saved() -> void:
+	var name := String(_delete_saved_dialog.get_meta(&"target", ""))
+	if name.is_empty():
+		return
+	var err := BuildFile.discard(name)
+	if not err.is_empty():
+		_export_label.text = "删除失败：%s" % err
+		_export_label.modulate = Color(1.0, 0.55, 0.45)
+		return
+	if BuildFile.selected == name:
+		BuildFile.selected = ""
+	_refresh_saved()
+	_export_label.text = "已删除 %s" % BuildFile.rel_path(name)
+	_export_label.modulate = Color(0.70, 0.90, 0.75)
 
 
 ## 读一份已导出的 json → 还原到 `_plan`。"" = 成功，否则是给人看的原因。

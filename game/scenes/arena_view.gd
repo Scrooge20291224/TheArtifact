@@ -41,6 +41,8 @@ const DeployPlaceScript = preload("res://game/prefabs/deploy_place.gd")
 ## 与单人战役账本是两条路——自定义关卡 / 多人房主建关由关卡自己说"这一局用哪台车"。
 const BuildFileScript = preload("res://game/prefabs/build_file.gd")
 const LevelLoaderScript = preload("res://game/prefabs/level_loader.gd")
+const ContentResolver = preload("res://game/framework/content_resolver.gd")
+const ContentManifestScript = preload("res://game/framework/content_manifest.gd")
 ## 局内读数（DESIGN §17）：视图模型 + 出力控制台（燃料条 / 总出力 / 分模块限幅）。
 const ViewBuilderScript = preload("res://engine/view/model/view_builder.gd")
 const PowerConsoleScript = preload("res://engine/view/hud/power_console.gd")
@@ -133,6 +135,12 @@ var nature:
 
 
 func _ready() -> void:
+	# 进关前先顺着内容清单把这一关需要的 JSON 全走一遍：载具、载具引用的模块、
+	# 模块引用的材质……缺任何一份就报「找不到资源 xxx」并原路返回，不带半份数据进战场。
+	var missing := ContentManifestScript.missing_resources(GameSession.level_id)
+	if not missing.is_empty():
+		_show_missing_and_return(missing)
+		return
 	InputSourcesScript.mouse_fire_held = false
 	sim = ArenaSimScript.new()
 	add_child(sim)
@@ -174,6 +182,26 @@ func _ready() -> void:
 	if not _begin_deploy_placement():
 		# 不带编队 / 已经放好：其余载具按包围盒排开（放完再开打）。
 		_spawn_deploy_escorts()
+
+
+## 资源缺失：报「找不到资源 xxx」，确认后回进关前的界面。
+## 这里不生成 sim、不摆场，避免半截数据把关卡拉起来再炸一堆二次错误。
+func _show_missing_and_return(missing: PackedStringArray) -> void:
+	var msg := "\n".join(missing)
+	push_error("[view] %s" % msg)
+	var dlg := AcceptDialog.new()
+	dlg.title = "找不到资源"
+	dlg.dialog_text = "%s\n\n返回上一界面，请检查内容目录。" % msg
+	dlg.ok_button_text = "返回"
+	var go_back := func() -> void:
+		GameSession.external_file = ""
+		ContentResolver.set_level_file("")
+		dlg.queue_free()
+		get_tree().change_scene_to_file(GameSession.return_scene)
+	dlg.confirmed.connect(go_back)
+	dlg.canceled.connect(go_back)
+	add_child(dlg)
+	dlg.popup_centered(Vector2i(540, 0))
 
 
 # ---------------------------------------------------------------- 战略打击视角

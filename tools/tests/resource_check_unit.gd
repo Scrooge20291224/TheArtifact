@@ -1,0 +1,221 @@
+extends Node2D
+
+## 【测试工装 · 不属于引擎】资源删除与进关缺失拦截回归（2026-12-26）。
+##
+## 验三条线：
+##   ① 主菜单载具下拉「删除」→ BuildFile.discard，下拉与 selected 同步清掉；
+##   ② 装配台「已导出的配置」删除 + 锻造间「已有零件」删除 → 文件与模块缓存同步清掉；
+##   ③ ContentManifest.missing_resources 顺着依赖树报「找不到资源 xxx」：
+##      缺失 build JSON、缺失锻造模块 JSON、模块引用未登记材质。
+## 全部用临时名字 / 临时目录，测完清理，不污染 data/。
+##
+## 用法：godot --headless --path . res://tools/tests/resource_check_unit.tscn
+
+const MainMenuScene = preload("res://game/scenes/main_menu.tscn")
+const GarageScene = preload("res://game/scenes/garage.tscn")
+const ForgeScene = preload("res://game/scenes/forge.tscn")
+const ArenaScene = preload("res://game/scenes/arena_view.tscn")
+const BuildFile = preload("res://game/prefabs/build_file.gd")
+const ForgeFile = preload("res://game/prefabs/forge_file.gd")
+const ContentResolver = preload("res://game/framework/content_resolver.gd")
+const ContentManifest = preload("res://game/framework/content_manifest.gd")
+const ModuleDefs = preload("res://game/prefabs/module_defs.gd")
+const GameSession = preload("res://game/scenes/game_session.gd")
+
+const TEST_BUILD := "__resource_check_build__"
+const TEST_FORGED := "__resource_check_mod__"
+const TEST_LEVEL := "__resource_check_level__"
+
+var _pass := 0
+var _fail := 0
+var _menu = null
+var _garage = null
+var _forge = null
+var _arena = null
+var _level_path := ""
+var _saved_selected := ""
+
+
+func _ready() -> void:
+	_saved_selected = BuildFile.selected
+	_clean_temp()
+	await _scene_menu_delete()
+	await _scene_garage_delete()
+	await _scene_forge_delete()
+	await _scene_missing_resources()
+	await _scene_arena_dialog()
+	_clean_temp()
+	BuildFile.selected = _saved_selected
+	ModuleDefs.reload()
+	ContentResolver.set_level_file("")
+	_finish()
+
+
+func _clean_temp() -> void:
+	for p in [BuildFile.abs_path(TEST_BUILD), ForgeFile.abs_path(TEST_FORGED), _level_path]:
+		if not p.is_empty() and FileAccess.file_exists(p):
+			DirAccess.remove_absolute(p)
+	_level_path = ""
+
+
+func _write_build(name: String, module_ids: Array) -> void:
+	var mods := []
+	for i in module_ids.size():
+		mods.append({
+			"module": String(module_ids[i]),
+			"role": "hull" if i == 0 else "",
+			"mirror": false,
+			"pos": [0.0, 0.0],
+			"rot": 0.0,
+			"mate": {"to": -1, "self": "", "other": ""},
+		})
+	var data := {"schema": BuildFile.SCHEMA, "id": name, "modules": mods}
+	_check(BuildFile.save(name, data).is_empty(), "临时 build 写入成功：%s" % name)
+
+
+func _write_forged(name: String, material: String) -> void:
+	var entry := {"id": "forged:" + name, "label": name, "material": material,
+		"polygon": [[-10, -10], [10, -10], [10, 10], [-10, 10]]}
+	_check(ForgeFile.save(name, entry).is_empty(), "临时锻造件写入成功：%s" % name)
+	ModuleDefs.reload()
+
+
+func _scene_menu_delete() -> void:
+	_write_build(TEST_BUILD, ["core:demo_hull"])
+	BuildFile.selected = TEST_BUILD
+	_menu = MainMenuScene.instantiate()
+	add_child(_menu)
+	await get_tree().process_frame
+	var idx := -1
+	for i in _menu._vehicle_names.size():
+		if String(_menu._vehicle_names[i]) == TEST_BUILD:
+			idx = i + 1
+	_check(idx > 0, "主菜单载具下拉列出临时载具")
+	_check(_menu._vehicle_opt.selected == idx, "主菜单下拉选中临时载具")
+	_check(not _menu._del_vehicle_btn.disabled, "删除按钮可用")
+	_menu._on_delete_vehicle()
+	_check(_menu._delete_vehicle_dialog != null, "删除载具弹出确认框")
+	_check(_menu._delete_vehicle_dialog.dialog_text.contains(TEST_BUILD), "确认框点名要删的载具")
+	_menu._vehicle_opt.select(0)  # 弹框期间改了下拉，确认仍只删弹框点名的那份
+	_menu._do_delete_vehicle()
+	_check(not BuildFile.exists(TEST_BUILD), "主菜单删除后载具 JSON 不在了")
+	_check(BuildFile.selected.is_empty(), "删掉当前选中的车后 selected 清空")
+	_check(_menu._vehicle_opt.selected == 0, "下拉回落到「出厂模板」")
+	_check(_menu._del_vehicle_btn.disabled, "出厂模板不可删")
+	_menu.queue_free()
+	await get_tree().process_frame
+
+
+func _scene_garage_delete() -> void:
+	_write_build(TEST_BUILD, ["core:demo_hull"])
+	BuildFile.selected = TEST_BUILD
+	_garage = GarageScene.instantiate()
+	add_child(_garage)
+	await get_tree().process_frame
+	var idx := -1
+	for i in _garage._saved_opt.item_count:
+		if _garage._saved_opt.get_item_text(i) == TEST_BUILD:
+			idx = i
+	_check(idx > 0, "装配台已导出的配置下拉列出临时载具")
+	_garage._saved_opt.select(idx)
+	_garage._on_saved_selected(idx)
+	_check(not _garage._del_saved_btn.disabled, "装配台删除按钮可用")
+	_garage._on_delete_saved()
+	_check(_garage._delete_saved_dialog != null, "装配台删除弹出确认框")
+	_garage._saved_opt.select(0)
+	_garage._do_delete_saved()
+	_check(not BuildFile.exists(TEST_BUILD), "装配台删除后载具 JSON 不在了")
+	_check(BuildFile.selected.is_empty(), "装配台删除后 selected 清空")
+	_check(_garage._export_label.text.begins_with("已删除"), "装配台显示删除结果")
+	_garage.queue_free()
+	await get_tree().process_frame
+
+
+func _scene_forge_delete() -> void:
+	_write_forged(TEST_FORGED, "armor")
+	var fid := StringName(ModuleDefs.FORGED_PREFIX + TEST_FORGED)
+	_check(ModuleDefs.has(fid), "锻造件已进模块缓存")
+	_forge = ForgeScene.instantiate()
+	add_child(_forge)
+	await get_tree().process_frame
+	var found := false
+	for c in _forge._forged_list.get_children():
+		if c is HBoxContainer and c.get_child(0) is Label \
+				and (c.get_child(0) as Label).text == TEST_FORGED:
+			found = true
+	_check(found, "锻造间「已有零件」列出临时模块")
+	_forge._ask_delete_forged(TEST_FORGED)
+	_forge._delete_forged(TEST_FORGED)
+	_check(not ForgeFile.exists(TEST_FORGED), "锻造间删除后模块 JSON 不在了")
+	_check(not ModuleDefs.has(fid), "锻造间删除后模块缓存同步清掉")
+	_forge.queue_free()
+	await get_tree().process_frame
+
+
+func _scene_missing_resources() -> void:
+	# 基线：正常关卡无缺失
+	BuildFile.selected = ""
+	_check(ContentManifest.missing_resources(&"dock_demo").is_empty(), "基线关卡无缺失资源")
+
+	# ① 关卡点名的 build 不存在：按既有回落语义不误拦（手测关常这么写）
+	_level_path = ProjectSettings.globalize_path("user://").path_join("%s.json" % TEST_LEVEL)
+	var f := FileAccess.open(_level_path, FileAccess.WRITE)
+	f.store_string(JSON.stringify({"id": TEST_LEVEL, "player": {"build": "__no_such_build__"}}))
+	f.close()
+	ContentResolver.set_level_file(_level_path)
+	var miss := ContentManifest.missing_resources(StringName(TEST_LEVEL))
+	_check(miss.is_empty(), "关卡点名的可选 build 不存在时不误拦")
+	ContentResolver.set_level_file("")
+
+	# ② 载具 JSON 引用的模块 id 未登记（文件都在）：按既有回落语义不拦
+	_write_build(TEST_BUILD, ["core:demo_hull", "core:__no_such_module__"])
+	BuildFile.selected = TEST_BUILD
+	miss = ContentManifest.missing_resources(&"dock_demo")
+	_check(miss.is_empty(), "模块 id 未登记但文件都在时不误拦")
+	_check(not ContentManifest.is_clean(ContentManifest.build(&"dock_demo")),
+		"清单 is_clean 仍能报出断引用")
+
+	# ③ 载具引用的锻造模块 JSON 被删
+	_write_build(TEST_BUILD, ["core:demo_hull", "forged:" + TEST_FORGED])
+	miss = ContentManifest.missing_resources(&"dock_demo")
+	_check(miss.has("找不到资源 %s" % ForgeFile.rel_path(TEST_FORGED)),
+		"缺模块 JSON 报「找不到资源 %s」" % ForgeFile.rel_path(TEST_FORGED))
+
+	# ④ 模块引用的材质 id 未登记（材质 JSON 文件还在）：不拦
+	_write_forged(TEST_FORGED, "__no_such_mat__")
+	miss = ContentManifest.missing_resources(&"dock_demo")
+	_check(miss.is_empty(), "材质 id 未登记但材质文件还在时不误拦")
+	_check(not ContentManifest.is_clean(ContentManifest.build(&"dock_demo")),
+		"清单 is_clean 仍能报出材质断引用")
+	BuildFile.selected = ""
+
+
+func _scene_arena_dialog() -> void:
+	GameSession.return_scene = "res://game/scenes/main_menu.tscn"
+	_arena = ArenaScene.instantiate()
+	add_child(_arena)
+	await get_tree().process_frame
+	_check(_arena.sim != null, "无缺失时 arena 正常起仿真")
+	_arena._show_missing_and_return(PackedStringArray(["找不到资源 data/builds/__no_such_build__.json"]))
+	var dlg = _arena.get_child(_arena.get_child_count() - 1)
+	_check(dlg is AcceptDialog, "资源缺失弹出 AcceptDialog")
+	_check(String((dlg as AcceptDialog).dialog_text).contains(
+		"找不到资源 data/builds/__no_such_build__.json"), "弹窗给出「找不到资源 xxx」")
+	_check((dlg as AcceptDialog).ok_button_text == "返回", "弹窗按钮为「返回」")
+	_arena.queue_free()
+	await get_tree().process_frame
+
+
+func _check(cond: bool, what: String) -> void:
+	if cond:
+		_pass += 1
+		print("[resource_check] PASS  ", what)
+	else:
+		_fail += 1
+		print("[resource_check] FAIL  ", what)
+
+
+func _finish() -> void:
+	print("[resource_check] 通过 %d · 失败 %d" % [_pass, _fail])
+	await get_tree().process_frame
+	get_tree().quit(_fail)

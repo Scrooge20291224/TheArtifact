@@ -499,7 +499,7 @@ static func _coerce(current, v):
 
 ## 把 `draw` / `sim` / `wiring` 三段摊平成一层：加载与校验都只认扁平表，
 ## 于是"分段只是写法"，运行期没有两套读取路径。
-static func _flatten(e: Dictionary) -> Dictionary:
+static func flatten(e: Dictionary) -> Dictionary:
 	var out := {}
 	for k in e:
 		var key := String(k)
@@ -534,7 +534,7 @@ static func _ensure() -> void:
 		if not (raw is Dictionary):
 			push_error("[module] 第 %d 条不是对象，跳过" % i)
 			continue
-		var e := _flatten(raw)
+		var e := flatten(raw)
 		var id := String(qualify(StringName(String(e.get("id", "")))))
 		if id.is_empty():
 			push_error("[module] 第 %d 条缺 id，跳过" % i)
@@ -580,7 +580,7 @@ static func _load_forged() -> void:
 		if _db.has(id):
 			push_error("[module] id=%s 重复，跳过后一条（%s）" % [id, rel])
 			continue
-		var e := _flatten(raw)
+		var e := flatten(raw)
 		e["id"] = id
 		# 没写 label 就用文件名：玩家在托盘里看到的是自己起的名字，不是一串 id
 		if String(e.get("label", "")).is_empty():
