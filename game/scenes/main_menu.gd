@@ -73,7 +73,7 @@ func _build_ui() -> void:
 	add_child(title)
 
 	var tip := Label.new()
-	tip.text = "关卡是纯 JSON：往内容目录放一份就能被菜单列出来（双击开始）"
+	tip.text = "关卡是纯 JSON：往内容目录放一份就能被菜单列出来（双击开始，滚轮/拖右侧滚动条翻列表）"
 	tip.add_theme_font_size_override("font_size", 14)
 	tip.add_theme_color_override("font_color", C_DIM)
 	tip.position = Vector2(122, 104)
@@ -112,8 +112,16 @@ func _build_ui() -> void:
 	_list.offset_top = 176
 	_list.offset_bottom = -96
 	_list.add_theme_font_size_override("font_size", 17)
+	# 行距收紧：默认窗口一屏放得下现存全部关卡，最后一条不会被裁半行，
+	# 看起来就像「列表到这断了」。关卡再多时靠滚动，不靠裁切。
+	_list.add_theme_constant_override("v_separation", 2)
 	_list.item_selected.connect(func(_i: int) -> void: _on_start())
 	add_child(_list)
+	# 滚动条加宽到 14px：默认 ~8px 太细，很容易整个被忽略。
+	# ItemList 自带滚轮滚动，条宽只是让它"看得见、抓得住"。
+	var vbar := _list.get_v_scroll_bar()
+	if vbar != null:
+		vbar.custom_minimum_size.x = 14
 
 	var row := HBoxContainer.new()
 	row.position = Vector2(120, 0)
