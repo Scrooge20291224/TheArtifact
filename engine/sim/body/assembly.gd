@@ -316,6 +316,13 @@ func bake(p_modules: Array) -> void:
 	else:
 		tint = Color.WHITE
 
+	# 弹体不作为被撞目标（弹体互拦走 _tick_interceptions），不建模块代理：
+	# 否则弹体掩码含 MODULE_PROXY 时会撞上自己的代理而原地自锁。
+	var is_projectile := false
+	for m in modules:
+		if m.def.ballistic:
+			is_projectile = true
+
 	# 形状先建，再写自定义质量属性，否则引擎会按形状重算覆盖。
 	for m in modules:
 		m.assembly = self
@@ -334,6 +341,24 @@ func bake(p_modules: Array) -> void:
 			add_child(cs)
 			_baked_nodes.append(cs)
 			_shape_to_module[cs] = m
+			# 逐模块碰撞代理：Godot 的碰撞例外只能加在 CollisionObject2D 上，
+			# 同一刚体里两块模块无法各自开关碰撞。每块模块一具独立代理后，
+			# 弹体按模块加例外即可实现「只豁免发射器逻辑树上的模块」——
+			# 普通炮弹、富尔顿、夺来的炮塔全部走同一条统一路径。
+			if not is_projectile:
+				var proxy := StaticBody2D.new()
+				proxy.collision_layer = Types.LAYER_MODULE_PROXY
+				proxy.transform = m.local_xform
+				var pcs := CollisionShape2D.new()
+				var pshape := ConvexPolygonShape2D.new()
+				pshape.points = m.def.polygon.duplicate()
+				pcs.shape = pshape
+				proxy.add_child(pcs)
+				proxy.set_meta("assembly", self)
+				proxy.set_meta("module", m)
+				add_child(proxy)
+				_baked_nodes.append(proxy)
+				_module_proxies[m] = proxy
 		_add_visual(m)
 
 	mass = total_mass
@@ -532,10 +557,14 @@ var is_lob := false
 var altitude := 0.0
 var v_altitude := 0.0
 var gravity := 0.0
-## 弹体对"飞越目标"的碰撞例外账本：key = 目标刚体，value = 例外是否已加。
-## 高度够高（车顶之上 / 与空中单位高度差超容差）时加例外从头顶飞过，
-## 低下来时移除例外交给物理结算。差分维护，只在翻转时动引擎。
-var _fly_over := {}
+## 模块碰撞代理：每块非通行模块一具独立 StaticBody2D（见 bake）。
+## 承载弹体 vs 该模块的物理接触，使碰撞豁免能落到模块粒度而不是刚体粒度。
+var _module_proxies := {}
+
+## 弹体对模块代理的碰撞例外统一账本：key = 代理，value = 还需要的理由集合。
+## 出生宽限 / 己方豁免 / 高度飞越 / 穿透四个来源共用这一张表，
+## 只有所有理由都撤掉才真正恢复碰撞——避免四套例外互相误删。
+var _proxy_exception_reasons: Dictionary = {}
 
 
 ## 接入一个新模块并整体重烘。动量守恒由调用方（BakeService.dock）先算好写回速度。
@@ -565,6 +594,7 @@ func _clear_baked_nodes() -> void:
 			n.free()
 	_baked_nodes.clear()
 	_shape_to_module.clear()
+	_module_proxies.clear()
 
 
 ## 模块贴图开关（2026-12-10 关掉）。
@@ -733,15 +763,56 @@ func refresh_after_damage() -> void:
 ## 飞出车体之后立刻恢复普通碰撞与伤害规则（同核心的其它刚体由
 ## `_resolve_impacts` 的己方判据在首次接触时补豁免）。
 var _birth_exceptions: Array = []
+## 出生宽限实际加上例外的模块代理（key = 发射体，value = 代理数组）。
+var _birth_proxy_exceptions: Dictionary = {}
 
 
-func release_exception_when_clear(b) -> void:
+## 单一例外入口：按「理由」登记/撤销某个模块代理的碰撞例外。
+## 多个来源同时要求豁免时只加一次引擎例外，最后一个理由撤掉时才恢复碰撞。
+func _set_proxy_exception(proxy, reason: String, want: bool) -> void:
+	if not is_instance_valid(proxy):
+		return
+	var reasons: Array = _proxy_exception_reasons.get(proxy, [])
+	if want:
+		if not reasons.has(reason):
+			reasons.append(reason)
+			_proxy_exception_reasons[proxy] = reasons
+			if reasons.size() == 1:
+				add_collision_exception_with(proxy)
+	elif reasons.has(reason):
+		reasons.erase(reason)
+		if reasons.is_empty():
+			_proxy_exception_reasons.erase(proxy)
+			remove_collision_exception_with(proxy)
+
+
+## 给目标装配体上 `core` 逻辑树内的模块代理加碰撞例外，返回实际加上的代理。
+## `core == null` 时豁免该刚体全部模块代理。所有弹体 / 导弹分离共用这一条路径。
+func add_proxy_exceptions(b, core = null) -> Array:
+	var proxies: Array = []
+	if b == null or not is_instance_valid(b) or not (b is AssemblyBody):
+		return proxies
+	var bm: AssemblyBody = b
+	for m in bm.modules:
+		if core != null and bm.signal_source(m) != core:
+			continue
+		var proxy = bm._module_proxies.get(m, null)
+		if is_instance_valid(proxy):
+			_set_proxy_exception(proxy, "source", true)
+			proxies.append(proxy)
+	return proxies
+
+
+## 出生宽限：只与发射器逻辑树上的**模块代理**加碰撞例外，飞出轮廓后解除。
+## `owner_core` 是这一发子弹的写入者：被夺的炮与原车同体时，只豁免归我逻辑树的
+## 模块，原车其余模块从第一帧起就能打中（打它自己）。所有弹头统一走这条路径。
+func release_exception_when_clear(b, owner_core = null) -> void:
 	if b == null or not is_instance_valid(b):
 		return
-	add_collision_exception_with(b)
-	# 登记本身不能省：`_refresh_shell_overheads` 靠它认出"这台是我自己的车、
-	# 别去抢它的例外"（否则弹体飞出近邻后，那边会把碰撞还回去）。
+	var proxies := add_proxy_exceptions(b, owner_core)
+	# 记下属于哪一台发射体，飞出轮廓时只撤这些代理的 "source" 理由
 	_birth_exceptions.append(b)
+	_birth_proxy_exceptions[b] = proxies
 
 
 ## 本刚体轮廓的最大半径（到质心/原点最远的顶点），用于判断"弹体是否已经飞出去"。
@@ -762,10 +833,13 @@ func _tick_birth_exceptions() -> void:
 	var keep: Array = []
 	for b in _birth_exceptions:
 		if not is_instance_valid(b):
+			_birth_proxy_exceptions.erase(b)
 			continue
 		# 留一点余量，避免在轮廓边缘反复进出
 		if global_position.distance_to(b.global_position) > b.clearance_radius() + 8.0:
-			remove_collision_exception_with(b)
+			for proxy in _birth_proxy_exceptions.get(b, []):
+				_set_proxy_exception(proxy, "source", false)
+			_birth_proxy_exceptions.erase(b)
 		else:
 			keep.append(b)
 	_birth_exceptions = keep
@@ -2038,6 +2112,14 @@ func module_for_shape(shape_index: int):
 ## 接触回调：只记录，不结算。这里的相对速度取的是"碰撞前"的上一帧末速度，
 ## 等物理解算完两个刚体已经被弹开了，读当前速度会明显偏小。
 func _on_body_shape_entered(_rid: RID, other: Node, other_shape: int, local_shape: int) -> void:
+	if other != null and other.has_meta("assembly"):
+		# 弹体撞到的是某块模块的独立代理：解包出所属装配体与那一块模块，
+		# 结算与伤害/豁免/能力触发全部按模块走（不按整块刚体）。
+		var o = other.get_meta("assembly")
+		var om = other.get_meta("module")
+		if o is AssemblyBody and is_instance_valid(o) and o != self and om != null:
+			_record_impact(o, other_shape, local_shape, om, other)
+		return
 	if not (other is AssemblyBody):
 		# 撞墙：普通 Artifact 不结算伤害；抛射体要判跳弹/穿透/撞碎
 		if not (other is CollisionObject2D):
@@ -2213,7 +2295,8 @@ func is_crushing(other, module, min_speed: float, aim_dot: float) -> bool:
 ## 撞击伤害的登记部分。一次接触两侧都会收到回调。
 ## 弹道体必须自己记账（它要拿命中的面判跳弹/穿透），其余按 instance_id 小的一方记账，
 ## 避免同一碰撞被结算两次。
-func _record_impact(o: AssemblyBody, other_shape: int, local_shape: int) -> void:
+func _record_impact(o: AssemblyBody, other_shape: int, local_shape: int,
+		other_module_override = null, other_shape_owner = null) -> void:
 	if modules.is_empty() or o.modules.is_empty():
 		return
 	# 弹道体自己记账（它要拿命中的面判跳弹/穿透）；
@@ -2223,13 +2306,15 @@ func _record_impact(o: AssemblyBody, other_shape: int, local_shape: int) -> void
 			return
 	elif not is_ballistic and get_instance_id() > o.get_instance_id():
 		return
-	var now := Time.get_ticks_msec()
-	var key := o.get_instance_id()
-	if now - int(_impact_cooldown.get(key, -1000000)) < IMPACT_COOLDOWN_MS:
-		return
 	var my_module = module_for_shape(local_shape)
-	var other_module = o.module_for_shape(other_shape)
+	var other_module = other_module_override if other_module_override != null \
+		else o.module_for_shape(other_shape)
 	if my_module == null or other_module == null:
+		return
+	# 冷却按「目标模块」计：一次撞击同一刚体上的两块模块应各自独立结算。
+	var now := Time.get_ticks_msec()
+	var key := "%d:%d" % [o.get_instance_id(), other_module.uid]
+	if now - int(_impact_cooldown.get(key, -1000000)) < IMPACT_COOLDOWN_MS:
 		return
 	var v_rel := (_prev_velocity - o._prev_velocity).length()
 	if v_rel < ImpactRules.MIN_SPEED:
@@ -2240,7 +2325,9 @@ func _record_impact(o: AssemblyBody, other_shape: int, local_shape: int) -> void
 	var normal := Vector2.ZERO
 	var use_speed := v_rel
 	if is_ballistic:
-		normal = _face_normal_at(o, other_shape, global_position)
+		var n_xf = o.global_transform * other_module.local_xform if other_shape_owner != null else null
+		normal = _face_normal_at(other_shape_owner if other_shape_owner != null else o,
+			other_shape, global_position, n_xf)
 		if normal != Vector2.ZERO:
 			# 掠射：全反射，只把法向分量换出去
 			if ricochet_limit_deg > 0.0 and _grazing_angle(_prev_velocity, normal) <= ricochet_limit_deg:
@@ -2271,6 +2358,7 @@ func _record_impact(o: AssemblyBody, other_shape: int, local_shape: int) -> void
 	_pending_impacts.append({
 		"kind": kind,
 		"other": o,
+		"other_proxy": other_shape_owner,
 		"my_module": my_module,
 		"other_module": other_module,
 		"normal": normal,
@@ -2352,12 +2440,11 @@ func _resolve_impacts() -> void:
 		# 强制对接后敌我同体，按刚体整块豁免会把焊上来的敌件变成无敌。
 		var ig = e.get("ignore_core")
 		if ig != null and e["other_module"] != null and o.signal_source(e["other_module"]) == ig:
-			# 己方模块：**连碰撞都不发生**（2026-12-23 用户实测：近防塔拦截迎面榴弹时，
-			# 拦截弹在自己车头前"消失"）。只跳过伤害不够——刚体接触已经把它弹飞/挤停了，
-			# 观感就是子弹凭空没了。这里顺手解除与该刚体的碰撞，后续帧直接穿过去；
-			# 判据与伤害豁免同一条（`ignore_core` = 谁写得动这一发），不做阵营特例。
-			if is_ballistic:
-				add_collision_exception_with(o)
+			# 己方模块：**连碰撞都不发生**，且只豁免这一块模块的代理，
+			# 同一刚体上其余模块照常可命中（不按整块刚体豁免）。
+			var proxy = e.get("other_proxy", null)
+			if is_ballistic and is_instance_valid(proxy):
+				_set_proxy_exception(proxy, "friendly", true)
 			continue
 		# 极限受力：一击的 Δv 超过极限的那一侧直接析构。先析构再结算伤害——
 		# 析构后模块 state 已是 DESTROYED，`lifecycle.damage` 会自己跳过，不会二次扣血。
@@ -2388,8 +2475,10 @@ func _resolve_impacts() -> void:
 		if e["kind"] == "ricochet":
 			_ricochet_off(e["normal"])
 		elif e["kind"] == "pierce":
-			# 穿透：加碰撞例外，否则引擎会一直把子弹挡在目标内部
-			add_collision_exception_with(o)
+			# 穿透：只豁免被打穿的那一块模块代理，同体其余模块照常挡弹
+			var proxy = e.get("other_proxy", null)
+			if is_instance_valid(proxy):
+				_set_proxy_exception(proxy, "pierce", true)
 			linear_velocity = _prev_velocity * pierce_speed_keep
 		elif e["kind"] == "impact":
 			# 对方被打没了（整块析构）就不再阻挡：恢复入射速度继续飞。
@@ -2486,18 +2575,19 @@ func _rebuild_projectile() -> void:
 
 
 ## 射击平面：弹体统一占 LAYER_BULLET（2026-12-22 二定音）。
-## 掩码含 ARTIFACT（打载具）、AIR（打空中单位）、NATURE/TERRAIN（撞墙/地形），
-## **不含 BULLET**——弹体之间没有物理碰撞，拦截改由高度容差的互撞检查负责
-## （`_tick_interceptions`）：俯视相遇 + 高度差在容差带内才互相引爆，
-## 高度差太大就是"从头顶/脚下飞过"，物理层不许把它们挡住。
-## 空中单位（air_plane 且非弹体）仍整块烘焙到 AIR 层，与地面天然双向隔离。
+## 掩码含 NATURE/TERRAIN（撞墙/地形）与 MODULE_PROXY（逐模块打载具与空中单位），
+## **不含 ARTIFACT / AIR**——弹体不再撞装配体主刚体，改由每块模块各自的代理
+## 承担接触，这样碰撞例外才能逐模块生效；**也不含 BULLET**——弹体之间没有
+## 物理碰撞，拦截改由高度容差的互撞检查负责（`_tick_interceptions`）。
 func _apply_plane() -> void:
 	var air := false
 	if is_ballistic:
 		collision_layer = Types.LAYER_BULLET
-		collision_mask = Types.LAYER_NATURE | Types.LAYER_ARTIFACT \
-			| Types.LAYER_TERRAIN | Types.LAYER_AIR
+		collision_mask = Types.LAYER_NATURE | Types.LAYER_MODULE_PROXY \
+			| Types.LAYER_TERRAIN
 		return
+	for proxy in _module_proxies.values():
+		(proxy as StaticBody2D).collision_mask = Types.LAYER_BULLET
 	for m in modules:
 		if m.def.air_plane:
 			air = true
@@ -2954,9 +3044,6 @@ func _refresh_shell_overheads() -> void:
 			continue
 		if other.collision_layer & (Types.LAYER_ARTIFACT | Types.LAYER_AIR) == 0:
 			continue
-		# 出生豁免还挂着的目标（自家车体）不抢：由 _tick_birth_exceptions 管
-		if _birth_exceptions.has(other):
-			continue
 		var d := global_position.distance_to(other.global_position)
 		if d > other.clearance_radius() + my_r + 24.0:
 			continue
@@ -2969,27 +3056,20 @@ func _refresh_shell_overheads() -> void:
 			# 区间由 `TerrainRules.hit_band` 给出：普通底盘 = [地表, 地表+身高]；
 			# **悬浮车 = [车顶−20, 车顶]**——车下有一条悬浮高度，从下面打过去的弹
 			# 从悬浮间隙穿过，不命中（用户：厚 20 的车体不该被地面高度的弹蹭到）。
-			# 旧判据"弹高 > 车顶 + 弹体半径"没有下界，高台边的低弹会被 2D 投影
-			# 误撞车体；且上界多让了一个弹体半径（贴车顶 15px 的弹也算命中）。
 			var ground: float = TerrainRulesScript.height_at(nature, other.global_position)
 			var band: Vector2 = TerrainRulesScript.hit_band(other.chassis, ground)
 			want_over = not (altitude >= band.x and altitude <= band.y)
-		near[other] = want_over
-	for b in _fly_over.keys():
-		if not near.has(b):
-			if is_instance_valid(b):
-				add_collision_exception_with(b)
-			_fly_over.erase(b)
-	for b in near:
-		var want: bool = near[b]
-		var was: bool = bool(_fly_over.get(b, false))
-		if want == was:
-			continue
-		_fly_over[b] = want
-		if want:
-			add_collision_exception_with(b)
-		else:
-			remove_collision_exception_with(b)
+		for m in other.modules:
+			var proxy = other._module_proxies.get(m, null)
+			if is_instance_valid(proxy):
+				near[proxy] = want_over
+	# 离开邻近范围的代理撤掉 "over" 理由；若还有 "source"/"friendly"/"pierce"
+	# 理由，统一账本会继续保留引擎例外，不会互相误删。
+	for proxy in _proxy_exception_reasons.keys():
+		if not near.has(proxy):
+			_set_proxy_exception(proxy, "over", false)
+	for proxy in near:
+		_set_proxy_exception(proxy, "over", bool(near[proxy]))
 
 
 ## 这枚弹有没有战斗部：判据是"定义的爆炸半径 > 0"，不是"有没有高度"。
@@ -3568,7 +3648,8 @@ func _shape_node_of(body: CollisionObject2D, shape_index: int) -> Node2D:
 ## 目标形状上"离给定世界点最近的一条边"的外法线。
 ## 取"多边形中心 → 边中点"，不能取"中心 → 最近点"：
 ## 最近点落在端点附近时会被拉成斜向，掠射角判定就全错了。
-func _face_normal_at(body: CollisionObject2D, shape_index: int, world_point: Vector2) -> Vector2:
+func _face_normal_at(body: CollisionObject2D, shape_index: int, world_point: Vector2,
+		xf_override = null) -> Vector2:
 	var node := _shape_node_of(body, shape_index)
 	if node == null:
 		return Vector2.ZERO
@@ -3600,7 +3681,7 @@ func _face_normal_at(body: CollisionObject2D, shape_index: int, world_point: Vec
 	for p in pts:
 		center_local += p
 	center_local /= float(pts.size())
-	var xf := node.global_transform
+	var xf: Transform2D = xf_override if xf_override != null else node.global_transform
 	var center_world: Vector2 = xf * center_local
 	var best := INF
 	var best_normal := Vector2.ZERO

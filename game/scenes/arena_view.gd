@@ -2755,12 +2755,13 @@ func _launch_missiles(group_body, targets: Dictionary, launcher) -> int:
 		shot.global_transform = world_xf
 		shot.linear_velocity = Vector2.ZERO
 		shot.angular_velocity = 0.0
-		# 发射点在母车外壳边上：刚分离时它会先蹭到自己人。给它和母车、和拆下来的
-		# 那个空壳加碰撞例外，否则第一帧就自撞、自己先被打成残骸，根本飞不出去。
+		# 发射点在母车外壳边上：只豁免发射器逻辑树上的那些模块代理，
+		# 否则第一帧就自撞；同体不属于我的模块照常能被打中。
+		var core = group_body.signal_source(m)
 		if is_instance_valid(launcher):
-			shot.add_collision_exception_with(launcher)
+			shot.add_proxy_exceptions(launcher, core)
 		if is_instance_valid(group_body):
-			shot.add_collision_exception_with(group_body)
+			shot.add_proxy_exceptions(group_body, core)
 		# 锁定在发射瞬间复制过去：之后雷达解锁或改锁都不影响已经飞出去的弹
 		for a in shot.modules[0].def.abilities:
 			if a is AbilitiesScript.Homing:

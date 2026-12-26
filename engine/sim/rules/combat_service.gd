@@ -47,14 +47,14 @@ func spawn_bullet(
 	elif ignored_assembly != null and is_instance_valid(ignored_assembly):
 		owner_body = ignored_assembly
 		owner_core = ignored_assembly.control_core()
-	# 武器"有意不瞄准自己的模块"，那就连碰撞也不该发生（DESIGN §5.5）：	# 弹体出生在炮口（可能埋在自家车体里），与自己这一条逻辑链的整块车体加碰撞例外，
-	# **飞离车体轮廓后自动解除**（`AssemblyBody.release_exception_when_clear`）。
-	# 这样车尾的近防塔照样能拦正前方的弹头：出膛点不再被推到车头之外，
-	# 近距离目标也不会被"推过头"。伤害判定仍按模块查己方（`ignore_core`），不变。
+	# 武器"有意不瞄准自己的模块"，那就连碰撞也不该发生（DESIGN §5.5）：
+	# 弹体出生在炮口（可能埋在自家车体里），只与**发射器逻辑树上的那些模块**
+	# 加碰撞例外，**飞离车体轮廓后自动解除**（`AssemblyBody.release_exception_when_clear`）。
+	# 被夺的炮与原车同体时，原车其余模块从第一帧起就照常能被打中。
 	if owner_body != null and is_instance_valid(owner_body):
 		asm.ignore_core = owner_core
 		asm.position = pos
-		asm.release_exception_when_clear(owner_body)
+		asm.release_exception_when_clear(owner_body, owner_core)
 		# 弹丸起点高度（2026-12-22 用户定）：**统一取发射车中心高度**
 		# = 车心地表 + 底盘身高（chassis_eye）。长车炮管探出崖沿时炮口悬在
 		# 低位地面上空，按炮口取样会把起点压低、整条弹道判错；车心不受

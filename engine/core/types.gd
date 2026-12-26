@@ -60,6 +60,11 @@ const LAYER_LOW_OBSTACLE := 16
 ## 不混进 LAYER_NATURE（墙层）：否则视线遮挡/子弹命中/砖块逻辑全被误触发。
 ## 弹体掩码不含这层——子弹不受地形高度阻挡（观察/弹道与高度的关系归批 C）。
 const LAYER_TERRAIN := 32
+## 逐模块碰撞代理层：每块非通行模块各有一具独立 CollisionObject2D，
+## 由弹体专门命中。弹体可以逐模块 add_collision_exception_with，
+## 于是「发射器逻辑树上的模块透明、其余模块照常碰撞」不再受
+## Godot 刚体级碰撞例外限制；载具之间的碰撞仍走主刚体的 LAYER_ARTIFACT。
+const LAYER_MODULE_PROXY := 64
 
 ## 爆炸平面阈值（像素，相对地表）。
 ## 2026-12-22 二定音：AIR 层不再是弹体的"飞行层"——所有弹体都有连续高度

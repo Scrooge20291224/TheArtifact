@@ -123,12 +123,11 @@ class Fulton extends Weapon:
 			return
 		if target == module.assembly:
 			return
-		# 归属不是自己的才吊（配对过来 / 焊上来 / 被夺过来的都按引擎自己的归属判据排除）。
-		# 2026-12-26 口径（有意偏离 0.0.6 的整机 _owned_by）：豁免与判定都按**被击中的
-		# 那一块模块**走——黑客模块控了敌人一部分后，打在已归入我逻辑树的模块上会穿过去
-		# （撞击结算的 ignore_core 分支），打在其余模块上则一定起窗口；成功后整车离场入队，
+		# 与弹体碰撞豁免同源：发射器逻辑树 = 开火模块的 `signal_source`，
+		# 命中模块归属 = `owner_root(target_module)`。夺来的炮与原车同体时，
+		# 只有同属我逻辑树的模块会穿过去，其余模块一定起窗口；成功后整车离场入队，
 		# 与"部分模块被控的车进入边界 Nature 离场自动加入舰队"同一口径。
-		var my_core = module.assembly.control_core() if module.assembly != null else null
+		var my_core = module.assembly.signal_source(module) if module.assembly != null else null
 		if my_core != null and target.owner_root(target_module) == my_core:
 			return
 		if module.get_state(&"fulton_target", null) != null:
