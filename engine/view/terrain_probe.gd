@@ -92,8 +92,11 @@ func _process(_delta: float) -> void:
 		+ "x=%d  y=%d\n" % [int(round(p.x)), int(round(p.y))] \
 		+ "高度 height_at = %.2f\n" % h \
 		+ "摩擦 friction = %.2f" % mu
-	# 视线诊断：玩家到鼠标方向的黑幕地表视线 / AI 判据 / 层数。
+	# 视线诊断：玩家到鼠标方向的黑幕地表视线 / 两套判据 / 层数。
 	# 最远可见距离 < 目标距 = 黑幕在此截断（该点在阴影里）；= 目标距 = 亮。
+	# 两套判据**终点高度不同**，读数不同不是 bug：
+	#   地形可见 —— 终点 = 该点地表高（黑幕画的就是它）；
+	#   单位可见 —— 终点 = 该点地表高 + 眼高（站个兵，头部探出遮挡面算被看见）。
 	if _nature != null and _player_provider.is_valid():
 		var st: Array = _player_provider.call()
 		if st.size() >= 3:
@@ -107,13 +110,16 @@ func _process(_delta: float) -> void:
 					_nature, pos, to_m.normalized(), dist, eye)
 				if spans.size() >= 2:
 					g = spans[spans.size() - 1]
-			var ok: bool = VisibilityScript.los_ok(
+			var ok_ground: bool = VisibilityScript.los_ok(
+				_nature, pos, p, eye, 0.0)
+			var ok_unit: bool = VisibilityScript.los_ok(
 				_nature, pos, p, eye, eye)
 			var nl: int = _nature.height_layers().size()
 			txt += "\n── 视线诊断（玩家→鼠标）──\n" \
 				+ "地表视线 ground = %.0f / 目标距 %.0f %s\n" % [g, dist,
 					"亮" if g >= dist - 1.0 else "黑幕截断"] \
-				+ "AI判据 los_ok = %s\n" % ("可见" if ok else "不可见") \
+				+ "地形可见（黑幕口径）= %s\n" % ("亮" if ok_ground else "黑") \
+				+ "单位可见（站个兵）  = %s\n" % ("可见" if ok_unit else "不可见") \
 				+ "眼高=%.0f  地形层=%d" % [
 					_nature.height_at(pos) + eye, nl]
 	_label.text = txt
