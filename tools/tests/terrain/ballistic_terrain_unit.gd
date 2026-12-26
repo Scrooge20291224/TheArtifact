@@ -13,7 +13,7 @@ const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const ModuleDefsScript = preload("res://game/prefabs/module_defs.gd")
 const TypesScript = preload("res://engine/core/types.gd")
 
-const LEVEL_FILE := "res://tools/tests/terrain/levels/c_sight.json"
+const LEVEL_FILE := "res://tools/tests/terrain/levels/arc_wall.json"
 const CLIFF_X := -300.0
 # 西侧瞭望坡（a=(-550,650) dir=(1,0) L=250 H=180）：坡脚在 x=-550，
 # 坡面沿 x 线性升到 180；平飞高度 20（地表 0 + EYE_H）应在 h=180t/250=20

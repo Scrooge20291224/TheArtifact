@@ -1,0 +1,19 @@
+{
+ "schema": 1,
+ "comment": "C6 曲射回归专用摆场（arc_unit / c6_arc.json 判据表用）：平地 + 西侧 180 大高台。2026-12-26 从 c_sight 拆出——c_sight 的高台已按 2026-12-23 高度重标定改为 40（用户授意：测载具高度超过遮挡物从阴影中出现的机制），不再满足「180 高台挡住榴弹」的用例前提，故为弹道回归单独立关、互不干扰。台面 x∈[-300,400] y∈[-500,500] height=180：低抛弹（speed 800 / vz 300）在崖前剖面高度低于台面 → 入射点当地高 180 > 弹高 → 物理挡弹爆在崖前；高抛弹（vz 900）弧顶越过台顶爆在台后。注意：平地不写 height 字段（显式 0 层会与台面层同为 priority 5 重叠，覆盖顺序未定）。",
+ "id": "arc_wall",
+ "label": "C6 · 弹道回归台",
+ "map": "arc_wall",
+ "mode": "freeplay",
+ "regions": [
+  {"material": "ground", "rect": [-1200, -900, 2400, 1800]},
+  {"material": "wall_boundary", "rect": [-1200, -900, 2400, 40]},
+  {"material": "wall_boundary", "rect": [-1200, 860, 2400, 40]},
+  {"material": "wall_boundary", "rect": [-1200, -900, 40, 1800]},
+  {"material": "wall_boundary", "rect": [1160, -900, 40, 1800]},
+  {"material": "player_spawn", "rect": [-1100, -150, 240, 300]},
+  {"material": "ground", "rect": [-300, -500, 700, 1000], "height": 180},
+  {"material": "ground", "rect": [-550, 500, 250, 300], "height": {"kind": "ramp", "a": [-550, 650], "dir": [1, 0], "L": 250, "H": 180, "side_falloff": 90}}
+ ],
+ "npcs": []
+}

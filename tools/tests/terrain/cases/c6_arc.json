@@ -3,23 +3,59 @@
  "note": "C6 曲射规则（DESIGN §898）：弹道弧 z(t) 与 terrain_height_at(p) 比较，撞面引爆、反斜面可打。每关从 JSON 加载，参数全在表里。",
  "levels": [
   {
-   "path": "res://tools/tests/terrain/levels/c_sight.json",
+   "path": "res://tools/tests/terrain/levels/arc_wall.json",
    "id": "c_sight",
    "cases": [
     {
      "name": "低抛撞西崖：180 高台挡住榴弹，爆点在崖前（x < -300）",
-     "start": [-500, 0], "dir": [1, 0], "speed": 800, "vz": 300,
-     "expect": {"detonated": true, "x_le": -300}
+     "start": [
+      -500,
+      0
+     ],
+     "dir": [
+      1,
+      0
+     ],
+     "speed": 800,
+     "vz": 300,
+     "expect": {
+      "detonated": true,
+      "x_le": -300
+     }
     },
     {
      "name": "高抛越西崖：弹道弧顶越过 180 高台，爆点在台顶（x > -300）",
-     "start": [-500, 0], "dir": [1, 0], "speed": 800, "vz": 900,
-     "expect": {"detonated": true, "x_gt": -300}
+     "start": [
+      -500,
+      0
+     ],
+     "dir": [
+      1,
+      0
+     ],
+     "speed": 800,
+     "vz": 900,
+     "expect": {
+      "detonated": true,
+      "x_gt": -300
+     }
     },
     {
      "name": "高台贴地发射：起点绝对高度 = 180，不误判为 AIR 层",
-     "start": [0, 400], "dir": [-1, 0], "speed": 600, "vz": 80,
-     "expect": {"start_altitude": 180, "air_layer": false}
+     "start": [
+      0,
+      400
+     ],
+     "dir": [
+      -1,
+      0
+     ],
+     "speed": 600,
+     "vz": 80,
+     "expect": {
+      "start_altitude": 180,
+      "air_layer": false
+     }
     }
    ]
   },
@@ -29,8 +65,20 @@
    "cases": [
     {
      "name": "平地零回归：起点高度 0，落地引爆",
-     "start": [-400, 0], "dir": [1, 0], "speed": 600, "vz": 400,
-     "expect": {"detonated": true, "start_altitude": 0}
+     "start": [
+      -400,
+      0
+     ],
+     "dir": [
+      1,
+      0
+     ],
+     "speed": 600,
+     "vz": 400,
+     "expect": {
+      "detonated": true,
+      "start_altitude": 0
+     }
     }
    ]
   }
