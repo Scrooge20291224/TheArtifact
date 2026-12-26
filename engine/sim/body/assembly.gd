@@ -1396,15 +1396,19 @@ func _prune_dead_peers() -> void:
 		_rebuild_connected_by()
 
 
+## 模块在世界里的位姿（完整变换：位置 + 朝向）。
+## 全引擎唯一的「模块局部 → 世界」出口：弹道、遮挡、捕获贴面、拆分烘焙
+## 都从这里取，不要各自再写一遍 `global_transform * m.local_xform`。
+## 必须用**模块自己所属装配体**的变换：跨体查询时，
+## 拿本刚体的变换去乘对端模块的局部变换算出来的不是世界位姿，距离会永远偏小。
+func module_world_xform(m) -> Transform2D:
+	var asm = m.assembly
+	if asm != null and is_instance_valid(asm):
+		return asm.global_transform * m.local_xform
+	return global_transform * m.local_xform
+
+
 ## 模块在世界里的位置（用质心，不用刚体原点）。
-## 必须用**模块自己所属装配体**的变换：跨体查询（链路距离）时，
-## 拿本刚体的变换去乘对端模块的局部点算出来的不是世界坐标，距离会永远偏小。
-
-
-
-## 模块在世界里的位置（用质心，不用刚体原点）。
-## 必须用**模块自己所属装配体**的变换：跨体查询（链路距离）时，
-## 拿本刚体的变换去乘对端模块的局部点算出来的不是世界坐标，距离会永远偏小。
 func module_world_position(m) -> Vector2:
 	var asm = m.assembly
 	if asm != null and is_instance_valid(asm):
@@ -2042,11 +2046,11 @@ func lock_target(m, port_id: StringName) -> Variant:
 		return null
 	if not modules.has(src) and not _same_tree(m, src):
 		return null
-	for a in src.def.abilities:
-		if a is Abilities.Radar:
-			var lm = a.locked_of(src)
-			if lm != null and is_instance_valid(lm) and lm.state != Types.State.DESTROYED:
-				return lm
+	var radar = ModuleAbility.first_of(src.def, Abilities.Radar)
+	if radar != null:
+		var lm = radar.locked_of(src)
+		if lm != null and is_instance_valid(lm) and lm.state != Types.State.DESTROYED:
+			return lm
 	return null
 
 
@@ -2286,7 +2290,7 @@ func is_crushing(other, module, min_speed: float, aim_dot: float) -> bool:
 	var v := linear_velocity
 	if v.length() < min_speed:
 		return false
-	var my_pos: Vector2 = global_transform * module.local_xform.origin
+	var my_pos: Vector2 = module_world_xform(module).origin
 	var to_other: Vector2 = other.global_position - my_pos
 	if to_other.length_squared() < 1.0:
 		return false
@@ -2326,7 +2330,7 @@ func _record_impact(o: AssemblyBody, other_shape: int, local_shape: int,
 	var normal := Vector2.ZERO
 	var use_speed := v_rel
 	if is_ballistic:
-		var n_xf = o.global_transform * other_module.local_xform if other_shape_owner != null else null
+		var n_xf = o.module_world_xform(other_module) if other_shape_owner != null else null
 		normal = _face_normal_at(other_shape_owner if other_shape_owner != null else o,
 			other_shape, global_position, n_xf)
 		if normal != Vector2.ZERO:
@@ -2640,13 +2644,13 @@ func _refresh_support() -> void:
 			# 同样问实例：船体墙被打穿后变地板，才应该成为可踩的支撑面。
 			if not om.is_passable() or not om.is_active():
 				continue
-			var inv: Transform2D = (other.global_transform * om.local_xform).affine_inverse()
+			var inv: Transform2D = other.module_world_xform(om).affine_inverse()
 			var poly: PackedVector2Array = om.def.polygon
 			var hit := false
 			for m in modules:
 				if _on_support.has(m) or not m.is_active():
 					continue
-				var world_pt: Vector2 = global_transform * m.centroid_local()
+				var world_pt: Vector2 = module_world_position(m)
 				if Geometry2D.is_point_in_polygon(inv * world_pt, poly):
 					support = other
 					_on_support[m] = true
@@ -3621,7 +3625,7 @@ func get_control_forward() -> Vector2:
 	var m = get_reference_module()
 	if m == null:
 		return Vector2.RIGHT
-	var xf: Transform2D = global_transform * m.local_xform
+	var xf: Transform2D = module_world_xform(m)
 	return xf.basis_xform(Vector2.RIGHT).normalized()
 
 
@@ -3629,7 +3633,7 @@ func get_muzzle_position() -> Vector2:
 	var m = get_reference_module()
 	if m == null:
 		return global_position
-	var xf: Transform2D = global_transform * m.local_xform
+	var xf: Transform2D = module_world_xform(m)
 	return xf.origin + get_control_forward() * (_poly_width(m.def.polygon) * 0.5 + 8.0)
 
 

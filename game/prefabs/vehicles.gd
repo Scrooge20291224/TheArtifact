@@ -75,9 +75,8 @@ static func turret_of(asm, turret_index: int):
 	if not is_instance_valid(asm) or turret_index < 0 or turret_index >= asm.modules.size():
 		return null
 	var m = asm.modules[turret_index]
-	for ab in m.def.abilities:
-		if ab is Abilities.TurretAI:
-			return m
+	if ModuleAbility.has(m, Abilities.TurretAI):
+		return m
 	return null
 
 

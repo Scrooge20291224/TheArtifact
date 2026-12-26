@@ -708,7 +708,7 @@ func _update_status() -> void:
 		_hud.add_theme_color_override("font_color", Color(1.0, 0.5, 0.45))
 		return
 	var speed: float = p.linear_velocity.length()
-	var h: float = sim.nature.height_at(p.global_position)
+	var h: float = TerrainRulesScript.height_at(sim.nature, p.global_position)
 	# 指针地形检查（调试用，2026-12-22）：光标处的统一高度模型读数。
 	# 直射可达与黑幕同源（direct_fire_reach），可用来核对"两种阴影"的通过性：
 	# 可达距离 == 光标距离 → 直射无遮挡；否则显示地形在某 t 处爬升越线。
@@ -727,7 +727,7 @@ func _update_status() -> void:
 	_refresh_weapon_panel()
 	_hud.text = "速度 %4.0f px/s    地面高度 %5.1f    场上装配体 %d\n指针 (%.0f, %.0f)  地表高 %5.1f  %s  距离 %.0f  %s" % [
 		speed, h, sim.assemblies.size(),
-		mouse.x, mouse.y, sim.nature.height_at(mouse), reg_txt, dist, fire_txt]
+		mouse.x, mouse.y, TerrainRulesScript.height_at(sim.nature, mouse), reg_txt, dist, fire_txt]
 	# 拔河读条的文字版：条子还没画（那要一层带自己重绘节拍的画布），
 	# 但 U/K 必须有可读反馈，否则手动验收只能靠猜。
 	var duels := _duel_text()
@@ -1045,10 +1045,10 @@ func _link_log(msg: String) -> void:
 func _surface_gap(a, b) -> float:
 	var best := INF
 	for ma in a.modules:
-		var xa: Transform2D = a.global_transform * ma.local_xform
+		var xa: Transform2D = a.module_world_xform(ma)
 		var pa: PackedVector2Array = ma.def.polygon
 		for mb in b.modules:
-			var xb: Transform2D = b.global_transform * mb.local_xform
+			var xb: Transform2D = b.module_world_xform(mb)
 			var pb: PackedVector2Array = mb.def.polygon
 			for i in pa.size():
 				var va: Vector2 = xa * pa[i]
@@ -1269,7 +1269,7 @@ func _refresh_howitzer_aim() -> void:
 		return
 	var m = found["module"]
 	var h = found["ability"]
-	var xf: Transform2D = p.global_transform * m.local_xform
+	var xf: Transform2D = p.module_world_xform(m)
 	var muzzle: Vector2 = xf * h.muzzle_offset
 	# 炮管朝向 = 模块自身的 +X。它不是炮塔，瞄准点只能沿这条线调远近。
 	var dir: Vector2 = xf.basis_xform(Vector2.RIGHT).normalized()
@@ -1312,7 +1312,7 @@ func _refresh_direct_aim(p) -> void:
 		return
 	var m = found["module"]
 	var w = found["ability"]
-	var xf: Transform2D = p.global_transform * m.local_xform
+	var xf: Transform2D = p.module_world_xform(m)
 	var muzzle: Vector2 = xf * w.muzzle_offset
 	var dir: Vector2 = xf.basis_xform(Vector2.RIGHT).normalized()
 	var aim: Vector2 = p.mouse_world
@@ -1429,7 +1429,7 @@ func _cache_ground() -> void:
 	while x < rect.end.x:
 		var y := rect.position.y
 		while y < rect.end.y:
-			var h: float = sim.nature.height_at(Vector2(x + GROUND_STEP * 0.5,
+			var h: float = TerrainRulesScript.height_at(sim.nature, Vector2(x + GROUND_STEP * 0.5,
 				y + GROUND_STEP * 0.5))
 			if h > max_h:
 				max_h = h
@@ -1556,8 +1556,8 @@ class HoverLayer extends Node2D:
 				if p == null or not is_instance_valid(p) or p.assembly != a:
 					continue
 				var col: Color = ARROW_COLORS[posmod(p.uid, ARROW_COLORS.size())]
-				var from: Vector2 = a.global_transform * p.local_xform.origin
-				var to: Vector2 = a.global_transform * m.local_xform.origin
+				var from: Vector2 = a.module_world_xform(p).origin
+				var to: Vector2 = a.module_world_xform(m).origin
 				var d := to - from
 				var dist := d.length()
 				if dist < 10.0:
@@ -2124,7 +2124,7 @@ func _captured_gun_step(delta: float) -> void:
 			var firing: bool = bool(a.module_axes(m)["fire"])
 			if not firing:
 				continue
-			var xf: Transform2D = a.global_transform * m.local_xform
+			var xf: Transform2D = a.module_world_xform(m)
 			var muzzle: Vector2 = xf * w.muzzle_offset
 			var dir: Vector2 = (aim - muzzle).normalized()
 			if dir == Vector2.ZERO:
@@ -2384,7 +2384,7 @@ func _draw_duel_bars() -> void:
 		var anchor = d.target
 		if anchor == null or not is_instance_valid(anchor) or anchor.assembly == null:
 			continue
-		var p: Vector2 = anchor.assembly.global_transform * anchor.local_xform.origin
+		var p: Vector2 = anchor.assembly.module_world_xform(anchor).origin
 		var w := 96.0
 		var h := 8.0
 		# 停手的条不消失，只是暗下去——一眼分得清"没在打"和"打了但我不出力"
@@ -2465,8 +2465,8 @@ func _draw_link_arrows() -> void:
 				from_m = peer
 				to_m = m
 			_dashed_arrow(
-				from_m.assembly.global_transform * from_m.local_xform.origin,
-				to_m.assembly.global_transform * to_m.local_xform.origin,
+				from_m.assembly.module_world_xform(from_m).origin,
+				to_m.assembly.module_world_xform(to_m).origin,
 				Color(0.45, 0.95, 0.60, 0.80))
 	# 我方发起的入侵链路（只画与自己有关的，场地大了也不至于满屏线）
 	# 电子战被屏蔽时收掉：绿色配对箭头照画（那是遥控驱动，不是电子战）
@@ -2489,8 +2489,8 @@ func _draw_link_arrows() -> void:
 				anchor = tgt if is_instance_valid(tgt) else b.controller_module
 			if host_wl == null or anchor == null or anchor.assembly == null:
 				continue
-			_dashed_arrow(sim.player_assembly.global_transform * host_wl.local_xform.origin,
-				anchor.assembly.global_transform * anchor.local_xform.origin,
+			_dashed_arrow(sim.player_assembly.module_world_xform(host_wl).origin,
+				anchor.assembly.module_world_xform(anchor).origin,
 				Color(1.0, 0.62, 0.20, 0.85))
 
 ## 潜行可视化：撤离点画绿圈；360° 雷达画整圆，扇形雷达画视野锥，锁定后变红。
@@ -2747,7 +2747,7 @@ func _launch_missiles(group_body, targets: Dictionary, launcher) -> int:
 		var carrier = _missile_carrier(m)
 		if carrier == null or carrier.launched_def == null:
 			continue
-		var world_xf: Transform2D = group_body.global_transform * m.local_xform
+		var world_xf: Transform2D = group_body.module_world_xform(m)
 		var shot: AssemblyBody = sim.bake.spawn_component([{
 			"def": carrier.launched_def,
 			"xform": Transform2D.IDENTITY,
@@ -2811,10 +2811,7 @@ func _subtree_size(m) -> int:
 
 ## 模块上第一个会打子弹的能力（没有就返回 null）。
 func _weapon_ability(m):
-	for ab in m.def.abilities:
-		if ab is AbilitiesScript.Weapon:
-			return ab
-	return null
+	return ModuleAbility.first_of(m.def, AbilitiesScript.Weapon)
 
 ## 某块模块的显示名（内容层给的名字，没登记就退回 id）。
 func module_name(m) -> String:

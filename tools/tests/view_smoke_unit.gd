@@ -1,5 +1,6 @@
 extends Node2D
 
+const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
 ## 【测试工装 · 不属于引擎】view 层冒烟（v0.0.5 重构 view 层验收）。
 ##
 ## 验两条链：
@@ -187,7 +188,7 @@ func _v3_slope_climb() -> void:
 	p.rotation = deg_to_rad(-90.0)
 	for i in 5:
 		await get_tree().physics_frame
-	var h0: float = sim.nature.height_at(p.global_position)
+	var h0: float = TerrainRulesScript.height_at(sim.nature, p.global_position)
 	const InputSourcesScript = preload("res://engine/sim/input/input_sources.gd")
 	# 鼠标转向同样走注入点：headless 死鼠标会被 view 层每帧覆盖 mouse_world
 	InputSourcesScript.mouse_world_override = Vector2(-50.0, 480.0)
@@ -196,7 +197,7 @@ func _v3_slope_climb() -> void:
 		await get_tree().physics_frame
 	Input.action_release("up")
 	InputSourcesScript.mouse_world_override = Vector2.INF
-	var h1: float = sim.nature.height_at(p.global_position)
+	var h1: float = TerrainRulesScript.height_at(sim.nature, p.global_position)
 	# 2026-12-23 高度重标定：c_sight 拔高地形最高点 180 → 30（低于悬浮车高 34），
 	# 断言跟着改成"爬到台顶量级"（台面 30），不再写死 150。
 	_ok(h1 > 20.0, "c_sight 南坡纵向爬升到台顶（%.1f → %.1f）" % [h0, h1])

@@ -1,5 +1,6 @@
 extends Node2D
 
+const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
 ## 【测试工装 · 不属于引擎】C6 曲射规则回归（弹道弧 vs terrain_height_at）。
 ## 用例全在 tools/tests/terrain/cases/c6_arc.json，关卡用 JSON 加载，
 ## 加用例 = 加 JSON，不改测试代码（承接 REBUILD_TESTPLAN 的抄表原则）。
@@ -82,7 +83,7 @@ func _run_case(sim, c: Dictionary, def: ModuleDef) -> void:
 	var speed: float = float(c.get("speed", 600.0))
 	var vz: float = float(c.get("vz", 0.0))
 	var exp: Dictionary = c.get("expect", {})
-	var ground_start: float = sim.nature.height_at(start)
+	var ground_start: float = TerrainRulesScript.height_at(sim.nature, start)
 
 	# 记录引爆点（lifecycle.destroy 会先清空 modules 再 emit，回调里不能按模块名过滤）
 	var det := [null, -1.0]

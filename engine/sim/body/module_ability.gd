@@ -10,6 +10,29 @@ extends RefCounted
 const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
 
 
+# ---------------------------------------------------------------- 能力查找
+#
+# "这块模块有没有 X 能力 / 它的实例是什么"全引擎只有一个出口。
+# 各处不再自己写 `for ab in def.abilities: if ab is Abilities.X`——
+# 那种写法每处一个循环，迟早有人漏掉子类或写错过滤条件。
+
+## 返回**能力表**（ModuleDef.abilities）里第一个 `type` 类（或其子类）的实例，没有则 null。
+## 用法：`ModuleAbility.first_of(def, Abilities.Capture)`。
+## （不叫 find_in：LearningAI 已有一个语义不同的静态 `find_in(assembly)`。）
+static func first_of(def, type: Variant) -> Variant:
+	if def == null:
+		return null
+	for ab in def.abilities:
+		if is_instance_of(ab, type):
+			return ab
+	return null
+
+
+## 模块上是否有该类能力。语义与 `first_of(...) != null` 相同，读起来更直白。
+static func has(module, type: Variant) -> bool:
+	return first_of(module.def if module != null else null, type) != null
+
+
 # ---------------------------------------------------------------- 多家共用的静态实现
 #
 # 能力对象是 def 级共享的（一个 def 一份实例），所以这些"纯函数"性质的公共段

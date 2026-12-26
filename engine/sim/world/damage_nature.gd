@@ -255,7 +255,7 @@ func _blast_distance(m) -> float:
 func _module_center(m) -> Vector2:
 	var host = m.assembly
 	if host != null and is_instance_valid(host):
-		return host.global_transform * m.centroid_local()
+		return host.module_world_position(m)
 	return global_position
 
 
@@ -296,7 +296,7 @@ func _segment_hits_module(b, a: Vector2, c: Vector2, m) -> bool:
 		return false
 	# 模块可能在这一跳里被重烘焙到别的分量：以它自己的装配体为准
 	var host = m.assembly if m.assembly != null and is_instance_valid(m.assembly) else b
-	var xf: Transform2D = host.global_transform * m.local_xform
+	var xf: Transform2D = host.module_world_xform(m)
 	var inv: Transform2D = xf.affine_inverse()
 	var p0: Vector2 = inv * a
 	var p1: Vector2 = inv * c

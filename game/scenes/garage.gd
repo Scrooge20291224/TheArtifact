@@ -334,9 +334,8 @@ func _export_json(name: String) -> String:
 func _role_of(it: Dictionary) -> String:
 	if bool(it.get("fixed", false)):
 		return "hull"
-	for ab in it.def.abilities:
-		if ab is Abilities.TurretAI:
-			return "turret"
+	if ModuleAbility.first_of(it.def, Abilities.TurretAI) != null:
+		return "turret"
 	return ""
 
 

@@ -332,7 +332,7 @@ class Fulton extends Weapon:
 	# ------------------------------------------------------------ 归属
 
 	static func _distance(body, module, target) -> float:
-		var from: Vector2 = body.global_transform * module.centroid_local()
+		var from: Vector2 = body.module_world_position(module)
 		return from.distance_to(target.global_transform * target.center_of_mass)
 
 	## 放弃窗口。只清"这一次挂上"的进度，不动别的状态。
@@ -780,7 +780,7 @@ class Weapon extends ModuleAbility:
 		# 扳机按**这块模块自己的写入者**读：夺取来的炮用的是夺取者的扳机
 		if not bool(body.module_axes(module)["fire"]) or left > 0.0:
 			return
-		var xf: Transform2D = body.global_transform * module.local_xform
+		var xf: Transform2D = body.module_world_xform(module)
 		var muzzle: Vector2 = xf * muzzle_offset
 		var forward: Vector2 = xf.basis_xform(Vector2.RIGHT).normalized()
 		# 弹体归属 = 这块炮所属逻辑链路根的 IFF：无核无人机的炮跟着遥控端走，
@@ -1019,7 +1019,7 @@ class Laser extends ModuleAbility:
 			beam.source_body = body
 			beam.source_module = module
 			module.set_state(&"laser_beam", beam)
-		var xf: Transform2D = body.global_transform * module.local_xform
+		var xf: Transform2D = body.module_world_xform(module)
 		var muzzle: Vector2 = xf * muzzle_offset
 		var forward: Vector2 = xf.basis_xform(Vector2.RIGHT).normalized()
 		var far := muzzle + forward * length
@@ -1435,7 +1435,7 @@ class Radar extends ModuleAbility:
 			for m in asm.modules:
 				if not m.is_active():
 					continue
-				var p: Vector2 = asm.global_transform * m.centroid_local()
+				var p: Vector2 = asm.module_world_position(m)
 				var d := origin.distance_to(p)
 				if d >= best_d or d > radius:
 					continue
@@ -1484,7 +1484,7 @@ class Radar extends ModuleAbility:
 			lock = null
 		if lock != null:
 			var asm = lock.assembly
-			var p: Vector2 = asm.global_transform * lock.centroid_local()
+			var p: Vector2 = asm.module_world_position(lock)
 			if lead:
 				p = _lead_point(body, module, asm, p)
 			return p
@@ -1600,7 +1600,7 @@ class Homing extends ModuleAbility:
 		var asm = tm.assembly
 		if not is_instance_valid(asm) or not asm.controlled:
 			return Vector2.INF
-		return asm.global_transform * tm.centroid_local()
+		return asm.module_world_position(tm)
 
 
 ## 无线链路：只负责建立 peer（逻辑链路树）。**没有信号槽**。
@@ -2073,8 +2073,8 @@ class TurretAI extends ModuleAbility:
 		var proj = module.get_state(&"turret_proj", null)
 		if not is_instance_valid(proj):
 			return Vector2.INF
-		var xf: Transform2D = body.global_transform * module.local_xform
-		var muzzle: Vector2 = body.global_transform * module.centroid_local() \
+		var xf: Transform2D = body.module_world_xform(module)
+		var muzzle: Vector2 = body.module_world_position(module) \
 			if turret_mount else xf * muzzle_offset
 		var base: Vector2 = proj.global_transform * proj.center_of_mass
 		var v3 := _obs_velocity(proj)
@@ -2199,7 +2199,7 @@ class TurretAI extends ModuleAbility:
 		var asm = locked.assembly
 		if not is_instance_valid(asm):
 			return Vector2.INF
-		var p: Vector2 = asm.global_transform * locked.centroid_local()
+		var p: Vector2 = asm.module_world_position(locked)
 		# 近防打的是高速榴弹，不提前量会永远打在尾迹上：按飞行时间补一段速度
 		if projectile_only:
 			var d := p.distance_to(body.global_transform * body.center_of_mass)
@@ -2271,7 +2271,7 @@ class TurretAI extends ModuleAbility:
 			# 外装甲（炮基座）可以斜着贴，它的正向不是车头方向。用整车旋转当零位，
 			# 画出来的炮管会和实际出膛方向差一个基座角——看着"打偏了"，其实只是渲染错。
 			# 普通炮塔的局部旋转是 0，所以这一条对它们完全等价。
-			var mount_xf: Transform2D = body.global_transform * module.local_xform
+			var mount_xf: Transform2D = body.module_world_xform(module)
 			var raw_want := angle_difference(mount_xf.get_rotation(), to_aim.angle())
 			var cur: float = module.turret_vis
 			var step: float = deg_to_rad(turret_rate_deg) * delta
@@ -2302,8 +2302,8 @@ class TurretAI extends ModuleAbility:
 			body.mark_noise()
 		# 出膛点：炮塔模块只有底座，子弹从**模块中心**射出；炮管只是动画。
 		# 非炮塔武器（固定安装）仍然沿模块前向的枪口偏移出膛。
-		var xf: Transform2D = body.global_transform * module.local_xform
-		var muzzle: Vector2 = body.global_transform * module.centroid_local() \
+		var xf: Transform2D = body.module_world_xform(module)
+		var muzzle: Vector2 = body.module_world_position(module) \
 			if turret_mount else xf * muzzle_offset
 		var dir: Vector2 = (aim - muzzle).normalized()
 		# 出膛眼高与平面相遇距离：不依赖弹种，提到决策前先算（与 Weapon 同一条）。

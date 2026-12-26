@@ -319,7 +319,7 @@ func merge(host_body, other_body, forced := false, initiator = null, emp_dock :=
 	var inv: Transform2D = host_body.global_transform.affine_inverse()
 	var world_xfs := {}
 	for m in incoming:
-		world_xfs[m] = other_body.global_transform * m.local_xform
+		world_xfs[m] = other_body.module_world_xform(m)
 		m.assembly = null
 	# 对方车的接线不能丢：覆盖按模块 uid 记，整体搬过来。
 	# 少了这一步，强制对接会把对方的信号源全部剪断（现象：焊上来/拆下去之后它不自己动了）。
@@ -571,7 +571,7 @@ func _core_of(mods: Array):
 ## 取原点会让合并与分裂的动量都不守恒。
 func _world_item(body, m) -> Dictionary:
 	var com_world: Vector2 = body.global_transform * body.center_of_mass
-	var wp: Vector2 = body.global_transform * m.centroid_local()
+	var wp: Vector2 = body.module_world_position(m)
 	var r: Vector2 = wp - com_world
 	return {
 		"m": m,
@@ -588,7 +588,7 @@ func _best_edge_pair(host_body, other_body) -> Dictionary:
 	var res := {}
 	for hm in host_body.modules:
 		var hp: PackedVector2Array = hm.def.polygon
-		var hxf: Transform2D = host_body.global_transform * hm.local_xform
+		var hxf: Transform2D = host_body.module_world_xform(hm)
 		var hc: Vector2 = _poly_centroid(hp)
 		for i in hp.size():
 			var i2: int = (i + 1) % hp.size()
@@ -598,7 +598,7 @@ func _best_edge_pair(host_body, other_body) -> Dictionary:
 			var hn: Vector2 = hxf.basis_xform((hp[i] + hp[i2]) * 0.5 - hc).normalized()
 			for om in other_body.modules:
 				var op: PackedVector2Array = om.def.polygon
-				var oxf: Transform2D = other_body.global_transform * om.local_xform
+				var oxf: Transform2D = other_body.module_world_xform(om)
 				var oc: Vector2 = _poly_centroid(op)
 				for j in op.size():
 					var j2: int = (j + 1) % op.size()
@@ -631,12 +631,7 @@ func can_force_dock(host_body, other_body) -> bool:
 
 
 func _is_capture_module(m) -> bool:
-	if m == null:
-		return false
-	for ab in m.def.abilities:
-		if ab is Abilities.Capture:
-			return true
-	return false
+	return ModuleAbility.has(m, Abilities.Capture)
 
 
 ## 捕获模块自己的多边形有没有贴到对方（边中点间距 ≤ 20px，够区分"贴着"和"隔着一块车身"）。
@@ -645,14 +640,14 @@ func _capture_in_contact(host_body, other_body) -> bool:
 	for hm in host_body.modules:
 		if not _is_capture_module(hm):
 			continue
-		var hxf: Transform2D = host_body.global_transform * hm.local_xform
+		var hxf: Transform2D = host_body.module_world_xform(hm)
 		var hp: PackedVector2Array = hm.def.polygon
 		for i in hp.size():
 			var a: Vector2 = hxf * hp[i]
 			var b: Vector2 = hxf * hp[(i + 1) % hp.size()]
 			var hmid: Vector2 = (a + b) * 0.5
 			for om in other_body.modules:
-				var oxf: Transform2D = other_body.global_transform * om.local_xform
+				var oxf: Transform2D = other_body.module_world_xform(om)
 				var op: PackedVector2Array = om.def.polygon
 				for j in op.size():
 					var c: Vector2 = oxf * op[j]
@@ -708,7 +703,7 @@ func _nearest_pair(a_list: Array, b_list: Array) -> Array:
 func _centroid_world(m) -> Vector2:
 	if m.assembly == null:
 		return Vector2.ZERO
-	return m.assembly.global_transform * m.centroid_local()
+	return m.assembly.module_world_position(m)
 
 
 ## 解除对接：把"最近一次合并进来的整组"拆成一个独立刚体并返回。
@@ -731,9 +726,9 @@ func undock_last(body) -> AssemblyBody:
 	var gc := Vector2.ZERO
 	var total := 0.0
 	for m in group:
-		world_xfs[m] = body.global_transform * m.local_xform
+		world_xfs[m] = body.module_world_xform(m)
 		var mass: float = m.def.mass
-		gc += (body.global_transform * m.centroid_local()) * mass
+		gc += body.module_world_position(m) * mass
 		total += mass
 	gc /= maxf(total, 0.0001)
 	var r_world: Vector2 = gc - com_world
@@ -895,7 +890,7 @@ func _split_components(body, comps: Array) -> Array:
 	var base_v: Vector2 = body.linear_velocity
 	var world_xfs := {}
 	for m in body.modules:
-		world_xfs[m] = body.global_transform * m.local_xform
+		world_xfs[m] = body.module_world_xform(m)
 
 	var infos: Array = []
 	for comp in comps:
