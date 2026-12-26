@@ -1,0 +1,17 @@
+{
+ "schema": 1,
+ "comment": "S5 燃料与出力曲线手测场（TESTPLAN 阶段 55）：平地 + 边界墙，无敌人。玩家车默认 stage55_light（15 秒油箱，满推约 21 秒见底）；重载对比 stage55_heavy 走主菜单下拉切换（下拉优先于 player.build）。验收对表：55-1 出力控制台（燃料条/满推秒数/总出力滑条/分模块）；55-2 总控降出力变肉；55-3 分模块限幅；55-4 油耗随出力；55-5 断油（连转向停）；55-6 按 5 加满；55-7 换重载车同油门对比；55-8 按 H 开炮打掉车顶油箱 = 整车断油停（不是变成不限燃料）。",
+ "id": "stage55_fuel",
+ "label": "S5 · 燃料与出力手测",
+ "mode": "freeplay",
+ "player": {"build": "stage55_light"},
+ "regions": [
+  {"material": "ground", "rect": [-1200, -900, 2400, 1800]},
+  {"material": "wall_boundary", "rect": [-1200, -900, 2400, 40]},
+  {"material": "wall_boundary", "rect": [-1200, 860, 2400, 40]},
+  {"material": "wall_boundary", "rect": [-1200, -900, 40, 1800]},
+  {"material": "wall_boundary", "rect": [1160, -900, 40, 1800]},
+  {"material": "player_spawn", "rect": [-1100, -150, 240, 300]}
+ ],
+ "npcs": []
+}

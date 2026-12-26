@@ -1,1369 +1,3223 @@
 {
-	"schema": 3,
-	"comment": "模块定义表。**键名就是 ModuleDef 的字段名**：引擎拿字符串去找字段，有就生效、没有就什么都不做。字段按用途分三段写：draw（形状/涂装/炮管，客户端只靠这一段就能画）、sim（质量/抓地/底盘/推进器/能力，只有跑逻辑的一端需要）、wiring（inputs/outputs 信号口）。id / label / material / base 留在顶层：material 同时决定多沉与基色；base 表示以另一条为底、本条目只写差异。内置内容一律 core: 前缀，mod 用 <mod_id>:。material 只写 id（见 artifact_materials.json），质量/装甲/血量由材质密度 × 面积推出。abilities 用 type 选类型，其余键是该能力的字段名；弹药写模块 id（bullet / bullet_aa / bullet_air）。2026-12-22 起 AIR 层取消：对空/对地的差别在瞄准高度剖面与拦截容差，弹种不再有平面属性。",
-	"modules": [
-		{
-			"id": "core:bullet",
-			"label": "硬芯弹",
-			"draw": {
-				"polygon": [[-4, -4], [4, -4], [4, 4], [-4, 4]],
-				"color": [1.0, 0.72, 0.25]
-			},
-			"sim": {
-				"mass": 0.008,
-				"armor": 30.0,
-				"hp": 0.6,
-				"grip_scale": 0.0,
-				"ballistic": true,
-				"air_drag": 0.9
-			}
-		},
-		{
-			"id": "core:bullet_air",
-			"label": "硬芯弹（对空）",
-			"draw": {
-				"polygon": [[-4, -4], [4, -4], [4, 4], [-4, 4]],
-				"color": [0.55, 0.92, 1.0]
-			},
-			"sim": {
-				"mass": 0.008,
-				"armor": 30.0,
-				"hp": 0.6,
-				"grip_scale": 0.0,
-				"ballistic": true,
-				"air_drag": 0.9
-			}
-		},
-		{
-			"id": "core:fulton_bomb",
-			"label": "富尔顿弹头",
-			"comment": "回收装置的弹头：又轻又慢、射程很近（280 px/s × 0.9 s ≈ 250 px）。它不靠伤害干活——质量与血量都极小，撞上了也打不掉血，抓住是**贴上去**这件事本身（详见 abilities.gd 的 on_hit）。",
-			"draw": {
-				"polygon": [[-4, -3], [4, -3], [4, 3], [-4, 3]],
-				"color": [0.86, 0.94, 0.52]
-			},
-			"sim": {
-				"mass": 0.02,
-				"armor": 20.0,
-				"hp": 0.5,
-				"grip_scale": 0.0,
-				"ballistic": true,
-				"projectile_lifetime": 0.9
-			}
-		},
-		{
-			"id": "core:fulton",
-			"label": "富尔顿回收装置",
-			"material": "machine",
-			"comment": "第三捕获通道（与强制对接、电子战并列）：打出一枚又慢又近的弹头，贴到哪台车就给它起 3 秒回收窗口，窗口内它挣扎得越凶，最后吊回来的成功率越高。装置本身是武器（Fulton extends Weapon），所以开火/冷却/后坐全部复用同一条路。",
-			"mount": {
-				"ports": [
-					{"id": "front", "angle": 0},
-					{"id": "rear", "angle": 180},
-					{"id": "top", "angle": -90},
-					{"id": "bottom", "angle": 90}
-				]
-			},
-			"draw": {
-				"polygon": [[-14, -10], [10, -10], [14, -4], [14, 6], [8, 10], [-14, 10]],
-				"color": [0.78, 0.86, 0.42]
-			},
-			"sim": {
-				"abilities": [
-					{
-						"type": "fulton",
-						"bullet": "core:fulton_bomb",
-						"cooldown": 2.5,
-						"bullet_speed": 280.0,
-						"spread_deg": 0.0,
-						"muzzle_offset": [18, 0],
-						"window": 3.0,
-						"leash_px": 560.0
-					}
-				]
-			},
-			"wiring": {
-				"inputs": [
-					{"id": "trigger", "semantic": "fire"}
-				],
-				"outputs": [
-					{"id": "damaged", "semantic": "damaged"},
-					{"id": "destroyed", "semantic": "destroyed"}
-				]
-			}
-		},
-		{
-			"id": "core:shell_heavy",
-			"label": "穿甲弹",
-			"draw": {
-				"polygon": [[-4.5, -3.5], [4.5, -3.5], [4.5, 3.5], [-4.5, 3.5]],
-				"color": [1.0, 0.45, 0.2]
-			},
-			"sim": {
-				"mass": 0.05,
-				"armor": 60.0,
-				"hp": 1.2,
-				"grip_scale": 0.0,
-				"ricochet_limit_deg": 20.0,
-				"ricochet_speed_keep": 0.95,
-				"pierce_ratio": 3.0,
-				"pierce_speed_keep": 0.99,
-				"ballistic": true,
-				"air_drag": 0.8,
-				"explode_radius": 90.0,
-				"explode_dps": 500.0,
-				"explode_lifetime": 0.1,
-				"explode_impulse": 300.0
-			}
-		},
-		{
-			"id": "core:shell_semiauto",
-			"label": "半自动炮穿甲弹",
-			"draw": {
-				"polygon": [[-5, -4], [5, -4], [5, 4], [-5, 4]],
-				"color": [1.0, 0.80, 0.40]
-			},
-			"sim": {
-				"mass": 0.03,
-				"armor": 70.0,
-				"hp": 1.6,
-				"grip_scale": 0.0,
-				"ricochet_limit_deg": 15.0,
-				"ricochet_speed_keep": 0.95,
-				"pierce_ratio": 2.5,
-				"pierce_speed_keep": 0.98,
-				"ballistic": true,
-				"air_drag": 0.8
-			}
-		},
-		{
-			"id": "core:shell_semiauto_air",
-			"label": "半自动炮穿甲弹（对空）",
-			"draw": {
-				"polygon": [[-5, -4], [5, -4], [5, 4], [-5, 4]],
-				"color": [0.75, 0.90, 1.00]
-			},
-			"sim": {
-				"mass": 0.03,
-				"armor": 70.0,
-				"hp": 1.6,
-				"grip_scale": 0.0,
-				"ricochet_limit_deg": 15.0,
-				"ricochet_speed_keep": 0.95,
-				"pierce_ratio": 2.5,
-				"pierce_speed_keep": 0.98,
-				"ballistic": true,
-				"air_drag": 0.8
-			}
-		},
-		{
-			"id": "core:ciws_bullet",
-			"label": "近防弹",
-			"draw": {
-				"polygon": [[-3, -3], [3, -3], [3, 3], [-3, 3]],
-				"color": [0.80, 1.00, 0.95]
-			},
-			"sim": {
-				"mass": 0.012,
-				"armor": 40.0,
-				"hp": 0.3,
-				"grip_scale": 0.0,
-				"ricochet_limit_deg": 10.0,
-				"pierce_ratio": 1.2,
-				"pierce_speed_keep": 0.9,
-				"ballistic": true,
-				"air_drag": 1.2
-			}
-		},
-		{
-			"id": "core:ciws_bullet_air",
-			"label": "近防弹（对空）",
-			"comment": "AIR 层取消后（2026-12-22）弹种本身不再有平面属性：颜色只区分'这发是近防塔拦天上的弹'，与对地弹同一套物理。",
-			"draw": {
-				"polygon": [[-3, -3], [3, -3], [3, 3], [-3, 3]],
-				"color": [0.55, 0.95, 1.00]
-			},
-			"sim": {
-				"mass": 0.012,
-				"armor": 40.0,
-				"hp": 0.3,
-				"grip_scale": 0.0,
-				"ricochet_limit_deg": 10.0,
-				"pierce_ratio": 1.2,
-				"pierce_speed_keep": 0.9,
-				"ballistic": true,
-				"air_drag": 1.2
-			}
-		},
-		{
-			"id": "core:emp_round",
-			"label": "干扰弹",
-			"comment": "EMP 干扰弹（0.0.6 demo_defs.emp_bullet 原数值搬运）：靠 emp_charge 给命中模块加干扰条，**没有预设伤害值**——物理伤害完全由质量 0.02 / 装甲 30 / 弹速 520 经 ImpactRules.split 推出，天然很小，不需要\"不打伤害\"的特例。弹速压到 520 是为了看清\"贴上去\"的过程。",
-			"draw": {
-				"polygon": [[-4, -3], [4, -3], [4, 3], [-4, 3]],
-				"color": [0.55, 0.85, 1.00]
-			},
-			"sim": {
-				"mass": 0.02,
-				"armor": 30.0,
-				"hp": 0.6,
-				"grip_scale": 0.0,
-				"ballistic": true,
-				"emp_charge": 0.34,
-				"projectile_lifetime": 2.0,
-				"min_speed": 8.0
-			}
-		},
-		{
-			"id": "core:grenade",
-			"label": "榴弹",
-			"draw": {
-				"polygon": [[-5, -5], [5, -5], [5, 5], [-5, 5]],
-				"color": [1.0, 0.62, 0.22]
-			},
-			"sim": {
-				"mass": 0.55,
-				"armor": 10.0,
-				"hp": 2.0,
-				"grip_scale": 0.0,
-				"ballistic": true,
-				"grenade": true,
-				"gravity": 800.0,
-				"projectile_lifetime": 6.0,
-				"ricochet_limit_deg": 0.0,
-				"pierce_ratio": 0.0,
-				"explode_radius": 130.0,
-				"explode_dps": 260.0,
-				"explode_lifetime": 0.18,
-				"explode_impulse": 500.0
-			}
-		},
-		{
-			"id": "core:shell_grenade_flat",
-			"label": "平射榴弹",
-			"comment": "榴弹炮够不着目标时退化成直射用的弹：地面平面、没有高度，撞上任何正常墙就炸。和榴弹分开成两条，因为有没有高度是弹种性质，不是发射瞬间的开关。",
-			"draw": {
-				"polygon": [[-4, -4], [4, -4], [4, 4], [-4, 4]],
-				"color": [0.95, 0.78, 0.42]
-			},
-			"sim": {
-				"mass": 0.18,
-				"armor": 10.0,
-				"hp": 0.8,
-				"grip_scale": 0.0,
-				"ballistic": true,
-				"air_drag": 0.8,
-				"ricochet_limit_deg": 0.0,
-				"pierce_ratio": 0.0,
-				"explode_radius": 110.0,
-				"explode_dps": 220.0,
-				"explode_lifetime": 0.16,
-				"explode_impulse": 360.0
-			}
-		},
-		{
-			"id": "core:hull_track",
-			"label": "履带底盘（车体）",
-			"material": "armor",
-			"mount": {
-				"ports": [
-					{"id": "front", "angle": 0},
-					{"id": "rear", "angle": 180},
-					{"id": "top", "angle": -90},
-					{"id": "bottom", "angle": 90}
-				]
-			},
-			"comment": "material=armor：载具车体一直是装甲钢（7.8），不是玩家 T-001 的骨架钢（4.5）。改这里会让整车的质量/装甲/血量一起变。性能随损开在这里，是因为推力全部由这块模块的推进器产生——它残血，整车就掉推力。",
-			"draw": {
-				"polygon": [[-26, -17], [26, -17], [26, 17], [-26, 17]],
-				"color": [0.30, 0.58, 0.95]
-			},
-			"sim": {
-				"chassis": "track",
-				"grip": 800.0,
-				"is_core": true,
-				"steer_gain": 0.3,
-				"performance_scaling": true,
-				"performance_curve": [
-					{"hp": 1.0, "scale": 1.0},
-					{"hp": 0.75, "scale": 0.8},
-					{"hp": 0.5, "scale": 0.6},
-					{"hp": 0.25, "scale": 0.35}
-				],
-				"thrusters": [
-					{"offset": [0, -15], "direction": [1, 0], "max_force": 620.0, "side": "left"},
-					{"offset": [0, 15], "direction": [1, 0], "max_force": 620.0, "side": "right"},
-					{"offset": [0, -15], "direction": [-1, 0], "max_force": 496.0, "side": "left", "reverse": true},
-					{"offset": [0, 15], "direction": [-1, 0], "max_force": 496.0, "side": "right", "reverse": true}
-				],
-				"abilities": [
-					{"type": "crush", "power": 10.0, "interval": 0.15}
-				]
-			},
-			"wiring": {
-				"inputs": [
-					{"id": "drive", "semantic": "throttle"},
-					{"id": "turn", "semantic": "steer"}
-				],
-				"outputs": [
-					{"id": "damaged", "semantic": "damaged"},
-					{"id": "destroyed", "semantic": "destroyed"}
-				]
-			}
-		},
-		{
-			"id": "core:turret_base",
-			"label": "炮塔底座",
-			"material": "weapon",
-			"mount": {
-				"ports": [
-					{"id": "front", "angle": 0},
-					{"id": "rear", "angle": 180}
-				]
-			},
-			"comment": "性能随损开在炮塔上：炮塔模块残血 → 冷却按曲线拉长（射速下降）。弹种/射速/射程由每台车的 ability 覆盖。",
-			"draw": {
-				"polygon": [[-14, -10], [12, -10], [16, 0], [12, 10], [-14, 10], [-16, 0]],
-				"color": [0.42, 0.40, 0.38],
-				"barrel_len": 24.0,
-				"barrel_width": 8.0
-			},
-			"sim": {
-				"performance_scaling": true,
-				"performance_curve": [
-					{"hp": 1.0, "scale": 1.0},
-					{"hp": 0.75, "scale": 0.8},
-					{"hp": 0.5, "scale": 0.6},
-					{"hp": 0.25, "scale": 0.35}
-				],
-				"abilities": [
-					{
-						"type": "turret_ai",
-						"turret_mount": true,
-						"turret_rate_deg": 360.0,
-						"use_radar": false,
-						"bullet": "core:bullet",
-						"bullet_speed": 900.0,
-						"fire_interval": 0.5,
-						"range_max": 620.0,
-						"aim_tolerance_deg": 3.0,
-						"spread_deg": 1.2
-					}
-				]
-			}
-		},
-		{
-			"id": "core:skirt",
-			"label": "侧裙",
-			"material": "armor",
-			"comment": "四个面都能挂。front/rear 是它自己的首尾；**挂到车体两侧用的是 top/bottom**（长边贴着车体侧面），少了这两个口，侧裙就装不上车。",
-			"mount": {
-				"ports": [
-					{"id": "front", "angle": 0},
-					{"id": "rear", "angle": 180},
-					{"id": "top", "angle": -90},
-					{"id": "bottom", "angle": 90}
-				]
-			},
-			"draw": {
-				"polygon": [[-31, 0], [-26, -4.5], [26, -4.5], [31, 0], [26, 4.5], [-26, 4.5]],
-				"color": [0.46, 0.48, 0.52]
-			}
-		},
-		{
-			"id": "core:glacis",
-			"label": "首上装甲",
-			"material": "armor",
-			"mount": {
-				"ports": [
-					{"id": "front", "angle": 0},
-					{"id": "rear", "angle": 180}
-				]
-			},
-			"draw": {
-				"polygon": [[-6, -13], [4, -8], [4, 8], [-6, 13]],
-				"color": [0.54, 0.56, 0.60]
-			}
-		},
-		{
-			"id": "core:armor_L",
-			"label": "L 形侧甲",
-			"material": "armor",
-			"comment": "左手件：轮廓左右不对称，按 H 镜像后是反 L。四个面都能挂",
-			"mount": {
-				"ports": [
-					{"id": "front", "angle": 0},
-					{"id": "rear", "angle": 180},
-					{"id": "top", "angle": -90},
-					{"id": "bottom", "angle": 90}
-				]
-			},
-			"draw": {
-				"polygon": [[-14, -10], [6, -10], [6, -2], [-4, -2], [-4, 10], [-14, 10]],
-				"color": [0.62, 0.58, 0.42]
-			}
-		},
-		{
-			"id": "core:turret_offset",
-			"label": "偏置炮塔基座",
-			"material": "weapon",
-			"comment": "右手件：右半边是直的、左半边斜切，镜像后缺口换到另一侧",
-			"mount": {
-				"ports": [
-					{"id": "front", "angle": 0},
-					{"id": "rear", "angle": 180},
-					{"id": "top", "angle": -90},
-					{"id": "bottom", "angle": 90}
-				]
-			},
-			"draw": {
-				"polygon": [[-12, -9], [12, -9], [12, 9], [-4, 9], [-12, 4]],
-				"color": [0.50, 0.55, 0.62]
-			}
-		},
-		{
-			"id": "core:crane",
-			"label": "单侧吊臂",
-			"material": "armor",
-			"comment": "最明显的一件：长臂只往右边伸，镜像后整条臂翻到左边",
-			"mount": {
-				"ports": [
-					{"id": "front", "angle": 0},
-					{"id": "rear", "angle": 180},
-					{"id": "top", "angle": -90},
-					{"id": "bottom", "angle": 90}
-				]
-			},
-			"draw": {
-				"polygon": [[-6, -4], [18, -4], [18, 0], [26, 0], [26, 6], [-6, 6]],
-				"color": [0.70, 0.50, 0.30]
-			}
-		},
-		{
-			"id": "core:engine_deck",
-			"label": "尾部引擎舱",
-			"material": "engine",
-			"mount": {
-				"ports": [
-					{"id": "front", "angle": 0},
-					{"id": "rear", "angle": 180}
-				]
-			},
-			"draw": {
-				"polygon": [[-8, -11], [8, -11], [8, 11], [-8, 11]],
-				"color": [0.58, 0.40, 0.30]
-			}
-		},
-		{
-			"id": "core:w4_semiauto",
-			"label": "半自动炮",
-			"material": "weapon",
-			"mount": {
-				"ports": [
-					{ "id": "front", "angle": 0 },
-					{ "id": "rear", "angle": 180 }
-				]
-			},
-			"draw": {
-				"polygon": [[-21, -15], [21, -15], [21, 15], [-21, 15]],
-				"color": [0.98, 0.82, 0.35]
-			},
-			"sim": {
-				"abilities": [
-					{
-						"type": "weapon",
-						"bullet": "core:shell_semiauto",
-						"cooldown": 0.55,
-						"bullet_speed": 1000.0,
-						"spread_deg": 0.6,
-						"muzzle_offset": [26, 0],
-						"can_aa": true,
-						"bullet_aa": "core:shell_semiauto_air"
-					}
-				]
-			},
-			"wiring": {
-				"inputs": [
-					{"id": "trigger", "semantic": "fire"}
-				],
-				"outputs": [
-					{"id": "muzzle", "semantic": "muzzle_speed", "shape": "point"},
-					{"id": "damaged", "semantic": "damaged"},
-					{"id": "destroyed", "semantic": "destroyed"}
-				]
-			}
-		},
-		{
-			"id": "core:w5_grenade_howitzer",
-			"label": "直射榴弹炮",
-			"material": "weapon",
-			"mount": {
-				"ports": [
-					{"id": "front", "angle": 0},
-					{"id": "rear", "angle": 180}
-				]
-			},
-			"comment": "为 core:shell_grenade_flat（平射榴弹）配的炮：直射平飞弹，撞墙/撞车即爆——AoE 半径 110、220dps、冲击推力 360。爆炸圈画在 FX_TOPMOST 层：黑幕阴影和墙都盖不住爆炸动静（用户 2026-12-21 定）。",
-			"draw": {
-				"polygon": [[-24, -10], [0, -10], [34, -3.5], [34, 3.5], [0, 10], [-24, 10]],
-				"color": [1.0, 0.62, 0.22]
-			},
-			"sim": {
-				"performance_scaling": true,
-				"performance_curve": [
-					{"hp": 1.0, "scale": 1.0},
-					{"hp": 0.5, "scale": 0.85},
-					{"hp": 0.25, "scale": 0.7}
-				],
-				"abilities": [
-					{
-						"type": "weapon",
-						"bullet": "core:shell_grenade_flat",
-						"cooldown": 1.2,
-						"bullet_speed": 820.0,
-						"spread_deg": 1.0,
-						"muzzle_offset": [38, 0]
-					}
-				]
-			},
-			"wiring": {
-				"inputs": [
-					{"id": "trigger", "semantic": "fire"}
-				],
-				"outputs": [
-					{"id": "muzzle", "semantic": "muzzle_speed", "shape": "point"},
-					{"id": "damaged", "semantic": "damaged"},
-					{"id": "destroyed", "semantic": "destroyed"}
-				]
-			}
-		},
-		{
-			"id": "core:emp_gun",
-			"label": "EMP 枪",
-			"material": "weapon",
-			"comment": "EMP 枪（0.0.6 demo_defs.emp_gun 原数值搬运）：发 core:emp_round 的普通武器，命中模块加干扰条。EMP 只是干扰条灌满——打断拔河、切断链路、把下游打成无写入者的游离段（可按 F 游离片段对接）都走既有规则涌现，没有 EMP 专用分支。",
-			"mount": {
-				"ports": [
-					{ "id": "front", "angle": 0 },
-					{ "id": "rear", "angle": 180 }
-				]
-			},
-			"draw": {
-				"polygon": [[-20, -15], [20, -15], [20, 15], [-20, 15]],
-				"color": [0.55, 0.85, 1.00]
-			},
-			"sim": {
-				"mass": 1.2,
-				"armor": 12.0,
-				"hp": 40.0,
-				"abilities": [
-					{
-						"type": "weapon",
-						"bullet": "core:emp_round",
-						"cooldown": 0.55,
-						"bullet_speed": 520.0,
-						"spread_deg": 1.5,
-						"muzzle_offset": [26, 0]
-					}
-				]
-			},
-			"wiring": {
-				"inputs": [
-					{"id": "trigger", "semantic": "fire"}
-				],
-				"outputs": [
-					{"id": "muzzle", "semantic": "muzzle_speed", "shape": "point"},
-					{"id": "damaged", "semantic": "damaged"},
-					{"id": "destroyed", "semantic": "destroyed"}
-				]
-			}
-		},
-		{
-			"id": "core:demo_hull",
-			"label": "车体",
-			"material": "armor",
-			"mount": {
-				"ports": [
-					{"id": "front", "angle": 0},
-					{"id": "rear", "angle": 180},
-					{"id": "top", "angle": -90},
-					{"id": "bottom", "angle": 90}
-				]
-			},
-			"comment": "概念示例关的玩家车体：物理参数照抄 T-001 履带（抓地/差速转向一个不改），只把矩形换成车头收窄的车体多边形。推力已含玩家动力倍率 1.33（620→824.6，反推 496→659.68），所以这里写死数值，不再乘系数。核心带鼠标瞄准能力：是否接管转向由接线决定（turn ← 自己的 steer）。",
-			"draw": {
-				"polygon": [[-34, -16], [24, -16], [34, -8], [34, 8], [24, 16], [-34, 16]],
-				"color": [0.33, 0.52, 0.74]
-			},
-			"sim": {
-				"chassis": "track",
-				"grip": 800.0,
-				"is_core": true,
-				"steer_gain": 0.3,
-				"performance_scaling": true,
-				"performance_curve": [
-					{"hp": 1.0, "scale": 1.0},
-					{"hp": 0.5, "scale": 0.9},
-					{"hp": 0.25, "scale": 0.75}
-				],
-				"thrusters": [
-					{"offset": [0, -15], "direction": [1, 0], "max_force": 824.6, "side": "left"},
-					{"offset": [0, 15], "direction": [1, 0], "max_force": 824.6, "side": "right"},
-					{"offset": [0, -15], "direction": [-1, 0], "max_force": 659.68, "side": "left", "reverse": true},
-					{"offset": [0, 15], "direction": [-1, 0], "max_force": 659.68, "side": "right", "reverse": true}
-				],
-				"abilities": [
-					{"type": "crush", "power": 10.0, "interval": 0.15},
-					{"type": "mouse_aim", "full_deg": 3.5, "deadzone_deg": 0.6}
-				]
-			},
-			"wiring": {
-				"inputs": [
-					{"id": "drive", "semantic": "throttle"},
-					{"id": "turn", "semantic": "steer"},
-					{"id": "aim", "semantic": "aim_point", "shape": "point"}
-				],
-				"outputs": [
-					{"id": "damaged", "semantic": "damaged"},
-					{"id": "destroyed", "semantic": "destroyed"},
-					{"id": "cw", "semantic": "steer", "shape": "level"},
-					{"id": "ccw", "semantic": "steer", "shape": "level"}
-				]
-			}
-		},
-		{
-			"id": "core:drone_hull",
-			"label": "无人机核心（初型）",
-			"base": "core:demo_hull",
-			"material": "composite",
-			"comment": "养成型无人机的原生体（构想见 docs/IDEAS.md §4.8）。物理照抄玩家车体（抓地/推进/差速转向一个不改），只把材料换成陶瓷复合（更轻）并挂上 learning_ai：经验/形态/随机加成全部存在这块模块自己的 state_data 里，所以无人机不需要第二套身份系统——它就是一块会学习的核心。材质换成 composite 会让质量、装甲、血量一起按面积重算（apply_physical_model），进攻/防御的差异全从这一处长出来。",
-			"draw": {
-				"polygon": [[-28, -13], [20, -13], [30, -6], [30, 6], [20, 13], [-28, 13]],
-				"color": [0.72, 0.80, 0.86]
-			},
-			"sim": {
-				"abilities": [
-					{"type": "learning_ai"}
-				]
-			}
-		},
-		{
-			"id": "core:drone_hull_scout",
-			"label": "无人机核心（侦察型）",
-			"base": "core:drone_hull",
-			"comment": "进化分支·侦察：壳拉长压矮（迎弹面积小、质量轻），自带一部雷达。端口 id 与初型完全一致（只进不退），所以玩家挂上去的件进化后按口原样回到车上。",
-			"draw": {
-				"polygon": [[-36, -11], [26, -11], [38, -4], [38, 4], [26, 11], [-36, 11]],
-				"color": [0.60, 0.86, 0.78]
-			},
-			"sim": {
-				"abilities": [
-					{"type": "radar"}
-				]
-			}
-		},
-		{
-			"id": "core:drone_hull_assault",
-			"label": "无人机核心（突击型）",
-			"base": "core:drone_hull",
-			"comment": "进化分支·突击：机械材质、壳变厚，自带一门自动炮塔（turret_mount 只推进画出来的炮管，本体不转）。它吃掉的是玩家交出去的武器件，所以炮是'长'在核心上的，不是另挂一块。",
-			"draw": {
-				"polygon": [[-30, -14], [18, -14], [34, -2], [34, 2], [18, 14], [-30, 14]],
-				"color": [0.86, 0.62, 0.42],
-				"barrel_len": 18.0,
-				"barrel_width": 6.0
-			},
-			"sim": {
-				"abilities": [
-					{
-						"type": "turret_ai",
-						"turret_mount": true,
-						"turret_rate_deg": 380.0,
-						"use_radar": false,
-						"bullet": "core:bullet",
-						"bullet_speed": 950.0,
-						"fire_interval": 0.45,
-						"range_max": 620.0,
-						"aim_tolerance_deg": 3.0,
-						"spread_deg": 1.0
-					}
-				]
-			}
-		},
-		{
-			"id": "core:drone_hull_heavy",
-			"label": "无人机核心（重装型）",
-			"base": "core:drone_hull",
-			"material": "armor",
-			"comment": "进化分支·重装：装甲钢 + 更大的壳，质量/血量/抗性一起上来，代价是自己变慢。没有新能力——重装型的性格全在物理量上（材质密度 × 面积）。",
-			"draw": {
-				"polygon": [[-40, -19], [22, -19], [34, -9], [34, 9], [22, 19], [-40, 19]],
-				"color": [0.52, 0.56, 0.62]
-			}
-		},
-		{
-			"id": "core:demo_skirt",
-			"label": "侧裙",
-			"material": "armor",
-			"comment": "四个面都能挂：玩家车出厂时是直接烘焙在车体两侧的，加了端口之后装配台也能拿它当侧裙板用。",
-			"mount": {
-				"ports": [
-					{"id": "front", "angle": 0},
-					{"id": "rear", "angle": 180},
-					{"id": "top", "angle": -90},
-					{"id": "bottom", "angle": 90}
-				]
-			},
-			"draw": {
-				"polygon": [[-29, 0], [-24, -4.5], [24, -4.5], [29, 0], [24, 4.5], [-24, 4.5]],
-				"color": [0.42, 0.46, 0.53]
-			}
-		},
-		{
-			"id": "core:demo_glacis",
-			"label": "首上装甲",
-			"material": "armor",
-			"comment": "只给前后两个端口：这块是楔形件，上下两条面是斜的（法线朝上下偏外），挂上去会把子件带斜，所以不提供竖直方向的插口。",
-			"mount": {
-				"ports": [
-					{"id": "front", "angle": 0},
-					{"id": "rear", "angle": 180}
-				]
-			},
-			"draw": {
-				"polygon": [[-6, -14], [4, -8], [4, 8], [-6, 14]],
-				"color": [0.52, 0.56, 0.62]
-			}
-		},
-		{
-			"id": "core:demo_cannon",
-			"label": "曲射榴弹炮",
-			"material": "weapon",
-			"comment": "玩家车的主炮（2026-12-22 换装）：高抛榴弹炮，只有榴弹模式。仰角按瞄准距离自动解（θ = 90° − ½·asin(g·d/v0²)），炮管固定朝车首方向，鼠标只决定沿炮管轴打多远；够不着（d > v0²/g）退化为平射榴弹直射。弹种：曲射 core:grenade（空中段可被对空火力按高度容差拦截），直射退化 core:shell_grenade_flat（沿瞄准直线剖面推进）。",
-			"mount": {
-				"ports": [
-					{"id": "front", "angle": 0},
-					{"id": "rear", "angle": 180}
-				]
-			},
-			"draw": {
-				"polygon": [[-20, -8], [0, -8], [30, -2.5], [30, 2.5], [0, 8], [-20, 8]]
-			},
-			"sim": {
-				"performance_scaling": true,
-				"performance_curve": [
-					{"hp": 1.0, "scale": 1.0},
-					{"hp": 0.5, "scale": 0.9},
-					{"hp": 0.25, "scale": 0.75}
-				],
-				"abilities": [
-					{
-						"type": "howitzer",
-						"bullet": "core:grenade",
-						"bullet_direct": "core:shell_grenade_flat",
-						"cooldown": 1.2,
-						"bullet_speed": 820.0,
-						"gravity": 800.0,
-						"muzzle_offset": [40, 0]
-					}
-				]
-			},
-			"wiring": {
-				"inputs": [
-					{"id": "trigger", "semantic": "fire"}
-				],
-				"outputs": [
-					{"id": "muzzle", "semantic": "muzzle_speed", "shape": "point"},
-					{"id": "damaged", "semantic": "damaged"},
-					{"id": "destroyed", "semantic": "destroyed"}
-				]
-			}
-		},
-		{
-			"id": "core:demo_wedge",
-			"label": "楔形车首",
-			"material": "composite",
-			"comment": "只有一个 rear 端口：车首本来就是路的尽头，多给端口反而让人以为还能往前接。陶瓷复合，轻、薄、装甲低——装配台上换这一件整车质量明显变轻。",
-			"mount": {
-				"ports": [
-					{"id": "rear", "angle": 180}
-				]
-			},
-			"draw": {
-				"polygon": [[-12, -13], [2, -13], [14, -5], [14, 5], [2, 13], [-12, 13]],
-				"color": [0.66, 0.70, 0.58]
-			}
-		},
-		{
-			"id": "core:demo_hex_deck",
-			"label": "六边甲板",
-			"material": "frame",
-			"comment": "六个面全开（前后上下 + 两个 45° 斜面），是托盘里端口最多的一件：拿它当中枢，别的件能往八个方向接。骨架材质，质量中等。",
-			"mount": {
-				"ports": [
-					{"id": "front", "angle": 0},
-					{"id": "rear", "angle": 180},
-					{"id": "top", "angle": -90},
-					{"id": "bottom", "angle": 90},
-					{"id": "ne", "angle": -45},
-					{"id": "se", "angle": 45}
-				]
-			},
-			"draw": {
-				"polygon": [[-22, -8], [0, -16], [22, -8], [22, 8], [0, 16], [-22, 8]],
-				"color": [0.50, 0.62, 0.52]
-			}
-		},
-		{
-			"id": "core:demo_light_turret",
-			"label": "轻型炮塔",
-			"material": "weapon",
-			"comment": "只有 front 与 bottom 两个端口：bottom 插在车体的 top 上，front 是炮口方向。带 turret_ai，进游戏会自动索敌开火——装配台上它只是块形状。",
-			"mount": {
-				"ports": [
-					{"id": "front", "angle": 0},
-					{"id": "bottom", "angle": 90}
-				]
-			},
-			"draw": {
-				"polygon": [[-12, -8], [8, -8], [14, 0], [8, 8], [-12, 8], [-14, 0]],
-				"color": [0.55, 0.52, 0.46],
-				"barrel_len": 18.0,
-				"barrel_width": 6.0
-			},
-			"sim": {
-				"abilities": [
-					{
-						"type": "turret_ai",
-						"turret_mount": true,
-						"turret_rate_deg": 400.0,
-						"use_radar": false,
-						"bullet": "core:bullet",
-						"bullet_speed": 950.0,
-						"fire_interval": 0.45,
-						"range_max": 600.0,
-						"aim_tolerance_deg": 3.0,
-						"spread_deg": 1.0
-					}
-				]
-			}
-		},
-		{
-			"id": "core:demo_radar_mast",
-			"label": "雷达桅杆",
-			"material": "electric",
-			"comment": "一根竖杆，只有 bottom 一个端口：立着插在甲板上。电路材质，密度最低，基本不压车。",
-			"mount": {
-				"ports": [
-					{"id": "bottom", "angle": 90}
-				]
-			},
-			"draw": {
-				"polygon": [[-4, -12], [4, -12], [4, 4], [-4, 4]],
-				"color": [0.38, 0.78, 0.82]
-			},
-			"sim": {
-				"abilities": [
-					{"type": "radar"}
-				]
-			}
-		},
-		{
-			"id": "core:demo_pod",
-			"label": "侧挂舱",
-			"material": "machine",
-			"comment": "三个端口（前/后/上）：挂在车体侧面后还能继续往前接一件、或者在上头再叠一块。机械材质，密度介于骨架与装甲之间。",
-			"mount": {
-				"ports": [
-					{"id": "front", "angle": 0},
-					{"id": "rear", "angle": 180},
-					{"id": "top", "angle": -90}
-				]
-			},
-			"draw": {
-				"polygon": [[-10, -6], [10, -6], [10, 6], [-10, 6]],
-				"color": [0.62, 0.56, 0.42]
-			}
-		},
-		{
-			"id": "core:demo_fin",
-			"label": "尾翼",
-			"material": "alloy",
-			"comment": "轮廓左右不对称（下宽上窄、右边多出一截），H 镜像之后翻到另一边；三个端口（前/上/下），用来验证不对称件也能随便接。",
-			"mount": {
-				"ports": [
-					{"id": "front", "angle": 0},
-					{"id": "top", "angle": -90},
-					{"id": "bottom", "angle": 90}
-				]
-			},
-			"draw": {
-				"polygon": [[-6, -4], [10, -4], [10, -18], [-2, -18]],
-				"color": [0.60, 0.64, 0.72]
-			}
-		},
-		{
-			"id": "core:demo_stern",
-			"label": "尾部配重舱",
-			"material": "engine",
-			"comment": "八角形、四个面（前/后/上/下）：切角是为了让它在装配台上跟别的方块一眼分得开。发动机材质，密度高，放车尾能把质心压回去。",
-			"mount": {
-				"ports": [
-					{"id": "front", "angle": 0},
-					{"id": "rear", "angle": 180},
-					{"id": "top", "angle": -90},
-					{"id": "bottom", "angle": 90}
-				]
-			},
-			"draw": {
-				"polygon": [[-6, -12], [6, -12], [12, -6], [12, 6], [6, 12], [-6, 12], [-12, 6], [-12, -6]],
-				"color": [0.60, 0.44, 0.34]
-			}
-		},
-		{
-			"id": "core:demo_plate",
-			"label": "长侧板",
-			"material": "composite",
-			"comment": "又细又长的一块板，四个面（前/后/上/下）。当横梁用：从左舷接到右舷、或者把两块件串成一条线。陶瓷复合，长而不沉。",
-			"mount": {
-				"ports": [
-					{"id": "front", "angle": 0},
-					{"id": "rear", "angle": 180},
-					{"id": "top", "angle": -90},
-					{"id": "bottom", "angle": 90}
-				]
-			},
-			"draw": {
-				"polygon": [[-32, -5], [32, -5], [32, 5], [-32, 5]],
-				"color": [0.74, 0.68, 0.52]
-			}
-		},
-		{
-			"id": "core:w2_ciws",
-			"label": "近防炮",
-			"material": "weapon",
-			"comment": "22 发/秒、弹重只有机炮的一半。打静止装甲基本挠不动，专职在半路把抛射榴弹打掉；带对空模式（X 切）。",
-			"draw": {
-				"polygon": [[-17, -13], [17, -13], [17, 13], [-17, 13]],
-				"color": [0.55, 0.95, 0.85]
-			},
-			"sim": {
-				"abilities": [
-					{
-						"type": "weapon",
-						"bullet": "core:ciws_bullet",
-						"cooldown": 0.045,
-						"bullet_speed": 1200.0,
-						"spread_deg": 2.0,
-						"muzzle_offset": [22, 0],
-						"can_aa": true,
-						"bullet_aa": "core:ciws_bullet_air"
-					}
-				]
-			},
-			"wiring": {
-				"inputs": [
-					{"id": "trigger", "semantic": "fire"}
-				],
-				"outputs": [
-					{"id": "muzzle", "semantic": "muzzle_speed", "shape": "point"},
-					{"id": "damaged", "semantic": "damaged"},
-					{"id": "destroyed", "semantic": "destroyed"}
-				]
-			}
-		},
-		{
-			"id": "core:w3_ciws_turret",
-			"label": "车尾近防塔",
-			"material": "weapon",
-			"comment": "自动拦截塔：近防炮 + 只认榴弹的火控。不扫雷达（不看阵营/视野），只抓飞行中的榴弹弹体，转到就开火。自动连发不制造噪声。探测范围要大于拦截弹射程：先看见、先转头，才有时间打。",
-			"mount": {
-				"ports": [
-					{"id": "base", "angle": 0},
-					{"id": "rear", "angle": 180}
-				]
-			},
-			"draw": {
-				"polygon": [[-13, -13], [13, -13], [13, 13], [-13, 13]],
-				"color": [0.50, 0.90, 0.80],
-				"barrel_len": 16.0,
-				"barrel_width": 5.0
-			},
-			"sim": {
-				"abilities": [
-					{
-						"type": "turret_ai",
-						"projectile_only": true,
-						"turret_mount": true,
-						"turret_rate_deg": 720.0,
-						"bullet": "core:ciws_bullet",
-						"bullet_air": "core:ciws_bullet_air",
-						"bullet_speed": 1500.0,
-						"faction": "player",
-						"makes_noise": false,
-						"fire_interval": 0.05,
-						"scan_radius": 900.0,
-						"scan_interval": 0.05,
-						"range_max": 900.0,
-						"spread_deg": 0.5,
-						"aim_tolerance_deg": 8.0,
-						"min_target_speed": 120.0,
-						"turn_kp": 18.0,
-						"turn_kd": 4.0,
-						"max_alpha": 900.0
-					}
-				]
-			},
-			"wiring": {
-				"outputs": [
-					{"id": "damaged", "semantic": "damaged"},
-					{"id": "destroyed", "semantic": "destroyed"}
-				]
-			}
-		},
-		{
-			"id": "core:wl1_link",
-			"label": "无线模块",
-			"material": "electric",
-			"comment": "通信件：质量故意做小，否则会把宿主质心拉偏，让本来对称的推进器出现净力矩。没有接地能力（grip 与 fallback_grip 都是 0），不该给悬浮件兜底摩擦。bank_size > 0 只表示这是一块无线模块。四个面都有口：它要能被装到车上、也能被拆下来（以前没有 mount，只能靠出厂时偷偷补一块，装配间里根本看不到它）。",
-			"mount": {
-				"ports": [
-					{"id": "front", "angle": 0},
-					{"id": "rear", "angle": 180},
-					{"id": "top", "angle": -90},
-					{"id": "bottom", "angle": 90}
-				]
-			},
-			"draw": {
-				"polygon": [[-12, -10], [12, -10], [12, 10], [-12, 10]],
-				"color": [0.55, 0.85, 0.55]
-			},
-			"sim": {
-				"mass": 0.15,
-				"grip": 0.0,
-				"fallback_grip": 0.0,
-				"hp": 16.0,
-				"armor": 4.0,
-				"bank_size": 1,
-				"wireless_range": 620.0,
-				"abilities": [
-					{"type": "wireless"}
-				]
-			}
-		},
-		{
-			"id": "core:jammer",
-			"label": "干扰机",
-			"material": "electric",
-			"comment": "电子战样板件（DESIGN §28.4/§28.5）：装上就在干扰，没有触发键，按 jam_power 常开并持续吃载具燃料，断油即停。噪声是全局的——它连自己人的链路一起压，所以是双刃剑。功率 0.35 的口径：半量程 0.50 → 0.15（延迟 361ms），贴脸 0.80 → 0.45。",
-			"mount": {
-				"ports": [
-					{"id": "front", "angle": 0},
-					{"id": "rear", "angle": 180},
-					{"id": "top", "angle": -90},
-					{"id": "bottom", "angle": 90}
-				]
-			},
-			"draw": {
-				"polygon": [[-16, -13], [16, -13], [16, 13], [-16, 13]],
-				"color": [0.92, 0.55, 0.30]
-			},
-			"sim": {
-				"mass": 0.4,
-				"grip": 0.0,
-				"fallback_grip": 0.0,
-				"hp": 20.0,
-				"armor": 6.0,
-				"jam_power": 0.35
-			}
-		},
-		{
-			"id": "core:hacker",
-			"label": "黑客模块",
-			"material": "electric",
-			"comment": "电子战样板件（DESIGN §16 D11 / §28.4 · 阶段 41 资格口径）：**加强版无线模块**——强制配对 + 基本无线模块的功能全包（`bank_size > 0`，因此它同时是入侵链路的发起端、移动端的正常配对端、遥控端）。远程入侵的**发起凭证**：车上没有活的黑客模块，U 键建不了入侵链路；打瘫它，拔河当场散场。装在被入侵的一方时它是**反制强度**：守方回拽 0.6 + 0.8 = 1.4 > 攻方 0.8，硬推必输，得先打掉它。不做任何主动动作，不吃燃料。",
-			"mount": {
-				"ports": [
-					{"id": "front", "angle": 0},
-					{"id": "rear", "angle": 180},
-					{"id": "top", "angle": -90},
-					{"id": "bottom", "angle": 90}
-				]
-			},
-			"draw": {
-				"polygon": [[-15, -15], [15, -15], [15, 15], [-15, 15]],
-				"color": [0.58, 0.46, 0.96]
-			},
-			"sim": {
-				"mass": 0.4,
-				"grip": 0.0,
-				"fallback_grip": 0.0,
-				"hp": 12.0,
-				"armor": 6.0,
-				"bank_size": 1,
-				"wireless_range": 620.0,
-				"abilities": [
-					{"type": "wireless"},
-					{"type": "hacker", "power": 0.8}
-				]
-			}
-		},
-		{
-			"id": "core:capture_unit",
-			"label": "捕获模块",
-			"material": "electric",
-			"comment": "捕获模块（0.0.6 demo_defs.capture_unit 原数值搬运）：**强制对接**专用的资格装置（F 把有核装配体焊上来）。和黑客模块长得像、机制同构，但用途不同：黑客做远程入侵（U），捕获只能贴身硬接（F，且必须让捕获模块自己的空闲面对准对方——can_force_dock 把关）。夺取锚点也归它：强制对接后 capture_anchor = 贴住对方的那块捕获模块。",
-			"mount": {
-				"ports": [
-					{"id": "front", "angle": 0},
-					{"id": "rear", "angle": 180},
-					{"id": "top", "angle": -90},
-					{"id": "bottom", "angle": 90}
-				]
-			},
-			"draw": {
-				"polygon": [[-15, -15], [15, -15], [15, 15], [-15, 15]],
-				"color": [0.85, 0.55, 0.35]
-			},
-			"sim": {
-				"mass": 0.4,
-				"grip": 0.0,
-				"fallback_grip": 0.0,
-				"hp": 12.0,
-				"armor": 6.0,
-				"abilities": [
-					{"type": "capture"}
-				]
-			}
-		},
-		{
-			"id": "core:osc_struggle",
-			"label": "震荡器（挣扎靶）",
-			"material": "machine",
-			"comment": "电子战/回收手测脚手架：装一台往复震荡能力（0.0.6 hostile_oscillator 同款数值）——它没有输入口，完全不听任何人的油门，这正是\"没被制服\"的样子：被富尔顿钩住后它带着整车上下晃，挣扎越凶回收窗口的结算越有利。能力随模块一起停摆：打瘫/打掉它就不晃了。",
-			"mount": {
-				"ports": [
-					{"id": "front", "angle": 0},
-					{"id": "rear", "angle": 180},
-					{"id": "top", "angle": -90},
-					{"id": "bottom", "angle": 90}
-				]
-			},
-			"draw": {
-				"polygon": [[-10, -10], [10, -10], [10, 10], [-10, 10]],
-				"color": [0.86, 0.36, 0.34]
-			},
-			"sim": {
-				"mass": 0.5,
-				"grip": 0.0,
-				"fallback_grip": 0.0,
-				"hp": 20.0,
-				"armor": 6.0,
-				"abilities": [
-					{"type": "oscillate", "force": 1400.0, "period": 2.2}
-				]
-			}
-		},
-		{
-			"id": "core:s1_aim",
-			"label": "瞄准模块",
-			"comment": "信号路由测试件：自身不参与物理，只提供信号口。输入瞄准点，两个 steer 输出口一正一反。它只把瞄准点与车头的夹角换算成舵量，不碰角速度。",
-			"draw": {
-				"polygon": [[-22, -18], [22, -18], [22, 18], [-22, 18]],
-				"color": [0.72, 0.55, 0.95]
-			},
-			"sim": {
-				"mass": 1.0,
-				"grip": 60.0,
-				"hp": 22.0,
-				"armor": 6.0,
-				"abilities": [
-					{"type": "mouse_aim", "full_deg": 5.0, "deadzone_deg": 1.0}
-				]
-			},
-			"wiring": {
-				"inputs": [
-					{"id": "aim", "semantic": "aim_point", "shape": "point"}
-				],
-				"outputs": [
-					{"id": "cw", "semantic": "steer", "shape": "level"},
-					{"id": "ccw", "semantic": "steer", "shape": "level"}
-				]
-			}
-		},
-		{
-			"id": "core:r1_radar",
-			"label": "雷达",
-			"material": "electric",
-			"comment": "输入瞄准点（默认鼠标），输出锁定目标或透传瞄准点。输出语义与输入相同，所以瞄准模块的 aim 能直接接雷达的 target。",
-			"draw": {
-				"polygon": [[-20, -17], [20, -17], [20, 17], [-20, 17]],
-				"color": [0.35, 0.85, 0.88]
-			},
-			"sim": {
-				"mass": 1.0,
-				"grip": 60.0,
-				"hp": 20.0,
-				"armor": 6.0,
-				"abilities": [
-					{"type": "radar"}
-				]
-			},
-			"wiring": {
-				"inputs": [
-					{"id": "aim", "semantic": "aim_point", "shape": "point"},
-					{"id": "muzzle", "semantic": "muzzle_speed", "shape": "point", "default": "none"}
-				],
-				"outputs": [
-					{"id": "target", "semantic": "aim_point", "shape": "point"},
-					{"id": "locked", "semantic": "fire", "shape": "level"}
-				]
-			}
-		},
-		{
-			"id": "core:r2_radar_lead",
-			"label": "提前量雷达",
-			"base": "core:r1_radar",
-			"comment": "同一个模块，只是打开了提前量：输出点变成子弹飞到时会到哪，横穿目标才打得中；静止目标结果不变。",
-			"draw": {
-				"color": [0.30, 0.62, 0.95]
-			},
-			"ability": {
-				"type": "radar",
-				"lead": true
-			}
-		},
-		{
-			"id": "core:hull_hover",
-			"label": "T-004 悬浮底盘（气垫）",
-			"comment": "照抄 game/prefabs/demo_defs.gd::slipper()（v0.0.6 已有的悬浮载具）：车身 52×34、质量 2.0、hp 80、grip 0（无抓地 = 气垫滑行，矮障碍对它只是地面纹理）、四喷口 520 差速。chassis=hover 同时决定三件事：视线起点 34（EYE_HOVER）、命中区间 [车顶−20, 车顶]（车下有悬浮间隙）、比履带/轮式（20）高 14——所以台面/沟底阴影里它更容易露出。",
-			"material": "armor",
-			"mount": {
-				"ports": [
-					{
-						"id": "front",
-						"angle": 0
-					},
-					{
-						"id": "rear",
-						"angle": 180
-					},
-					{
-						"id": "top",
-						"angle": -90
-					},
-					{
-						"id": "bottom",
-						"angle": 90
-					}
-				]
-			},
-			"draw": {
-				"polygon": [
-					[
-						-26,
-						-17
-					],
-					[
-						26,
-						-17
-					],
-					[
-						26,
-						17
-					],
-					[
-						-26,
-						17
-					]
-				],
-				"color": [
-					0.62,
-					0.55,
-					0.85
-				]
-			},
-			"sim": {
-				"chassis": "hover",
-				"grip": 0.0,
-				"mass": 2.0,
-				"hp": 80.0,
-				"is_core": true,
-				"thrusters": [
-					{
-						"offset": [
-							0,
-							-15
-						],
-						"direction": [
-							1,
-							0
-						],
-						"max_force": 520.0,
-						"side": "left"
-					},
-					{
-						"offset": [
-							0,
-							15
-						],
-						"direction": [
-							1,
-							0
-						],
-						"max_force": 520.0,
-						"side": "right"
-					},
-					{
-						"offset": [
-							0,
-							-15
-						],
-						"direction": [
-							-1,
-							0
-						],
-						"max_force": 416.0,
-						"side": "left",
-						"reverse": true
-					},
-					{
-						"offset": [
-							0,
-							15
-						],
-						"direction": [
-							-1,
-							0
-						],
-						"max_force": 416.0,
-						"side": "right",
-						"reverse": true
-					}
-				]
-			},
-			"wiring": {
-				"inputs": [
-					{
-						"id": "drive",
-						"semantic": "throttle"
-					},
-					{
-						"id": "turn",
-						"semantic": "steer"
-					}
-				],
-				"outputs": [
-					{
-						"id": "damaged",
-						"semantic": "damaged"
-					},
-					{
-						"id": "destroyed",
-						"semantic": "destroyed"
-					}
-				]
-			}
-		}
-	]
+ "schema": 3,
+ "comment": "模块定义表。**键名就是 ModuleDef 的字段名**：引擎拿字符串去找字段，有就生效、没有就什么都不做。字段按用途分三段写：draw（形状/涂装/炮管，客户端只靠这一段就能画）、sim（质量/抓地/底盘/推进器/能力，只有跑逻辑的一端需要）、wiring（inputs/outputs 信号口）。id / label / material / base 留在顶层：material 同时决定多沉与基色；base 表示以另一条为底、本条目只写差异。内置内容一律 core: 前缀，mod 用 <mod_id>:。material 只写 id（见 artifact_materials.json），质量/装甲/血量由材质密度 × 面积推出。abilities 用 type 选类型，其余键是该能力的字段名；弹药写模块 id（bullet / bullet_aa / bullet_air）。2026-12-22 起 AIR 层取消：对空/对地的差别在瞄准高度剖面与拦截容差，弹种不再有平面属性。",
+ "modules": [
+  {
+   "id": "core:bullet",
+   "label": "硬芯弹",
+   "draw": {
+    "polygon": [
+     [
+      -4,
+      -4
+     ],
+     [
+      4,
+      -4
+     ],
+     [
+      4,
+      4
+     ],
+     [
+      -4,
+      4
+     ]
+    ],
+    "color": [
+     1.0,
+     0.72,
+     0.25
+    ]
+   },
+   "sim": {
+    "mass": 0.008,
+    "armor": 30.0,
+    "hp": 0.6,
+    "grip_scale": 0.0,
+    "ballistic": true,
+    "air_drag": 0.9
+   }
+  },
+  {
+   "id": "core:bullet_air",
+   "label": "硬芯弹（对空）",
+   "draw": {
+    "polygon": [
+     [
+      -4,
+      -4
+     ],
+     [
+      4,
+      -4
+     ],
+     [
+      4,
+      4
+     ],
+     [
+      -4,
+      4
+     ]
+    ],
+    "color": [
+     0.55,
+     0.92,
+     1.0
+    ]
+   },
+   "sim": {
+    "mass": 0.008,
+    "armor": 30.0,
+    "hp": 0.6,
+    "grip_scale": 0.0,
+    "ballistic": true,
+    "air_drag": 0.9
+   }
+  },
+  {
+   "id": "core:fulton_bomb",
+   "label": "富尔顿弹头",
+   "comment": "回收装置的弹头：又轻又慢、射程很近（280 px/s × 0.9 s ≈ 250 px）。它不靠伤害干活——质量与血量都极小，撞上了也打不掉血，抓住是**贴上去**这件事本身（详见 abilities.gd 的 on_hit）。",
+   "draw": {
+    "polygon": [
+     [
+      -4,
+      -3
+     ],
+     [
+      4,
+      -3
+     ],
+     [
+      4,
+      3
+     ],
+     [
+      -4,
+      3
+     ]
+    ],
+    "color": [
+     0.86,
+     0.94,
+     0.52
+    ]
+   },
+   "sim": {
+    "mass": 0.02,
+    "armor": 20.0,
+    "hp": 0.5,
+    "grip_scale": 0.0,
+    "ballistic": true,
+    "projectile_lifetime": 0.9
+   }
+  },
+  {
+   "id": "core:fulton",
+   "label": "富尔顿回收装置",
+   "material": "machine",
+   "comment": "第三捕获通道（与强制对接、电子战并列）：打出一枚又慢又近的弹头，贴到哪台车就给它起 3 秒回收窗口，窗口内它挣扎得越凶，最后吊回来的成功率越高。装置本身是武器（Fulton extends Weapon），所以开火/冷却/后坐全部复用同一条路。",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     },
+     {
+      "id": "top",
+      "angle": -90
+     },
+     {
+      "id": "bottom",
+      "angle": 90
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -14,
+      -10
+     ],
+     [
+      10,
+      -10
+     ],
+     [
+      14,
+      -4
+     ],
+     [
+      14,
+      6
+     ],
+     [
+      8,
+      10
+     ],
+     [
+      -14,
+      10
+     ]
+    ],
+    "color": [
+     0.78,
+     0.86,
+     0.42
+    ]
+   },
+   "sim": {
+    "abilities": [
+     {
+      "type": "fulton",
+      "bullet": "core:fulton_bomb",
+      "cooldown": 2.5,
+      "bullet_speed": 280.0,
+      "spread_deg": 0.0,
+      "muzzle_offset": [
+       18,
+       0
+      ],
+      "window": 3.0,
+      "leash_px": 560.0
+     }
+    ]
+   },
+   "wiring": {
+    "inputs": [
+     {
+      "id": "trigger",
+      "semantic": "fire"
+     }
+    ],
+    "outputs": [
+     {
+      "id": "damaged",
+      "semantic": "damaged"
+     },
+     {
+      "id": "destroyed",
+      "semantic": "destroyed"
+     }
+    ]
+   }
+  },
+  {
+   "id": "core:shell_heavy",
+   "label": "穿甲弹",
+   "draw": {
+    "polygon": [
+     [
+      -4.5,
+      -3.5
+     ],
+     [
+      4.5,
+      -3.5
+     ],
+     [
+      4.5,
+      3.5
+     ],
+     [
+      -4.5,
+      3.5
+     ]
+    ],
+    "color": [
+     1.0,
+     0.45,
+     0.2
+    ]
+   },
+   "sim": {
+    "mass": 0.05,
+    "armor": 60.0,
+    "hp": 1.2,
+    "grip_scale": 0.0,
+    "ricochet_limit_deg": 20.0,
+    "ricochet_speed_keep": 0.95,
+    "pierce_ratio": 3.0,
+    "pierce_speed_keep": 0.99,
+    "ballistic": true,
+    "air_drag": 0.8,
+    "explode_radius": 90.0,
+    "explode_dps": 500.0,
+    "explode_lifetime": 0.1,
+    "explode_impulse": 300.0
+   }
+  },
+  {
+   "id": "core:shell_semiauto",
+   "label": "半自动炮穿甲弹",
+   "draw": {
+    "polygon": [
+     [
+      -5,
+      -4
+     ],
+     [
+      5,
+      -4
+     ],
+     [
+      5,
+      4
+     ],
+     [
+      -5,
+      4
+     ]
+    ],
+    "color": [
+     1.0,
+     0.8,
+     0.4
+    ]
+   },
+   "sim": {
+    "mass": 0.03,
+    "armor": 70.0,
+    "hp": 1.6,
+    "grip_scale": 0.0,
+    "ricochet_limit_deg": 15.0,
+    "ricochet_speed_keep": 0.95,
+    "pierce_ratio": 2.5,
+    "pierce_speed_keep": 0.98,
+    "ballistic": true,
+    "air_drag": 0.8
+   }
+  },
+  {
+   "id": "core:shell_semiauto_air",
+   "label": "半自动炮穿甲弹（对空）",
+   "draw": {
+    "polygon": [
+     [
+      -5,
+      -4
+     ],
+     [
+      5,
+      -4
+     ],
+     [
+      5,
+      4
+     ],
+     [
+      -5,
+      4
+     ]
+    ],
+    "color": [
+     0.75,
+     0.9,
+     1.0
+    ]
+   },
+   "sim": {
+    "mass": 0.03,
+    "armor": 70.0,
+    "hp": 1.6,
+    "grip_scale": 0.0,
+    "ricochet_limit_deg": 15.0,
+    "ricochet_speed_keep": 0.95,
+    "pierce_ratio": 2.5,
+    "pierce_speed_keep": 0.98,
+    "ballistic": true,
+    "air_drag": 0.8
+   }
+  },
+  {
+   "id": "core:ciws_bullet",
+   "label": "近防弹",
+   "draw": {
+    "polygon": [
+     [
+      -3,
+      -3
+     ],
+     [
+      3,
+      -3
+     ],
+     [
+      3,
+      3
+     ],
+     [
+      -3,
+      3
+     ]
+    ],
+    "color": [
+     0.8,
+     1.0,
+     0.95
+    ]
+   },
+   "sim": {
+    "mass": 0.012,
+    "armor": 40.0,
+    "hp": 0.3,
+    "grip_scale": 0.0,
+    "ricochet_limit_deg": 10.0,
+    "pierce_ratio": 1.2,
+    "pierce_speed_keep": 0.9,
+    "ballistic": true,
+    "air_drag": 1.2
+   }
+  },
+  {
+   "id": "core:ciws_bullet_air",
+   "label": "近防弹（对空）",
+   "comment": "AIR 层取消后（2026-12-22）弹种本身不再有平面属性：颜色只区分'这发是近防塔拦天上的弹'，与对地弹同一套物理。",
+   "draw": {
+    "polygon": [
+     [
+      -3,
+      -3
+     ],
+     [
+      3,
+      -3
+     ],
+     [
+      3,
+      3
+     ],
+     [
+      -3,
+      3
+     ]
+    ],
+    "color": [
+     0.55,
+     0.95,
+     1.0
+    ]
+   },
+   "sim": {
+    "mass": 0.012,
+    "armor": 40.0,
+    "hp": 0.3,
+    "grip_scale": 0.0,
+    "ricochet_limit_deg": 10.0,
+    "pierce_ratio": 1.2,
+    "pierce_speed_keep": 0.9,
+    "ballistic": true,
+    "air_drag": 1.2
+   }
+  },
+  {
+   "id": "core:emp_round",
+   "label": "干扰弹",
+   "comment": "EMP 干扰弹（0.0.6 demo_defs.emp_bullet 原数值搬运）：靠 emp_charge 给命中模块加干扰条，**没有预设伤害值**——物理伤害完全由质量 0.02 / 装甲 30 / 弹速 520 经 ImpactRules.split 推出，天然很小，不需要\"不打伤害\"的特例。弹速压到 520 是为了看清\"贴上去\"的过程。",
+   "draw": {
+    "polygon": [
+     [
+      -4,
+      -3
+     ],
+     [
+      4,
+      -3
+     ],
+     [
+      4,
+      3
+     ],
+     [
+      -4,
+      3
+     ]
+    ],
+    "color": [
+     0.55,
+     0.85,
+     1.0
+    ]
+   },
+   "sim": {
+    "mass": 0.02,
+    "armor": 30.0,
+    "hp": 0.6,
+    "grip_scale": 0.0,
+    "ballistic": true,
+    "emp_charge": 0.34,
+    "projectile_lifetime": 2.0,
+    "min_speed": 8.0
+   }
+  },
+  {
+   "id": "core:grenade",
+   "label": "榴弹",
+   "draw": {
+    "polygon": [
+     [
+      -5,
+      -5
+     ],
+     [
+      5,
+      -5
+     ],
+     [
+      5,
+      5
+     ],
+     [
+      -5,
+      5
+     ]
+    ],
+    "color": [
+     1.0,
+     0.62,
+     0.22
+    ]
+   },
+   "sim": {
+    "mass": 0.55,
+    "armor": 10.0,
+    "hp": 2.0,
+    "grip_scale": 0.0,
+    "ballistic": true,
+    "grenade": true,
+    "gravity": 800.0,
+    "projectile_lifetime": 6.0,
+    "ricochet_limit_deg": 0.0,
+    "pierce_ratio": 0.0,
+    "explode_radius": 130.0,
+    "explode_dps": 260.0,
+    "explode_lifetime": 0.18,
+    "explode_impulse": 500.0
+   }
+  },
+  {
+   "id": "core:shell_grenade_flat",
+   "label": "平射榴弹",
+   "comment": "榴弹炮够不着目标时退化成直射用的弹：地面平面、没有高度，撞上任何正常墙就炸。和榴弹分开成两条，因为有没有高度是弹种性质，不是发射瞬间的开关。",
+   "draw": {
+    "polygon": [
+     [
+      -4,
+      -4
+     ],
+     [
+      4,
+      -4
+     ],
+     [
+      4,
+      4
+     ],
+     [
+      -4,
+      4
+     ]
+    ],
+    "color": [
+     0.95,
+     0.78,
+     0.42
+    ]
+   },
+   "sim": {
+    "mass": 0.18,
+    "armor": 10.0,
+    "hp": 0.8,
+    "grip_scale": 0.0,
+    "ballistic": true,
+    "air_drag": 0.8,
+    "ricochet_limit_deg": 0.0,
+    "pierce_ratio": 0.0,
+    "explode_radius": 110.0,
+    "explode_dps": 220.0,
+    "explode_lifetime": 0.16,
+    "explode_impulse": 360.0
+   }
+  },
+  {
+   "id": "core:hull_track",
+   "label": "履带底盘（车体）",
+   "material": "armor",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     },
+     {
+      "id": "top",
+      "angle": -90
+     },
+     {
+      "id": "bottom",
+      "angle": 90
+     }
+    ]
+   },
+   "comment": "material=armor：载具车体一直是装甲钢（7.8），不是玩家 T-001 的骨架钢（4.5）。改这里会让整车的质量/装甲/血量一起变。性能随损开在这里，是因为推力全部由这块模块的推进器产生——它残血，整车就掉推力。",
+   "draw": {
+    "polygon": [
+     [
+      -26,
+      -17
+     ],
+     [
+      26,
+      -17
+     ],
+     [
+      26,
+      17
+     ],
+     [
+      -26,
+      17
+     ]
+    ],
+    "color": [
+     0.3,
+     0.58,
+     0.95
+    ]
+   },
+   "sim": {
+    "chassis": "track",
+    "grip": 800.0,
+    "is_core": true,
+    "steer_gain": 0.3,
+    "performance_scaling": true,
+    "performance_curve": [
+     {
+      "hp": 1.0,
+      "scale": 1.0
+     },
+     {
+      "hp": 0.75,
+      "scale": 0.8
+     },
+     {
+      "hp": 0.5,
+      "scale": 0.6
+     },
+     {
+      "hp": 0.25,
+      "scale": 0.35
+     }
+    ],
+    "thrusters": [
+     {
+      "offset": [
+       0,
+       -15
+      ],
+      "direction": [
+       1,
+       0
+      ],
+      "max_force": 620.0,
+      "side": "left"
+     },
+     {
+      "offset": [
+       0,
+       15
+      ],
+      "direction": [
+       1,
+       0
+      ],
+      "max_force": 620.0,
+      "side": "right"
+     },
+     {
+      "offset": [
+       0,
+       -15
+      ],
+      "direction": [
+       -1,
+       0
+      ],
+      "max_force": 496.0,
+      "side": "left",
+      "reverse": true
+     },
+     {
+      "offset": [
+       0,
+       15
+      ],
+      "direction": [
+       -1,
+       0
+      ],
+      "max_force": 496.0,
+      "side": "right",
+      "reverse": true
+     }
+    ],
+    "abilities": [
+     {
+      "type": "crush",
+      "power": 10.0,
+      "interval": 0.15
+     }
+    ]
+   },
+   "wiring": {
+    "inputs": [
+     {
+      "id": "drive",
+      "semantic": "throttle"
+     },
+     {
+      "id": "turn",
+      "semantic": "steer"
+     }
+    ],
+    "outputs": [
+     {
+      "id": "damaged",
+      "semantic": "damaged"
+     },
+     {
+      "id": "destroyed",
+      "semantic": "destroyed"
+     }
+    ]
+   }
+  },
+  {
+   "id": "core:turret_base",
+   "label": "炮塔底座",
+   "material": "weapon",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     }
+    ]
+   },
+   "comment": "性能随损开在炮塔上：炮塔模块残血 → 冷却按曲线拉长（射速下降）。弹种/射速/射程由每台车的 ability 覆盖。",
+   "draw": {
+    "polygon": [
+     [
+      -14,
+      -10
+     ],
+     [
+      12,
+      -10
+     ],
+     [
+      16,
+      0
+     ],
+     [
+      12,
+      10
+     ],
+     [
+      -14,
+      10
+     ],
+     [
+      -16,
+      0
+     ]
+    ],
+    "color": [
+     0.42,
+     0.4,
+     0.38
+    ],
+    "barrel_len": 24.0,
+    "barrel_width": 8.0
+   },
+   "sim": {
+    "performance_scaling": true,
+    "performance_curve": [
+     {
+      "hp": 1.0,
+      "scale": 1.0
+     },
+     {
+      "hp": 0.75,
+      "scale": 0.8
+     },
+     {
+      "hp": 0.5,
+      "scale": 0.6
+     },
+     {
+      "hp": 0.25,
+      "scale": 0.35
+     }
+    ],
+    "abilities": [
+     {
+      "type": "turret_ai",
+      "turret_mount": true,
+      "turret_rate_deg": 360.0,
+      "use_radar": false,
+      "bullet": "core:bullet",
+      "bullet_speed": 900.0,
+      "fire_interval": 0.5,
+      "range_max": 620.0,
+      "aim_tolerance_deg": 3.0,
+      "spread_deg": 1.2
+     }
+    ]
+   }
+  },
+  {
+   "id": "core:skirt",
+   "label": "侧裙",
+   "material": "armor",
+   "comment": "四个面都能挂。front/rear 是它自己的首尾；**挂到车体两侧用的是 top/bottom**（长边贴着车体侧面），少了这两个口，侧裙就装不上车。",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     },
+     {
+      "id": "top",
+      "angle": -90
+     },
+     {
+      "id": "bottom",
+      "angle": 90
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -31,
+      0
+     ],
+     [
+      -26,
+      -4.5
+     ],
+     [
+      26,
+      -4.5
+     ],
+     [
+      31,
+      0
+     ],
+     [
+      26,
+      4.5
+     ],
+     [
+      -26,
+      4.5
+     ]
+    ],
+    "color": [
+     0.46,
+     0.48,
+     0.52
+    ]
+   }
+  },
+  {
+   "id": "core:glacis",
+   "label": "首上装甲",
+   "material": "armor",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -6,
+      -13
+     ],
+     [
+      4,
+      -8
+     ],
+     [
+      4,
+      8
+     ],
+     [
+      -6,
+      13
+     ]
+    ],
+    "color": [
+     0.54,
+     0.56,
+     0.6
+    ]
+   }
+  },
+  {
+   "id": "core:armor_L",
+   "label": "L 形侧甲",
+   "material": "armor",
+   "comment": "左手件：轮廓左右不对称，按 H 镜像后是反 L。四个面都能挂",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     },
+     {
+      "id": "top",
+      "angle": -90
+     },
+     {
+      "id": "bottom",
+      "angle": 90
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -14,
+      -10
+     ],
+     [
+      6,
+      -10
+     ],
+     [
+      6,
+      -2
+     ],
+     [
+      -4,
+      -2
+     ],
+     [
+      -4,
+      10
+     ],
+     [
+      -14,
+      10
+     ]
+    ],
+    "color": [
+     0.62,
+     0.58,
+     0.42
+    ]
+   }
+  },
+  {
+   "id": "core:turret_offset",
+   "label": "偏置炮塔基座",
+   "material": "weapon",
+   "comment": "右手件：右半边是直的、左半边斜切，镜像后缺口换到另一侧",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     },
+     {
+      "id": "top",
+      "angle": -90
+     },
+     {
+      "id": "bottom",
+      "angle": 90
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -12,
+      -9
+     ],
+     [
+      12,
+      -9
+     ],
+     [
+      12,
+      9
+     ],
+     [
+      -4,
+      9
+     ],
+     [
+      -12,
+      4
+     ]
+    ],
+    "color": [
+     0.5,
+     0.55,
+     0.62
+    ]
+   }
+  },
+  {
+   "id": "core:crane",
+   "label": "单侧吊臂",
+   "material": "armor",
+   "comment": "最明显的一件：长臂只往右边伸，镜像后整条臂翻到左边",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     },
+     {
+      "id": "top",
+      "angle": -90
+     },
+     {
+      "id": "bottom",
+      "angle": 90
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -6,
+      -4
+     ],
+     [
+      18,
+      -4
+     ],
+     [
+      18,
+      0
+     ],
+     [
+      26,
+      0
+     ],
+     [
+      26,
+      6
+     ],
+     [
+      -6,
+      6
+     ]
+    ],
+    "color": [
+     0.7,
+     0.5,
+     0.3
+    ]
+   }
+  },
+  {
+   "id": "core:engine_deck",
+   "label": "尾部引擎舱",
+   "material": "engine",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -8,
+      -11
+     ],
+     [
+      8,
+      -11
+     ],
+     [
+      8,
+      11
+     ],
+     [
+      -8,
+      11
+     ]
+    ],
+    "color": [
+     0.58,
+     0.4,
+     0.3
+    ]
+   }
+  },
+  {
+   "id": "core:w4_semiauto",
+   "label": "半自动炮",
+   "material": "weapon",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -21,
+      -15
+     ],
+     [
+      21,
+      -15
+     ],
+     [
+      21,
+      15
+     ],
+     [
+      -21,
+      15
+     ]
+    ],
+    "color": [
+     0.98,
+     0.82,
+     0.35
+    ]
+   },
+   "sim": {
+    "abilities": [
+     {
+      "type": "weapon",
+      "bullet": "core:shell_semiauto",
+      "cooldown": 0.55,
+      "bullet_speed": 1000.0,
+      "spread_deg": 0.6,
+      "muzzle_offset": [
+       26,
+       0
+      ],
+      "can_aa": true,
+      "bullet_aa": "core:shell_semiauto_air"
+     }
+    ]
+   },
+   "wiring": {
+    "inputs": [
+     {
+      "id": "trigger",
+      "semantic": "fire"
+     }
+    ],
+    "outputs": [
+     {
+      "id": "muzzle",
+      "semantic": "muzzle_speed",
+      "shape": "point"
+     },
+     {
+      "id": "damaged",
+      "semantic": "damaged"
+     },
+     {
+      "id": "destroyed",
+      "semantic": "destroyed"
+     }
+    ]
+   }
+  },
+  {
+   "id": "core:w5_grenade_howitzer",
+   "label": "直射榴弹炮",
+   "material": "weapon",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     }
+    ]
+   },
+   "comment": "为 core:shell_grenade_flat（平射榴弹）配的炮：直射平飞弹，撞墙/撞车即爆——AoE 半径 110、220dps、冲击推力 360。爆炸圈画在 FX_TOPMOST 层：黑幕阴影和墙都盖不住爆炸动静（用户 2026-12-21 定）。",
+   "draw": {
+    "polygon": [
+     [
+      -24,
+      -10
+     ],
+     [
+      0,
+      -10
+     ],
+     [
+      34,
+      -3.5
+     ],
+     [
+      34,
+      3.5
+     ],
+     [
+      0,
+      10
+     ],
+     [
+      -24,
+      10
+     ]
+    ],
+    "color": [
+     1.0,
+     0.62,
+     0.22
+    ]
+   },
+   "sim": {
+    "performance_scaling": true,
+    "performance_curve": [
+     {
+      "hp": 1.0,
+      "scale": 1.0
+     },
+     {
+      "hp": 0.5,
+      "scale": 0.85
+     },
+     {
+      "hp": 0.25,
+      "scale": 0.7
+     }
+    ],
+    "abilities": [
+     {
+      "type": "weapon",
+      "bullet": "core:shell_grenade_flat",
+      "cooldown": 1.2,
+      "bullet_speed": 820.0,
+      "spread_deg": 1.0,
+      "muzzle_offset": [
+       38,
+       0
+      ]
+     }
+    ]
+   },
+   "wiring": {
+    "inputs": [
+     {
+      "id": "trigger",
+      "semantic": "fire"
+     }
+    ],
+    "outputs": [
+     {
+      "id": "muzzle",
+      "semantic": "muzzle_speed",
+      "shape": "point"
+     },
+     {
+      "id": "damaged",
+      "semantic": "damaged"
+     },
+     {
+      "id": "destroyed",
+      "semantic": "destroyed"
+     }
+    ]
+   }
+  },
+  {
+   "id": "core:emp_gun",
+   "label": "EMP 枪",
+   "material": "weapon",
+   "comment": "EMP 枪（0.0.6 demo_defs.emp_gun 原数值搬运）：发 core:emp_round 的普通武器，命中模块加干扰条。EMP 只是干扰条灌满——打断拔河、切断链路、把下游打成无写入者的游离段（可按 F 游离片段对接）都走既有规则涌现，没有 EMP 专用分支。",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -20,
+      -15
+     ],
+     [
+      20,
+      -15
+     ],
+     [
+      20,
+      15
+     ],
+     [
+      -20,
+      15
+     ]
+    ],
+    "color": [
+     0.55,
+     0.85,
+     1.0
+    ]
+   },
+   "sim": {
+    "mass": 1.2,
+    "armor": 12.0,
+    "hp": 40.0,
+    "abilities": [
+     {
+      "type": "weapon",
+      "bullet": "core:emp_round",
+      "cooldown": 0.55,
+      "bullet_speed": 520.0,
+      "spread_deg": 1.5,
+      "muzzle_offset": [
+       26,
+       0
+      ]
+     }
+    ]
+   },
+   "wiring": {
+    "inputs": [
+     {
+      "id": "trigger",
+      "semantic": "fire"
+     }
+    ],
+    "outputs": [
+     {
+      "id": "muzzle",
+      "semantic": "muzzle_speed",
+      "shape": "point"
+     },
+     {
+      "id": "damaged",
+      "semantic": "damaged"
+     },
+     {
+      "id": "destroyed",
+      "semantic": "destroyed"
+     }
+    ]
+   }
+  },
+  {
+   "id": "core:demo_hull",
+   "label": "车体",
+   "material": "armor",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     },
+     {
+      "id": "top",
+      "angle": -90
+     },
+     {
+      "id": "bottom",
+      "angle": 90
+     }
+    ]
+   },
+   "comment": "概念示例关的玩家车体：物理参数照抄 T-001 履带（抓地/差速转向一个不改），只把矩形换成车头收窄的车体多边形。推力已含玩家动力倍率 1.33（620→824.6，反推 496→659.68），所以这里写死数值，不再乘系数。核心带鼠标瞄准能力：是否接管转向由接线决定（turn ← 自己的 steer）。",
+   "draw": {
+    "polygon": [
+     [
+      -34,
+      -16
+     ],
+     [
+      24,
+      -16
+     ],
+     [
+      34,
+      -8
+     ],
+     [
+      34,
+      8
+     ],
+     [
+      24,
+      16
+     ],
+     [
+      -34,
+      16
+     ]
+    ],
+    "color": [
+     0.33,
+     0.52,
+     0.74
+    ]
+   },
+   "sim": {
+    "chassis": "track",
+    "grip": 800.0,
+    "is_core": true,
+    "steer_gain": 0.3,
+    "performance_scaling": true,
+    "performance_curve": [
+     {
+      "hp": 1.0,
+      "scale": 1.0
+     },
+     {
+      "hp": 0.5,
+      "scale": 0.9
+     },
+     {
+      "hp": 0.25,
+      "scale": 0.75
+     }
+    ],
+    "thrusters": [
+     {
+      "offset": [
+       0,
+       -15
+      ],
+      "direction": [
+       1,
+       0
+      ],
+      "max_force": 824.6,
+      "side": "left"
+     },
+     {
+      "offset": [
+       0,
+       15
+      ],
+      "direction": [
+       1,
+       0
+      ],
+      "max_force": 824.6,
+      "side": "right"
+     },
+     {
+      "offset": [
+       0,
+       -15
+      ],
+      "direction": [
+       -1,
+       0
+      ],
+      "max_force": 659.68,
+      "side": "left",
+      "reverse": true
+     },
+     {
+      "offset": [
+       0,
+       15
+      ],
+      "direction": [
+       -1,
+       0
+      ],
+      "max_force": 659.68,
+      "side": "right",
+      "reverse": true
+     }
+    ],
+    "abilities": [
+     {
+      "type": "crush",
+      "power": 10.0,
+      "interval": 0.15
+     },
+     {
+      "type": "mouse_aim",
+      "full_deg": 3.5,
+      "deadzone_deg": 0.6
+     }
+    ]
+   },
+   "wiring": {
+    "inputs": [
+     {
+      "id": "drive",
+      "semantic": "throttle"
+     },
+     {
+      "id": "turn",
+      "semantic": "steer"
+     },
+     {
+      "id": "aim",
+      "semantic": "aim_point",
+      "shape": "point"
+     }
+    ],
+    "outputs": [
+     {
+      "id": "damaged",
+      "semantic": "damaged"
+     },
+     {
+      "id": "destroyed",
+      "semantic": "destroyed"
+     },
+     {
+      "id": "cw",
+      "semantic": "steer",
+      "shape": "level"
+     },
+     {
+      "id": "ccw",
+      "semantic": "steer",
+      "shape": "level"
+     }
+    ]
+   }
+  },
+  {
+   "id": "core:drone_hull",
+   "label": "无人机核心（初型）",
+   "base": "core:demo_hull",
+   "material": "composite",
+   "comment": "养成型无人机的原生体（构想见 docs/IDEAS.md §4.8）。物理照抄玩家车体（抓地/推进/差速转向一个不改），只把材料换成陶瓷复合（更轻）并挂上 learning_ai：经验/形态/随机加成全部存在这块模块自己的 state_data 里，所以无人机不需要第二套身份系统——它就是一块会学习的核心。材质换成 composite 会让质量、装甲、血量一起按面积重算（apply_physical_model），进攻/防御的差异全从这一处长出来。",
+   "draw": {
+    "polygon": [
+     [
+      -28,
+      -13
+     ],
+     [
+      20,
+      -13
+     ],
+     [
+      30,
+      -6
+     ],
+     [
+      30,
+      6
+     ],
+     [
+      20,
+      13
+     ],
+     [
+      -28,
+      13
+     ]
+    ],
+    "color": [
+     0.72,
+     0.8,
+     0.86
+    ]
+   },
+   "sim": {
+    "abilities": [
+     {
+      "type": "learning_ai"
+     }
+    ]
+   }
+  },
+  {
+   "id": "core:drone_hull_scout",
+   "label": "无人机核心（侦察型）",
+   "base": "core:drone_hull",
+   "comment": "进化分支·侦察：壳拉长压矮（迎弹面积小、质量轻），自带一部雷达。端口 id 与初型完全一致（只进不退），所以玩家挂上去的件进化后按口原样回到车上。",
+   "draw": {
+    "polygon": [
+     [
+      -36,
+      -11
+     ],
+     [
+      26,
+      -11
+     ],
+     [
+      38,
+      -4
+     ],
+     [
+      38,
+      4
+     ],
+     [
+      26,
+      11
+     ],
+     [
+      -36,
+      11
+     ]
+    ],
+    "color": [
+     0.6,
+     0.86,
+     0.78
+    ]
+   },
+   "sim": {
+    "abilities": [
+     {
+      "type": "radar"
+     }
+    ]
+   }
+  },
+  {
+   "id": "core:drone_hull_assault",
+   "label": "无人机核心（突击型）",
+   "base": "core:drone_hull",
+   "comment": "进化分支·突击：机械材质、壳变厚，自带一门自动炮塔（turret_mount 只推进画出来的炮管，本体不转）。它吃掉的是玩家交出去的武器件，所以炮是'长'在核心上的，不是另挂一块。",
+   "draw": {
+    "polygon": [
+     [
+      -30,
+      -14
+     ],
+     [
+      18,
+      -14
+     ],
+     [
+      34,
+      -2
+     ],
+     [
+      34,
+      2
+     ],
+     [
+      18,
+      14
+     ],
+     [
+      -30,
+      14
+     ]
+    ],
+    "color": [
+     0.86,
+     0.62,
+     0.42
+    ],
+    "barrel_len": 18.0,
+    "barrel_width": 6.0
+   },
+   "sim": {
+    "abilities": [
+     {
+      "type": "turret_ai",
+      "turret_mount": true,
+      "turret_rate_deg": 380.0,
+      "use_radar": false,
+      "bullet": "core:bullet",
+      "bullet_speed": 950.0,
+      "fire_interval": 0.45,
+      "range_max": 620.0,
+      "aim_tolerance_deg": 3.0,
+      "spread_deg": 1.0
+     }
+    ]
+   }
+  },
+  {
+   "id": "core:drone_hull_heavy",
+   "label": "无人机核心（重装型）",
+   "base": "core:drone_hull",
+   "material": "armor",
+   "comment": "进化分支·重装：装甲钢 + 更大的壳，质量/血量/抗性一起上来，代价是自己变慢。没有新能力——重装型的性格全在物理量上（材质密度 × 面积）。",
+   "draw": {
+    "polygon": [
+     [
+      -40,
+      -19
+     ],
+     [
+      22,
+      -19
+     ],
+     [
+      34,
+      -9
+     ],
+     [
+      34,
+      9
+     ],
+     [
+      22,
+      19
+     ],
+     [
+      -40,
+      19
+     ]
+    ],
+    "color": [
+     0.52,
+     0.56,
+     0.62
+    ]
+   }
+  },
+  {
+   "id": "core:demo_skirt",
+   "label": "侧裙",
+   "material": "armor",
+   "comment": "四个面都能挂：玩家车出厂时是直接烘焙在车体两侧的，加了端口之后装配台也能拿它当侧裙板用。",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     },
+     {
+      "id": "top",
+      "angle": -90
+     },
+     {
+      "id": "bottom",
+      "angle": 90
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -29,
+      0
+     ],
+     [
+      -24,
+      -4.5
+     ],
+     [
+      24,
+      -4.5
+     ],
+     [
+      29,
+      0
+     ],
+     [
+      24,
+      4.5
+     ],
+     [
+      -24,
+      4.5
+     ]
+    ],
+    "color": [
+     0.42,
+     0.46,
+     0.53
+    ]
+   }
+  },
+  {
+   "id": "core:demo_glacis",
+   "label": "首上装甲",
+   "material": "armor",
+   "comment": "只给前后两个端口：这块是楔形件，上下两条面是斜的（法线朝上下偏外），挂上去会把子件带斜，所以不提供竖直方向的插口。",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -6,
+      -14
+     ],
+     [
+      4,
+      -8
+     ],
+     [
+      4,
+      8
+     ],
+     [
+      -6,
+      14
+     ]
+    ],
+    "color": [
+     0.52,
+     0.56,
+     0.62
+    ]
+   }
+  },
+  {
+   "id": "core:demo_cannon",
+   "label": "曲射榴弹炮",
+   "material": "weapon",
+   "comment": "玩家车的主炮（2026-12-22 换装）：高抛榴弹炮，只有榴弹模式。仰角按瞄准距离自动解（θ = 90° − ½·asin(g·d/v0²)），炮管固定朝车首方向，鼠标只决定沿炮管轴打多远；够不着（d > v0²/g）退化为平射榴弹直射。弹种：曲射 core:grenade（空中段可被对空火力按高度容差拦截），直射退化 core:shell_grenade_flat（沿瞄准直线剖面推进）。",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -20,
+      -8
+     ],
+     [
+      0,
+      -8
+     ],
+     [
+      30,
+      -2.5
+     ],
+     [
+      30,
+      2.5
+     ],
+     [
+      0,
+      8
+     ],
+     [
+      -20,
+      8
+     ]
+    ]
+   },
+   "sim": {
+    "performance_scaling": true,
+    "performance_curve": [
+     {
+      "hp": 1.0,
+      "scale": 1.0
+     },
+     {
+      "hp": 0.5,
+      "scale": 0.9
+     },
+     {
+      "hp": 0.25,
+      "scale": 0.75
+     }
+    ],
+    "abilities": [
+     {
+      "type": "howitzer",
+      "bullet": "core:grenade",
+      "bullet_direct": "core:shell_grenade_flat",
+      "cooldown": 1.2,
+      "bullet_speed": 820.0,
+      "gravity": 800.0,
+      "muzzle_offset": [
+       40,
+       0
+      ]
+     }
+    ]
+   },
+   "wiring": {
+    "inputs": [
+     {
+      "id": "trigger",
+      "semantic": "fire"
+     }
+    ],
+    "outputs": [
+     {
+      "id": "muzzle",
+      "semantic": "muzzle_speed",
+      "shape": "point"
+     },
+     {
+      "id": "damaged",
+      "semantic": "damaged"
+     },
+     {
+      "id": "destroyed",
+      "semantic": "destroyed"
+     }
+    ]
+   }
+  },
+  {
+   "id": "core:demo_wedge",
+   "label": "楔形车首",
+   "material": "composite",
+   "comment": "只有一个 rear 端口：车首本来就是路的尽头，多给端口反而让人以为还能往前接。陶瓷复合，轻、薄、装甲低——装配台上换这一件整车质量明显变轻。",
+   "mount": {
+    "ports": [
+     {
+      "id": "rear",
+      "angle": 180
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -12,
+      -13
+     ],
+     [
+      2,
+      -13
+     ],
+     [
+      14,
+      -5
+     ],
+     [
+      14,
+      5
+     ],
+     [
+      2,
+      13
+     ],
+     [
+      -12,
+      13
+     ]
+    ],
+    "color": [
+     0.66,
+     0.7,
+     0.58
+    ]
+   }
+  },
+  {
+   "id": "core:demo_hex_deck",
+   "label": "六边甲板",
+   "material": "frame",
+   "comment": "六个面全开（前后上下 + 两个 45° 斜面），是托盘里端口最多的一件：拿它当中枢，别的件能往八个方向接。骨架材质，质量中等。",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     },
+     {
+      "id": "top",
+      "angle": -90
+     },
+     {
+      "id": "bottom",
+      "angle": 90
+     },
+     {
+      "id": "ne",
+      "angle": -45
+     },
+     {
+      "id": "se",
+      "angle": 45
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -22,
+      -8
+     ],
+     [
+      0,
+      -16
+     ],
+     [
+      22,
+      -8
+     ],
+     [
+      22,
+      8
+     ],
+     [
+      0,
+      16
+     ],
+     [
+      -22,
+      8
+     ]
+    ],
+    "color": [
+     0.5,
+     0.62,
+     0.52
+    ]
+   }
+  },
+  {
+   "id": "core:demo_light_turret",
+   "label": "轻型炮塔",
+   "material": "weapon",
+   "comment": "只有 front 与 bottom 两个端口：bottom 插在车体的 top 上，front 是炮口方向。带 turret_ai，进游戏会自动索敌开火——装配台上它只是块形状。",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "bottom",
+      "angle": 90
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -12,
+      -8
+     ],
+     [
+      8,
+      -8
+     ],
+     [
+      14,
+      0
+     ],
+     [
+      8,
+      8
+     ],
+     [
+      -12,
+      8
+     ],
+     [
+      -14,
+      0
+     ]
+    ],
+    "color": [
+     0.55,
+     0.52,
+     0.46
+    ],
+    "barrel_len": 18.0,
+    "barrel_width": 6.0
+   },
+   "sim": {
+    "abilities": [
+     {
+      "type": "turret_ai",
+      "turret_mount": true,
+      "turret_rate_deg": 400.0,
+      "use_radar": false,
+      "bullet": "core:bullet",
+      "bullet_speed": 950.0,
+      "fire_interval": 0.45,
+      "range_max": 600.0,
+      "aim_tolerance_deg": 3.0,
+      "spread_deg": 1.0
+     }
+    ]
+   }
+  },
+  {
+   "id": "core:demo_radar_mast",
+   "label": "雷达桅杆",
+   "material": "electric",
+   "comment": "一根竖杆，只有 bottom 一个端口：立着插在甲板上。电路材质，密度最低，基本不压车。",
+   "mount": {
+    "ports": [
+     {
+      "id": "bottom",
+      "angle": 90
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -4,
+      -12
+     ],
+     [
+      4,
+      -12
+     ],
+     [
+      4,
+      4
+     ],
+     [
+      -4,
+      4
+     ]
+    ],
+    "color": [
+     0.38,
+     0.78,
+     0.82
+    ]
+   },
+   "sim": {
+    "abilities": [
+     {
+      "type": "radar"
+     }
+    ]
+   }
+  },
+  {
+   "id": "core:demo_pod",
+   "label": "侧挂舱",
+   "material": "machine",
+   "comment": "三个端口（前/后/上）：挂在车体侧面后还能继续往前接一件、或者在上头再叠一块。机械材质，密度介于骨架与装甲之间。",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     },
+     {
+      "id": "top",
+      "angle": -90
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -10,
+      -6
+     ],
+     [
+      10,
+      -6
+     ],
+     [
+      10,
+      6
+     ],
+     [
+      -10,
+      6
+     ]
+    ],
+    "color": [
+     0.62,
+     0.56,
+     0.42
+    ]
+   }
+  },
+  {
+   "id": "core:demo_fin",
+   "label": "尾翼",
+   "material": "alloy",
+   "comment": "轮廓左右不对称（下宽上窄、右边多出一截），H 镜像之后翻到另一边；三个端口（前/上/下），用来验证不对称件也能随便接。",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "top",
+      "angle": -90
+     },
+     {
+      "id": "bottom",
+      "angle": 90
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -6,
+      -4
+     ],
+     [
+      10,
+      -4
+     ],
+     [
+      10,
+      -18
+     ],
+     [
+      -2,
+      -18
+     ]
+    ],
+    "color": [
+     0.6,
+     0.64,
+     0.72
+    ]
+   }
+  },
+  {
+   "id": "core:demo_stern",
+   "label": "尾部配重舱",
+   "material": "engine",
+   "comment": "八角形、四个面（前/后/上/下）：切角是为了让它在装配台上跟别的方块一眼分得开。发动机材质，密度高，放车尾能把质心压回去。",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     },
+     {
+      "id": "top",
+      "angle": -90
+     },
+     {
+      "id": "bottom",
+      "angle": 90
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -6,
+      -12
+     ],
+     [
+      6,
+      -12
+     ],
+     [
+      12,
+      -6
+     ],
+     [
+      12,
+      6
+     ],
+     [
+      6,
+      12
+     ],
+     [
+      -6,
+      12
+     ],
+     [
+      -12,
+      6
+     ],
+     [
+      -12,
+      -6
+     ]
+    ],
+    "color": [
+     0.6,
+     0.44,
+     0.34
+    ]
+   }
+  },
+  {
+   "id": "core:demo_plate",
+   "label": "长侧板",
+   "material": "composite",
+   "comment": "又细又长的一块板，四个面（前/后/上/下）。当横梁用：从左舷接到右舷、或者把两块件串成一条线。陶瓷复合，长而不沉。",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     },
+     {
+      "id": "top",
+      "angle": -90
+     },
+     {
+      "id": "bottom",
+      "angle": 90
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -32,
+      -5
+     ],
+     [
+      32,
+      -5
+     ],
+     [
+      32,
+      5
+     ],
+     [
+      -32,
+      5
+     ]
+    ],
+    "color": [
+     0.74,
+     0.68,
+     0.52
+    ]
+   }
+  },
+  {
+   "id": "core:w2_ciws",
+   "label": "近防炮",
+   "material": "weapon",
+   "comment": "22 发/秒、弹重只有机炮的一半。打静止装甲基本挠不动，专职在半路把抛射榴弹打掉；带对空模式（X 切）。",
+   "draw": {
+    "polygon": [
+     [
+      -17,
+      -13
+     ],
+     [
+      17,
+      -13
+     ],
+     [
+      17,
+      13
+     ],
+     [
+      -17,
+      13
+     ]
+    ],
+    "color": [
+     0.55,
+     0.95,
+     0.85
+    ]
+   },
+   "sim": {
+    "abilities": [
+     {
+      "type": "weapon",
+      "bullet": "core:ciws_bullet",
+      "cooldown": 0.045,
+      "bullet_speed": 1200.0,
+      "spread_deg": 2.0,
+      "muzzle_offset": [
+       22,
+       0
+      ],
+      "can_aa": true,
+      "bullet_aa": "core:ciws_bullet_air"
+     }
+    ]
+   },
+   "wiring": {
+    "inputs": [
+     {
+      "id": "trigger",
+      "semantic": "fire"
+     }
+    ],
+    "outputs": [
+     {
+      "id": "muzzle",
+      "semantic": "muzzle_speed",
+      "shape": "point"
+     },
+     {
+      "id": "damaged",
+      "semantic": "damaged"
+     },
+     {
+      "id": "destroyed",
+      "semantic": "destroyed"
+     }
+    ]
+   }
+  },
+  {
+   "id": "core:w3_ciws_turret",
+   "label": "车尾近防塔",
+   "material": "weapon",
+   "comment": "自动拦截塔：近防炮 + 只认榴弹的火控。不扫雷达（不看阵营/视野），只抓飞行中的榴弹弹体，转到就开火。自动连发不制造噪声。探测范围要大于拦截弹射程：先看见、先转头，才有时间打。",
+   "mount": {
+    "ports": [
+     {
+      "id": "base",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -13,
+      -13
+     ],
+     [
+      13,
+      -13
+     ],
+     [
+      13,
+      13
+     ],
+     [
+      -13,
+      13
+     ]
+    ],
+    "color": [
+     0.5,
+     0.9,
+     0.8
+    ],
+    "barrel_len": 16.0,
+    "barrel_width": 5.0
+   },
+   "sim": {
+    "abilities": [
+     {
+      "type": "turret_ai",
+      "projectile_only": true,
+      "turret_mount": true,
+      "turret_rate_deg": 720.0,
+      "bullet": "core:ciws_bullet",
+      "bullet_air": "core:ciws_bullet_air",
+      "bullet_speed": 1500.0,
+      "faction": "player",
+      "makes_noise": false,
+      "fire_interval": 0.05,
+      "scan_radius": 900.0,
+      "scan_interval": 0.05,
+      "range_max": 900.0,
+      "spread_deg": 0.5,
+      "aim_tolerance_deg": 8.0,
+      "min_target_speed": 120.0,
+      "turn_kp": 18.0,
+      "turn_kd": 4.0,
+      "max_alpha": 900.0
+     }
+    ]
+   },
+   "wiring": {
+    "outputs": [
+     {
+      "id": "damaged",
+      "semantic": "damaged"
+     },
+     {
+      "id": "destroyed",
+      "semantic": "destroyed"
+     }
+    ]
+   }
+  },
+  {
+   "id": "core:wl1_link",
+   "label": "无线模块",
+   "material": "electric",
+   "comment": "通信件：质量故意做小，否则会把宿主质心拉偏，让本来对称的推进器出现净力矩。没有接地能力（grip 与 fallback_grip 都是 0），不该给悬浮件兜底摩擦。bank_size > 0 只表示这是一块无线模块。四个面都有口：它要能被装到车上、也能被拆下来（以前没有 mount，只能靠出厂时偷偷补一块，装配间里根本看不到它）。",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     },
+     {
+      "id": "top",
+      "angle": -90
+     },
+     {
+      "id": "bottom",
+      "angle": 90
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -12,
+      -10
+     ],
+     [
+      12,
+      -10
+     ],
+     [
+      12,
+      10
+     ],
+     [
+      -12,
+      10
+     ]
+    ],
+    "color": [
+     0.55,
+     0.85,
+     0.55
+    ]
+   },
+   "sim": {
+    "mass": 0.15,
+    "grip": 0.0,
+    "fallback_grip": 0.0,
+    "hp": 16.0,
+    "armor": 4.0,
+    "bank_size": 1,
+    "wireless_range": 620.0,
+    "abilities": [
+     {
+      "type": "wireless"
+     }
+    ]
+   }
+  },
+  {
+   "id": "core:jammer",
+   "label": "干扰机",
+   "material": "electric",
+   "comment": "电子战样板件（DESIGN §28.4/§28.5）：装上就在干扰，没有触发键，按 jam_power 常开并持续吃载具燃料，断油即停。噪声是全局的——它连自己人的链路一起压，所以是双刃剑。功率 0.35 的口径：半量程 0.50 → 0.15（延迟 361ms），贴脸 0.80 → 0.45。",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     },
+     {
+      "id": "top",
+      "angle": -90
+     },
+     {
+      "id": "bottom",
+      "angle": 90
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -16,
+      -13
+     ],
+     [
+      16,
+      -13
+     ],
+     [
+      16,
+      13
+     ],
+     [
+      -16,
+      13
+     ]
+    ],
+    "color": [
+     0.92,
+     0.55,
+     0.3
+    ]
+   },
+   "sim": {
+    "mass": 0.4,
+    "grip": 0.0,
+    "fallback_grip": 0.0,
+    "hp": 20.0,
+    "armor": 6.0,
+    "jam_power": 0.35
+   }
+  },
+  {
+   "id": "core:hacker",
+   "label": "黑客模块",
+   "material": "electric",
+   "comment": "电子战样板件（DESIGN §16 D11 / §28.4 · 阶段 41 资格口径）：**加强版无线模块**——强制配对 + 基本无线模块的功能全包（`bank_size > 0`，因此它同时是入侵链路的发起端、移动端的正常配对端、遥控端）。远程入侵的**发起凭证**：车上没有活的黑客模块，U 键建不了入侵链路；打瘫它，拔河当场散场。装在被入侵的一方时它是**反制强度**：守方回拽 0.6 + 0.8 = 1.4 > 攻方 0.8，硬推必输，得先打掉它。不做任何主动动作，不吃燃料。",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     },
+     {
+      "id": "top",
+      "angle": -90
+     },
+     {
+      "id": "bottom",
+      "angle": 90
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -15,
+      -15
+     ],
+     [
+      15,
+      -15
+     ],
+     [
+      15,
+      15
+     ],
+     [
+      -15,
+      15
+     ]
+    ],
+    "color": [
+     0.58,
+     0.46,
+     0.96
+    ]
+   },
+   "sim": {
+    "mass": 0.4,
+    "grip": 0.0,
+    "fallback_grip": 0.0,
+    "hp": 12.0,
+    "armor": 6.0,
+    "bank_size": 1,
+    "wireless_range": 620.0,
+    "abilities": [
+     {
+      "type": "wireless"
+     },
+     {
+      "type": "hacker",
+      "power": 0.8
+     }
+    ]
+   }
+  },
+  {
+   "id": "core:capture_unit",
+   "label": "捕获模块",
+   "material": "electric",
+   "comment": "捕获模块（0.0.6 demo_defs.capture_unit 原数值搬运）：**强制对接**专用的资格装置（F 把有核装配体焊上来）。和黑客模块长得像、机制同构，但用途不同：黑客做远程入侵（U），捕获只能贴身硬接（F，且必须让捕获模块自己的空闲面对准对方——can_force_dock 把关）。夺取锚点也归它：强制对接后 capture_anchor = 贴住对方的那块捕获模块。",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     },
+     {
+      "id": "top",
+      "angle": -90
+     },
+     {
+      "id": "bottom",
+      "angle": 90
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -15,
+      -15
+     ],
+     [
+      15,
+      -15
+     ],
+     [
+      15,
+      15
+     ],
+     [
+      -15,
+      15
+     ]
+    ],
+    "color": [
+     0.85,
+     0.55,
+     0.35
+    ]
+   },
+   "sim": {
+    "mass": 0.4,
+    "grip": 0.0,
+    "fallback_grip": 0.0,
+    "hp": 12.0,
+    "armor": 6.0,
+    "abilities": [
+     {
+      "type": "capture"
+     }
+    ]
+   }
+  },
+  {
+   "id": "core:osc_struggle",
+   "label": "震荡器（挣扎靶）",
+   "material": "machine",
+   "comment": "电子战/回收手测脚手架：装一台往复震荡能力（0.0.6 hostile_oscillator 同款数值）——它没有输入口，完全不听任何人的油门，这正是\"没被制服\"的样子：被富尔顿钩住后它带着整车上下晃，挣扎越凶回收窗口的结算越有利。能力随模块一起停摆：打瘫/打掉它就不晃了。",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     },
+     {
+      "id": "top",
+      "angle": -90
+     },
+     {
+      "id": "bottom",
+      "angle": 90
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -10,
+      -10
+     ],
+     [
+      10,
+      -10
+     ],
+     [
+      10,
+      10
+     ],
+     [
+      -10,
+      10
+     ]
+    ],
+    "color": [
+     0.86,
+     0.36,
+     0.34
+    ]
+   },
+   "sim": {
+    "mass": 0.5,
+    "grip": 0.0,
+    "fallback_grip": 0.0,
+    "hp": 20.0,
+    "armor": 6.0,
+    "abilities": [
+     {
+      "type": "oscillate",
+      "force": 1400.0,
+      "period": 2.2
+     }
+    ]
+   }
+  },
+  {
+   "id": "core:s1_aim",
+   "label": "瞄准模块",
+   "comment": "信号路由测试件：自身不参与物理，只提供信号口。输入瞄准点，两个 steer 输出口一正一反。它只把瞄准点与车头的夹角换算成舵量，不碰角速度。",
+   "draw": {
+    "polygon": [
+     [
+      -22,
+      -18
+     ],
+     [
+      22,
+      -18
+     ],
+     [
+      22,
+      18
+     ],
+     [
+      -22,
+      18
+     ]
+    ],
+    "color": [
+     0.72,
+     0.55,
+     0.95
+    ]
+   },
+   "sim": {
+    "mass": 1.0,
+    "grip": 60.0,
+    "hp": 22.0,
+    "armor": 6.0,
+    "abilities": [
+     {
+      "type": "mouse_aim",
+      "full_deg": 5.0,
+      "deadzone_deg": 1.0
+     }
+    ]
+   },
+   "wiring": {
+    "inputs": [
+     {
+      "id": "aim",
+      "semantic": "aim_point",
+      "shape": "point"
+     }
+    ],
+    "outputs": [
+     {
+      "id": "cw",
+      "semantic": "steer",
+      "shape": "level"
+     },
+     {
+      "id": "ccw",
+      "semantic": "steer",
+      "shape": "level"
+     }
+    ]
+   }
+  },
+  {
+   "id": "core:r1_radar",
+   "label": "雷达",
+   "material": "electric",
+   "comment": "输入瞄准点（默认鼠标），输出锁定目标或透传瞄准点。输出语义与输入相同，所以瞄准模块的 aim 能直接接雷达的 target。",
+   "draw": {
+    "polygon": [
+     [
+      -20,
+      -17
+     ],
+     [
+      20,
+      -17
+     ],
+     [
+      20,
+      17
+     ],
+     [
+      -20,
+      17
+     ]
+    ],
+    "color": [
+     0.35,
+     0.85,
+     0.88
+    ]
+   },
+   "sim": {
+    "mass": 1.0,
+    "grip": 60.0,
+    "hp": 20.0,
+    "armor": 6.0,
+    "abilities": [
+     {
+      "type": "radar"
+     }
+    ]
+   },
+   "wiring": {
+    "inputs": [
+     {
+      "id": "aim",
+      "semantic": "aim_point",
+      "shape": "point"
+     },
+     {
+      "id": "muzzle",
+      "semantic": "muzzle_speed",
+      "shape": "point",
+      "default": "none"
+     }
+    ],
+    "outputs": [
+     {
+      "id": "target",
+      "semantic": "aim_point",
+      "shape": "point"
+     },
+     {
+      "id": "locked",
+      "semantic": "fire",
+      "shape": "level"
+     }
+    ]
+   }
+  },
+  {
+   "id": "core:r2_radar_lead",
+   "label": "提前量雷达",
+   "base": "core:r1_radar",
+   "comment": "同一个模块，只是打开了提前量：输出点变成子弹飞到时会到哪，横穿目标才打得中；静止目标结果不变。",
+   "draw": {
+    "color": [
+     0.3,
+     0.62,
+     0.95
+    ]
+   },
+   "ability": {
+    "type": "radar",
+    "lead": true
+   }
+  },
+  {
+   "id": "core:hull_hover",
+   "label": "T-004 悬浮底盘（气垫）",
+   "comment": "照抄 game/prefabs/demo_defs.gd::slipper()（v0.0.6 已有的悬浮载具）：车身 52×34、质量 2.0、hp 80、grip 0（无抓地 = 气垫滑行，矮障碍对它只是地面纹理）、四喷口 520 差速。chassis=hover 同时决定三件事：视线起点 34（EYE_HOVER）、命中区间 [车顶−20, 车顶]（车下有悬浮间隙）、比履带/轮式（20）高 14——所以台面/沟底阴影里它更容易露出。",
+   "material": "armor",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     },
+     {
+      "id": "top",
+      "angle": -90
+     },
+     {
+      "id": "bottom",
+      "angle": 90
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -26,
+      -17
+     ],
+     [
+      26,
+      -17
+     ],
+     [
+      26,
+      17
+     ],
+     [
+      -26,
+      17
+     ]
+    ],
+    "color": [
+     0.62,
+     0.55,
+     0.85
+    ]
+   },
+   "sim": {
+    "chassis": "hover",
+    "grip": 0.0,
+    "mass": 2.0,
+    "hp": 80.0,
+    "is_core": true,
+    "thrusters": [
+     {
+      "offset": [
+       0,
+       -15
+      ],
+      "direction": [
+       1,
+       0
+      ],
+      "max_force": 520.0,
+      "side": "left"
+     },
+     {
+      "offset": [
+       0,
+       15
+      ],
+      "direction": [
+       1,
+       0
+      ],
+      "max_force": 520.0,
+      "side": "right"
+     },
+     {
+      "offset": [
+       0,
+       -15
+      ],
+      "direction": [
+       -1,
+       0
+      ],
+      "max_force": 416.0,
+      "side": "left",
+      "reverse": true
+     },
+     {
+      "offset": [
+       0,
+       15
+      ],
+      "direction": [
+       -1,
+       0
+      ],
+      "max_force": 416.0,
+      "side": "right",
+      "reverse": true
+     }
+    ]
+   },
+   "wiring": {
+    "inputs": [
+     {
+      "id": "drive",
+      "semantic": "throttle"
+     },
+     {
+      "id": "turn",
+      "semantic": "steer"
+     }
+    ],
+    "outputs": [
+     {
+      "id": "damaged",
+      "semantic": "damaged"
+     },
+     {
+      "id": "destroyed",
+      "semantic": "destroyed"
+     }
+    ]
+   }
+  },
+  {
+   "id": "core:m4_fuel",
+   "label": "燃料箱",
+   "material": "engine",
+   "comment": "DESIGN §17：没有任何能力的结构件，唯一职责是存量燃料。容量按满推续航秒数记（fuel_seconds），满推烧 0.7 秒油/秒（油耗 0.25x+0.45x²）。有血有甲可被打爆——打掉油箱 = 整车断油（§17 定稿，不给还能转的例外）。无端口：不作为结构挂点，靠紧贴几何回退相连。",
+   "draw": {
+    "polygon": [
+     [
+      -18,
+      -15
+     ],
+     [
+      18,
+      -15
+     ],
+     [
+      18,
+      15
+     ],
+     [
+      -18,
+      15
+     ]
+    ],
+    "color": [
+     0.92,
+     0.74,
+     0.28
+    ]
+   },
+   "sim": {
+    "mass": 1.6,
+    "armor": 18.0,
+    "hp": 40.0,
+    "fuel_seconds": 90.0
+   }
+  },
+  {
+   "id": "core:m2_plate",
+   "label": "装甲板",
+   "material": "armor",
+   "comment": "DESIGN §17 附带件：40×40 纯结构板，大质量高装甲（配重/护甲两用）。无端口：靠紧贴几何回退相连。阶段 55-7 重载对比车用它。",
+   "draw": {
+    "polygon": [
+     [
+      -20,
+      -20
+     ],
+     [
+      20,
+      -20
+     ],
+     [
+      20,
+      20
+     ],
+     [
+      -20,
+      20
+     ]
+    ],
+    "color": [
+     0.48,
+     0.52,
+     0.58
+    ]
+   },
+   "sim": {
+    "mass": 1.5,
+    "armor": 80.0,
+    "hp": 50.0
+   }
+  }
+ ]
 }

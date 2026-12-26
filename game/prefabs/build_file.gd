@@ -107,7 +107,7 @@ static func validate(data: Dictionary) -> String:
 			return "modules 第 %d 条缺 pos（[x, y]）" % i
 		if not (m.get("rot", 0.0) is float or m.get("rot", 0.0) is int):
 			return "modules 第 %d 条的 rot 不是数字" % i
-		var d = ModuleDefsScript.get_module(mid, {}, -1, _mirror_of(m))
+		var d = ModuleDefsScript.get_module(mid, m.get("overrides", {}), -1, _mirror_of(m))
 		if d == null:
 			return "modules 第 %d 条的模块 %s 造不出来" % [i, String(mid)]
 		var mate = m.get("mate", null)
@@ -174,7 +174,7 @@ static func load_build(name: String, faction: int = Types.Faction.PLAYER) -> Dic
 		var m: Dictionary = mods[i]
 		var role := String(m.get("role", ""))
 		var def: ModuleDef = ModuleDefsScript.get_module(
-			StringName(String(m.get("module", ""))), {}, faction, _mirror_of(m))
+			StringName(String(m.get("module", ""))), m.get("overrides", {}), faction, _mirror_of(m))
 		if def == null:
 			push_error("[build] %s 的模块造不出来，整台车跳过" % rel_path(name))
 			return {}

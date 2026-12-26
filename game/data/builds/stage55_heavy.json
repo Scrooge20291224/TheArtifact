@@ -1,0 +1,12 @@
+{
+ "schema": 1,
+ "label": "S5 燃料重载车（+2 装甲板）",
+ "comment": "TESTPLAN 阶段 55-7 重载对比车：与 stage55_light 同款底盘同油箱，车顶多挂 2 块 40×40 装甲板（m2_plate，质量 +3.0）。同油门比轻载明显更慢 = 验收通过。主菜单下拉选本车进关对比。",
+ "vision": 1500,
+ "modules": [
+  {"module": "core:hull_track", "role": "hull", "pos": [0, 0], "rot": 0},
+  {"module": "core:m4_fuel", "pos": [0, -32], "rot": 0, "overrides": {"fuel_seconds": 15.0}},
+  {"module": "core:m2_plate", "pos": [-22, -67], "rot": 0},
+  {"module": "core:m2_plate", "pos": [22, -67], "rot": 0}
+ ]
+}

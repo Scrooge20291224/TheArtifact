@@ -1,90 +1,114 @@
 {
-	"schema": 1,
-	"comment": "NPC 表：一个 NPC = 开什么载具（见 vehicles.json）+ 用哪套 AI（预制枚举，写在 content/prefabs/level_loader.gd 的 AI 注册表里）+ 跟玩家什么关系。位置与朝向不在这里，在 level.json。",
-	"ai_kinds": ["hunter", "static", "idle"],
-	"relations": ["hostile", "friendly", "neutral"],
-	"npcs": [
-		{
-			"id": "hunter_scout",
-			"label": "S-1 侦察车（猎手）",
-			"vehicle": "scout",
-			"ai": "hunter",
-			"relation": "hostile"
-		},
-		{
-			"id": "hunter_ifv",
-			"label": "I-3 步战车（猎手）",
-			"vehicle": "ifv",
-			"ai": "hunter",
-			"relation": "hostile"
-		},
-		{
-			"id": "hunter_mbt",
-			"label": "M-7 主战坦克（猎手）",
-			"vehicle": "mbt",
-			"ai": "hunter",
-			"relation": "hostile"
-		},
-		{
-			"id": "hunter_spg",
-			"label": "H-9 自行火炮（猎手）",
-			"vehicle": "spg",
-			"ai": "hunter",
-			"relation": "hostile"
-		},
-		{
-			"id": "hunter_aa",
-			"label": "A-5 防空车（猎手）",
-			"vehicle": "aa",
-			"ai": "hunter",
-			"relation": "hostile"
-		},
-		{
-			"id": "hunter_bulwark",
-			"label": "B-2 突击车（猎手）",
-			"vehicle": "bulwark",
-			"ai": "hunter",
-			"relation": "hostile"
-		},
-		{
-			"id": "probe_hover",
-			"label": "悬浮靶车（静止 · 敌对）",
-			"comment": "观察测试专用：单模块悬浮底盘（core:hull_hover），静止不还手，用来验证\"高载具在阴影中暴露\"——车心在沟底/坑底阴影里，车顶 34 比履带/轮式高 14，会从阴影里露出（fog 挖亮）。",
-			"module": "core:hull_hover",
-			"ai": "static",
-			"relation": "hostile"
-		},
-		{
-			"id": "pull_target",
-			"label": "拔河靶车（静止 · 敌对）",
-			"comment": "电子战手测脚手架（TESTPLAN 57-D）：player_demo 出厂清单 = 有核 + core:wl1_link，正好构成一条能入侵的链路。静止不还手、不移动，只当 U/K 的靶子。",
-			"vehicle": "player_demo",
-			"ai": "static",
-			"relation": "hostile"
-		},
-		{
-			"id": "relay_drone",
-			"label": "中继子机（静止 · 敌对）",
-			"comment": "电子战手测脚手架（TESTPLAN 57-F7）：relay_drone 载具 = drone_hull 核心 + core:wl1_link，没有武器。关卡里用 missing:[0] 把子机去核成单块无主天线（2026-12-25 用户定音：有核 = 有人在驾驶，无人机无核），用 pair_with 跟锚点车（pull_target，有核有人敌车）正常配对——正常配对只连无核游离体，构成 0.0.6 B3 链的物理腿：玩家 U/K 夺下子机天线 → 跳板入侵锚点车。",
-			"vehicle": "relay_drone",
-			"ai": "static",
-			"relation": "hostile"
-		},
-		{
-			"id": "e7_orphan_target",
-			"label": "EMP 靶车（静止 · 敌对）",
-			"comment": "EMP/对接手测靶（TESTPLAN 57-H）：hull 核心 → hacker → wl1_link 竖链，静止不还手。EMP 打满中间块验游离片段对接（F + emp_dock），打满核心验无核散件常规对接（F）。",
-			"vehicle": "e7_orphan_target",
-			"ai": "static",
-			"relation": "hostile"
-		},
-		{
-			"id": "e9_struggle_target",
-			"label": "挣扎靶车（静止 · 敌对）",
-			"comment": "富尔顿手测靶（TESTPLAN 57-I）：demo_hull + 震荡器，静止不还手，但被富尔顿钩住后带整车上下晃——窗口内挣扎折算进回收结算。",
-			"vehicle": "e9_struggle_target",
-			"ai": "static",
-			"relation": "hostile"
-		}
-	]
+ "schema": 1,
+ "comment": "NPC 表：一个 NPC = 开什么载具（见 vehicles.json）+ 用哪套 AI（预制枚举，写在 content/prefabs/level_loader.gd 的 AI 注册表里）+ 跟玩家什么关系。位置与朝向不在这里，在 level.json。",
+ "ai_kinds": [
+  "hunter",
+  "static",
+  "idle"
+ ],
+ "relations": [
+  "hostile",
+  "friendly",
+  "neutral"
+ ],
+ "npcs": [
+  {
+   "id": "hunter_scout",
+   "label": "S-1 侦察车（猎手）",
+   "vehicle": "scout",
+   "ai": "hunter",
+   "relation": "hostile"
+  },
+  {
+   "id": "hunter_ifv",
+   "label": "I-3 步战车（猎手）",
+   "vehicle": "ifv",
+   "ai": "hunter",
+   "relation": "hostile"
+  },
+  {
+   "id": "hunter_mbt",
+   "label": "M-7 主战坦克（猎手）",
+   "vehicle": "mbt",
+   "ai": "hunter",
+   "relation": "hostile"
+  },
+  {
+   "id": "hunter_spg",
+   "label": "H-9 自行火炮（猎手）",
+   "vehicle": "spg",
+   "ai": "hunter",
+   "relation": "hostile"
+  },
+  {
+   "id": "hunter_aa",
+   "label": "A-5 防空车（猎手）",
+   "vehicle": "aa",
+   "ai": "hunter",
+   "relation": "hostile"
+  },
+  {
+   "id": "hunter_bulwark",
+   "label": "B-2 突击车（猎手）",
+   "vehicle": "bulwark",
+   "ai": "hunter",
+   "relation": "hostile"
+  },
+  {
+   "id": "probe_hover",
+   "label": "悬浮靶车（静止 · 敌对）",
+   "comment": "观察测试专用：单模块悬浮底盘（core:hull_hover），静止不还手，用来验证\"高载具在阴影中暴露\"——车心在沟底/坑底阴影里，车顶 34 比履带/轮式高 14，会从阴影里露出（fog 挖亮）。",
+   "module": "core:hull_hover",
+   "ai": "static",
+   "relation": "hostile"
+  },
+  {
+   "id": "pull_target",
+   "label": "拔河靶车（静止 · 敌对）",
+   "comment": "电子战手测脚手架（TESTPLAN 57-D）：player_demo 出厂清单 = 有核 + core:wl1_link，正好构成一条能入侵的链路。静止不还手、不移动，只当 U/K 的靶子。",
+   "vehicle": "player_demo",
+   "ai": "static",
+   "relation": "hostile"
+  },
+  {
+   "id": "relay_drone",
+   "label": "中继子机（静止 · 敌对）",
+   "comment": "电子战手测脚手架（TESTPLAN 57-F7）：relay_drone 载具 = drone_hull 核心 + core:wl1_link，没有武器。关卡里用 missing:[0] 把子机去核成单块无主天线（2026-12-25 用户定音：有核 = 有人在驾驶，无人机无核），用 pair_with 跟锚点车（pull_target，有核有人敌车）正常配对——正常配对只连无核游离体，构成 0.0.6 B3 链的物理腿：玩家 U/K 夺下子机天线 → 跳板入侵锚点车。",
+   "vehicle": "relay_drone",
+   "ai": "static",
+   "relation": "hostile"
+  },
+  {
+   "id": "e7_orphan_target",
+   "label": "EMP 靶车（静止 · 敌对）",
+   "comment": "EMP/对接手测靶（TESTPLAN 57-H）：hull 核心 → hacker → wl1_link 竖链，静止不还手。EMP 打满中间块验游离片段对接（F + emp_dock），打满核心验无核散件常规对接（F）。",
+   "vehicle": "e7_orphan_target",
+   "ai": "static",
+   "relation": "hostile"
+  },
+  {
+   "id": "e9_struggle_target",
+   "label": "挣扎靶车（静止 · 敌对）",
+   "comment": "富尔顿手测靶（TESTPLAN 57-I）：demo_hull + 震荡器，静止不还手，但被富尔顿钩住后带整车上下晃——窗口内挣扎折算进回收结算。",
+   "vehicle": "e9_struggle_target",
+   "ai": "static",
+   "relation": "hostile"
+  },
+  {
+   "id": "s56_watcher_a",
+   "label": "S5-6 视野敌车 A（纵墙北侧）",
+   "comment": "TESTPLAN 阶段 56 敌人视野手测车：单模块履带底盘（无炮塔、车体不开火），hunter AI 只用与玩家同一组的单射线感知——看见就靠近、进停距刹住、看不见原地停。没有记忆追踪。",
+   "module": "core:hull_track",
+   "ai": "hunter",
+   "relation": "hostile"
+  },
+  {
+   "id": "s56_watcher_b",
+   "label": "S5-6 视野敌车 B（纵墙南侧）",
+   "comment": "TESTPLAN 阶段 56 敌人视野手测车：单模块履带底盘（无炮塔、车体不开火），hunter AI 只用与玩家同一组的单射线感知——看见就靠近、进停距刹住、看不见原地停。没有记忆追踪。",
+   "module": "core:hull_track",
+   "ai": "hunter",
+   "relation": "hostile"
+  }
+ ]
 }

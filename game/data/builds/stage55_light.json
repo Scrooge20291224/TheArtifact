@@ -1,0 +1,10 @@
+{
+ "schema": 1,
+ "label": "S5 燃料轻载车",
+ "comment": "TESTPLAN 阶段 55 手测车（轻载基准）：履带底盘 + 15 秒油箱（overrides.fuel_seconds=15，满推烧 0.7 秒油/秒 → 满推约 21 秒见底，对表 55-4）。油箱无端口，靠紧贴 pos 几何回退相连（build 不给 mate）。重载对比车见 stage55_heavy.json，主菜单下拉切换。",
+ "vision": 1500,
+ "modules": [
+  {"module": "core:hull_track", "role": "hull", "pos": [0, 0], "rot": 0},
+  {"module": "core:m4_fuel", "pos": [0, -32], "rot": 0, "overrides": {"fuel_seconds": 15.0}}
+ ]
+}

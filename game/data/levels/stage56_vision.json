@@ -1,0 +1,22 @@
+{
+ "schema": 1,
+ "comment": "S5 敌人视野手测场（TESTPLAN 阶段 56，DESIGN §19.4）：出生点 (0,0)，正前方 x=520 一道 40×560 纵墙（可破坏墙 hp160，墙高 40）把两台敌车隔开；敌车 (900,∓300) 各一台单模块履带底盘面朝 -X（face=center 车头朝原点），hunter AI 车体不开火、无炮塔；两角 (760,±520) 各一块 40×160 竖墙掩体。验收对表：56-1 F9 单射线（绿通红挡）；56-2 墙后两车不动（不隔墙追人）；56-3 开到 y≈-400 露出墙端头 → 北侧车转向靠近；56-4 退回墙后它当帧停住（无记忆追踪）；56-5 靠近到约 300 刹住不压不抖；56-6 它能读全局表但不能凭空知道你的实时位置；56-7 车头始终指向你（斜着不绕大圈）。",
+ "id": "stage56_vision",
+ "label": "S5 · 敌人视野手测",
+ "mode": "freeplay",
+ "regions": [
+  {"material": "ground", "rect": [-1200, -900, 2400, 1800]},
+  {"material": "wall_boundary", "rect": [-1200, -900, 2400, 40]},
+  {"material": "wall_boundary", "rect": [-1200, 860, 2400, 40]},
+  {"material": "wall_boundary", "rect": [-1200, -900, 40, 1800]},
+  {"material": "wall_boundary", "rect": [1160, -900, 40, 1800]},
+  {"material": "player_spawn", "rect": [-1100, -150, 240, 300]},
+  {"material": "wall", "rect": [500, -280, 40, 560], "height": 40},
+  {"material": "wall", "rect": [740, -600, 40, 160], "height": 40},
+  {"material": "wall", "rect": [740, 440, 40, 160], "height": 40}
+ ],
+ "npcs": [
+  {"npc": "s56_watcher_a", "pos": [900, -300], "face": "center"},
+  {"npc": "s56_watcher_b", "pos": [900, 300], "face": "center"}
+ ]
+}

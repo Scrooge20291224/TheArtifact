@@ -862,6 +862,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				_hint = "解除对接已由内容层屏蔽（当前 demo 不提供；引擎保留）"
 			else:
 				_try_undock()
+		elif k.physical_keycode == KEY_5 or k.keycode == KEY_5:
+			# 阶段 55-6 测试键：加满燃料（§17 本轮不做补给点，测试用 5 键）。
+			if is_instance_valid(sim.player_assembly):
+				sim.player_assembly.refuel()
+				_hint = "燃料已加满"
 		elif k.physical_keycode == KEY_ESCAPE or k.keycode == KEY_ESCAPE:
 			InputSourcesScript.mouse_fire_held = false
 			get_tree().change_scene_to_file(MENU_SCENE)
