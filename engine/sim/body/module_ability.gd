@@ -6,6 +6,61 @@ extends RefCounted
 ## 装配体不复制能力，只持有"能力对象 + 对应模块"的配对，
 ## 调用时把整车状态和该模块一起传进来，所以能力里始终能读到模块自身的位置/速度。
 
+## 地形高度/底盘查询的唯一来源（静态共用段需要它）。
+const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
+
+
+# ---------------------------------------------------------------- 多家共用的静态实现
+#
+# 能力对象是 def 级共享的（一个 def 一份实例），所以这些"纯函数"性质的公共段
+# 放基类静态，全体系一处实现、子类裸名即可调用——而不是每家抄一份。
+
+## 出膛眼高：发射车心地表 + 底盘身高。直射剖面与榴弹解算同一条
+## （与 combat_service 出膛 altitude 同源），Weapon/Howitzer/TurretAI 共用。
+static func muzzle_eye_z(body) -> float:
+	return TerrainRulesScript.height_at(body.nature, body.global_position) \
+		+ TerrainRulesScript.chassis_eye(body.chassis)
+
+
+## 直射水平弹速：3D 弹速沿 (z0→z1, aim_dist) 剖面的水平分量。
+static func shot_vh(speed: float, z0: float, z1: float, aim_dist: float) -> float:
+	return speed * cos(atan2(z1 - z0, aim_dist))
+
+
+## 误差 → 舵量（MouseAim / Goto / UavDrive 三家同一条）：
+## 死区外按比例给，贴近时给一个小的起步值；damping > 0 时叠加 ω 阻尼。
+static func steer_value(err: float, body, deadzone_deg: float, full_deg: float,
+		min_output: float, damping: float) -> float:
+	var mag := absf(err)
+	if mag < deg_to_rad(deadzone_deg):
+		return 0.0
+	var v := clampf(
+		inverse_lerp(deg_to_rad(deadzone_deg), deg_to_rad(full_deg), mag), 0.0, 1.0
+	)
+	v = lerpf(min_output, 1.0, v)
+	var s := signf(err) * v
+	if damping > 0.0:
+		s -= body.angular_velocity * damping
+	return s
+
+
+## 目标位姿 → 力与力矩的公共落段。PoseServo / ShieldRail / HingeArm 三家
+## 同一机制（各自注释都承认"与盾同一套口径"）：限幅位置环 + 姿态环。
+static func servo_force(body, a_cmd: Vector2, max_accel: float) -> void:
+	body.apply_central_force(a_cmd.limit_length(max_accel) * body.mass)
+
+
+static func servo_torque(body, rot_target: float, host_w: float,
+		k_theta: float, k_omega: float, max_alpha: float) -> void:
+	var err: float = wrapf(rot_target - body.rotation, -PI, PI)
+	var alpha: float = k_theta * err + k_omega * (host_w - body.angular_velocity)
+	body.apply_torque(clampf(alpha, -max_alpha, max_alpha) * body.inertia)
+
+
+## ω × r 的二维写法（逆时针为正）。目标点锁在宿主上时，目标速度 = 宿主速度 + 本项。
+static func spin(r: Vector2, w: float) -> Vector2:
+	return Vector2(-w * r.y, w * r.x)
+
 ## 是否"自带动力源"：不看整车输入，按自己的节律动作。
 ## 强制对接焊上来的模块归它的核心管，一律不登记吃本车输入的推进器与武器；
 ## 只有这一类会放行——它还在按自己核心的意志挣扎，正是"没被制服"的样子。

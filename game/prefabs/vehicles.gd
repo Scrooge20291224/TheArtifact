@@ -21,7 +21,7 @@ extends RefCounted
 ##   var p := VehiclePrefabs.get_prefab(&"mbt")
 ##   var asm := bake.spawn_component(p["specs"])
 ##   var ai := VisionAI.new(); ai.setup(asm, player, rects)
-##   ai.add_turret(VehiclePrefabs.turret_of(asm, p["turret_index"]))
+##   ai.add_turret(VehiclePrefabs.turret_of(asm, p["turret_index"]))  # 传模块
 
 ## 相对内容根（`content/`）的路径：外部同名文件优先，由 ContentResolver 决定从哪读。
 const DATA_PATH := "data/units/vehicles.json"
@@ -68,13 +68,16 @@ static func get_prefab(id: StringName, faction: int = Types.Faction.HOSTILE) -> 
 	return _build(_db[key], faction)
 
 
-## 从已烘焙的装配体里取出炮塔能力（喂给 VisionAI.add_turret）。
+## 从已烘焙的装配体里取出炮塔**模块**（喂给 VisionAI.add_turret）。
+## 传模块不传能力：能力实例是 def 级共享的，逐实体目标必须落在模块状态里，
+## 否则两座同 def 炮塔会被一个共享字段绑成"永远打同一个目标"。
 static func turret_of(asm, turret_index: int):
 	if not is_instance_valid(asm) or turret_index < 0 or turret_index >= asm.modules.size():
 		return null
-	for ab in asm.modules[turret_index].def.abilities:
+	var m = asm.modules[turret_index]
+	for ab in m.def.abilities:
 		if ab is Abilities.TurretAI:
-			return ab
+			return m
 	return null
 
 

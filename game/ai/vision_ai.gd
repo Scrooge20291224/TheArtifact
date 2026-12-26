@@ -48,17 +48,19 @@ var weapon_range := 620.0
 ## 扣扳机允许的朝向误差（度），比 `align_tolerance` 更紧
 var fire_align_deg := 7.0
 
-## 炮塔（TurretAI 能力引用）。车体与炮口解耦：
+## 炮塔（带 TurretAI 能力的**模块**）。车体与炮口解耦：
 ## 车头只负责"往哪开"，视野仍由车体正前方决定；炮塔可以单独转过来瞄准。
-## 看见目标时把 target 喂给它们，看不见就清空——没有记忆追踪。
+## 看见目标时把目标写进各模块自己的状态，看不见就清空——没有记忆追踪。
+## 传模块不传能力：能力实例 def 级共享，逐实体目标只能落模块状态
+## （TurretAI.tick 读 &"turret_target"），两座同 def 炮塔才各打各的。
 ## 炮塔自己管转速、射界、冷却与开火，AI 只做一件事：告诉它"现在能看见谁"。
 var turrets: Array = []
 
 
-## 挂一门炮塔（传 `TurretAI` 能力本身，不是模块）。
-func add_turret(t) -> void:
-	if t != null:
-		turrets.append(t)
+## 挂一门炮塔（传带 `TurretAI` 能力的模块）。
+func add_turret(m) -> void:
+	if m != null:
+		turrets.append(m)
 
 var perception = null
 var sees_target := false
@@ -146,5 +148,5 @@ func _perceive() -> void:
 		sees_target = true
 	# 炮塔跟随同一条"看见/看不见"的开关：车头看到哪，炮塔才允许打哪。
 	for t in turrets:
-		if t != null:
-			t.target = target if sees_target else null
+		if t != null and is_instance_valid(t):
+			t.set_state(&"turret_target", target if sees_target else null)

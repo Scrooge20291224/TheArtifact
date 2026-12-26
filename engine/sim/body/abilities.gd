@@ -34,13 +34,16 @@ class Oscillate extends ModuleAbility:
 	var force := 1400.0
 	## 一个完整来回的时长（秒）
 	var period := 2.2
-	var phase := 0.0
 
 	func _init() -> void:
 		self_driven = true
 
-	func tick(body, _module, delta: float) -> void:
-		phase = fposmod(phase + delta / maxf(period, 0.01), 1.0)
+	func tick(body, module, delta: float) -> void:
+		# 相位在模块私有状态里：def 会被多个模块共用，两台同 def 振荡件
+		# 不该被共享实例绑成同步摆
+		var phase: float = fposmod(
+			float(module.get_state(&"osc_phase", 0.0)) + delta / maxf(period, 0.01), 1.0)
+		module.set_state(&"osc_phase", phase)
 		var wave: float = sin(phase * TAU)
 		body.apply_central_force(axis.normalized() * force * wave)
 
@@ -595,21 +598,23 @@ class Gait extends ModuleAbility:
 	var trough := 0.35
 	## 只脉冲这些通道；转向用的差速通道保持平滑
 	var pulsed_channels: Array = [ModuleDef.CH_FORWARD, ModuleDef.CH_STRAFE]
-	## 0..1 的步态相位。松开按键时冻结在这里，下次按下接着走。
-	var phase := 0.0
 
-	func tick(body, _module, delta: float) -> void:
+	func tick(body, module, delta: float) -> void:
 		if body == null or not body.controlled:
 			return
 		# 步态相位只看**这块模块自己的**平移轴
-		var ax: Dictionary = body.module_axes(_module)
+		var ax: Dictionary = body.module_axes(module)
 		# 只有真的在平移时才推进相位：停住时相位不动，等于"记住蹬到哪一步了"
 		if absf(ax["throttle"]) > 0.05 or absf(ax["strafe"]) > 0.05:
-			phase = fposmod(phase + delta / maxf(period, 0.01), 1.0)
+			var phase: float = fposmod(
+				float(module.get_state(&"gait_phase", 0.0)) + delta / maxf(period, 0.01), 1.0)
+			module.set_state(&"gait_phase", phase)
 
-	func thrust_multiplier(_body, _module, spec) -> float:
+	func thrust_multiplier(_body, module, spec) -> float:
 		if not pulsed_channels.has(spec.channel):
 			return 1.0
+		# 相位在模块私有状态里：def 共享，两条腿不该被共享实例绑成同步蹬地
+		var phase: float = float(module.get_state(&"gait_phase", 0.0)) if module != null else 0.0
 		return lerpf(peak, trough, phase)
 
 
@@ -724,6 +729,8 @@ class Weapon extends ModuleAbility:
 	## 两种模式的差别在**瞄准高度剖面**——对空瞄向 (瞄准点, H_SKY)、对地瞄向
 	## 瞄准点的地表高度；拦截看弹体间的高度容差，不再看物理层。
 	## bullet_def_aa 仍可换弹种（外观/参数差异化），为空则只切模式。
+	## 运行档位在模块状态 `aa_mode` 里（X 是逐模块按的，def 共享的两挺枪
+	## 不该被一个开关一起翻）；本字段只是内容层可预置的默认档位。
 	var can_aa := false
 	var aa := false
 	## 对空模式下使用的弹种。为空时切换只改状态、弹种不变（等于没接对空弹）。
@@ -737,15 +744,21 @@ class Weapon extends ModuleAbility:
 	## X 切换对空/对地。没有 can_aa 的武器按了不响应，返回 false 让提示行说明原因。
 	## 单模式武器（只有榴弹模式的炮、没接对空弹的枪）就是"只有一种模式不能切换"
 	## 的那一类：can_aa 不开，X 对它没有意义。
-	func trigger(_body, _module, key: int) -> bool:
+	func trigger(_body, module, key: int) -> bool:
 		if key != KEY_X or not can_aa:
 			return false
-		aa = not aa
+		module.set_state(&"aa_mode", not mode_aa(module))
 		return true
 
+	## 这块模块当前的对空/对地档位。状态优先，缺省回落 def 预置。
+	func mode_aa(module) -> bool:
+		if module != null:
+			return bool(module.get_state(&"aa_mode", aa))
+		return aa
+
 	## 当前模式实际打出去的弹种。
-	func current_bullet() -> ModuleDef:
-		if aa and bullet_def_aa != null:
+	func current_bullet(module = null) -> ModuleDef:
+		if mode_aa(module) and bullet_def_aa != null:
 			return bullet_def_aa
 		return bullet_def
 
@@ -759,7 +772,7 @@ class Weapon extends ModuleAbility:
 	func tick(body, module, delta: float) -> void:
 		var left: float = maxf(float(module.get_state(&"fire_cd", 0.0)) - delta, 0.0)
 		module.set_state(&"fire_cd", left)
-		var bdef: ModuleDef = current_bullet()
+		var bdef: ModuleDef = current_bullet(module)
 		if bdef == null or body.bus == null:
 			return
 		if not body.controlled:
@@ -795,7 +808,7 @@ class Weapon extends ModuleAbility:
 	## 3D 弹速 = bullet_speed 沿这条线：水平分量 = v0·cos(仰角)（2D 物理速度），
 	## 竖直分量交给弹体沿剖面推进。瞄准点不可用（AI 车 / headless）回落平飞
 	## ——旧行为，AI 炮不读玩家的鼠标。
-	func _shoot(body, _module, muzzle: Vector2, forward: Vector2, bdef: ModuleDef, faction: int) -> bool:
+	func _shoot(body, module, muzzle: Vector2, forward: Vector2, bdef: ModuleDef, faction: int) -> bool:
 		var recoil := Vector2.ZERO
 		# 弹丸不能从**同一个点**出膛：弹头自己是有碰撞体的，同点生成会当场互相压住，
 		# 而弹丸的结构血量极低（霰弹丸 hp 0.25），一碰就 disabled，伤害判定直接作废。
@@ -805,8 +818,7 @@ class Weapon extends ModuleAbility:
 		# 瞄准高度剖面：玩家 = 鼠标沿炮管轴的投影（与榴弹炮同一口径）；
 		# mouse_world 无限（AI / 探针）= 平飞，不偷真实鼠标。
 		var aim: Vector2 = body.mouse_world
-		var z0: float = TerrainRulesScript.height_at(body.nature, body.global_position) \
-			+ TerrainRulesScript.chassis_eye(body.chassis)
+		var z0: float = muzzle_eye_z(body)
 		var z1: float = z0
 		var v_h: float = bullet_speed
 		var aim_dist := 1.0
@@ -814,10 +826,9 @@ class Weapon extends ModuleAbility:
 			var dist: float = (aim - muzzle).dot(forward)
 			aim_dist = maxf(dist, 60.0)
 			var aim_point := muzzle + forward * aim_dist
-			z1 = Types.H_SKY if aa \
+			z1 = Types.H_SKY if mode_aa(module) \
 				else TerrainRulesScript.height_at(body.nature, aim_point)
-			var elev: float = atan2(z1 - z0, aim_dist)
-			v_h = bullet_speed * cos(elev)
+			v_h = shot_vh(bullet_speed, z0, z1, aim_dist)
 		for i in pellets:
 			var offset := 0.0
 			if pellets > 1:
@@ -831,7 +842,7 @@ class Weapon extends ModuleAbility:
 				v_h,
 				bdef,
 				faction,
-				body.fire_ignore(_module),
+				body.fire_ignore(module),
 				0.0,
 				z0, z1, aim_dist
 			)
@@ -959,8 +970,7 @@ class Howitzer extends Weapon:
 		# （与 combat_service 出膛 altitude 同源），落点地面取炮管轴上
 		# 投影瞄准点——弹实际沿这条线飞，增程/减程由这条线上的地面决定。
 		var nature = body.nature
-		var launch_z: float = TerrainRulesScript.height_at(nature, body.global_position) \
-			+ TerrainRulesScript.chassis_eye(body.chassis)
+		var launch_z: float = muzzle_eye_z(body)
 		var aim_point: Vector2 = muzzle + forward * dist
 		var h0: float = launch_z - TerrainRulesScript.height_at(nature, aim_point)
 		var theta: float = solve_elevation(dist, h0)
@@ -992,20 +1002,23 @@ class Laser extends ModuleAbility:
 	var muzzle_offset := Vector2(24.0, 0.0)
 	## 开关：墙体能不能挡住激光。开=终点截断到墙的最近边，关=穿过墙
 	var blocked_by_walls := true
-	var _beam = null
 
 	func tick(body, module, _delta: float) -> void:
 		# 扳机同样按这块模块自己的写入者读
 		var firing: bool = body.controlled and body.get_parent() != null \
 			and bool(body.module_axes(module)["fire"])
 		if not firing:
-			_clear()
+			_clear(module)
 			return
-		if _beam == null or not is_instance_valid(_beam):
-			_beam = DamageNature.beam(body.get_parent(), dps, Vector2(length, width), body.lifecycle)
-			_beam.owner_assembly = body
-			_beam.source_body = body
-			_beam.source_module = module
+		# 光束节点在模块私有状态里：def 共享，两台同 def 激光各画各的束，
+		# 一台停火不该把另一台的光束 free 掉
+		var beam = module.get_state(&"laser_beam", null)
+		if beam == null or not is_instance_valid(beam):
+			beam = DamageNature.beam(body.get_parent(), dps, Vector2(length, width), body.lifecycle)
+			beam.owner_assembly = body
+			beam.source_body = body
+			beam.source_module = module
+			module.set_state(&"laser_beam", beam)
 		var xf: Transform2D = body.global_transform * module.local_xform
 		var muzzle: Vector2 = xf * muzzle_offset
 		var forward: Vector2 = xf.basis_xform(Vector2.RIGHT).normalized()
@@ -1030,12 +1043,14 @@ class Laser extends ModuleAbility:
 				var hit: Dictionary = space.intersect_ray(query)
 				if not hit.is_empty():
 					far = hit["position"]
-		_beam.set_segment(muzzle, far, width)
+		beam.set_segment(muzzle, far, width)
 
-	func _clear() -> void:
-		if _beam != null and is_instance_valid(_beam):
-			_beam.queue_free()
-		_beam = null
+	func _clear(module) -> void:
+		var beam = module.get_state(&"laser_beam", null) if module != null else null
+		if beam != null and is_instance_valid(beam):
+			beam.queue_free()
+		if module != null:
+			module.set_state(&"laser_beam", null)
 
 
 ## UAV 行为脚本：不读任何输入，只按固定策略往油门口输出。
@@ -1145,19 +1160,13 @@ class UavDrive extends ModuleAbility:
 		var ahead := outward.rotated(deg_to_rad(lead_deg * orbit_dir))
 		return {"mode": &"orbit", "dist": dist, "aim": tpos + ahead * orbit_radius}
 
-	## 误差 → 舵量。与 MouseAim / Goto 同一套：死区外按比例给，贴近时给一个小的起步值。
+	## 误差 → 舵量。与 MouseAim / Goto 共用基类 `steer_value`（同一条实现）。
 	func _steer_to(body, aim: Vector2) -> float:
 		var to_aim: Vector2 = aim - (body.global_transform * body.center_of_mass)
 		if to_aim.length() < 1.0:
 			return 0.0
 		var err := angle_difference(body.get_control_forward().angle(), to_aim.angle())
-		var mag := absf(err)
-		if mag < deg_to_rad(deadzone_deg):
-			return 0.0
-		var v := clampf(
-			inverse_lerp(deg_to_rad(deadzone_deg), deg_to_rad(full_deg), mag), 0.0, 1.0
-		)
-		return signf(err) * lerpf(min_output, 1.0, v)
+		return steer_value(err, body, deadzone_deg, full_deg, min_output, 0.0)
 
 
 ## 鼠标瞄准转向：拿"质心 → 鼠标"的方向与车头朝向的夹角当误差，输出到 steer。
@@ -1201,18 +1210,8 @@ class MouseAim extends ModuleAbility:
 		if to_aim.length() < 1.0:
 			return 0.0
 		var err := angle_difference(body.get_control_forward().angle(), to_aim.angle())
-		var mag := absf(err)
-		if mag < deg_to_rad(deadzone_deg):
-			return 0.0
-		var v := clampf(
-			inverse_lerp(deg_to_rad(deadzone_deg), deg_to_rad(full_deg), mag), 0.0, 1.0
-		)
-		v = lerpf(min_output, 1.0, v)
-		var s := signf(err) * v
-		# D 项：正在朝目标方向转就收油，转过冲时反向收。
-		# 误差为正（要逆时针）而 ω 也为正（正在逆时针）时，减掉一部分舵量——正是阻尼。
-		if damping > 0.0:
-			s -= body.angular_velocity * damping
+		var s: float = steer_value(err, body, deadzone_deg, full_deg, min_output, damping)
+		# D 项已在共用实现里；两个输出口一正一反，只取自己那一侧
 		return maxf(s, 0.0) if port_id == pos_port else minf(s, 0.0)
 
 
@@ -1303,16 +1302,7 @@ class Goto extends ModuleAbility:
 			return _throttle_for(dist, radial, err)
 		if port_id != pos_port and port_id != neg_port:
 			return 0.0
-		var mag := absf(err)
-		if mag < deg_to_rad(deadzone_deg):
-			return 0.0
-		var v := clampf(
-			inverse_lerp(deg_to_rad(deadzone_deg), deg_to_rad(full_deg), mag), 0.0, 1.0
-		)
-		v = lerpf(min_output, 1.0, v)
-		var s := signf(err) * v
-		if damping > 0.0:
-			s -= body.angular_velocity * damping
+		var s: float = steer_value(err, body, deadzone_deg, full_deg, min_output, damping)
 		return maxf(s, 0.0) if port_id == pos_port else minf(s, 0.0)
 
 	## 油门：远处全推，进减速区把"剩余距离"折算成期望速度。
@@ -1340,8 +1330,6 @@ class Radar extends ModuleAbility:
 	var target_port: StringName = &"target"
 	## "锁定即开火"的输出口：锁着给 1、解锁给 0。武器 trigger 接上它就是自动炮台
 	var fire_port: StringName = &"locked"
-	## 锁定的是**模块**，不是装配体：目标被解除对接或单独打没时判定更准
-	var locked_module = null
 	## 输入不可用时给一个"正前方"的假目标，避免瞄准模块彻底没舵
 	var fallback_ahead := 150.0
 	## 火控提前量：锁定点不是"目标现在在哪"，而是"子弹飞到时会到哪"。
@@ -1363,28 +1351,39 @@ class Radar extends ModuleAbility:
 	var lead_accel := true
 	## 加速度上限：碰撞瞬间速度会跳变，不夹一下预测点会被甩出去
 	var max_lead_accel := 1500.0
-	var _last_v := Vector2.INF
-	var _accel := Vector2.ZERO
-	var _accel_frame := -1
-	var _accel_mod = null
+	## 迭代次数：加了提前量之后距离会变，距离又决定飞行时间，迭代两次足够收敛
+	var lead_iterations := 2
+
+	## 锁定与运动学快照都在**模块私有状态**里：def 共享，两台同 def 雷达
+	## 各锁各的，互不抢目标（与 UavDrive 同一条约定）。
+
+	## 当前锁定的模块（没有就 null）。
+	func locked_of(module):
+		return module.get_state(&"radar_lock", null) if module != null else null
+
+	func _set_lock(module, m) -> void:
+		module.set_state(&"radar_lock", m)
 
 	## 每帧只采样一次（同一个雷达一帧内可能被求值多次）
 	func _accel_of(asm, mod) -> Vector2:
+		var k = mod.get_state(&"radar_kin", null)
+		if not (k is Dictionary):
+			k = {"v": Vector2.INF, "a": Vector2.ZERO, "f": -1, "m": null}
 		var f := Engine.get_physics_frames()
-		if mod == _accel_mod and f == _accel_frame:
-			return _accel
+		if k["m"] == mod and f == int(k["f"]):
+			return k["a"]
 		var dt := 0.0
-		if _accel_mod == mod and _last_v.is_finite() and _accel_frame >= 0:
-			dt = float(f - _accel_frame) / float(Engine.physics_ticks_per_second)
-		_accel = Vector2.ZERO
+		if k["m"] == mod and (k["v"] as Vector2).is_finite() and int(k["f"]) >= 0:
+			dt = float(f - int(k["f"])) / float(Engine.physics_ticks_per_second)
+		var accel := Vector2.ZERO
 		if dt > 0.0:
-			_accel = ((asm.linear_velocity - _last_v) / dt).limit_length(max_lead_accel)
-		_last_v = asm.linear_velocity
-		_accel_frame = f
-		_accel_mod = mod
-		return _accel
-	## 迭代次数：加了提前量之后距离会变，距离又决定飞行时间，迭代两次足够收敛
-	var lead_iterations := 2
+			accel = ((asm.linear_velocity - (k["v"] as Vector2)) / dt).limit_length(max_lead_accel)
+		k["v"] = asm.linear_velocity
+		k["a"] = accel
+		k["f"] = f
+		k["m"] = mod
+		mod.set_state(&"radar_kin", k)
+		return accel
 
 	## 自动扫描（哨戒雷达）：不靠点击，按间隔在半径内找最近的敌方模块。
 	## 只扫敌方、只扫受控装配体，并要求视线通畅；目标刚开过火时忽略视线（枪声暴露）。
@@ -1392,16 +1391,16 @@ class Radar extends ModuleAbility:
 	var scan_radius := 480.0
 	var scan_interval := 0.35
 	var noise_window := 2.0
-	var _scan_cd := 0.0
 
 	func tick(body, module, delta: float) -> void:
 		if not auto_scan:
 			return
-		_scan_cd = maxf(_scan_cd - delta, 0.0)
-		if _scan_cd > 0.0:
+		var left: float = maxf(float(module.get_state(&"radar_scan_cd", 0.0)) - delta, 0.0)
+		module.set_state(&"radar_scan_cd", left)
+		if left > 0.0:
 			return
-		_scan_cd = scan_interval
-		locked_module = Radar.scan_for(body, module, scan_radius, noise_window)
+		module.set_state(&"radar_scan_cd", scan_interval)
+		_set_lock(module, Radar.scan_for(body, module, scan_radius, noise_window))
 
 	## 扫描本体：按形状查询找候选，再用射线看墙。
 	## 抽成静态函数，是为了让"集成在炮台里"的探测复用同一套判定，
@@ -1460,27 +1459,32 @@ class Radar extends ModuleAbility:
 				best_d = d
 		return best
 
-	func is_locked() -> bool:
-		return is_instance_valid(locked_module) and locked_module.state != Types.State.DESTROYED
+	func is_locked(module) -> bool:
+		var m = locked_of(module)
+		return is_instance_valid(m) and m.state != Types.State.DESTROYED
 
 	## 只表达开火许可，不碰武器冷却：打多快仍由枪自己决定。
 	## 目标失核（失控）就跟输出点一样当作解锁，避免对着残骸一直扫。
-	func output_value(body, _module, port_id: StringName) -> float:
+	func output_value(body, module, port_id: StringName) -> float:
 		if port_id != fire_port:
 			return 0.0
-		if locked_module != null and not _valid(body):
-			locked_module = null
-		return 1.0 if locked_module != null else 0.0
+		var lock = locked_of(module)
+		if lock != null and not _valid(body, lock):
+			_set_lock(module, null)
+			lock = null
+		return 1.0 if lock != null else 0.0
 
 	func output_point(body, module, port_id: StringName) -> Vector2:
 		if port_id != target_port:
 			return Vector2.INF
 		# 目标失效自动解锁：被打没、被拆下车、或所在装配体失控
-		if locked_module != null and not _valid(body):
-			locked_module = null
-		if locked_module != null:
-			var asm = locked_module.assembly
-			var p: Vector2 = asm.global_transform * locked_module.centroid_local()
+		var lock = locked_of(module)
+		if lock != null and not _valid(body, lock):
+			_set_lock(module, null)
+			lock = null
+		if lock != null:
+			var asm = lock.assembly
+			var p: Vector2 = asm.global_transform * lock.centroid_local()
 			if lead:
 				p = _lead_point(body, module, asm, p)
 			return p
@@ -1506,24 +1510,24 @@ class Radar extends ModuleAbility:
 			p = base + v.rotated(w * t) * t + a * (0.5 * t * t)
 		return p
 
-	func _valid(body) -> bool:
-		if not is_instance_valid(locked_module):
+	func _valid(body, m) -> bool:
+		if not is_instance_valid(m):
 			return false
-		if locked_module.state == Types.State.DESTROYED:
+		if m.state == Types.State.DESTROYED:
 			return false
-		var asm = locked_module.assembly
+		var asm = m.assembly
 		if not is_instance_valid(asm) or asm == body:
 			return false
 		return asm.controlled
 
 	## 点敌人锁定、点空白（或点到自己）解锁。返回 true 表示这次点击归雷达处理。
-	func on_click(body, _module, hit) -> bool:
+	func on_click(body, module, hit) -> bool:
 		if hit != null and is_instance_valid(hit):
 			var asm = hit.assembly
 			if is_instance_valid(asm) and asm != body:
-				locked_module = hit
+				_set_lock(module, hit)
 				return true
-		locked_module = null
+		_set_lock(module, null)
 		return true
 
 
@@ -1564,36 +1568,39 @@ class Missile extends ModuleAbility:
 ## 导弹（飞行态）：弹道体上的制导。
 ## 它就是一颗特殊子弹——从 0 速开始一直加速，每帧把速度方向往目标拧，
 ## 伤害完全走 ImpactRules，和普通子弹没有任何区别。
+## 目标与发射参数都在**模块私有状态**里（发射瞬间写入）：def 共享，
+## 两发同 def 导弹各追各的，不共享实例字段。
 class Homing extends ModuleAbility:
-	var target_module = null
 	var accel := 1600.0
 	var max_speed := 900.0
 	var turn_rate := 6.0
 
-	func tick(body, _module, delta: float) -> void:
+	func tick(body, module, delta: float) -> void:
 		if body == null:
 			return
 		var v: Vector2 = body.linear_velocity
 		var speed := v.length()
 		var dir: Vector2 = v.normalized() if speed > 1.0 else body.get_control_forward()
-		var tp := target_point()
+		var tp := target_point(module)
 		if tp.is_finite():
 			var want: Vector2 = (tp - body.global_position).normalized()
-			var max_turn := turn_rate * delta
+			var max_turn := float(module.get_state(&"homing_turn", turn_rate)) * delta
 			dir = dir.rotated(clampf(angle_difference(dir.angle(), want.angle()), -max_turn, max_turn))
-		speed = minf(speed + accel * delta, max_speed)
+		speed = minf(speed + float(module.get_state(&"homing_accel", accel)) * delta,
+			float(module.get_state(&"homing_vmax", max_speed)))
 		body.linear_velocity = dir * speed
 		# 弹体朝向跟着速度走，纯外观：单模块刚体没有内部力矩，不影响飞行
 		body.rotation = dir.angle()
 
 	## 目标点：目标被打没、所在装配体失控或已被释放时返回 INF（导弹改直飞）
-	func target_point() -> Vector2:
-		if not is_instance_valid(target_module):
+	func target_point(module) -> Vector2:
+		var tm = module.get_state(&"homing_target", null) if module != null else null
+		if not is_instance_valid(tm):
 			return Vector2.INF
-		var asm = target_module.assembly
+		var asm = tm.assembly
 		if not is_instance_valid(asm) or not asm.controlled:
 			return Vector2.INF
-		return asm.global_transform * target_module.centroid_local()
+		return asm.global_transform * tm.centroid_local()
 
 
 ## 无线链路：只负责建立 peer（逻辑链路树）。**没有信号槽**。
@@ -1630,7 +1637,8 @@ class PoseServo extends ModuleAbility:
 	## 输入口：目标质心世界坐标 / 朝向单位向量
 	var pos_port: StringName = &"pos"
 	var fwd_port: StringName = &"fwd"
-	## 方位角（度）：0 = 宿主正前方（+X），正值往宿主 +Y 方向偏
+	## 方位角（度）默认值：0 = 宿主正前方（+X），正值往宿主 +Y 方向偏。
+	## 运行值在模块状态 `servo_bearing`（Orbit 策略逐模块改），本字段只是 def 预置。
 	var bearing_deg := 0.0
 	## 距宿主表面的间隙：0 = 贴着外壳，正值往外让开
 	var surface_offset := 16.0
@@ -1644,184 +1652,180 @@ class PoseServo extends ModuleAbility:
 	var k_theta := 70.0
 	var k_omega := 20.0
 	var max_alpha := 45.0
-
-	## 信号差分快照（每能力一份）：链路只给位姿，不给速度/加速度。
-	var _samples := 0
-	var _prev_pos := Vector2.ZERO
-	var _prev_rot := 0.0
-	var _prev_v := Vector2.ZERO
-	var _prev_w := 0.0
-	var _host_v := Vector2.ZERO
-	var _host_a := Vector2.ZERO
-	var _host_w := 0.0
-	var _host_alpha := 0.0
 	## 链路固定 1 帧延迟 + 双缓冲一拍：用速度把目标前推两帧，消掉固有滞后
 	var predict_frames := 2.0
-	## 最近一次的目标点与位置误差（探针/调试用）
-	var last_target := Vector2.INF
-	var last_error := INF
-	## 最近一次位置环输出（已被 max_accel 截断；探针用它看是否饱和）
-	var last_a_cmd := Vector2.ZERO
-	## bearing 自身的角速度/角加速度：策略改 bearing 时，目标点会切向移动，必须前馈
-	var _bearing_prev := 0.0
-	var _bearing_rate := 0.0
-	var _bearing_accel := 0.0
-	var _bearing_prev_rate := 0.0
-	var _bearing_samples := 0
-	## 外壳半径自身的径向速度/加速度：绕不规则外形时目标会内外起伏，也要前馈
-	var _gap_prev := 0.0
-	var _gap_rate := 0.0
-	var _gap_accel := 0.0
-	var _gap_prev_rate := 0.0
-	var _gap_samples := 0
+
+	## 逐实体状态（信号差分快照 / bearing 与间隙的前馈 / 探针）全部收在
+	## **模块私有状态**的一个字典里：def 共享，两个同 def 伺服件各挂各的快照，
+	## 不会互相把对方的速度差分算进自己的前馈。
+	const KIN := &"servo_kin"
+
+	func _kin(module) -> Dictionary:
+		var k = module.get_state(KIN, null)
+		if k is Dictionary:
+			return k
+		var fresh := {
+			"samples": 0, "prev_pos": Vector2.ZERO, "prev_rot": 0.0,
+			"prev_v": Vector2.ZERO, "prev_w": 0.0,
+			"host_v": Vector2.ZERO, "host_a": Vector2.ZERO,
+			"host_w": 0.0, "host_alpha": 0.0,
+			"b_prev": 0.0, "b_rate": 0.0, "b_accel": 0.0,
+			"b_prev_rate": 0.0, "b_samples": 0,
+			"g_prev": 0.0, "g_rate": 0.0, "g_accel": 0.0,
+			"g_prev_rate": 0.0, "g_samples": 0,
+			"last_target": Vector2.INF, "last_error": INF,
+			"last_a_cmd": Vector2.ZERO,
+		}
+		module.set_state(KIN, fresh)
+		return fresh
 
 	func tick(body, module, delta: float) -> void:
 		if body == null or module == null:
 			return
 		if not body.has_control_source():
-			_reset_snapshot()
+			_reset_snapshot(module)
 			return
 		var host = body.remote_host
 		if host == null or not is_instance_valid(host) or host == body:
-			_reset_snapshot()
+			_reset_snapshot(module)
 			return
 		var host_pos: Vector2 = body.point_value(module, pos_port)
 		var fwd: Vector2 = body.point_value(module, fwd_port)
 		if not host_pos.is_finite() or not fwd.is_finite() or fwd.length() < 0.5:
-			_reset_snapshot()
+			_reset_snapshot(module)
 			return
 		var rot := fwd.angle()
-		_update_snapshot(host_pos, rot, delta)
-		_update_bearing(delta)
+		_update_snapshot(module, host_pos, rot, delta)
+		_update_bearing(module, delta)
+		var kin := _kin(module)
 		# 信号带 1 帧延迟：按当前速度把目标位姿前推，补偿链路固有滞后
 		var dt := maxf(delta, 0.0001)
-		var pos_now := host_pos + _host_v * dt * predict_frames
-		var rot_now := rot + _host_w * dt * predict_frames
+		var host_v: Vector2 = kin["host_v"]
+		var host_a: Vector2 = kin["host_a"]
+		var host_w: float = kin["host_w"]
+		var host_alpha: float = kin["host_alpha"]
+		var bearing: float = float(module.get_state(&"servo_bearing", bearing_deg))
+		var pos_now := host_pos + host_v * dt * predict_frames
+		var rot_now := rot + host_w * dt * predict_frames
 
-		var theta: float = rot_now + deg_to_rad(bearing_deg)
+		var theta: float = rot_now + deg_to_rad(bearing)
 		var gap: float = surface_radius(host, theta, rot_now) \
 			+ module_radius(module) + surface_offset
 		var dir: Vector2 = Vector2.from_angle(theta)
-		_update_gap(gap, delta)
+		_update_gap(module, gap, delta)
 		var target: Vector2 = pos_now + dir * gap
 		var r: Vector2 = target - pos_now
 		# 目标点锁在宿主上，所以它自身的速度与加速度都是前馈项。
 		# bearing 被策略改变时，目标还会绕质心切向移动——orbital 角速度一起算进去。
-		var w_total: float = _host_w + _bearing_rate
-		var v_target: Vector2 = _host_v + spin(r, w_total) + dir * _gap_rate
-		var a_target: Vector2 = _host_a \
-			+ spin(r, _host_alpha + _bearing_accel) \
+		var w_total: float = host_w + float(kin["b_rate"])
+		var v_target: Vector2 = host_v + spin(r, w_total) + dir * float(kin["g_rate"])
+		var a_target: Vector2 = host_a \
+			+ spin(r, host_alpha + float(kin["b_accel"])) \
 			- r * w_total * w_total \
-			+ dir * _gap_accel
+			+ dir * float(kin["g_accel"])
 		var self_com: Vector2 = body.global_transform * body.center_of_mass
 		var a_cmd: Vector2 = a_target \
 			+ (target - self_com) * kp \
 			+ (v_target - body.linear_velocity) * kd
-		a_cmd = a_cmd.limit_length(max_accel)
-		last_a_cmd = a_cmd
-		body.apply_central_force(a_cmd * body.mass)
-		last_target = target
-		last_error = (target - self_com).length()
+		# 位置环 + 姿态环落段与盾/铰接臂同一条（Abilities 公共核）
+		servo_force(body, a_cmd, max_accel)
+		kin["last_a_cmd"] = a_cmd.limit_length(max_accel)
+		kin["last_target"] = target
+		kin["last_error"] = (target - self_com).length()
 
 		# 姿态：只对齐"宿主朝向 + spin"，不跟随方位角，否则侧面部件会歪着挂
 		var spin_target: float = rot_now + deg_to_rad(spin_deg)
-		var err: float = wrapf(spin_target - body.rotation, -PI, PI)
-		var alpha: float = k_theta * err + k_omega * (_host_w - body.angular_velocity)
-		alpha = clampf(alpha, -max_alpha, max_alpha)
-		body.apply_torque(alpha * body.inertia)
+		servo_torque(body, spin_target, host_w, k_theta, k_omega, max_alpha)
+		module.set_state(KIN, kin)
 
-	func _reset_snapshot() -> void:
-		_samples = 0
-		_host_v = Vector2.ZERO
-		_host_a = Vector2.ZERO
-		_host_w = 0.0
-		_host_alpha = 0.0
-		_bearing_samples = 0
-		_bearing_rate = 0.0
-		_bearing_accel = 0.0
-		_bearing_prev_rate = 0.0
-		_gap_samples = 0
-		_gap_rate = 0.0
-		_gap_accel = 0.0
-		_gap_prev_rate = 0.0
-		last_target = Vector2.INF
-		last_error = INF
+	func _reset_snapshot(module) -> void:
+		# 整份快照作废（连前馈一起）：_kin 下次会重建一份干净基线
+		module.set_state(KIN, null)
 
 	## 信号只给位姿：速度、加速度靠连续采样差分。
 	## 链路本身有 1 帧延迟，所以前馈天然晚一帧；一阶低通压住二阶差分的噪声。
 	## 第一个采样只建立基准，第二个采样只差分出速度，第三个起才算加速度——
 	## 否则"刚连上时宿主正在高速移动"会被算成一次巨大加速度，直接把浮动件弹飞。
-	func _update_snapshot(pos: Vector2, rot: float, delta: float) -> void:
+	func _update_snapshot(module, pos: Vector2, rot: float, delta: float) -> void:
+		var kin := _kin(module)
 		var dt := maxf(delta, 0.0001)
-		if _samples == 0:
-			_samples = 1
-			_prev_pos = pos
-			_prev_rot = rot
+		if int(kin["samples"]) == 0:
+			kin["samples"] = 1
+			kin["prev_pos"] = pos
+			kin["prev_rot"] = rot
+			module.set_state(KIN, kin)
 			return
-		var raw_v := (pos - _prev_pos) / dt
-		var raw_w := wrapf(rot - _prev_rot, -PI, PI) / dt
-		if _samples == 1:
-			_samples = 2
-			_host_v = raw_v
-			_host_w = raw_w
-			_host_a = Vector2.ZERO
-			_host_alpha = 0.0
+		var prev_pos: Vector2 = kin["prev_pos"]
+		var prev_rot: float = kin["prev_rot"]
+		var raw_v := (pos - prev_pos) / dt
+		var raw_w := wrapf(rot - prev_rot, -PI, PI) / dt
+		if int(kin["samples"]) == 1:
+			kin["samples"] = 2
+			kin["host_v"] = raw_v
+			kin["host_w"] = raw_w
+			kin["host_a"] = Vector2.ZERO
+			kin["host_alpha"] = 0.0
 		else:
-			_samples = 3
+			kin["samples"] = 3
 			# 位置/朝向信号是精确值，速度直接差分，不再低通（低通会额外加一帧滞后）
-			_host_v = raw_v
-			_host_w = raw_w
-			_host_a = _host_a.lerp((raw_v - _prev_v) / dt, 0.35)
-			_host_alpha = lerpf(_host_alpha, (raw_w - _prev_w) / dt, 0.35)
-		_prev_pos = pos
-		_prev_rot = rot
-		_prev_v = raw_v
-		_prev_w = raw_w
+			kin["host_v"] = raw_v
+			kin["host_w"] = raw_w
+			kin["host_a"] = (kin["host_a"] as Vector2).lerp(
+				(raw_v - (kin["prev_v"] as Vector2)) / dt, 0.35)
+			kin["host_alpha"] = lerpf(float(kin["host_alpha"]),
+				(raw_w - float(kin["prev_w"])) / dt, 0.35)
+		kin["prev_pos"] = pos
+		kin["prev_rot"] = rot
+		kin["prev_v"] = raw_v
+		kin["prev_w"] = raw_w
+		module.set_state(KIN, kin)
 
 	## bearing 的变化率：策略（W5）每帧改 bearing，目标点切向速度由此而来。
 	## 伺服不需要知道是谁在改 bearing，只对"我的方位角在变"做前馈。
-	func _update_bearing(delta: float) -> void:
-		var b := deg_to_rad(bearing_deg)
+	func _update_bearing(module, delta: float) -> void:
+		var kin := _kin(module)
+		var b := deg_to_rad(float(module.get_state(&"servo_bearing", bearing_deg)))
 		var dt := maxf(delta, 0.0001)
-		if _bearing_samples == 0:
-			_bearing_samples = 1
-			_bearing_prev = b
+		if int(kin["b_samples"]) == 0:
+			kin["b_samples"] = 1
+			kin["b_prev"] = b
+			module.set_state(KIN, kin)
 			return
-		var raw := wrapf(b - _bearing_prev, -PI, PI) / dt
-		if _bearing_samples == 1:
-			_bearing_samples = 2
-			_bearing_rate = raw
-			_bearing_accel = 0.0
-		elif _bearing_samples == 2:
-			_bearing_samples = 3
-			_bearing_rate = raw
-			_bearing_accel = 0.0
+		var raw := wrapf(b - float(kin["b_prev"]), -PI, PI) / dt
+		if int(kin["b_samples"]) == 1:
+			kin["b_samples"] = 2
+			kin["b_rate"] = raw
+			kin["b_accel"] = 0.0
+		elif int(kin["b_samples"]) == 2:
+			kin["b_samples"] = 3
+			kin["b_rate"] = raw
+			kin["b_accel"] = 0.0
 		else:
-			_bearing_accel = (raw - _bearing_rate) / dt
-			_bearing_rate = raw
-		_bearing_prev = b
+			kin["b_accel"] = (raw - float(kin["b_rate"])) / dt
+			kin["b_rate"] = raw
+		kin["b_prev"] = b
+		module.set_state(KIN, kin)
 
 	## 目标半径的径向变化：绕矩形/机甲这种不规则外形时，半径会随方位角起伏。
 	## 只做切向前馈不够——半径突变时目标点会径向跳动，必须把这部分速度也补上。
-	func _update_gap(gap: float, delta: float) -> void:
+	func _update_gap(module, gap: float, delta: float) -> void:
+		var kin := _kin(module)
 		var dt := maxf(delta, 0.0001)
-		if _gap_samples == 0:
-			_gap_samples = 1
-			_gap_prev = gap
+		if int(kin["g_samples"]) == 0:
+			kin["g_samples"] = 1
+			kin["g_prev"] = gap
+			module.set_state(KIN, kin)
 			return
-		var raw := (gap - _gap_prev) / dt
-		if _gap_samples <= 2:
-			_gap_samples += 1
-			_gap_rate = raw
-			_gap_accel = 0.0
+		var raw := (gap - float(kin["g_prev"])) / dt
+		if int(kin["g_samples"]) <= 2:
+			kin["g_samples"] = int(kin["g_samples"]) + 1
+			kin["g_rate"] = raw
+			kin["g_accel"] = 0.0
 		else:
-			_gap_accel = (raw - _gap_rate) / dt
-			_gap_rate = raw
-		_gap_prev = gap
-
-	## ω × r 的二维写法（逆时针为正）
-	static func spin(r: Vector2, w: float) -> Vector2:
-		return Vector2(-w * r.y, w * r.x)
+			kin["g_accel"] = (raw - float(kin["g_rate"])) / dt
+			kin["g_rate"] = raw
+		kin["g_prev"] = gap
+		module.set_state(KIN, kin)
 
 	## 自身半径：用自身多边形外接圆，保证 surface_offset 是"外壳到外壳"的间隙
 	static func module_radius(module) -> float:
@@ -1863,19 +1867,25 @@ class Orbit extends ModuleAbility:
 	## 正 = 绕宿主逆时针（屏幕上看是向左转）
 	var rate_deg := 40.0
 
-	func tick(body, _module, _delta: float) -> void:
-		if body == null:
+	func tick(body, module, delta: float) -> void:
+		if body == null or module == null:
 			return
+		# bearing 是**这块伺服模块自己的**运行值（模块状态）：
+		# def 共享，两个同 def 环绕件不共享实例字段
 		for e in body.abilities:
 			var a = e["ability"]
 			if a is PoseServo:
-				a.bearing_deg = wrapf(a.bearing_deg + rate_deg * _delta, -180.0, 180.0)
+				var b: float = float(module.get_state(&"servo_bearing",
+					a.bearing_deg))
+				module.set_state(&"servo_bearing",
+					wrapf(b + rate_deg * delta, -180.0, 180.0))
 
 
 ## 实体盾滑轨（场景 16）：盾是**独立刚体**，由伺服按"宿主的两个位姿"来回摆。
 ## 倾角固定、只有沿盾线的位移在变，所以不需要旋转伺服，也不用做关节——
 ## 开态在两侧护侧翼，闭态沿各自的斜线滑到前方合拢成尖顶（`/□\` → `∧`）。
 ## 原型直接拿宿主引用算目标位姿；正式版应把 pos/fwd 走无线链路，和浮动件同一套。
+## 力与力矩落段走 `Abilities` 公共伺服核；滑移进度在模块私有状态里（def 共享）。
 class ShieldRail extends ModuleAbility:
 	var host = null
 	## 宿主局部坐标下的盾心：slide = 0 是开态，slide = 1 是闭态
@@ -1883,8 +1893,7 @@ class ShieldRail extends ModuleAbility:
 	var closed_offset := Vector2.ZERO
 	## 自身相对宿主的固定倾角（度）。两块盾取相反符号，合拢后自然成尖顶
 	var tilt_deg := 0.0
-	## 滑移进度 0..1 与目标；按键只改 slide_target
-	var slide := 0.0
+	## 滑移目标 0..1：按键只改它；进度在模块状态里追着目标走
 	var slide_target := 0.0
 	## 每秒滑移进度：3.0 ≈ 0.33 秒走完全程
 	var slide_rate := 3.0
@@ -1894,33 +1903,26 @@ class ShieldRail extends ModuleAbility:
 	var k_theta := 160.0
 	var k_omega := 30.0
 	var max_alpha := 120.0
-	## 探针/调试用
-	var last_target := Vector2.INF
-	var last_error := INF
 
-	func tick(body, _module, delta: float) -> void:
+	func tick(body, module, delta: float) -> void:
 		if body == null or host == null or not is_instance_valid(host):
 			return
-		slide = move_toward(slide, slide_target, slide_rate * delta)
+		var slide: float = move_toward(
+			float(module.get_state(&"rail_slide", 0.0)), slide_target, slide_rate * delta)
+		module.set_state(&"rail_slide", slide)
 		var hx: Transform2D = host.global_transform
 		var target: Vector2 = hx * open_offset.lerp(closed_offset, slide)
 		var target_rot: float = host.rotation + deg_to_rad(tilt_deg)
 		var self_com: Vector2 = body.global_transform * body.center_of_mass
 		var host_com: Vector2 = hx * host.center_of_mass
-		# 目标点锁在宿主上：它的速度 = 宿主质心速度 + ω × r
+		# 目标点锁在宿主上：它的速度 = 宿主质心速度 + ω × r（公共 spin）
 		var r: Vector2 = target - host_com
 		var w: float = host.angular_velocity
-		var v_target: Vector2 = host.linear_velocity + Vector2(-w * r.y, w * r.x)
+		var v_target: Vector2 = host.linear_velocity + spin(r, w)
 		var a_cmd: Vector2 = (target - self_com) * kp + (v_target - body.linear_velocity) * kd
-		a_cmd = a_cmd.limit_length(max_accel)
-		body.apply_central_force(a_cmd * body.mass)
-		last_target = target
-		last_error = (target - self_com).length()
+		servo_force(body, a_cmd, max_accel)
 		# 姿态：保持固定倾角，不跟着滑移方向转
-		var err: float = wrapf(target_rot - body.rotation, -PI, PI)
-		var alpha: float = k_theta * err + k_omega * (host.angular_velocity - body.angular_velocity)
-		alpha = clampf(alpha, -max_alpha, max_alpha)
-		body.apply_torque(alpha * body.inertia)
+		servo_torque(body, target_rot, w, k_theta, k_omega, max_alpha)
 
 
 ## 铰接臂（场景 23）：可动部件是**独立刚体**，由宿主身上的一个铰链角摆着走。
@@ -1929,13 +1931,13 @@ class ShieldRail extends ModuleAbility:
 ## 不做关节：Godot 2D 没有焊接关节，多刚体会软、抖、穿模（DESIGN §H 的结论），
 ## 这里仍然是"给目标位姿，让伺服自己出力"，只是把目标从直线换成圆弧。
 ## 力不回传：冲击先由伺服吸收，吸不完才推动臂、去撞谁算谁的（与盾同一套取舍）。
+## 力与力矩落段走 `Abilities` 公共伺服核；铰链角在模块私有状态里（def 共享）。
 class HingeArm extends ModuleAbility:
 	## 宿主装配体。原型直接拿引用；正式版应把这个位姿走 pos/fwd 无线链路。
 	var host = null
 	## 挂载点（宿主局部坐标）= 铰链位置
 	var mount := Vector2(34.0, 0.0)
-	## 铰链角：0° = 顺宿主车头伸出，+90° = 转到宿主右侧
-	var angle_deg := 0.0
+	## 铰链角目标（度）：0° = 顺宿主车头伸出，+90° = 转到宿主右侧
 	var angle_target := 0.0
 	## 摆角速度（度/秒）：225 ≈ 0.33 秒走完 75°
 	var rate_deg := 225.0
@@ -1948,15 +1950,15 @@ class HingeArm extends ModuleAbility:
 	var k_theta := 200.0
 	var k_omega := 36.0
 	var max_alpha := 140.0
-	## 探针/调试用：本帧的目标点与跟靶误差
-	var last_target := Vector2.INF
-	var last_error := INF
 
-	func tick(body, _module, delta: float) -> void:
+	func tick(body, module, delta: float) -> void:
 		if body == null or host == null or not is_instance_valid(host):
 			return
-		# 角先动，目标点由角算出来：摆的是"指令"，不是位置
-		angle_deg = move_toward(angle_deg, angle_target, rate_deg * delta)
+		# 角先动，目标点由角算出来：摆的是"指令"，不是位置。
+		# 当前角在模块私有状态里：def 共享，两条同 def 臂各摆各的。
+		var angle_deg: float = move_toward(
+			float(module.get_state(&"arm_angle", 0.0)), angle_target, rate_deg * delta)
+		module.set_state(&"arm_angle", angle_deg)
 		var hx: Transform2D = host.global_transform
 		var pivot: Vector2 = hx * mount
 		var ang: float = hx.get_rotation() + deg_to_rad(angle_deg)
@@ -1966,31 +1968,26 @@ class HingeArm extends ModuleAbility:
 		# 目标点锁在宿主上：它的速度 = 宿主质心速度 + ω × r（r 从宿主质心量到目标点）
 		var r: Vector2 = target - host_com
 		var w: float = host.angular_velocity
-		var v_target: Vector2 = host.linear_velocity + Vector2(-w * r.y, w * r.x)
+		var v_target: Vector2 = host.linear_velocity + spin(r, w)
 		# 再叠一层"摆臂自身"的切向速度：目标点绕铰链转，速度 = ω_摆 × reach。
 		# 不补这一项时，纯 P 控制器要靠稳定误差去撑速度（e = kd·v/kp），
 		# 225°/s 摆臂会稳定落后 22px，看起来像"臂被甩在后面"。
 		var w_swing: float = deg_to_rad(rate_deg) * signf(angle_target - angle_deg)
 		var radial: Vector2 = target - pivot
-		v_target += Vector2(-radial.y, radial.x) * w_swing
+		v_target += spin(radial, w_swing)
 		var a_cmd: Vector2 = (target - self_com) * kp + (v_target - body.linear_velocity) * kd
-		a_cmd = a_cmd.limit_length(max_accel)
-		body.apply_central_force(a_cmd * body.mass)
-		last_target = target
-		last_error = (target - self_com).length()
+		servo_force(body, a_cmd, max_accel)
 		# 姿态：臂始终顺着铰链角指向，不额外加扭转
-		var err: float = wrapf(ang - body.rotation, -PI, PI)
-		var alpha: float = k_theta * err + k_omega * (w - body.angular_velocity)
-		alpha = clampf(alpha, -max_alpha, max_alpha)
-		body.apply_torque(alpha * body.inertia)
+		servo_torque(body, ang, w, k_theta, k_omega, max_alpha)
 
 
 ## 敌方炮台：不读输入，自己锁着目标开火。
 ## 武器走的是 input_frame.fire，无人驾驶的炮台永远按不了扳机，所以这里直接发弹。
 ## use_radar = true 时不再接受外部直塞目标，而是自己按哨戒雷达扫描：
 ## 看不见（超距/被墙挡）就不转向也不开火，开过火的目标会凭枪声暴露。
+## 逐实体状态（冷却 / 双份锁 / 扫描冷却 / 外部目标）全部在**模块私有状态**里：
+## def 共享，两座同 def 炮塔各管各的锁与冷却，VisionAI 也是逐模块塞目标。
 class TurretAI extends ModuleAbility:
-	var target = null
 	var bullet_def: ModuleDef
 	var range_max := 900.0
 	var fire_interval := 0.9
@@ -2003,7 +2000,6 @@ class TurretAI extends ModuleAbility:
 	var turn_kp := 20.0
 	var turn_kd := 6.0
 	var max_alpha := 12.0
-	var _cd := 1.5
 	## 哨戒雷达模式
 	var use_radar := false
 	var scan_radius := 480.0
@@ -2044,9 +2040,6 @@ class TurretAI extends ModuleAbility:
 	## 优先打带战斗部的东西（榴弹/火箭），普通弹药排在后面。
 	## 否则两把高射速机炮扫来的子弹会永远占住炮口，致命榴弹反而轮不到。
 	var prioritize_warheads := true
-	## 近防模式锁定的是"装配体"而不是模块：弹体血量归零后模块会从列表里消失，
-	## 只剩一个还在飞的残骸——这正是要继续打的东西，不能因为模块没了就丢锁。
-	var _proj = null
 	## 开火归属：近防塔属于玩家时必须改，否则会打自己人。
 	var bullet_faction: int = Types.Faction.HOSTILE
 	## 自动连发不制造噪声：不然玩家一装近防塔，开火就等于永久暴露。
@@ -2060,26 +2053,31 @@ class TurretAI extends ModuleAbility:
 	##   * 用弹自己的速度——判据与玩家机动完全解耦，车怎么开都不会抖锁；
 	##   * 外接圆是车体真实占位，命中线只要穿过车身就该拦。
 	## 排序仍按"最近接近时刻"，战斗部优先（另一件事，见 prioritize_warheads）。
-	var _scan_cd := 0.0
-	var _locked = null
 
-	## 探针/调试用：现在有没有锁
-	func is_locked() -> bool:
+	## ── 模块私有状态键：def 共享，逐实体状态不落共享实例 ──
+	## 外部直塞目标（VisionAI 逐模块写）/ 近防弹锁 / 炮塔锁 / 两个冷却。
+
+	## 现在有没有锁（探针）。
+	func is_locked(module) -> bool:
+		if module == null:
+			return false
 		if projectile_only:
-			return is_instance_valid(_proj)
-		return _locked != null and is_instance_valid(_locked)
+			return is_instance_valid(module.get_state(&"turret_proj", null))
+		var l = module.get_state(&"turret_lock", null)
+		return l != null and is_instance_valid(l)
 
 	## 近防目标点：解"相遇点"，不是"当前点 + 一倍提前量"。
 	## 对撞速度 = 弹速 + 目标朝我飞的分量，所以只按弹速算会系统性偏后——
 	## 加农炮弹快到打在身上才拦得住，就是这个偏差造成的。迭代三次收敛。
 	func _proj_point(body, module) -> Vector2:
-		if not is_instance_valid(_proj):
+		var proj = module.get_state(&"turret_proj", null)
+		if not is_instance_valid(proj):
 			return Vector2.INF
 		var xf: Transform2D = body.global_transform * module.local_xform
 		var muzzle: Vector2 = body.global_transform * module.centroid_local() \
 			if turret_mount else xf * muzzle_offset
-		var base: Vector2 = _proj.global_transform * _proj.center_of_mass
-		var v3 := _obs_velocity(_proj)
+		var base: Vector2 = proj.global_transform * proj.center_of_mass
+		var v3 := _obs_velocity(proj)
 		var p := base
 		# 末端瞄准坐标：拦截弹按自身阻力解飞行时间（fly_time），目标位置按
 		# 两帧差分速度外推——物理只算一遍（peek_next_frame），雷达不做积分。
@@ -2194,13 +2192,14 @@ class TurretAI extends ModuleAbility:
 				best = asm
 		return best
 
-	func _locked_point(body) -> Vector2:
-		if not is_locked():
+	func _locked_point(body, module) -> Vector2:
+		if not is_locked(module):
 			return Vector2.INF
-		var asm = _locked.assembly
+		var locked = module.get_state(&"turret_lock", null)
+		var asm = locked.assembly
 		if not is_instance_valid(asm):
 			return Vector2.INF
-		var p: Vector2 = asm.global_transform * _locked.centroid_local()
+		var p: Vector2 = asm.global_transform * locked.centroid_local()
 		# 近防打的是高速榴弹，不提前量会永远打在尾迹上：按飞行时间补一段速度
 		if projectile_only:
 			var d := p.distance_to(body.global_transform * body.center_of_mass)
@@ -2208,7 +2207,8 @@ class TurretAI extends ModuleAbility:
 		return p
 
 	func tick(body, module, delta: float) -> void:
-		_cd = maxf(_cd - delta, 0.0)
+		var left: float = maxf(float(module.get_state(&"turret_cd", 0.0)) - delta, 0.0)
+		module.set_state(&"turret_cd", left)
 		if body.bus == null:
 			return
 		# ① 信号瞄准优先：玩家 hub 的鼠标点。有它 = 这一发听玩家的，下面雷达/target 全部让位。
@@ -2218,32 +2218,39 @@ class TurretAI extends ModuleAbility:
 		if manual:
 			aim = sig
 		elif projectile_only:
-			_scan_cd = maxf(_scan_cd - delta, 0.0)
-			if _scan_cd <= 0.0:
-				_scan_cd = scan_interval
+			var scan_left: float = maxf(float(module.get_state(&"turret_scan_cd", 0.0)) - delta, 0.0)
+			module.set_state(&"turret_scan_cd", scan_left)
+			if scan_left <= 0.0:
+				module.set_state(&"turret_scan_cd", scan_interval)
 				var found = _find_incoming(body, body.own_iff(), scan_radius)
 				if found != null:
-					_proj = found
-				elif not is_instance_valid(_proj):
-					_proj = null
+					module.set_state(&"turret_proj", found)
+				elif not is_instance_valid(module.get_state(&"turret_proj", null)):
+					module.set_state(&"turret_proj", null)
+			var proj = module.get_state(&"turret_proj", null)
 			# 已锁的弹飞过头/不再朝我来/延长线已离开车身，就立刻释放。
 			# 判据与捕获同源（同一条射线-外接圆规则），且不掺玩家速度——
 			# 无抖锁可言，不需要滞回、不需要半径快照。
-			if is_instance_valid(_proj):
-				var th := _threat(body, _proj)
+			if is_instance_valid(proj):
+				var th := _threat(body, proj)
 				if th.x == INF or th.y > body.clearance_radius():
-					_proj = null
+					module.set_state(&"turret_proj", null)
+					proj = null
 			aim = _proj_point(body, module)
 		elif use_radar:
-			_scan_cd = maxf(_scan_cd - delta, 0.0)
-			if _scan_cd <= 0.0:
-				_scan_cd = scan_interval
-				_locked = Radar.scan_for(
+			var scan_left: float = maxf(float(module.get_state(&"turret_scan_cd", 0.0)) - delta, 0.0)
+			module.set_state(&"turret_scan_cd", scan_left)
+			if scan_left <= 0.0:
+				module.set_state(&"turret_scan_cd", scan_interval)
+				module.set_state(&"turret_lock", Radar.scan_for(
 					body, module, scan_radius, noise_window, scan_half_angle_deg
-				)
-			aim = _locked_point(body)
-		elif target != null and is_instance_valid(target):
-			aim = target.global_transform * target.center_of_mass
+				))
+			aim = _locked_point(body, module)
+		else:
+			# ② 外部直塞目标（VisionAI 逐模块写）：看见谁塞谁，看不见塞 null。
+			var ext = module.get_state(&"turret_target", null)
+			if ext != null and is_instance_valid(ext):
+				aim = ext.global_transform * ext.center_of_mass
 		if not aim.is_finite():
 			# 没目标：按巡逻速度慢慢转，扇形视野才会扫过场地
 			if patrol_speed_deg != 0.0:
@@ -2285,10 +2292,11 @@ class TurretAI extends ModuleAbility:
 		# 和直射炮同一条语义——鼠标点哪它转哪，按左键才打。
 		if manual and not bool(body.module_axes(module)["fire"]):
 			return
-		if absf(err) > deg_to_rad(aim_tolerance_deg) or _cd > 0.0:
+		if absf(err) > deg_to_rad(aim_tolerance_deg) \
+				or float(module.get_state(&"turret_cd", 0.0)) > 0.0:
 			return
 		# 射速随损：与玩家武器同一条换算（满血系数 1.0 → 冷却不变）
-		_cd = scaled_cooldown(module, fire_interval)
+		module.set_state(&"turret_cd", scaled_cooldown(module, fire_interval))
 		# 开火有声：被这发子弹惊动的雷达，下一轮扫描可以隔着墙锁定
 		if makes_noise:
 			body.mark_noise()
@@ -2298,9 +2306,8 @@ class TurretAI extends ModuleAbility:
 		var muzzle: Vector2 = body.global_transform * module.centroid_local() \
 			if turret_mount else xf * muzzle_offset
 		var dir: Vector2 = (aim - muzzle).normalized()
-		# 出膛眼高与平面相遇距离：不依赖弹种，提到决策前先算。
-		var z0: float = TerrainRulesScript.height_at(body.nature, body.global_position) \
-			+ TerrainRulesScript.chassis_eye(body.chassis)
+		# 出膛眼高与平面相遇距离：不依赖弹种，提到决策前先算（与 Weapon 同一条）。
+		var z0: float = muzzle_eye_z(body)
 		var aim_dist: float = maxf((aim - muzzle).length(), 60.0)
 		# 弹种（2026-12-23 用户定音）：对空/对地的切换依据是**预期拦截位置**
 		# 的高度——相遇点在自身底盘眼之上 = 天顶瞄准 → 对空弹；在地面~底盘
@@ -2309,16 +2316,17 @@ class TurretAI extends ModuleAbility:
 		# 决策：瞄准永远指向地形（脚下/天顶方向），一开始很高的弹实际落点
 		# 可能在车前地面，半路撞地析构根本到不了边界。决策遍先按对空弹参数
 		# 估 t_fly（更快 → 相遇点更近，保守）。
+		var proj = module.get_state(&"turret_proj", null)
 		var shot_def = bullet_def
-		var has_proj := projectile_only and is_instance_valid(_proj)
+		var has_proj := projectile_only and is_instance_valid(proj)
 		var proj_v3 := Vector3.ZERO
 		if has_proj:
-			proj_v3 = _obs_velocity(_proj)
+			proj_v3 = _obs_velocity(proj)
 			if bullet_def_air != null:
 				var t_est := fly_time(aim_dist, bullet_speed, bullet_def_air.air_drag)
-				var z_est: float = _proj.altitude + proj_v3.z * t_est
-				if _proj.is_lob:
-					z_est -= 0.5 * _proj.gravity * t_est * t_est
+				var z_est: float = proj.altitude + proj_v3.z * t_est
+				if proj.is_lob:
+					z_est -= 0.5 * proj.gravity * t_est * t_est
 				if z_est > z0:
 					shot_def = bullet_def_air
 		# 抛射：按水平距离解高低角，竖直初速交给弹体自己积分高度。
@@ -2358,15 +2366,15 @@ class TurretAI extends ModuleAbility:
 			# 第二遍：用选定弹种参数精算相遇高度（决策遍的估值只用于选弹种）
 			var shot_drag: float = shot_def.air_drag if shot_def != null else 0.0
 			var t_fly := fly_time(aim_dist, bullet_speed, shot_drag)
-			var z_meet: float = _proj.altitude + proj_v3.z * t_fly
-			if _proj.is_lob:
-				z_meet -= 0.5 * _proj.gravity * t_fly * t_fly
+			var z_meet: float = proj.altitude + proj_v3.z * t_fly
+			if proj.is_lob:
+				z_meet -= 0.5 * proj.gravity * t_fly * t_fly
 			# 预测扎进地表 = 目标等不到相遇就落地了：抬到落点地表高，
 			# 拦截弹至少飞向落点，而不是沿下扎剖面提前撞地自爆。
 			z1 = maxf(z_meet, TerrainRulesScript.height_at(body.nature, aim))
 		else:
 			z1 = TerrainRulesScript.height_at(body.nature, aim)
-		var v_h: float = bullet_speed * cos(atan2(z1 - z0, aim_dist))
+		var v_h: float = shot_vh(bullet_speed, z0, z1, aim_dist)
 		body.bus.bullet_requested.emit(
 			muzzle, dir, v_h, shot_def, bullet_faction, body.fire_ignore(module),
 			0.0, z0, z1, aim_dist

@@ -2029,23 +2029,24 @@ func _module_point_output(asker, src, semantic: StringName) -> Vector2:
 
 
 ## 某个输入槽上"锁定的是哪个模块"。点坐标说不出身份，导弹要追的是一个会动的实体，
-## 所以最终目标取自源能力自己持有的 locked_module（雷达的锁）。
-## 没接线、源失效、或源现在没锁 → null，调用方据此拒绝发射。
+## 所以最终目标取自源雷达**自己的锁**（锁在模块状态 `radar_lock` 里，def 共享
+## 的能力实例不携带逐实体状态）。没接线、源失效、或源现在没锁 → null，调用方据此拒绝发射。
 func lock_target(m, port_id: StringName) -> Variant:
 	var ov = signal_overrides.get(_override_key(m, port_id))
 	if ov == null:
 		return null
 	var src = ov["module"]
-	# 跨刚体源（无线配对 / 夺取边）同样可以锁：锁在源能力自己身上，与刚体归属无关。
+	# 跨刚体源（无线配对 / 夺取边）同样可以锁：锁在源模块自己的状态里，与刚体归属无关。
 	# 但必须是同一棵逻辑树——断开之后不该还能锁着别人的目标。
 	if not is_instance_valid(src) or not src.is_active():
 		return null
 	if not modules.has(src) and not _same_tree(m, src):
 		return null
 	for a in src.def.abilities:
-		var lm = a.get("locked_module")
-		if lm != null and is_instance_valid(lm) and lm.state != Types.State.DESTROYED:
-			return lm
+		if a is Abilities.Radar:
+			var lm = a.locked_of(src)
+			if lm != null and is_instance_valid(lm) and lm.state != Types.State.DESTROYED:
+				return lm
 	return null
 
 

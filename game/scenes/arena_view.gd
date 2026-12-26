@@ -637,11 +637,12 @@ func _build_weapon_panel(layer: CanvasLayer) -> void:
 
 ## 武器行的显示口径：手控直射炮看 can_aa（对空/对地），榴弹炮只有曲射，
 ## 近防塔是自动拦截，抓钩（Fulton 是 Weapon 子类）不算武器不进面板。
-func _weapon_mode_text(ab) -> String:
+## 对空/对地档位按模块状态读（aa_mode，与 X 切换同一份）。
+func _weapon_mode_text(ab, module = null) -> String:
 	if ab is AbilitiesScript.Weapon:
 		if ab is AbilitiesScript.Howitzer:
 			return "曲射"
-		return ("对空" if ab.aa else "对地") if ab.can_aa else "直射"
+		return ("对空" if ab.mode_aa(module) else "对地") if ab.can_aa else "直射"
 	if ab is AbilitiesScript.TurretAI:
 		return "自动拦截"
 	return ""
@@ -692,7 +693,7 @@ func _refresh_weapon_panel() -> void:
 		var row = _weapon_rows[i]
 		var ab = row["ab"]
 		var label: String = ModuleDefsScript.label(weapons[i]["module"].def.id)
-		var mode: String = _weapon_mode_text(ab)
+		var mode: String = _weapon_mode_text(ab, row["module"])
 		var switchable: bool = (ab is AbilitiesScript.Weapon) and ab.can_aa
 		row["btn"].disabled = not switchable
 		row["btn"].text = "%s　%s%s" % [label, mode, "（点击/X 切换）" if switchable else ""]
@@ -1321,14 +1322,14 @@ func _refresh_direct_aim(p) -> void:
 	if dist < 1.0:
 		return
 	var aim_point: Vector2 = muzzle + dir * dist
-	var z0: float = TerrainRulesScript.height_at(sim.nature, p.global_position) \
-		+ TerrainRulesScript.chassis_eye(p.chassis)
-	var z1: float = TypesScript.H_SKY if w.aa \
+	var z0: float = AbilitiesScript.Weapon.muzzle_eye_z(p)
+	var aa_mode: bool = w.mode_aa(m)
+	var z1: float = TypesScript.H_SKY if aa_mode \
 		else TerrainRulesScript.height_at(sim.nature, aim_point)
 	var slope: float = (z1 - z0) / dist
 	var end := _first_stop(muzzle, dir, dist,
 		func(s: float) -> float: return z0 + slope * s)
-	_direct_aim = {"muzzle": muzzle, "aim": aim_point, "end": end, "aa": w.aa}
+	_direct_aim = {"muzzle": muzzle, "aim": aim_point, "end": end, "aa": aa_mode}
 	queue_redraw()
 
 
@@ -2111,7 +2112,7 @@ func _captured_gun_step(delta: float) -> void:
 			if not m.is_active() or a.signal_source(m) != my_core:
 				continue
 			var w = _weapon_ability(m)
-			if w == null or w.current_bullet() == null:
+			if w == null or w.current_bullet(m) == null:
 				continue
 			# ① 冷却 + 扳机：按住左键就按它自己的射速连发
 			var left: float = float(m.get_state(&"captured_gun_cd", 0.0)) - delta
@@ -2129,7 +2130,7 @@ func _captured_gun_step(delta: float) -> void:
 			if dir == Vector2.ZERO:
 				continue
 			var pellets: int = maxi(w.pellets, 1)
-			var bdef2: ModuleDef = w.current_bullet()
+			var bdef2: ModuleDef = w.current_bullet(m)
 			# 与 Weapon._shoot 同一条规则：弹丸各自有碰撞体，不能同点出膛
 			# （弹丸结构血量极低，初始重叠会当场打成 disabled，伤害判定作废）。
 			var pellet_gap: float = AbilitiesScript.Weapon.pellet_step(bdef2)
@@ -2762,13 +2763,14 @@ func _launch_missiles(group_body, targets: Dictionary, launcher) -> int:
 			shot.add_proxy_exceptions(launcher, core)
 		if is_instance_valid(group_body):
 			shot.add_proxy_exceptions(group_body, core)
-		# 锁定在发射瞬间复制过去：之后雷达解锁或改锁都不影响已经飞出去的弹
-		for a in shot.modules[0].def.abilities:
-			if a is AbilitiesScript.Homing:
-				a.target_module = targets.get(m, null)
-				a.accel = carrier.accel
-				a.max_speed = carrier.max_speed
-				a.turn_rate = carrier.turn_rate
+		# 锁定与发射参数在发射瞬间写进**这发弹自己的模块状态**：之后雷达解锁
+		# 或改锁都不影响已经飞出去的弹；也绝不能写 def 共享的能力实例——
+		# 两发同 def 导弹各追各的，谁也不能抢走谁的目标。
+		var shot_module = shot.modules[0]
+		shot_module.set_state(&"homing_target", targets.get(m, null))
+		shot_module.set_state(&"homing_accel", carrier.accel)
+		shot_module.set_state(&"homing_vmax", carrier.max_speed)
+		shot_module.set_state(&"homing_turn", carrier.turn_rate)
 		sim.assemblies.append(shot)
 		group_body.remove_module(m)
 		fired += 1
@@ -2788,8 +2790,10 @@ func _radar_hint() -> String:
 	for e in sim.player_assembly.abilities:
 		var a = e["ability"]
 		if a is AbilitiesScript.Radar:
-			if a.is_locked():
-				return "雷达：锁定 %s" % String(a.locked_module.def.id)
+			var m = e["module"]
+			if a.is_locked(m):
+				var lock = a.locked_of(m)
+				return "雷达：锁定 %s" % String(lock.def.id)
 			return "雷达：未锁定（跟随瞄准点）"
 	return "没有雷达模块"
 
