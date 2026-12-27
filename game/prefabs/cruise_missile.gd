@@ -36,8 +36,16 @@ const NUKE_BLAST := {
 const NUKE_RADIATION := {
 	"radius": 1000.0, "dps": 55.0, "lifetime": 12.0, "impulse": 0.0,
 }
+## 核弹 EMP 环（DESIGN EW 第 8 条）：最外面的第三圈。圈里所有装配体的
+## **全模块**干扰条一次抬满——普通件 offline 后随回落复活；核心件走
+## `lifecycle.jam` 的 C1 通道 = DISABLED（战术层永久，俘获回去付费修复）。
+## 半径与抬满量是 L4 数值轮的找平对象。
+const NUKE_EMP := {
+	"radius": 1600.0, "jam": 1.0,
+}
 const NO_COVER := 1.0e9
 const RADIATION_COLOR := Color(0.55, 0.95, 0.45, 0.14)
+const EMP_COLOR := Color(0.45, 0.85, 1.0, 0.85)
 
 
 static func blast_spec(warhead: String) -> Dictionary:
@@ -46,6 +54,10 @@ static func blast_spec(warhead: String) -> Dictionary:
 
 static func radiation_spec() -> Dictionary:
 	return NUKE_RADIATION
+
+
+static func emp_spec() -> Dictionary:
+	return NUKE_EMP
 
 
 ## 弹体定义。爆炸数值就是上面那张表——引擎的 `_detonate` / 撞击回调直接读它。
@@ -125,3 +137,28 @@ static func spawn_radiation(parent: Node, at: Vector2, lifecycle) -> DamageNatur
 	print("[strike] 核辐射区：半径 %.0f · %.0f/s · 持续 %.0fs · 不判遮挡" % [
 		float(spec["radius"]), float(spec["dps"]), float(spec["lifetime"])])
 	return d
+
+
+## 核弹 EMP 环（DESIGN EW 第 8 条）：核辐射之外**第三段**，一次性的判定。
+## 只对圈里装配体的全模块抬干扰条（`lifecycle.jam`），不掉血、不推人、
+## 不判遮挡也不看阵营——干扰本身不分敌我。返回被波及的装配体数。
+## 没传 lifecycle 就只数人头不结算（测试/观瞄用）。
+static func spawn_emp(host, at: Vector2, lifecycle) -> int:
+	if host == null or not is_instance_valid(host):
+		return -1
+	var spec := emp_spec()
+	var r: float = float(spec["radius"])
+	var amount: float = float(spec["jam"])
+	var hit := 0
+	for body in host.assemblies:
+		if body == null or not is_instance_valid(body):
+			continue
+		if body.global_position.distance_to(at) > r:
+			continue
+		hit += 1
+		for m in body.modules:
+			if m != null and is_instance_valid(m) and m.state == Types.State.ACTIVE:
+				if lifecycle != null:
+					lifecycle.jam(body, m, amount)
+	print("[strike] 核弹 EMP 环：半径 %.0f · 波及 %d 台 · 干扰条 +%.1f" % [r, hit, amount])
+	return hit

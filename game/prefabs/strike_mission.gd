@@ -25,6 +25,8 @@ const C_TRACK := Color(1.0, 0.62, 0.28, 0.55)
 ## 核辐射区的可见范围（引擎那片 DamageNature 只有特效，这里补一圈实线）
 const C_RAD := Color(0.55, 1.0, 0.45, 0.85)
 const C_RAD_FILL := Color(0.45, 0.95, 0.40, 0.10)
+## 核弹 EMP 环：虚线圈（一次性的判定区，画淡一点区别于持续辐射区）
+const C_EMP := Color(0.45, 0.85, 1.0, 0.8)
 ## 打击观测：镜头追弹的跟随强度（每秒收敛比例）
 const FOLLOW_K := 5.0
 
@@ -46,6 +48,9 @@ var _done := false
 var _impact := Vector2.ZERO
 var _radiation = null
 var _rad_radius := 0.0
+## 核弹 EMP 环（第三段，一次性）：> 0 = 已展开
+var _emp_radius := 0.0
+var _emp_hit := -1
 var _time := 0.0
 
 
@@ -183,6 +188,8 @@ func _finish() -> void:
 	if _warhead == StrikePlan.WARHEAD_NUKE:
 		_radiation = CruiseMissile.spawn_radiation(host, _impact, host.lifecycle)
 		_rad_radius = float(CruiseMissile.radiation_spec()["radius"])
+		_emp_hit = CruiseMissile.spawn_emp(host, _impact, host.lifecycle)
+		_emp_radius = float(CruiseMissile.emp_spec()["radius"])
 	if hit and is_instance_valid(_target):
 		_target.destroy("巡航导弹爆炸")
 		_set_status("命中 · 已在 %s 炸开 · 按任意键回战略地图" % str(_impact))
@@ -231,6 +238,22 @@ func _draw() -> void:
 	# 核辐射区：引擎那片 DamageNature 只在特效层开花，这里把范围画实
 	if _rad_radius > 0.0:
 		_draw_radiation()
+	if _emp_radius > 0.0:
+		_draw_emp()
+
+
+func _draw_emp() -> void:
+	# 虚线圈：分段短弧，读出"这是一次性的判定边界"，区别于实线的持续辐射区
+	var r := _emp_radius
+	var seg := 48
+	for i in seg:
+		var a0 := TAU * float(i) / float(seg)
+		var a1 := a0 + TAU / float(seg) * 0.55
+		draw_arc(_impact, r, a0, a1, 4, C_EMP, 2.0)
+	var font := ThemeDB.fallback_font
+	var hit_note := "" if _emp_hit < 0 else " · 波及 %d 台" % _emp_hit
+	draw_string(font, _impact + Vector2(-46.0, -r - 30.0), "核弹 EMP 环 %.0f%s" % [r, hit_note],
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 16, C_EMP)
 
 
 func _draw_radiation() -> void:

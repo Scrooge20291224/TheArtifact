@@ -2,13 +2,15 @@
 
 ## 【测试工装 · 不属于引擎】战略巡航导弹单测（DESIGN §25.14）。
 ##
-## 测五组：
+## 测六组：
 ##   1) 计划会话：targeting → armed → strike 的状态推进、`clear()` 复位、目标点钳制。
 ##   2) 坐标映射：格内相对坐标 ↔ 战术关世界坐标是同一张矩形，来回不丢。
 ##   3) 进场点：四个方向各自落在**来的那一侧**边界上，且"进场点 → 目标"的方向 = 飞行方向。
 ##   4) 弹体与弹头：常规/核的爆炸档位、核辐射参数（半径更大、DoT 更低、持续更久），
 ##      以及**核辐射不做遮挡减伤**（`block_scale` 拉满后装甲件挡不掉份额）。
 ##   5) 目标标记：`CruiseTarget` 没有碰撞、`destroy()` 后析构。
+##   6) 核弹 EMP 环（DESIGN EW 第 8 条）：第三段在最外面；圈内全模块抬干扰条、
+##      圈外不碰；非 ACTIVE 不碰；核心打满走 C1 禁用通道由 lifecycle.jam 承担。
 ##
 ## 用法：godot --headless --path . res://tools/tests/strike_unit.tscn
 ## 退出码 = 失败条数（0 = 全过）。
@@ -17,6 +19,7 @@ const StrikePlan = preload("res://engine/strategy/strike_plan.gd")
 const CruiseMissile = preload("res://game/prefabs/cruise_missile.gd")
 const CruiseTarget = preload("res://game/prefabs/cruise_target.gd")
 const StrikeMission = preload("res://game/prefabs/strike_mission.gd")
+const TypesG = preload("res://engine/core/types.gd")
 
 var _pass := 0
 var _fail := 0
@@ -30,6 +33,18 @@ class FakeHost extends Node2D:
 	var player_assembly = null
 
 
+## EMP 环测试用：录下每一笔 jam 的鸭子类型 lifecycle。
+class FakeLifecycle:
+	var calls: Array = []
+	func jam(assembly, module, amount: float) -> void:
+		calls.append([assembly, module, amount])
+
+
+## EMP 环测试用：带 modules 的假装配体（位置就是 Node2D 的 position）。
+class FakeBody extends Node2D:
+	var modules: Array = []
+
+
 func _ready() -> void:
 	print("[test] 巡航导弹 · 工程目录 %s" % ProjectSettings.globalize_path("res://"))
 	_t_plan_state()
@@ -37,6 +52,7 @@ func _ready() -> void:
 	_t_entry_points()
 	_t_warheads()
 	_t_no_cover_radiation()
+	_t_emp_ring()
 	await _t_target()
 	_t_targeting_input()
 
@@ -185,6 +201,52 @@ func _t_no_cover_radiation() -> void:
 	_ok(blocked_normal > 0.5, "普通爆炸：同一块装甲照样挡掉大半（实际 %.3f）" % blocked_normal)
 	normal.free()
 	d.free()
+
+
+# ---------------------------------------------------------------- ⑥ EMP 环
+
+func _t_emp_ring() -> void:
+	var emp: Dictionary = CruiseMissile.emp_spec()
+	var rad: Dictionary = CruiseMissile.radiation_spec()
+	_ok(float(emp["radius"]) > float(rad["radius"]),
+		"EMP 环在最外面（%.0f > 辐射 %.0f）" % [float(emp["radius"]), float(rad["radius"])])
+	_ok(float(emp["jam"]) >= 1.0, "干扰条一次抬满（+%.1f ≥ 1.0）" % float(emp["jam"]))
+
+	# 功能测试：圈里全模块抬条、圈外不碰、非 ACTIVE 不碰、null lifecycle 不崩
+	var host := FakeHost.new()
+	add_child(host)
+
+	var near := FakeBody.new()
+	near.position = Vector2(120.0, 0.0)          # 圈内
+	var far := FakeBody.new()
+	far.position = Vector2(6000.0, 0.0)          # 圈外
+	var def := ModuleDef.new()
+	def.polygon = ModuleDef.make_rect(30.0, 30.0)
+	var dead_def := ModuleDef.new()
+	dead_def.polygon = ModuleDef.make_rect(30.0, 30.0)
+	for i in 3:
+		var m := ArtifactModule.new(def, i + 1)
+		near.modules.append(m)
+	var dead := ArtifactModule.new(dead_def, 4)
+	dead.state = TypesG.State.WRECK
+	near.modules.append(dead)
+	far.modules.append(ArtifactModule.new(def, 5))
+	host.assemblies = [near, far]
+
+	var lc: FakeLifecycle = FakeLifecycle.new()
+	var hit: int = CruiseMissile.spawn_emp(host, Vector2.ZERO, lc)
+	_ok(hit == 1, "只数圈内的装配体（%d 台）" % hit)
+	_ok(lc.calls.size() == 3, "圈内 3 块 ACTIVE 全部抬条、WRECK 不碰（实际 %d 笔）" % lc.calls.size())
+	var amounts_ok := true
+	for c in lc.calls:
+		if c[0] != near or c[2] != float(emp["jam"]):
+			amounts_ok = false
+	_ok(amounts_ok, "每笔 jam 都带满额抬升量且记在被波及装配体上")
+
+	_ok(CruiseMissile.spawn_emp(host, Vector2.ZERO, null) == 1, "null lifecycle 只数人头不崩")
+	_ok(CruiseMissile.spawn_emp(null, Vector2.ZERO, lc) == -1, "空宿主返回 -1 不崩")
+
+	host.free()
 
 
 # ---------------------------------------------------------------- ⑥ 目标标记
