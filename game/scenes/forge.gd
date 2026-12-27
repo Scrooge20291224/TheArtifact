@@ -104,6 +104,13 @@ func _to_screen(local: Vector2) -> Vector2:
 	return _center + local * _zoom
 
 
+## 点是否落在作者半边（含轴）：&"x" 画 y≤0，&"y" 画 x≥0
+func _in_author_half(p: Vector2) -> bool:
+	if String(_sym_axis) == "x":
+		return p.y <= 0.05
+	return p.x >= -0.05
+
+
 # ---------------------------------------------------------------- 左侧面板
 
 func _build_ui() -> void:
@@ -354,7 +361,7 @@ func _add_symmetric_point(p: Vector2) -> void:
 		else:
 			_set_hint("已立刻镜像出第二点，第一条边垂直于对称轴；继续点半边轮廓", false)
 	elif h.size() >= 2:
-		_set_hint("两端跨轴边自动垂直于对称轴：点回起点或回车闭合", false)
+		_set_hint("青色虚线是自动镜像（跨轴边垂直于对称轴）：回车或点任意白点定稿，再放功能圆", false)
 
 
 func _close_symmetric() -> void:
@@ -443,7 +450,8 @@ func _zoom_by(f: float) -> void:
 func _on_left_press(pos: Vector2) -> void:
 	if not _closed:
 		if not String(_sym_axis).is_empty():
-			if _half.size() >= 2 and _to_screen(_half[0]).distance_to(pos) <= HIT_VERTEX:
+			# 完整环上任意白点都能定稿：玩家看不出哪个是「半边起点」
+			if _half.size() >= 2 and _hit_vertex(pos) >= 0:
 				_close_symmetric()
 				return
 			_add_symmetric_point(_to_local(pos))
@@ -722,8 +730,14 @@ func _hit_forward(pos: Vector2) -> bool:
 
 func _add_function(t: StringName) -> void:
 	if not _closed:
-		_set_hint("先把形状闭合（点回起点或回车），再放功能", true)
-		return
+		# 镜像环看着已经是闭合多边形：直接顺手定稿，别再报「先闭合」
+		if not String(_sym_axis).is_empty() and _half.size() >= 2:
+			_close_symmetric()
+			if not _closed:
+				return
+		else:
+			_set_hint("先把形状闭合（点回起点或回车），再放功能", true)
+			return
 	var at := _to_local(_mouse)
 	if not _placeable(t, at):
 		at = ForgeRules.centroid(_points)
@@ -865,10 +879,27 @@ func _draw() -> void:
 		fill.a = 0.22
 		draw_colored_polygon(pts, fill)
 	if pts.size() >= 2:
-		var loop := pts.duplicate()
-		if _closed:
-			loop.append(pts[0])
-		draw_polyline(loop, Color(1.0, 1.0, 1.0, 0.55), 1.5)
+		if not _closed and not String(_sym_axis).is_empty():
+			# 未定稿：作者半边画实线，自动镜像补出的边画青色虚线，
+			# 免得镜像环看起来已经闭合、点功能却报「先闭合」
+			var n := pts.size()
+			var edges := n if n > 2 else 1
+			for i in edges:
+				var a := pts[i]
+				var b := pts[(i + 1) % n]
+				if _in_author_half(_points[i]) and _in_author_half(_points[(i + 1) % n]):
+					draw_line(a, b, Color(1.0, 1.0, 1.0, 0.70), 1.8)
+				else:
+					var segs := 10
+					for s in range(0, segs, 2):
+						draw_line(a.lerp(b, float(s) / segs),
+							a.lerp(b, float(s + 1) / segs),
+							Color(0.45, 0.85, 0.95, 0.85), 1.6)
+		else:
+			var loop := pts.duplicate()
+			if _closed:
+				loop.append(pts[0])
+			draw_polyline(loop, Color(1.0, 1.0, 1.0, 0.55), 1.5)
 
 	# 自交的边标红：这就是"哪儿画坏了"，削角救不了它
 	for pair in _crossings:
