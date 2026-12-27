@@ -17,6 +17,7 @@ const AssemblyScript = preload("res://engine/sim/body/assembly.gd")
 const ModuleDefScript = preload("res://engine/sim/body/module_def.gd")
 const ArtifactModuleScript = preload("res://engine/sim/body/artifact_module.gd")
 const SignalFieldScript = preload("res://engine/sim/rules/signal_field.gd")
+const ArenaSimScript = preload("res://engine/sim/arena_sim.gd")
 const AbilitiesScript = preload("res://engine/sim/body/abilities.gd")
 
 const MENU := "res://game/scenes/main_menu.tscn"
@@ -37,6 +38,7 @@ var _sel := 0
 var _locked: int = -1             # 锁定目标索引，-1 = 未锁
 var _trail: Array = []            # 火控输出点轨迹（最近 90 帧）
 var _jam_on := true
+var _sim                          # 干扰场唯一来源：_jam_at 只认 sim.assemblies
 
 
 func _ready() -> void:
@@ -44,6 +46,9 @@ func _ready() -> void:
 
 
 func _reset() -> void:
+	# 干扰源收集走 sim.assemblies（assembly._jam_at）——探针必须建 sim
+	# 并注册全部车，否则干扰项恒 0，J 开关无效（用户反馈 ①② 的根因）。
+	_sim = ArenaSimScript.new()
 	# 雷达车在左（原点），三块板跨 174~346；干扰机在右，三块板跨 534~706
 	# （间距必须按 3 模块车算宽，350 时两车板重叠 22px——已修）。
 	_radar = _vehicle(Vector2(200, 400), [&"steel", &"steel"])
@@ -53,7 +58,9 @@ func _reset() -> void:
 	_radar_ab = AbilitiesScript.Radar.new()
 	_jam_car = _vehicle(Vector2(560, 400), [&"steel", &"steel"])
 	var jd := _plate_def()
-	jd.jam_power = 0.35
+	# 演示级功率 2.0：d≈420 处 falloff≈0.48 → jam≈0.95，目标圆触顶失锁可见。
+	# 实装 0.35 在这个距离只有 ×1.2（数值对但看不出），功率找平留给 L4。
+	jd.jam_power = 2.0
 	jd.active_signal = 192200.0
 	_jam_mod = _add(_jam_car, jd)
 	_targets = [
@@ -61,6 +68,10 @@ func _reset() -> void:
 		{"car": _vehicle(Vector2(1400, 580), [&"composite", &"composite"]), "label": "复合隐身车"},
 		{"car": _jam_car, "label": "干扰机（强信号源）"},
 	]
+	for car: AssemblyBody in [_radar, _jam_car] + _targets.map(
+			func(t): return t["car"]):
+		car.sim = _sim
+		_sim.assemblies.append(car)
 	_sel = 0
 	_locked = -1
 	_trail.clear()
@@ -111,7 +122,7 @@ func _input(e: InputEvent) -> void:
 			_nudge(120.0)
 		elif k.keycode == KEY_J:
 			_jam_on = not _jam_on
-			_jam_mod.def.jam_power = 0.35 if _jam_on else 0.0
+			_jam_mod.def.jam_power = 2.0 if _jam_on else 0.0
 			_jam_mod.def.active_signal = 192200.0 if _jam_on else 0.0
 		elif k.keycode == KEY_L:
 			if _locked == _sel:
@@ -211,10 +222,10 @@ func _draw() -> void:
 	var y := 30.0
 	for s: String in [
 		"EW L3 雷达接线探针    J 干扰机  1/2/3 选目标  ←/→ 拉近拉远  L 锁定  R 复位  Esc 返回",
-		"误差圆 = 最终回波读数：隐身车圆更大（RCS 减半），拉远圆变大，干扰机一开静默目标圆触顶=失锁。",
+		"误差圆 = 最终回波读数：隐身车圆更大（RCS 减半），拉远圆变大；干扰机一开：隐身车触顶失锁，钢车圆巨大但勉强可见。",
 		"L 锁定后黄点是火控输出（坐标已叠确定性噪声）：抖动幅度 = 误差圆半径。",
 		"home-on-jam：干扰机自己是全场最强发射源——3 选中它，圆最小，锁它打它一打一个准。",
-		"干扰机：%s    锁定：%s" % ["开" if _jam_on else "关",
+		"干扰机：%s    锁定：%s    （演示功率 2.0，实装 0.35 待 L4 找平）" % ["开" if _jam_on else "关",
 			"目标%d" % (_locked + 1) if _locked >= 0 else "无"],
 	]:
 		draw_string(font, Vector2(x, y), s, HORIZONTAL_ALIGNMENT_LEFT, -1,
