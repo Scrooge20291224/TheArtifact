@@ -176,14 +176,22 @@ func _draw() -> void:
 		var car: AssemblyBody = _targets[i]["car"]
 		var e := _echo(car)
 		var col := C_ACCENT if i == _sel else Color(0.45, 0.53, 0.62, 0.7)
-		_draw_car(car, col, "%d %s" % [i + 1, _targets[i]["label"]])
+		if car == _jam_car:
+			# 干扰机身兼 3 号目标，上面已按身份画过一遍车身；
+			# 这里只补误差圆，被选中时才改色，避免两种颜色叠画
+			# 看着像两台车叠在一起（用户反馈）。
+			if i == _sel:
+				_draw_car(_jam_car, C_ACCENT, "3 干扰机（强信号源）")
+		else:
+			_draw_car(car, col, "%d %s" % [i + 1, _targets[i]["label"]])
 		var lost: bool = bool(e["lost"])
 		var r: float = float(e["r"])
 		var c := C_BAD if lost else (C_OK if i == _sel else Color(0.4, 0.5, 0.6, 0.5))
 		var tp: Vector2 = car.global_transform * car.center_of_mass
 		draw_arc(tp, minf(r, 2000.0), 0.0, TAU, 96,
 			Color(c.r, c.g, c.b, 0.6 if lost else 0.35), 1.5 if lost else 1.0)
-		draw_string(font, tp + Vector2(-40, -minf(r, 2000.0) - 8.0),
+		# r 很小时（如 home-on-jam 的 r=10）标签会压在车身上，至少抬到车体上沿。
+		draw_string(font, tp + Vector2(-40, -maxf(minf(r, 2000.0), 34.0) - 8.0),
 			"%s r=%.0f%s" % ["失锁" if lost else "误差圆", r,
 			"（触顶=看不见）" if lost else ""],
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 12, c)
