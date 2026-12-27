@@ -291,8 +291,12 @@ func _refresh_counts() -> void:
 		_count_label.text = "还没开始画"
 		return
 	var state := "已闭合" if _closed else "绘制中"
-	_count_label.text = "%s · %d 个顶点 · %d 个功能 · %d 个端口" % [
-		state, _points.size(), _functions.size(), _ports.size()]
+	if not String(_sym_axis).is_empty():
+		_count_label.text = "%s · 半边 %d 点 · 完整 %d 顶点 · %d 个功能 · %d 个端口" % [
+			state, _half.size(), _points.size(), _functions.size(), _ports.size()]
+	else:
+		_count_label.text = "%s · %d 个顶点 · %d 个功能 · %d 个端口" % [
+			state, _points.size(), _functions.size(), _ports.size()]
 
 
 func _on_material(index: int) -> void:
@@ -321,13 +325,13 @@ func _apply_half(half: PackedVector2Array) -> void:
 	_half = half
 	var full := ForgeSymmetry.half_to_polygon(_half, _sym_axis)
 	if full.size() >= 3:
-		var res := ForgeRules.fix_shape(full)
+		var res := ForgeSymmetry.fix_shape(full, _sym_axis)
 		_points = res["polygon"]
 		_crossings = res["crossings"]
 		if not _crossings.is_empty():
 			_set_hint("这条边穿过了已有轮廓（红边就是交叉处）：Backspace 撤一步", true)
 		elif int(res["carved"]) > 0:
-			_set_hint("已自动削掉 %d 个凹角：这里只能造凸形" % int(res["carved"]), false)
+			_set_hint("已自动削掉 %d 个凹角（镜像侧成对处理）：这里只能造凸形" % int(res["carved"]), false)
 	else:
 		_points = full
 		_crossings = []
@@ -357,7 +361,7 @@ func _close_symmetric() -> void:
 	var h := _half.duplicate()
 	h[h.size() - 1] = ForgeSymmetry.snap_to_axis(h[h.size() - 1], _sym_axis)
 	var full := ForgeSymmetry.half_to_polygon(h, _sym_axis)
-	var res := ForgeRules.fix_shape(full)
+	var res := ForgeSymmetry.fix_shape(full, _sym_axis)
 	if String(res["error"]) != "" or not res["crossings"].is_empty():
 		_set_hint("还不能闭合：%s" % (String(res["error"]) if String(res["error"]) != ""
 			else "轮廓自交"), true)
@@ -590,13 +594,31 @@ func _drag_move(pos: Vector2) -> void:
 			queue_redraw()
 
 
+## 完整环的顶点下标 → 半边点列下标。点数仍与 2k-2 对应时走精确映射；
+## 对称削角删过点后用几何最近点兜底，避免拖拽改错半边顶点。
+func _half_index_for_full_point(index: int) -> int:
+	if _points.size() == 2 * _half.size() - 2:
+		return ForgeSymmetry.full_to_half_index(index, _half.size())
+	var p: Vector2 = _points[index]
+	var best := -1
+	var bd := INF
+	for i in _half.size():
+		var q: Vector2 = _half[i]
+		var d := minf(p.distance_to(q),
+			p.distance_to(ForgeSymmetry.mirror_point(q, _sym_axis)))
+		if d < bd:
+			bd = d
+			best = i
+	return best
+
+
 ## 拖顶点：**每次移动都重新削角**，凹角当场被绷直；削不下去（自交/面积不够）就不动。
 ## 轴对称模式下改的是半边点列（镜像侧自动跟），轴上首尾只沿轴滑。
 func _move_vertex(index: int, p: Vector2) -> void:
 	if index < 0 or index >= _points.size():
 		return
 	if not String(_sym_axis).is_empty():
-		var hi := ForgeSymmetry.full_to_half_index(index, _half.size())
+		var hi := _half_index_for_full_point(index)
 		if hi < 0 or hi >= _half.size():
 			return
 		var before_n := _points.size()
@@ -768,9 +790,11 @@ func _on_forge() -> void:
 	if not _closed:
 		_show("还没闭合形状", true)
 		return
-	var res := ForgeRules.fix_shape(_points)
-	if String(res["error"]) != "":
-		_show("形状不合法：%s" % String(res["error"]), true)
+	var res := ForgeSymmetry.fix_shape(_points, _sym_axis) if not String(_sym_axis).is_empty() \
+		else ForgeRules.fix_shape(_points)
+	if String(res["error"]) != "" or not res["crossings"].is_empty():
+		_show("形状不合法：%s" % (String(res["error"]) if String(res["error"]) != ""
+			else "轮廓自交"), true)
 		return
 	_points = res["polygon"]
 	var bad := _bad_function()

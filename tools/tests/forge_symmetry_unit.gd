@@ -21,6 +21,7 @@ var _fail := 0
 func _ready() -> void:
 	_t_geom()
 	_t_half_to_polygon()
+	_t_drawing_preview()
 	_t_fix_shape()
 	_t_entry()
 	_t_mirror_noop()
@@ -93,6 +94,37 @@ func _t_half_to_polygon() -> void:
 		"非对称轴被拦下（菱形对两轴都对称，用偏心多边形验）")
 
 
+# ---------------------------------------------------------------- S2b · 绘制中预览
+# 复现手测：左右对称（Y轴），先在轴上点一下，再往右点两点，末点还没回到轴。
+# 旧实现把离轴末点当轴上点，镜像侧缺一块；fix_shape 单角削凸后只剩不对称三角形。
+
+func _t_drawing_preview() -> void:
+	var half := PackedVector2Array([Vector2(0, -90), Vector2(62, -79),
+		Vector2(85, -47)])
+	var full := ForgeSymmetry.half_to_polygon(half, &"y")
+	_check(full.size() == 5, "绘制中半边 3 点 → 完整环 5 点（末点也镜像）")
+	_check(ForgeSymmetry.is_symmetric(full, &"y"), "绘制中预览逐点左右对称")
+	var res := ForgeSymmetry.fix_shape(full, &"y")
+	var poly: PackedVector2Array = res["polygon"]
+	_check(ForgeSymmetry.is_symmetric(poly, &"y", 0.6),
+		"绘制中削角后仍逐点对称（不再破对称）")
+	var has_mirror := false
+	for p in poly:
+		if p.distance_to(Vector2(-85, -47)) <= 0.6:
+			has_mirror = true
+	_check(has_mirror, "第 3 个点的左侧镜像点仍在轮廓上（底部补齐）")
+	_check(String(res["error"]).is_empty(), "绘制中轮廓合法（可继续闭合）")
+	# 轴上首点落在凹位时只删这一个轴上点，镜像侧仍完整
+	var concave := ForgeSymmetry.fix_shape(
+		ForgeSymmetry.half_to_polygon(
+			PackedVector2Array([Vector2(0, -60), Vector2(62, -79),
+				Vector2(85, -47)]), &"y"), &"y")
+	_check(int(concave["carved"]) == 1
+		and ForgeSymmetry.is_symmetric(concave["polygon"], &"y", 0.6)
+		and String(concave["error"]).is_empty(),
+		"轴上凹角只删轴上点，剩下对称梯形（底边补齐）")
+
+
 # ---------------------------------------------------------------- S3
 
 func _t_fix_shape() -> void:
@@ -109,6 +141,15 @@ func _t_fix_shape() -> void:
 	_check(String(poly2["error"]).is_empty()
 		and ForgeSymmetry.is_symmetric(poly2["polygon"], &"x", 0.6),
 		"六边形轴对称半边 → 合法且对称")
+	# 两侧各带一个凹口：对称削角必须成对删，不能只削一侧
+	var dented := PackedVector2Array([Vector2(0, -30), Vector2(40, -30),
+		Vector2(20, -10), Vector2(40, 20), Vector2(0, 30),
+		Vector2(-40, 20), Vector2(-20, -10), Vector2(-40, -30)])
+	var dres := ForgeSymmetry.fix_shape(dented, &"y")
+	_check(int(dres["carved"]) == 2, "对称削角成对处理两侧凹口（carved=2）")
+	_check(ForgeSymmetry.is_symmetric(dres["polygon"], &"y", 0.6)
+		and String(dres["error"]).is_empty(),
+		"成对削角后轮廓合法且仍逐点对称")
 
 
 # ---------------------------------------------------------------- S4
