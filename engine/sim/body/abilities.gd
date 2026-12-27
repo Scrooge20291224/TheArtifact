@@ -14,6 +14,8 @@ const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
 const VisibilityScript = preload("res://engine/sim/rules/visibility.gd")
 ## EW 信号场纯函数（补充设计第 4/5/6/7 条）：火控噪声与失锁判据的唯一来源。
 const SignalFieldScript = preload("res://engine/sim/rules/signal_field.gd")
+## 玩家自定义键位（user://keybinds.json）：能力 trigger 现问 `key_of`。
+const KeybindsScript = preload("res://engine/sim/input/keybinds.gd")
 
 
 ## 推进器也是一种能力：把模块自带的推进器规格登记给装配体。
@@ -620,7 +622,7 @@ class Gait extends ModuleAbility:
 		return lerpf(peak, trough, phase)
 
 
-## 助推：按 R 沿车头方向给整车一个冲量。
+## 助推：按 R 沿车头方向给整车一个冲量。默认键 R，玩家可改（按模块 id）。
 class Boost extends ModuleAbility:
 	var impulse := 1400.0
 	var cooldown := 2.0
@@ -629,8 +631,12 @@ class Boost extends ModuleAbility:
 		var left: float = maxf(0.0, float(module.get_state(&"boost_cd", 0.0)) - delta)
 		module.set_state(&"boost_cd", left)
 
+	func listens_key(_module = null) -> int:
+		return KEY_R
+
 	func trigger(body, module, key: int) -> bool:
-		if key != KEY_R or float(module.get_state(&"boost_cd", 0.0)) > 0.0:
+		if key != KeybindsScript.key_of(module.def.id, KEY_R) \
+				or float(module.get_state(&"boost_cd", 0.0)) > 0.0:
 			return false
 		# 过质心的中心冲量：只改线速度，不额外制造力矩
 		body.apply_central_impulse(body.get_control_forward() * impulse)
@@ -638,12 +644,15 @@ class Boost extends ModuleAbility:
 		return true
 
 
-## 强制悬浮：按 T 切换。开启期间整车抓地力按乘数下降，关掉即恢复。
+## 强制悬浮：按 T 切换。开启期间整车抓地力按乘数下降，关掉即恢复。默认键 T，可改。
 class Hover extends ModuleAbility:
 	var multiplier := 0.3
 
+	func listens_key(_module = null) -> int:
+		return KEY_T
+
 	func trigger(_body, module, key: int) -> bool:
-		if key != KEY_T:
+		if key != KeybindsScript.key_of(module.def.id, KEY_T):
 			return false
 		module.set_state(&"hover", not bool(module.get_state(&"hover", false)))
 		return true
@@ -745,9 +754,12 @@ class Weapon extends ModuleAbility:
 
 	## X 切换对空/对地。没有 can_aa 的武器按了不响应，返回 false 让提示行说明原因。
 	## 单模式武器（只有榴弹模式的炮、没接对空弹的枪）就是"只有一种模式不能切换"
-	## 的那一类：can_aa 不开，X 对它没有意义。
+	## 的那一类：can_aa 不开，X 对它没有意义。默认键 X，玩家可改（按模块 id）。
+	func listens_key(_module = null) -> int:
+		return KEY_X if can_aa else 0
+
 	func trigger(_body, module, key: int) -> bool:
-		if key != KEY_X or not can_aa:
+		if key != KeybindsScript.key_of(module.def.id, KEY_X) or not can_aa:
 			return false
 		module.set_state(&"aa_mode", not mode_aa(module))
 		return true

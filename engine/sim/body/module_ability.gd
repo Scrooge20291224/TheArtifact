@@ -99,6 +99,12 @@ func trigger(_body, _module, _key: int) -> bool:
 	return false
 
 
+## 这类能力的**出厂默认触发键**（0 = 不监听键盘）。改键面板用它枚举
+## "哪些模块能改键、默认是什么"；实际生效键 = `Keybinds.key_of(def_id, 这里)`。
+func listens_key(_module = null) -> int:
+	return 0
+
+
 ## 按模块当前出力系数拉长一个基础冷却：出力越低 → 冷却越长（= 射速下降）。
 ## 性能随损的武器统一走这一条，免得每把武器各写一遍除法与钳位。
 ## 系数下限 0.05：曲线把出力压到 0 时冷却变成 20 倍，而不是除零。

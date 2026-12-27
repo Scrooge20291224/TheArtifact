@@ -852,3 +852,22 @@ conducts 改用它；回归单测 module_switch_unit ⑩（31/0）+
 ew_chain_hijack_unit（9/0）+ tmp 真机探针四相位（建链/稳定/第二格/开关）全过。
 另注：自家干扰机贴脸压自家攻击信道到 BROKEN（0.05）以下是**设计行为**
 （攻方反噬，靠近/关机反制），不是这条链路的 bug。
+
+---
+
+## 自定义键位落地（2026-12-27，§28.4 遗留 + 用户要求「所有模块 ability 按键可配置」）
+
+**三层口径**：出厂默认键在能力里（Boost=R / Hover=T / 武器对空切换=X）→
+玩家覆盖按**模块 id** 全局生效（`user://keybinds.json`，同一张图纸手感一致）→
+`Keybinds.key_of(def_id, default)` 统一解析，引擎零特例。
+
+- `engine/sim/input/keybinds.gd`：覆盖表 + save/load（JSON 存可读键名）+ 键名/键码互转。
+- `ModuleAbility.listens_key()`（新基类口）：出厂默认键，面板枚举用；Boost/Hover/Weapon 实现。
+- 派发改通用：arena_view 把按键链尾部开 `else` 兜底——任意非 echo 按键都
+  `try_abilities(key)`，能力各自比对生效键。**R 助推 / T 悬浮在历史上从未被
+  派发过（死键），本次起可达。**
+- 面板 `engine/view/hud/keybind_panel.gd`（B 键开关）：列出玩家车全部监听键盘的
+  能力（模块名 + 当前键 + 默认键），点「改键」捕获下一个按键、Esc 取消、
+  「默认」清覆盖。改键态按键在面板 `_input` 里消费，不漏进战场。
+- 单测 `keybind_unit`（30 项：存储/持久化往返/三能力改键生效与旧键失效/
+  枚举口含覆盖），测试期备份还原玩家真键位文件。

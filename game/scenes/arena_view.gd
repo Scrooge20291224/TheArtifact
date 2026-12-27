@@ -23,6 +23,8 @@ const SignalViewScript = preload("res://engine/view/signal_view.gd")
 ## 只读 height_at + height_layers 两个原语，地形本体不动（0.0.5 口径）。
 const TerrainViewScript = preload("res://engine/view/terrain_view.gd")
 const TerrainProbeScript = preload("res://engine/view/terrain_probe.gd")
+const KeybindPanelScript = preload("res://engine/view/hud/keybind_panel.gd")
+const KeybindsScript = preload("res://engine/sim/input/keybinds.gd")
 const AbilitiesScript = preload("res://engine/sim/body/abilities.gd")
 ## EW 信号场（L3-1 拔河攻方乘子）：断链阈值 BROKEN_QUALITY 的唯一来源。
 const SignalFieldScript = preload("res://engine/sim/rules/signal_field.gd")
@@ -91,6 +93,8 @@ var _signal = null
 ## 与数值探针（Node2D HUD，F9 切换）。0.0.6 terrain_view/terrain_probe 移植。
 var _terrain_view = null
 var _terrain_probe = null
+## 模块键位面板（B 键开关）
+var _keybind_panel = null
 ## 电子战可视化层（入侵链路 / 拔河条），只读 `sim.duels`。
 var _ew = null
 ## 右键多选的"下一拳打谁"集合（0.0.6 `hijack_sel`，黄框）：
@@ -199,6 +203,14 @@ func _ready() -> void:
 			return []
 		return [car.global_transform * car.center_of_mass,
 			TerrainRulesScript.EYE_H, car.get_control_forward()])
+	# 模块键位面板（B 键开关）：列出玩家车监听键盘的能力，点击改键
+	# 写 user://keybinds.json（按模块 id 全局覆盖）。启动时装载覆盖表。
+	KeybindsScript.load()
+	_keybind_panel = KeybindPanelScript.new()
+	add_child(_keybind_panel)
+	_keybind_panel.assembly_provider = func() -> Variant:
+		var car = sim.player_assembly
+		return car if car != null and is_instance_valid(car) else null
 	# 黄框/红角标只读这里的选中集合：视图层不另存一份状态
 	# 悬浮归属提示 + 全场配对箭头（0.0.6 HoverLayer，顶层 z=100）
 	_hover_layer = HoverLayer.new()
@@ -876,8 +888,14 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif k.physical_keycode == KEY_X or k.keycode == KEY_X:
 			# X 切换对空/对地（2026-12-22 用户定）：按键派发给玩家装配体上的
 			# 全部能力，只有 can_aa 的武器会响应（单模式武器按了没效果）。
+			# 注意：能力 trigger 现走 Keybinds.key_of——玩家把某类模块的
+			# 对空切换改到别的键后，X 对它就没效果了，改的键走下面兜底分支。
 			if is_instance_valid(sim.player_assembly):
 				sim.player_assembly.try_abilities(KEY_X)
+		elif k.physical_keycode == KEY_B or k.keycode == KEY_B:
+			# 模块键位面板开关（2026-12-27 自定义键位落地）
+			if _keybind_panel != null:
+				_keybind_panel.toggle()
 		elif k.physical_keycode == KEY_U or k.keycode == KEY_U:
 			# **不能**整键屏蔽：U 上有两件事——普通配对/解链（遥控驾驶）和
 			# 强制入侵链（电子战）。拦截在 `_toggle_link_with` 的④号分支里
@@ -905,6 +923,13 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif k.physical_keycode == KEY_ESCAPE or k.keycode == KEY_ESCAPE:
 			InputSourcesScript.mouse_fire_held = false
 			get_tree().change_scene_to_file(MENU_SCENE)
+		else:
+			# 兜底派发（2026-12-27 自定义键位）：其余任意按键都喂给能力——
+			# 能力各自比对 Keybinds.key_of(def_id, 默认键)，不匹配就返回 false。
+			# R 助推 / T 悬浮这些历史上没接线的能力从此可达；改键后的新键也走这里。
+			if not k.echo and is_instance_valid(sim.player_assembly):
+				var ability_key: int = k.keycode if k.keycode != 0 else k.physical_keycode
+				sim.player_assembly.try_abilities(ability_key)
 
 
 func _set_zoom(v: float) -> void:

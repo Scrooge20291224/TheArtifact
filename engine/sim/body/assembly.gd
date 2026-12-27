@@ -15,6 +15,8 @@ const ArtifactMaterialsScript = preload("res://game/prefabs/artifact_materials.g
 const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
 ## 信号场 / RCS 扫描 / 视线判据（EW 补充设计 L1 纯函数层，2026-12-27 冻结版）。
 const SignalFieldScript = preload("res://engine/sim/rules/signal_field.gd")
+## 玩家自定义键位（改键面板/能力 trigger 共用同一份覆盖表）。
+const KeybindsScript = preload("res://engine/sim/input/keybinds.gd")
 const RcsScanScript = preload("res://engine/sim/rules/rcs_scan.gd")
 const VisibilityScript = preload("res://engine/sim/rules/visibility.gd")
 ## 首触 Δ 每档对应的高度（DESIGN §766-771 判据，§810 待拍数值）。
@@ -742,6 +744,20 @@ func try_abilities(key: int) -> int:
 		if e["ability"].trigger(self, e["module"], key):
 			n += 1
 	return n
+
+
+## 改键面板用：本车所有监听键盘的能力清单。
+## [{module, ability, default_key, current_key}]——current_key 已含玩家覆盖。
+func triggerable_abilities() -> Array:
+	var out: Array = []
+	for e in abilities:
+		var dk: int = e["ability"].listens_key(e["module"])
+		if dk <= 0:
+			continue
+		out.append({"module": e["module"], "ability": e["ability"],
+			"default_key": dk,
+			"current_key": KeybindsScript.key_of(e["module"].def.id, dk)})
+	return out
 
 
 ## 世界点击派发给会选目标的能力（雷达）。hit 是点中的模块，点空白为 null。

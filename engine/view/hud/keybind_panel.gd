@@ -1,0 +1,166 @@
+extends CanvasLayer
+
+## 模块键位面板（B 键开关）：列出玩家车上所有监听键盘的能力，
+## 点击「改键」进入监听态，下一个按键写进 `user://keybinds.json`（按模块 id）。
+##
+## 口径（2026-12-27 自定义键位落地）：
+##   - 出厂默认键在能力里（Boost=R / Hover=T / 对空切换=X），面板只读显示；
+##   - 玩家覆盖按**模块 id**全局生效——同一张图纸造出的车手感一致；
+##   - 清除覆盖（按钮「默认」）= 回出厂键。
+##
+## 只读玩家车：`assembly_provider.call()` 返回玩家装配体（可能为 null）。
+
+const KeybindsScript = preload("res://engine/sim/input/keybinds.gd")
+
+const C_BG := Color(0.08, 0.09, 0.12, 0.92)
+const C_TEXT := Color(0.9, 0.9, 0.92)
+const C_DIM := Color(0.62, 0.64, 0.68)
+const C_ACCENT := Color(0.55, 0.85, 1.0)
+
+## 外部注入：返回玩家装配体（arena_view 提供）。
+var assembly_provider = null
+
+var _panel: PanelContainer
+var _rows: VBoxContainer
+var _hint: Label
+## 改键监听态：正在等下一个按键的条目（module id）
+var _capturing := ""
+
+
+func _ready() -> void:
+	_panel = PanelContainer.new()
+	var bg := StyleBoxFlat.new()
+	bg.bg_color = C_BG
+	bg.set_corner_radius_all(6)
+	bg.content_margin_left = 10.0
+	bg.content_margin_right = 10.0
+	bg.content_margin_top = 6.0
+	bg.content_margin_bottom = 8.0
+	_panel.add_theme_stylebox_override("panel", bg)
+	_panel.visible = false
+	add_child(_panel)
+
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 3)
+	_panel.add_child(box)
+
+	var title := Label.new()
+	title.text = "模块键位（B 收起）· 覆盖键全局按模块 id 生效"
+	title.add_theme_font_size_override("font_size", 14)
+	title.add_theme_color_override("font_color", C_ACCENT)
+	box.add_child(title)
+
+	_rows = VBoxContainer.new()
+	_rows.add_theme_constant_override("separation", 2)
+	box.add_child(_rows)
+
+	_hint = Label.new()
+	_hint.add_theme_font_size_override("font_size", 12)
+	_hint.add_theme_color_override("font_color", C_DIM)
+	box.add_child(_hint)
+
+
+func toggle() -> void:
+	_panel.visible = not _panel.visible
+	if _panel.visible:
+		_capturing = ""
+		_refresh()
+
+
+## 收起状态下按键不监听；展开且在改键态时把下一个按键写进覆盖表。
+func _input(event: InputEvent) -> void:
+	if not _panel.visible:
+		return
+	if not (event is InputEventKey) or not (event as InputEventKey).pressed:
+		return
+	var k := event as InputEventKey
+	if k.echo:
+		return
+	var key: int = k.keycode if k.keycode != 0 else k.physical_keycode
+	if _capturing != "":
+		if key == KEY_ESCAPE:
+			_capturing = ""
+		else:
+			KeybindsScript.set_key(_capturing, key)
+			_capturing = ""
+		_refresh()
+		get_viewport().set_input_as_handled()
+
+
+func _process(_delta: float) -> void:
+	if not _panel.visible or _capturing != "":
+		return
+	_refresh()
+
+
+func _refresh() -> void:
+	for c in _rows.get_children():
+		c.queue_free()
+	if assembly_provider == null:
+		return
+	var a = assembly_provider.call()
+	if a == null or not is_instance_valid(a):
+		var lbl := Label.new()
+		lbl.text = "（场上没有玩家载具）"
+		lbl.add_theme_font_size_override("font_size", 13)
+		lbl.add_theme_color_override("font_color", C_DIM)
+		_rows.add_child(lbl)
+		_hint.text = ""
+		return
+	var items: Array = a.triggerable_abilities()
+	if items.is_empty():
+		var lbl := Label.new()
+		lbl.text = "这台车没有任何监听键盘的能力（推进/射击走鼠标与油门）"
+		lbl.add_theme_font_size_override("font_size", 13)
+		lbl.add_theme_color_override("font_color", C_DIM)
+		_rows.add_child(lbl)
+		_hint.text = ""
+		return
+	for e in items:
+		_rows.add_child(_make_row(e))
+	_hint.text = "点「改键」后按任意键完成绑定；按 Esc 取消" if _capturing == "" \
+		else "正在改键：%s —— 按下一个键…" % _capturing
+
+
+func _make_row(e: Dictionary) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+
+	var name_l := Label.new()
+	name_l.text = str(e["module"].def.label)
+	name_l.custom_minimum_size = Vector2(120.0, 0.0)
+	name_l.add_theme_font_size_override("font_size", 13)
+	name_l.add_theme_color_override("font_color", C_TEXT)
+	row.add_child(name_l)
+
+	var key_l := Label.new()
+	var overridden: bool = KeybindsScript.is_overridden(e["module"].def.id)
+	key_l.text = ("*" if overridden else "") \
+		+ KeybindsScript.key_label(int(e["current_key"])) \
+		+ ("（默认 %s）" % KeybindsScript.key_label(int(e["default_key"])) if overridden else "")
+	key_l.custom_minimum_size = Vector2(130.0, 0.0)
+	key_l.add_theme_font_size_override("font_size", 13)
+	key_l.add_theme_color_override("font_color",
+		C_ACCENT if overridden else C_DIM)
+	row.add_child(key_l)
+
+	var def_id := String(e["module"].def.id)
+	var btn := Button.new()
+	btn.text = "改键"
+	btn.add_theme_font_size_override("font_size", 12)
+	btn.pressed.connect(func() -> void:
+		_capturing = def_id
+		_refresh())
+	row.add_child(btn)
+
+	if overridden:
+		var reset := Button.new()
+		reset.text = "默认"
+		reset.add_theme_font_size_override("font_size", 12)
+		reset.pressed.connect(func() -> void:
+			KeybindsScript.set_key(def_id, 0)
+			if _capturing == def_id:
+				_capturing = ""
+			_refresh())
+		row.add_child(reset)
+	return row
