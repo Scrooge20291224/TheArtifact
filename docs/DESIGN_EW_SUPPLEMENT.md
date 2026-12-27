@@ -581,6 +581,21 @@ RCS = RCS基准 × 材料系数 × 体积系数 × 形状系数
 
 ## L3 · 消费方接线（行为层）
 
+> **落地注记（2026-12-27，L3-2 雷达接线完成）**：
+> - 火控噪声/失锁/home-on-jam 已接线：`AssemblyBody.echo_at()`（照射+侦听 → E_eff →
+>   误差圆，单一来源）+ `Radar._echo_of/_echo_lost`（每帧每目标缓存一次）；
+>   `output_point` 叠确定性圆盘噪声（冻结版裁决①），失锁 = 第三种解锁条件，
+>   `output_value`/`on_click`/`scan_for` 统一走同一判定（第 5 条「锁定框/火控数据/
+>   哨戒探测统一」）。
+> - 雷达发射功率锚：`SignalField.RADAR_TX = E_REF × 310²`（310px 标准车 → E_eff=E_REF
+>   → r=r_min），310 与 E_REF 注释半量程锚同源。
+> - 内容值：雷达 `active_signal = 48050`（=RADAR_TX，开机即发射机）、
+>   干扰机 `active_signal = 192200`（4×雷达，第 7 条全场最强发射源）。
+> - **L4 数值找平清单**：RADAR_TX/310 锚、干扰机 active_signal 倍数、
+>   地图面积（`sim.map_area` 默认 2400×1800，loader 未覆盖）、
+>   速度是否叠噪声（当前只有坐标，速度走真值）。
+> - 单测 `ew_l3_radar_unit`（13 项）+ 手测探针 `ew_l3_radar_view`。
+
 **内容**：
 - 控制器延迟：**已就位**（signal_delay_unit 五口径全绿），只等 L2 写入即生效；
 - 拔河攻方乘子：读 quality、断链归零（§28.8，接线确认）；

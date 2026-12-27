@@ -12,6 +12,8 @@ const EvolutionRulesScript = preload("res://engine/sim/rules/evolution_rules.gd"
 ## 地形高度 LOS（批 C，DESIGN §835）：雷达索敌的视线判定唯一来源。
 const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
 const VisibilityScript = preload("res://engine/sim/rules/visibility.gd")
+## EW 信号场纯函数（补充设计第 4/5/6/7 条）：火控噪声与失锁判据的唯一来源。
+const SignalFieldScript = preload("res://engine/sim/rules/signal_field.gd")
 
 
 ## 推进器也是一种能力：把模块自带的推进器规格登记给装配体。
@@ -1432,6 +1434,12 @@ class Radar extends ModuleAbility:
 				continue
 			if not asm.is_hostile_to(mine):
 				continue
+			# EW 统一判定（第 5 条）：误差圆盖住半张地图的候选整车跳过——
+			# 干扰下的雷达看不见远处静默目标；强信号源（干扰机）侦听路径
+			# E_eff 大、r 小，天然仍可见（home-on-jam 推论，无特例分支）。
+			if body.has_method("echo_at") and bool(body.echo_at(
+					asm, origin, module.def.jam_resist).get("lost", false)):
+				continue
 			for m in asm.modules:
 				if not m.is_active():
 					continue
@@ -1463,13 +1471,36 @@ class Radar extends ModuleAbility:
 		var m = locked_of(module)
 		return is_instance_valid(m) and m.state != Types.State.DESTROYED
 
+	## ---- EW 火控噪声（补充设计第 4/5/6/7 条，L3-2 接线）----
+
+	## 对锁定目标的回波读数（每帧每目标只算一次，与 _accel_of 同一约定）。
+	## 算法单一来源在 AssemblyBody.echo_at（照射+侦听 → E_eff → 误差圆）。
+	func _echo_of(body, module, asm) -> Dictionary:
+		var k = module.get_state(&"radar_echo", null)
+		var f := Engine.get_physics_frames()
+		if k is Dictionary and k.get("m", null) == asm and int(k.get("f", -1)) == f:
+			return k
+		var origin: Vector2 = body.global_transform * body.center_of_mass
+		var e: Dictionary = body.echo_at(asm, origin, module.def.jam_resist)
+		e["m"] = asm
+		e["f"] = f
+		module.set_state(&"radar_echo", e)
+		return e
+
+	## 第三种解锁条件（第 5 条定稿）：误差圆面积盖住半张地图 → 目标视同不存在。
+	## 锁定框/火控数据/哨戒探测统一走这一判定；与既有「超距/视线遮挡」并列。
+	func _echo_lost(body, module, lock) -> bool:
+		if not is_instance_valid(lock) or not body.has_method("echo_at"):
+			return false
+		return bool(_echo_of(body, module, lock.assembly).get("lost", false))
+
 	## 只表达开火许可，不碰武器冷却：打多快仍由枪自己决定。
-	## 目标失核（失控）就跟输出点一样当作解锁，避免对着残骸一直扫。
+	## 目标失核（失控）就跟输出点一样当作解锁；噪声过大失锁（第 5 条）同口径。
 	func output_value(body, module, port_id: StringName) -> float:
 		if port_id != fire_port:
 			return 0.0
 		var lock = locked_of(module)
-		if lock != null and not _valid(body, lock):
+		if lock != null and (not _valid(body, lock) or _echo_lost(body, module, lock)):
 			_set_lock(module, null)
 			lock = null
 		return 1.0 if lock != null else 0.0
@@ -1477,9 +1508,10 @@ class Radar extends ModuleAbility:
 	func output_point(body, module, port_id: StringName) -> Vector2:
 		if port_id != target_port:
 			return Vector2.INF
-		# 目标失效自动解锁：被打没、被拆下车、或所在装配体失控
+		# 目标失效自动解锁：被打没、被拆下车、所在装配体失控、
+		# 或回波误差圆盖住半张地图（第 5 条第三种解锁条件）。
 		var lock = locked_of(module)
-		if lock != null and not _valid(body, lock):
+		if lock != null and (not _valid(body, lock) or _echo_lost(body, module, lock)):
 			_set_lock(module, null)
 			lock = null
 		if lock != null:
@@ -1487,6 +1519,14 @@ class Radar extends ModuleAbility:
 			var p: Vector2 = asm.module_world_position(lock)
 			if lead:
 				p = _lead_point(body, module, asm, p)
+			# 火控数据叠确定性噪声（冻结版裁决①）：误差圆内伪随机圆盘偏移，
+			# 同 (种子, 帧, 目标) 恒同值。home-on-jam 无特例——干扰源强信号
+			# → E_eff 大 → r 小，锁它天然更准（第 7 条推导链）。
+			if body.has_method("echo_at"):
+				var e := _echo_of(body, module, asm)
+				p += SignalFieldScript.noise_offset(module.get_instance_id(),
+					Engine.get_physics_frames(), lock.get_instance_id(),
+					float(e.get("r", 0.0)))
 			return p
 		var aim: Vector2 = body.point_value(module, aim_port)
 		if aim.is_finite():
@@ -1521,10 +1561,12 @@ class Radar extends ModuleAbility:
 		return asm.controlled
 
 	## 点敌人锁定、点空白（或点到自己）解锁。返回 true 表示这次点击归雷达处理。
+	## 噪声过大（误差圆盖住半张地图）的目标点不上锁（第 5 条统一判定）。
 	func on_click(body, module, hit) -> bool:
 		if hit != null and is_instance_valid(hit):
 			var asm = hit.assembly
-			if is_instance_valid(asm) and asm != body:
+			if is_instance_valid(asm) and asm != body \
+					and not _echo_lost(body, module, hit):
 				_set_lock(module, hit)
 				return true
 		_set_lock(module, null)

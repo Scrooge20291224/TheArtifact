@@ -56,6 +56,9 @@ var duels: Array = []
 ## EW 噪声脉冲场（§28.5）：EMP 弹/EMP 环写入的短时噪声源，与干扰机共用同一份
 ## 噪声场（signal_field.jam_noise）。条目 {pos, power, d0, ttl}，ttl 由 tick_ew_pulses 推进。
 var ew_pulses: Array = []
+## 地图面积（EW 第 5 条失锁阈值用：误差圆面积 ≥ 半张地图 → 视同看不见）。
+## 默认 = 设计参考地图 2400×1800；loader 按实际关卡尺寸覆盖（L4 内容件）。
+var map_area: float = 2400.0 * 1800.0
 ## 墙中心（loader 记账，感知/部署校验消费）。
 var _wall_centers: Array = []
 

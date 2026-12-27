@@ -1,0 +1,227 @@
+extends Node2D
+
+## 【手测探针 · 不属于引擎】EW L3 雷达接线（手测场景矩阵 L3 卡）。
+##
+## 看什么（验收点）：
+##   ① 误差圆随距离长大：←/→ 把目标拉近拉远，圆跟着缩放；
+##   ② 隐身车误差圆是钢车两倍（同距离同方位对照）；
+##   ③ J 开干扰机 → 静默远目标误差圆触顶（红圈=失锁，锁被强制解除）；
+##   ④ home-on-jam：干扰机自己反而小圆精锁——锁它打它，一打一个准；
+##   ⑤ L 锁定后看火控点抖动轨迹：噪声幅度 = 误差圆半径，越远越抖。
+##
+## 操作：J 干扰机开关 · 1/2/3 选目标 · ←/→ 拉近拉远 · L 锁定/解锁 ·
+##       R 复位 · Esc 回主菜单。
+## 用法：godot --path . res://tools/tests/ew_l3_radar_view.tscn
+
+const AssemblyScript = preload("res://engine/sim/body/assembly.gd")
+const ModuleDefScript = preload("res://engine/sim/body/module_def.gd")
+const ArtifactModuleScript = preload("res://engine/sim/body/artifact_module.gd")
+const SignalFieldScript = preload("res://engine/sim/rules/signal_field.gd")
+const AbilitiesScript = preload("res://engine/sim/body/abilities.gd")
+
+const MENU := "res://game/scenes/main_menu.tscn"
+const C_TEXT := Color(0.92, 0.96, 1.0)
+const C_DIM := Color(0.55, 0.63, 0.72)
+const C_ACCENT := Color(0.35, 0.95, 0.85)
+const C_OK := Color(0.45, 0.92, 0.55)
+const C_BAD := Color(1.0, 0.55, 0.35)
+const C_TRAIL := Color(1.0, 0.85, 0.4, 0.6)
+
+var _radar: AssemblyBody
+var _radar_mod: ArtifactModule
+var _radar_ab: AbilitiesScript.Radar
+var _jam_car: AssemblyBody
+var _jam_mod: ArtifactModule
+var _targets: Array = []          # [{car, label}]
+var _sel := 0
+var _locked: int = -1             # 锁定目标索引，-1 = 未锁
+var _trail: Array = []            # 火控输出点轨迹（最近 90 帧）
+var _jam_on := true
+
+
+func _ready() -> void:
+	_reset()
+
+
+func _reset() -> void:
+	# 雷达车在左（原点），干扰机贴边（150），三台目标在右侧不同距离。
+	_radar = _vehicle(Vector2(200, 400), [&"steel", &"steel"])
+	var rd := _plate_def()
+	rd.active_signal = SignalFieldScript.RADAR_TX
+	_radar_mod = _add(_radar, rd)
+	_radar_ab = AbilitiesScript.Radar.new()
+	_jam_car = _vehicle(Vector2(350, 400), [&"steel", &"steel"])
+	var jd := _plate_def()
+	jd.jam_power = 0.35
+	jd.active_signal = 192200.0
+	_jam_mod = _add(_jam_car, jd)
+	_targets = [
+		{"car": _vehicle(Vector2(1400, 220), [&"steel", &"steel"]), "label": "钢车（对照）"},
+		{"car": _vehicle(Vector2(1400, 580), [&"composite", &"composite"]), "label": "复合隐身车"},
+		{"car": _jam_car, "label": "干扰机（强信号源）"},
+	]
+	_sel = 0
+	_locked = -1
+	_trail.clear()
+	_jam_on = true
+
+
+func _plate_def() -> ModuleDef:
+	var d: ModuleDef = ModuleDefScript.new()
+	d.polygon = PackedVector2Array([Vector2(-26, -17), Vector2(26, -17),
+		Vector2(26, 17), Vector2(-26, 17)])
+	d.material = &"steel"
+	return d
+
+
+func _vehicle(pos: Vector2, mats: Array) -> AssemblyBody:
+	var a: AssemblyBody = AssemblyScript.new()
+	a.position = pos
+	for i in mats.size():
+		var d := _plate_def()
+		d.material = mats[i]
+		_add(a, d)
+	return a
+
+
+func _add(a: AssemblyBody, d: ModuleDef) -> ArtifactModule:
+	var m: ArtifactModule = ArtifactModuleScript.new(d, a.modules.size() + 1)
+	m.assembly = a
+	m.local_xform = Transform2D(0.0, Vector2(float(a.modules.size()) * 60.0, 0.0))
+	a.modules.append(m)
+	return m
+
+
+func _input(e: InputEvent) -> void:
+	if e is InputEventKey and e.pressed:
+		var k: InputEventKey = e
+		if k.keycode == KEY_ESCAPE:
+			get_tree().change_scene_to_file(MENU)
+			return
+		elif k.keycode == KEY_1:
+			_sel = 0
+		elif k.keycode == KEY_2:
+			_sel = 1
+		elif k.keycode == KEY_3:
+			_sel = 2
+		elif k.keycode == KEY_LEFT:
+			_nudge(-120.0)
+		elif k.keycode == KEY_RIGHT:
+			_nudge(120.0)
+		elif k.keycode == KEY_J:
+			_jam_on = not _jam_on
+			_jam_mod.def.jam_power = 0.35 if _jam_on else 0.0
+			_jam_mod.def.active_signal = 192200.0 if _jam_on else 0.0
+		elif k.keycode == KEY_L:
+			if _locked == _sel:
+				_locked = -1
+				_radar_ab._set_lock(_radar_mod, null)
+				_trail.clear()
+			else:
+				_try_lock(_sel)
+		elif k.keycode == KEY_R:
+			_reset()
+		else:
+			return
+		queue_redraw()
+
+
+func _nudge(dx: float) -> void:
+	var car: AssemblyBody = _targets[_sel]["car"]
+	if car == _jam_car:
+		return   # 干扰机是干扰源参照，不挪
+	car.position = Vector2(clampf(car.position.x + dx, 500.0, 3400.0),
+		car.position.y)
+	if _locked == _sel and _echo(car)["lost"]:
+		_locked = -1   # 拉远了被噪声压掉 → 解锁（第三种解锁条件现场演示）
+		_radar_ab._set_lock(_radar_mod, null)
+		_trail.clear()
+
+
+func _try_lock(i: int) -> void:
+	var car: AssemblyBody = _targets[i]["car"]
+	if _echo(car)["lost"]:
+		return   # 噪声过大点不上锁（统一判定）
+	_locked = i
+	_radar_ab._set_lock(_radar_mod, car.modules[0])
+	_trail.clear()
+
+
+func _echo(car: AssemblyBody) -> Dictionary:
+	return _radar.echo_at(car,
+		_radar.global_transform * _radar.center_of_mass,
+		_radar_mod.def.jam_resist)
+
+
+func _process(_delta: float) -> void:
+	# 锁定中：每帧取火控输出点（带确定性噪声）记轨迹。
+	if _locked >= 0:
+		var car: AssemblyBody = _targets[_locked]["car"]
+		var p: Vector2 = _radar_ab.output_point(_radar, _radar_mod, &"target")
+		if p.is_finite():
+			_trail.append(p)
+			if _trail.size() > 90:
+				_trail.pop_front()
+	queue_redraw()
+
+
+func _draw() -> void:
+	var font := ThemeDB.fallback_font
+	# 雷达车与干扰机。
+	_draw_car(_radar, C_ACCENT, "雷达车")
+	_draw_car(_jam_car, Color(1.0, 0.7, 0.3) if _jam_on else Color(0.5, 0.5, 0.5),
+		"干扰机 %s" % ("开（信标）" if _jam_on else "关"))
+	# 三台目标 + 误差圆。
+	for i in _targets.size():
+		var car: AssemblyBody = _targets[i]["car"]
+		var e := _echo(car)
+		var col := C_ACCENT if i == _sel else Color(0.45, 0.53, 0.62, 0.7)
+		_draw_car(car, col, "%d %s" % [i + 1, _targets[i]["label"]])
+		var lost: bool = bool(e["lost"])
+		var r: float = float(e["r"])
+		var c := C_BAD if lost else (C_OK if i == _sel else Color(0.4, 0.5, 0.6, 0.5))
+		var tp: Vector2 = car.global_transform * car.center_of_mass
+		draw_arc(tp, minf(r, 2000.0), 0.0, TAU, 96,
+			Color(c.r, c.g, c.b, 0.6 if lost else 0.35), 1.5 if lost else 1.0)
+		draw_string(font, tp + Vector2(-40, -minf(r, 2000.0) - 8.0),
+			"%s r=%.0f%s" % ["失锁" if lost else "误差圆", r,
+			"（触顶=看不见）" if lost else ""],
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 12, c)
+	# 锁定标记 + 火控点抖动轨迹。
+	if _locked >= 0:
+		var car2: AssemblyBody = _targets[_locked]["car"]
+		var tp2: Vector2 = car2.global_transform * car2.center_of_mass
+		draw_arc(tp2, 26.0, 0.0, TAU, 32, C_TRAIL, 2.0)
+		var pts := PackedVector2Array(_trail)
+		if pts.size() >= 2:
+			draw_polyline(pts, C_TRAIL, 1.5)
+		for p in _trail:
+			draw_circle(p, 1.5, C_TRAIL)
+	# HUD。
+	var x := 40.0
+	var y := 30.0
+	for s: String in [
+		"EW L3 雷达接线探针    J 干扰机  1/2/3 选目标  ←/→ 拉近拉远  L 锁定  R 复位  Esc 返回",
+		"误差圆 = 最终回波读数：隐身车圆更大（RCS 减半），拉远圆变大，干扰机一开静默目标圆触顶=失锁。",
+		"L 锁定后黄点是火控输出（坐标已叠确定性噪声）：抖动幅度 = 误差圆半径。",
+		"home-on-jam：干扰机自己是全场最强发射源——3 选中它，圆最小，锁它打它一打一个准。",
+		"干扰机：%s    锁定：%s" % ["开" if _jam_on else "关",
+			"目标%d" % (_locked + 1) if _locked >= 0 else "无"],
+	]:
+		draw_string(font, Vector2(x, y), s, HORIZONTAL_ALIGNMENT_LEFT, -1,
+			15 if y <= 45.0 else 13, C_TEXT if y <= 45.0 else C_DIM)
+		y += 20.0
+
+
+func _draw_car(a: AssemblyBody, col: Color, label: String) -> void:
+	var font := ThemeDB.fallback_font
+	for m in a.modules:
+		var pts := PackedVector2Array()
+		for v in m.def.polygon:
+			pts.append(a.position + (m.local_xform * v))
+		draw_colored_polygon(pts, Color(col.r, col.g, col.b, 0.25))
+		var closed := pts.duplicate()
+		closed.append(pts[0])
+		draw_polyline(closed, col, 1.5)
+	draw_string(font, a.position + Vector2(-40, -70), label,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 13, col)

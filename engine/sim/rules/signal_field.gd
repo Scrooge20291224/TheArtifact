@@ -48,6 +48,13 @@ const JAM_D0 := 400.0
 ## 180° 扇形 37 条射线里，法线 ±10° 锥 ≈ 4 条返回——标准平板车正对 → shape≈1，
 ## 与 RCS 基准 1.0 的「标准方位」锚对齐。感受值，随扫描密度参数同改。
 const SHAPE_NORM := 4.0
+## 默认地图面积（第 5 条参考量级 2400×1800）：sim 未注入时的兜底，宿主可覆盖。
+const DEFAULT_MAP_AREA := 2400.0 * 1800.0
+## 雷达发射功率锚（L3-2）：detect 路径 E_eff = RADAR_TX × 遮挡 ÷ d² × RCS，
+## 锚定「标准履带车 @ 310px → E_eff = E_REF → r = r_min」，即 RADAR_TX = E_REF·310²。
+## 310 与 E_REF 注释的半量程锚同源（§28.3 无线 620 的一半）；数值找平在 L4。
+const RADAR_D0 := 310.0
+const RADAR_TX := E_REF * RADAR_D0 * RADAR_D0
 
 
 # ---- 信号强度与链路质量（§28.3 采纳，冻结版无改动）----

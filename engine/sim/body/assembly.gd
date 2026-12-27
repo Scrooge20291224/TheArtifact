@@ -1117,6 +1117,43 @@ func _jam_at(pa: Vector2, resist_a: float, resist_b: float) -> float:
 	return SignalFieldScript.jam_noise(sources, minf(resist_a, resist_b))
 
 
+# ---- EW 雷达回波（补充设计第 4/5/6/7 条，L3-2 接线）----
+
+## 本车作为雷达，对目标车的回波读数：{"r" 误差圆半径, "lost" 是否视同看不见}。
+##   照射路径：RADAR_TX × 遮挡 ÷ d² × 目标RCS(按方位角，第 6 条定稿公式)；
+##   侦听路径：目标最强 active_signal ÷ d²（隐身挡不住发射机，第 6/7 条）；
+##   干扰在接收端扣减：(1 - jam) 乘进总效应（第 4 条「还要受干扰影响」）；
+##   误差圆 r = error_radius(E_eff, map_area)，r 触顶 = 盖住半张地图 = 失锁（第 5 条）。
+## home-on-jam（第 7 条）不写特例：干扰机 active_signal 最强，侦听路径数值自然涌现。
+## 纯读数不改状态；nature/sim 缺省时按无遮挡、默认地图面积（测试兜底）。
+func echo_at(target, from: Vector2, jam_resist: float) -> Dictionary:
+	var tp: Vector2 = target.global_transform * target.center_of_mass
+	var d := maxf(from.distance_to(tp), 1.0)
+	# 遮挡两档（§28.3，与链路刷新同一视线判据；两端按各自车高）。
+	var occ := SignalFieldScript.OCCLUSION_CLEAR
+	if nature != null and not VisibilityScript.los_ok(nature, from, tp,
+			TerrainRulesScript.chassis_eye(chassis),
+			TerrainRulesScript.chassis_eye(target.chassis)):
+		occ = SignalFieldScript.OCCLUSION_BLOCKED
+	var aspect: float = (tp - from).angle() - target.rotation
+	var e := SignalFieldScript.detect_effect(
+		SignalFieldScript.RADAR_TX * occ, d, target.rcs_at(aspect))
+	# 侦听：目标侧最强的主动信号（开机雷达 / 干扰机；静默目标 0）。
+	var sig := 0.0
+	for m2 in target.modules:
+		if m2.is_active() and float(m2.def.active_signal) > sig:
+			sig = float(m2.def.active_signal)
+	e += SignalFieldScript.listen_effect(sig, d)
+	# 干扰在接收端（雷达侧）：抗干扰用雷达自己的 jam_resist（调用方传入）。
+	var jam := _jam_at(from, jam_resist, jam_resist)
+	var e_eff := e * (1.0 - minf(jam, 1.0))
+	var area: float = SignalFieldScript.DEFAULT_MAP_AREA
+	if sim != null and is_instance_valid(sim):
+		area = sim.map_area
+	var r := SignalFieldScript.error_radius(e_eff, area)
+	return {"r": r, "lost": SignalFieldScript.is_lost(r, area)}
+
+
 ## 重烘焙时重建本刚体内部的逻辑树（connected_by）。
 ## 显式逻辑边（跨刚体无线边 B3 / 跨树夺取边 D4）是"事件写入"的事实，重建时保留；
 ## 只有"物理邻接推导的默认边"（含失效让位 D9）才重算。
