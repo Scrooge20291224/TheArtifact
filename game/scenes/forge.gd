@@ -59,6 +59,8 @@ var _port_seq := 0
 var _forward_deg := 0.0
 ## 拖拽状态：{kind: "vertex"/"func"/"forward", index, origin}
 var _drag: Dictionary = {}
+## 功能圆摆放状态：{"type": StringName}，非空时鼠标带着圆预览，左键落位、右键/Esc 取消
+var _placing: Dictionary = {}
 
 ## 轴对称编辑模式（45 卡）：&"" = 自由画；&"x" = 关于 X 轴前后对称（画 y≤0 半边）；
 ## &"y" = 关于 Y 轴左右对称（画 x≥0 半边）。`_half` 是轴对称模式下唯一权威点列，
@@ -430,11 +432,20 @@ func _unhandled_input(event: InputEvent) -> void:
 			MOUSE_BUTTON_WHEEL_DOWN:
 				_zoom_by(1.0 / ZOOM_STEP)
 			MOUSE_BUTTON_LEFT:
-				_on_left_press(event.position)
+				if not _placing.is_empty():
+					_commit_placement(event.position)
+				else:
+					_on_left_press(event.position)
 			MOUSE_BUTTON_RIGHT:
-				_on_right_press(event.position)
+				if not _placing.is_empty():
+					_cancel_placement()
+				else:
+					_on_right_press(event.position)
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_ESCAPE and not _placing.is_empty():
+			_cancel_placement()
+			return
 		match event.keycode:
 			KEY_ENTER, KEY_KP_ENTER:
 				_close_shape()
@@ -577,6 +588,7 @@ func _reset_shape() -> void:
 	_forward_deg = 0.0
 	_closed = false
 	_drag = {}
+	_placing = {}
 	_show("", false)
 	_refresh_counts()
 	queue_redraw()
@@ -728,6 +740,7 @@ func _hit_forward(pos: Vector2) -> bool:
 
 # ---------------------------------------------------------------- 功能圆
 
+## 点功能按钮：不直接落正中，而是进入摆放状态，鼠标带着圆预览。
 func _add_function(t: StringName) -> void:
 	if not _closed:
 		# 镜像环看着已经是闭合多边形：直接顺手定稿，别再报「先闭合」
@@ -738,22 +751,47 @@ func _add_function(t: StringName) -> void:
 		else:
 			_set_hint("先把形状闭合（点回起点或回车），再放功能", true)
 			return
-	var at := _to_local(_mouse)
-	if not _placeable(t, at):
-		at = ForgeRules.centroid(_points)
-	if not _placeable(t, at):
-		_set_hint("%s 放不下：半径 %.0f 太大，或者形状已经被占满了" % [
-			ForgeRules.label_of(t), ForgeRules.radius_of(t)], true)
+	_placing = {"type": t}
+	_drag = {}
+	_set_hint("移动鼠标摆放%s（绿=放得下，红=放不下）：左键放置，右键或 Esc 取消" % [
+		ForgeRules.label_of(t)], false)
+	queue_redraw()
+
+
+## 预览圆能不能落在 `at`（对称模式连镜像一对一起验，不改动已放列表）
+func _preview_fits(t: StringName, at: Vector2) -> bool:
+	var r := ForgeRules.radius_of(t)
+	if not ForgeRules.circle_fits(_points, _functions, at, r):
+		return false
+	if not String(_sym_axis).is_empty():
+		var m := ForgeSymmetry.mirror_point(at, _sym_axis)
+		var trial := _functions.duplicate()
+		trial.append({"type": t, "at": at})
+		if not ForgeRules.circle_fits(_points, trial, m, r):
+			return false
+	return true
+
+
+func _cancel_placement() -> void:
+	_placing = {}
+	_set_hint("已取消摆放", false)
+	queue_redraw()
+
+
+func _commit_placement(pos: Vector2) -> void:
+	var t: StringName = _placing.get("type", &"")
+	var at := _to_local(pos)
+	if not _preview_fits(t, at):
+		_set_hint("%s 放不下：绿圈才落得下（整圆在内、不与别的圆相交）%s" % [
+			ForgeRules.label_of(t),
+			"；对称件还需离轴远一点让镜像圆不重叠" if not String(_sym_axis).is_empty() else ""],
+			true)
 		return
 	_functions.append({"type": t, "at": at})
 	if not String(_sym_axis).is_empty():
-		var m := ForgeSymmetry.mirror_point(at, _sym_axis)
-		if not ForgeRules.circle_fits(_points, _functions, m, ForgeRules.radius_of(t)):
-			_functions.pop_back()
-			_set_hint("镜像位置放不下（露边或与别的圆相交）：把圆挪到离轴近一点", true)
-			queue_redraw()
-			return
-		_functions.append({"type": t, "at": m})
+		_functions.append({"type": t,
+			"at": ForgeSymmetry.mirror_point(at, _sym_axis)})
+	_placing = {}
 	_refresh_counts()
 	_set_hint("放了一个%s%s（拖动改位置，右键删）" % [
 		ForgeRules.label_of(t), "及镜像一对" if not String(_sym_axis).is_empty() else ""], false)
@@ -920,6 +958,18 @@ func _draw() -> void:
 		draw_arc(at, r, 0.0, TAU, 40, col, 2.0)
 		draw_circle(at, 2.0, col)
 
+	# 摆放预览：跟着鼠标走，绿=可落位、红=放不下；对称模式连镜像圆一起预览
+	if not _placing.is_empty():
+		var t: StringName = _placing.get("type", &"")
+		var at := _to_local(_mouse)
+		var r: float = ForgeRules.radius_of(t) * _zoom
+		var ok := _preview_fits(t, at)
+		var col := Color(0.35, 0.85, 0.60, 0.95) if ok else Color(1.0, 0.35, 0.30, 0.95)
+		_draw_place_ring(_to_screen(at), r, col)
+		if not String(_sym_axis).is_empty():
+			_draw_place_ring(
+				_to_screen(ForgeSymmetry.mirror_point(at, _sym_axis)), r, col)
+
 	# 端口：黄点（位置由质心射线现算，与进场后完全一致）
 	for p in _ports:
 		var at := _to_screen(ForgeRules.port_pos(_points, float(p["angle"])))
@@ -927,6 +977,13 @@ func _draw() -> void:
 
 	if _closed and _points.size() >= 3:
 		_draw_forward()
+
+
+func _draw_place_ring(at: Vector2, r: float, col: Color) -> void:
+	draw_arc(at, r, 0.0, TAU, 40, col, 2.5)
+	draw_circle(at, 2.5, col)
+	draw_line(at - Vector2(5.0, 0.0), at + Vector2(5.0, 0.0), col, 1.2)
+	draw_line(at - Vector2(0.0, 5.0), at + Vector2(0.0, 5.0), col, 1.2)
 
 
 ## 正向箭头：**全程在屏幕坐标里画**（只有方向的旋转来自局部角度），
