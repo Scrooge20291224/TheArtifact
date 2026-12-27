@@ -6,6 +6,8 @@ extends RigidBody2D
 ## 节点被复用：重烘焙只换形状与质量参数，不新建节点。
 
 const MASS_EPS := 0.0001
+## 油漆弹引爆圈的视觉色（DESIGN EW 第 10 条）
+const PAINT_COLOR := Color(0.75, 0.55, 0.95, 0.5)
 ## 材质表（基色 / 贴图）在 `content/data/artifact_materials.json`。
 ## 用 preload 而不是 class_name：headless 跑起来时新文件还不在全局类缓存里。
 const ArtifactMaterialsScript = preload("res://game/prefabs/artifact_materials.gd")
@@ -541,6 +543,8 @@ var pierce_ratio := 0.0
 ## EMP：命中时给被打的模块累加这么多干扰条，**不结算实体伤害**。
 ## 与穿透/跳弹互不干扰——干扰看的是"打没打到"，不是"打进去多深"。
 var emp_charge := 0.0
+## 油漆弹（DESIGN EW 第 10 条）：引爆时在 explode_radius 圈内涂 stealth coating。
+var paint_charge := 0.0
 var pierce_speed_keep := 0.97
 var _age := 0.0
 ## 发射车中心高度（车心地表 + chassis_eye），由 CombatService.spawn_bullet 注入。
@@ -2807,6 +2811,7 @@ func _rebuild_projectile() -> void:
 	pierce_ratio = 0.0
 	pierce_speed_keep = 0.97
 	emp_charge = 0.0
+	paint_charge = 0.0
 	is_lob = false
 	gravity = 0.0
 	for m in modules:
@@ -2833,6 +2838,7 @@ func _rebuild_projectile() -> void:
 			pierce_ratio = d.pierce_ratio
 			pierce_speed_keep = d.pierce_speed_keep
 		emp_charge = maxf(emp_charge, d.emp_charge)
+		paint_charge = maxf(paint_charge, d.paint_charge)
 	# 抛射体不吃引擎的全局线性阻尼：直射弹的减速**只来自弹种自己声明的
 	# 空气阻力**（air_drag），碰撞减速另算。曲射弹保持真空抛体——闭式射程解
 	# 与预览线依赖真空弹道，不进这一条。
@@ -3378,7 +3384,32 @@ func _detonate() -> void:
 			# 爆炸的伤害同样归开枪的那一块（弹体已经要没了，不归它）
 			if d != null:
 				d.source_module = striker_of(modules[0])
+				if paint_charge > 0.0:
+					# 油漆弹（DESIGN EW 第 10 条）：零伤害的 nature 圈是涂装范围。
+					# 圈内装配体全模块涂 stealth coating——构造即检（血量 ≤ 90%
+					# 涂不上）、幂等、无倒计时、失效血量驱动；**不分敌我**：
+					# 油漆落在谁身上谁变色，与干扰同款裁决。
+					d.color = PAINT_COLOR
+					_apply_paint(global_position, def.explode_radius)
 	_destroy_self()
+
+
+## 油漆弹涂装：圈内（同 explode_radius）装配体的全部 ACTIVE 模块尝试涂装。
+func _apply_paint(at: Vector2, radius: float) -> int:
+	var n := 0
+	if sim == null or not is_instance_valid(sim):
+		return 0
+	for other in sim.assemblies:
+		if not is_instance_valid(other):
+			continue
+		if other.global_position.distance_to(at) > radius:
+			continue
+		for m in other.modules:
+			if m != null and is_instance_valid(m) and m.state == Types.State.ACTIVE \
+					and m.apply_coating():
+				n += 1
+	print("[paint] 油漆弹引爆：半径 %.0f · 涂上 %d 块模块" % [radius, n])
+	return n
 
 
 ## 推力方向与速度方向的夹角（滑移角）。没有推力时用控制器前向代替。

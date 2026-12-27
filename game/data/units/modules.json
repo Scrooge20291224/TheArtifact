@@ -3220,6 +3220,137 @@
     "armor": 80.0,
     "hp": 50.0
    }
+  },
+  {
+   "id": "core:paint_round",
+   "label": "油漆弹",
+   "comment": "油漆弹（DESIGN EW 第 10 条，49 卡）：喷涂器的弹药——榴弹形态、零伤害（explode_dps/impulse 填 0），引爆在 explode_radius 圈内给全模块涂 stealth coating（paint_charge 标记）。构造即检：模块功能血量 <= 90% 涂不上；涂料幂等、无倒计时、失效是血量驱动的；不分敌我（油漆落在谁身上谁变色）。",
+   "draw": {
+    "polygon": [
+     [
+      -5,
+      -5
+     ],
+     [
+      5,
+      -5
+     ],
+     [
+      5,
+      5
+     ],
+     [
+      -5,
+      5
+     ]
+    ],
+    "color": [
+     0.75,
+     0.55,
+     0.95
+    ]
+   },
+   "sim": {
+    "mass": 0.5,
+    "armor": 10.0,
+    "hp": 2.0,
+    "grip_scale": 0.0,
+    "ballistic": true,
+    "grenade": true,
+    "gravity": 800.0,
+    "projectile_lifetime": 6.0,
+    "ricochet_limit_deg": 0.0,
+    "pierce_ratio": 0.0,
+    "explode_radius": 260.0,
+    "explode_dps": 0.0,
+    "explode_lifetime": 0.4,
+    "explode_impulse": 0.0,
+    "paint_charge": 1.0
+   }
+  },
+  {
+   "id": "core:sprayer",
+   "label": "喷涂器",
+   "material": "weapon",
+   "comment": "喷涂器（DESIGN EW 第 10 条，49 卡）：打自己人用的武器——发 core:paint_round 油漆弹，给友军整车涂隐身涂料（材料系数 0.5，全模块 >90% 血才生效）。对敌喷涂无伤害也无意义：油漆弹零伤害，落在敌车上只是白涂一圈颜色。",
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     }
+    ]
+   },
+   "draw": {
+    "polygon": [
+     [
+      -20,
+      -15
+     ],
+     [
+      20,
+      -15
+     ],
+     [
+      20,
+      15
+     ],
+     [
+      -20,
+      15
+     ]
+    ],
+    "color": [
+     0.75,
+     0.55,
+     0.95
+    ]
+   },
+   "sim": {
+    "mass": 1.2,
+    "armor": 12.0,
+    "hp": 40.0,
+    "abilities": [
+     {
+      "type": "weapon",
+      "bullet": "core:paint_round",
+      "cooldown": 1.6,
+      "bullet_speed": 380.0,
+      "spread_deg": 2.0,
+      "muzzle_offset": [
+       26,
+       0
+      ]
+     }
+    ]
+   },
+   "wiring": {
+    "inputs": [
+     {
+      "id": "trigger",
+      "semantic": "fire"
+     }
+    ],
+    "outputs": [
+     {
+      "id": "muzzle",
+      "semantic": "muzzle_speed",
+      "shape": "point"
+     },
+     {
+      "id": "damaged",
+      "semantic": "damaged"
+     },
+     {
+      "id": "destroyed",
+      "semantic": "destroyed"
+     }
+    ]
+   }
   }
  ]
 }

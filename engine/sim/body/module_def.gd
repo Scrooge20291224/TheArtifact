@@ -237,6 +237,11 @@ var emp_charge := 0.0
 ## 没有"浮游组件"这个类别——浮游件也是普通装配体，没有任何字段能标出它的用途，
 ## 所以免疫只能逐个模块定义来设：真的会拿来当浮动件的那些，由数据作者自己声明。
 var emp_immune := false
+## 油漆弹（DESIGN EW 第 10 条）：引爆时在 explode_radius 圈内给**全模块**涂
+## stealth coating（`apply_coating()`，构造即检：功能血量 ≤ 90% 涂不上）。
+## > 0 即油漆弹——零伤害（explode_dps/impulse 填 0），涂料不分敌我、幂等、
+## 无倒计时，失效是血量驱动的（模块 < 90% 自动掉漆）。
+var paint_charge := 0.0
 
 ## 抛射体：靠初速飞行的 Artifact（子弹、炮弹）。不受抓地摩擦与低速死区影响。
 var ballistic := false
