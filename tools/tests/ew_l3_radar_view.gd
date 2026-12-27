@@ -117,9 +117,17 @@ func _input(e: InputEvent) -> void:
 		elif k.keycode == KEY_3:
 			_sel = 2
 		elif k.keycode == KEY_LEFT:
-			_nudge(-120.0)
+			_nudge(-120.0, 0.0)
 		elif k.keycode == KEY_RIGHT:
-			_nudge(120.0)
+			_nudge(120.0, 0.0)
+		elif k.keycode == KEY_UP:
+			_nudge(0.0, -80.0)
+		elif k.keycode == KEY_DOWN:
+			_nudge(0.0, 80.0)
+		elif k.keycode == KEY_Q:
+			_rotate(-PI / 12.0)   # 逆时针 15°：转向会改回波方位 → RCS/误差圆跟着变
+		elif k.keycode == KEY_E:
+			_rotate(PI / 12.0)
 		elif k.keycode == KEY_J:
 			_jam_on = not _jam_on
 			_jam_mod.def.jam_power = 2.0 if _jam_on else 0.0
@@ -138,14 +146,27 @@ func _input(e: InputEvent) -> void:
 		queue_redraw()
 
 
-func _nudge(dx: float) -> void:
+func _nudge(dx: float, dy: float) -> void:
 	var car: AssemblyBody = _targets[_sel]["car"]
-	if car == _jam_car:
-		return   # 干扰机是干扰源参照，不挪
-	car.position = Vector2(clampf(car.position.x + dx, 500.0, 3400.0),
-		car.position.y)
+	# 干扰机也允许挪（靠近雷达 → 干扰变强，本身就是演示项），
+	# 只压住左界避免和雷达车（跨 174~346）叠上。
+	var min_x := 480.0 if car == _jam_car else 500.0
+	car.position = Vector2(clampf(car.position.x + dx, min_x, 3400.0),
+		clampf(car.position.y + dy, 90.0, 620.0))
+	_break_lock_if_lost()
+
+
+func _rotate(step: float) -> void:
+	var car: AssemblyBody = _targets[_sel]["car"]
+	car.rotation = wrapf(car.rotation + step, -PI, PI)
+	_break_lock_if_lost()
+
+
+## 目标被挪走/转开后回波读数变化：被噪声压掉就当场解锁（第三种解锁条件现场演示）。
+func _break_lock_if_lost() -> void:
+	var car: AssemblyBody = _targets[_sel]["car"]
 	if _locked == _sel and _echo(car)["lost"]:
-		_locked = -1   # 拉远了被噪声压掉 → 解锁（第三种解锁条件现场演示）
+		_locked = -1
 		_radar_ab._set_lock(_radar_mod, null)
 		_trail.clear()
 
@@ -221,8 +242,8 @@ func _draw() -> void:
 	var x := 40.0
 	var y := 30.0
 	for s: String in [
-		"EW L3 雷达接线探针    J 干扰机  1/2/3 选目标  ←/→ 拉近拉远  L 锁定  R 复位  Esc 返回",
-		"误差圆 = 最终回波读数：隐身车圆更大（RCS 减半），拉远圆变大；干扰机一开：隐身车触顶失锁，钢车圆巨大但勉强可见。",
+		"EW L3 雷达接线探针    J 干扰机  1/2/3 选目标  ←/→/↑/↓ 挪目标  Q/E 旋转  L 锁定  R 复位  Esc 返回",
+		"转向会改回波方位 → RCS 变 → 误差圆变（车头正对=最肥，侧对/斜对变瘦）；挪动+干扰机开机看圆触顶失锁。",
 		"L 锁定后黄点是火控输出（坐标已叠确定性噪声）：抖动幅度 = 误差圆半径。",
 		"home-on-jam：干扰机自己是全场最强发射源——3 选中它，圆最小，锁它打它一打一个准。",
 		"干扰机：%s    锁定：%s    （演示功率 2.0，实装 0.35 待 L4 找平）" % ["开" if _jam_on else "关",
@@ -237,8 +258,10 @@ func _draw_car(a: AssemblyBody, col: Color, label: String) -> void:
 	var font := ThemeDB.fallback_font
 	for m in a.modules:
 		var pts := PackedVector2Array()
+		# 走 global_transform（含 rotation）：Q/E 转向时车身跟着转。
+		var xf: Transform2D = a.global_transform * m.local_xform
 		for v in m.def.polygon:
-			pts.append(a.position + (m.local_xform * v))
+			pts.append(xf * v)
 		draw_colored_polygon(pts, Color(col.r, col.g, col.b, 0.25))
 		var closed := pts.duplicate()
 		closed.append(pts[0])
