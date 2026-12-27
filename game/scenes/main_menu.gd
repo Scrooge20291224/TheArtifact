@@ -276,13 +276,16 @@ func _refresh_list() -> void:
 
 
 ## 扫手测探针：tools/tests/ 下 PROBE_PREFIX 开头的 .tscn，返回名字列表（无扩展名）。
+## 排除 *_unit 结尾的自动化单测：它们 _ready 跑完断言就 quit 退出整个进程，
+## 一旦混进探针列，点它 = 窗口直接关闭，看起来像 crash（真 bug）。
 func _scan_probes() -> PackedStringArray:
 	var out := PackedStringArray()
 	var dir := DirAccess.open("res://" + PROBE_DIR)
 	if dir == null:
 		return out
 	for f in dir.get_files():
-		if f.begins_with(PROBE_PREFIX) and f.ends_with(".tscn"):
+		if f.begins_with(PROBE_PREFIX) and f.ends_with(".tscn") \
+				and not f.get_basename().ends_with("_unit"):
 			out.append(f.get_basename())
 	out.sort()
 	return out
