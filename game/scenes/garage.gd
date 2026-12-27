@@ -438,6 +438,12 @@ func _flip_held() -> void:
 	if _held.is_empty():
 		return
 	var id: StringName = _held.def.id
+	# 轴对称件按 H 镜像不改变自身（45 卡）：形状本来就是镜像不变的，
+	# 派生镜像副本只会把推力/舷别翻错。
+	if not String(_held.def.symmetric_axis).is_empty():
+		_hint.text = "轴对称件：按 H 镜像不改变自身（关于 %s 轴已对称）" \
+			% String(_held.def.symmetric_axis)
+		return
 	var cur := StringName(_held.get("mirror", &""))
 	var want: StringName = &"" if not String(cur).is_empty() else &"y"
 	var d = ModuleDefs.get_module(id, {}, -1, want)

@@ -1,0 +1,81 @@
+extends RefCounted
+
+## 锻造台轴对称编辑的纯几何核（45 卡）。
+##
+## 口径（2026-12-27 用户口述）：「锻造台确实可以做任意多边形模块，但是需要有
+## 一类轴对称编辑模式产生轴对称模块，同时按 H 镜像时不改变自身」。
+##
+## 轴约定（与 ModuleDef.mirror_in_place 同名同义）：
+##   &"x" = 关于 X 轴前后对称（y → -y），作者只画 y ≤ 0 的半边；
+##   &"y" = 关于 Y 轴左右对称（x → -x），作者只画 x ≥ 0 的半边。
+##
+## 半边点列 `_half` = [a0(轴上), h1, ..., h_{k-2}, a1(轴上)]，首尾在轴上；
+## 完整环 = half + reversed(mirror(half))[1..k-2]（即镜像去掉轴上的首尾两点）。
+## 这样产生的多边形**逐点对称**，与 fix_shape 削角无关；对称件落盘带
+## `symmetric_axis`，装配台 H 镜像对它不做任何改变。
+
+const AXIS_EPS := 0.05
+
+
+## 关于轴反射一点。
+static func mirror_point(p: Vector2, axis: StringName) -> Vector2:
+	return Vector2(p.x, -p.y) if String(axis) == "x" else Vector2(-p.x, p.y)
+
+
+## 点是否落在对称轴上。
+static func is_on_axis(p: Vector2, axis: StringName, eps: float = AXIS_EPS) -> bool:
+	return absf(p.y if String(axis) == "x" else p.x) <= eps
+
+
+## 把点吸附到轴上（垂直投影）。
+static func snap_to_axis(p: Vector2, axis: StringName) -> Vector2:
+	return Vector2(p.x, 0.0) if String(axis) == "x" else Vector2(0.0, p.y)
+
+
+## 把点限制在作者半边（另一侧的点贴到轴上）：
+## axis=&"x" → y ≤ 0；axis=&"y" → x ≥ 0。
+static func clamp_to_half(p: Vector2, axis: StringName) -> Vector2:
+	if String(axis) == "x":
+		return Vector2(p.x, minf(p.y, 0.0))
+	return Vector2(maxf(p.x, 0.0), p.y)
+
+
+## 半边点列 → 完整闭合环（点序不去重，交给 ForgeRules.fix_shape 整理）。
+## 少于 3 个半边点时只回半边本身（绘制预览用）。
+static func half_to_polygon(half: PackedVector2Array, axis: StringName) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	var k := half.size()
+	if k < 2:
+		return half
+	for p in half:
+		out.append(p)
+	# 镜像侧按反序接回去：从 a1（=mirror(a1)）出发到 a0（=mirror(a0)），
+	# 两端已经在 half 的首尾出现，所以只取中间 k-2 个镜像点。
+	for i in range(k - 2, 0, -1):
+		out.append(mirror_point(half[i], axis))
+	return out
+
+
+## 完整环的顶点下标 → 半边点列下标。
+## full = [h0, h1, ..., h_{k-1}, m(h_{k-2}), ..., m(h_1)]，长度 2k-2。
+static func full_to_half_index(full_index: int, half_size: int) -> int:
+	if half_size <= 0:
+		return -1
+	if full_index < half_size:
+		return full_index
+	return 2 * half_size - 2 - full_index
+
+
+## 多边形是否关于轴逐点对称（容差内最近点配对）。测试与校验用。
+static func is_symmetric(poly: PackedVector2Array, axis: StringName,
+		eps: float = 0.5) -> bool:
+	for p in poly:
+		var m := mirror_point(p, axis)
+		var found := false
+		for q in poly:
+			if p.distance_to(q) > 0.001 and m.distance_to(q) <= eps:
+				found = true
+				break
+		if not found and not is_on_axis(p, axis, eps):
+			return false
+	return true

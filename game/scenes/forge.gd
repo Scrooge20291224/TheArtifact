@@ -19,6 +19,7 @@ extends Control
 
 const ModuleDefs = preload("res://game/prefabs/module_defs.gd")
 const ForgeRules = preload("res://game/prefabs/forge_rules.gd")
+const ForgeSymmetry = preload("res://game/prefabs/forge_symmetry.gd")
 const ForgeFile = preload("res://game/prefabs/forge_file.gd")
 const ArtifactMaterialsScript = preload("res://game/prefabs/artifact_materials.gd")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
@@ -58,6 +59,14 @@ var _port_seq := 0
 var _forward_deg := 0.0
 ## 拖拽状态：{kind: "vertex"/"func"/"forward", index, origin}
 var _drag: Dictionary = {}
+
+## 轴对称编辑模式（45 卡）：&"" = 自由画；&"x" = 关于 X 轴前后对称（画 y≤0 半边）；
+## &"y" = 关于 Y 轴左右对称（画 x≥0 半边）。`_half` 是轴对称模式下唯一权威点列，
+## 首尾落在轴上；`_points` 由它现算成完整环（ForgeSymmetry.half_to_polygon）。
+var _sym_axis: StringName = &""
+var _half := PackedVector2Array()
+var _sym_check: CheckButton
+var _axis_pick: OptionButton
 
 var _material: StringName = &"armor"
 var _mat_pick: OptionButton
@@ -130,6 +139,23 @@ func _build_ui() -> void:
 		_mat_pick.select(0)
 		_material = StringName(String(_mat_pick.get_item_metadata(0)))
 	mat_row.add_child(_mat_pick)
+
+	# 轴对称编辑（45 卡）：打开后只画半边，另半边自动镜像；产物落盘 symmetric_axis，
+	# 装配台按 H 镜像时不改变自身。
+	var sym_row := HBoxContainer.new()
+	col.add_child(sym_row)
+	_sym_check = CheckButton.new()
+	_sym_check.text = "轴对称编辑"
+	_sym_check.tooltip_text = "只画半边，另半边自动镜像；产物自身对称，H 镜像不改变自身"
+	_sym_check.toggled.connect(_on_sym_toggle)
+	sym_row.add_child(_sym_check)
+	_axis_pick = OptionButton.new()
+	_axis_pick.add_item("前后对称（X轴）")
+	_axis_pick.set_item_metadata(0, "x")
+	_axis_pick.add_item("左右对称（Y轴）")
+	_axis_pick.set_item_metadata(1, "y")
+	_axis_pick.item_selected.connect(_on_axis_selected)
+	sym_row.add_child(_axis_pick)
 
 	# 功能：一个功能一个圆，半径固定（§24.3）
 	var func_title := Label.new()
@@ -274,6 +300,89 @@ func _on_material(index: int) -> void:
 	queue_redraw()
 
 
+func _on_sym_toggle(on: bool) -> void:
+	if _sym_check != null and _sym_check.button_pressed != on:
+		_sym_check.set_pressed_no_signal(on)
+	_sym_axis = StringName(String(_axis_pick.get_item_metadata(_axis_pick.selected))) if on else &""
+	_reset_shape()
+	_set_hint("轴对称模式：起点落在轴上，只画半边轮廓；另半边自动镜像" if on
+		else "已切回自由绘制", false)
+
+
+func _on_axis_selected(_index: int) -> void:
+	if not String(_sym_axis).is_empty():
+		_sym_axis = StringName(String(_axis_pick.get_item_metadata(_axis_pick.selected)))
+		_reset_shape()
+		_set_hint("对称轴已切换，只画半边轮廓", false)
+
+
+## 半边点列 → 完整轮廓（每次编辑现算，保证逐点对称）
+func _apply_half(half: PackedVector2Array) -> void:
+	_half = half
+	var full := ForgeSymmetry.half_to_polygon(_half, _sym_axis)
+	if full.size() >= 3:
+		var res := ForgeRules.fix_shape(full)
+		_points = res["polygon"]
+		_crossings = res["crossings"]
+		if not _crossings.is_empty():
+			_set_hint("这条边穿过了已有轮廓（红边就是交叉处）：Backspace 撤一步", true)
+		elif int(res["carved"]) > 0:
+			_set_hint("已自动削掉 %d 个凹角：这里只能造凸形" % int(res["carved"]), false)
+	else:
+		_points = full
+		_crossings = []
+	_refresh_counts()
+	queue_redraw()
+
+
+func _add_symmetric_point(p: Vector2) -> void:
+	var first := _half.is_empty()
+	if first:
+		p = ForgeSymmetry.snap_to_axis(p, _sym_axis)
+	else:
+		p = ForgeSymmetry.clamp_to_half(p, _sym_axis)
+	var h := _half.duplicate()
+	h.append(p)
+	_apply_half(h)
+	if first:
+		_set_hint("起点已落在对称轴上，继续点半边轮廓", false)
+	elif ForgeSymmetry.is_on_axis(p, _sym_axis) and h.size() >= 3:
+		_set_hint("末点落在轴上：点回起点或回车闭合，另半边自动镜像", false)
+
+
+func _close_symmetric() -> void:
+	if _half.size() < 3:
+		_set_hint("半边至少 3 个点（含轴上首尾两点）", true)
+		return
+	var h := _half.duplicate()
+	h[h.size() - 1] = ForgeSymmetry.snap_to_axis(h[h.size() - 1], _sym_axis)
+	var full := ForgeSymmetry.half_to_polygon(h, _sym_axis)
+	var res := ForgeRules.fix_shape(full)
+	if String(res["error"]) != "" or not res["crossings"].is_empty():
+		_set_hint("还不能闭合：%s" % (String(res["error"]) if String(res["error"]) != ""
+			else "轮廓自交"), true)
+		return
+	if not ForgeSymmetry.is_symmetric(res["polygon"], _sym_axis, 0.6):
+		_set_hint("削角破坏了对称性：调整顶点再闭合", true)
+		return
+	_half = h
+	_points = res["polygon"]
+	_crossings = []
+	_closed = true
+	_refresh_counts()
+	_set_hint("轴对称形状定稿：功能圆与端口会自动成对镜像 · 正向固定 +X", false)
+	queue_redraw()
+
+
+## 对称模式下成对的功能圆下标（偶数↔紧邻的奇数）
+func _mirror_func_index(i: int) -> int:
+	if String(_sym_axis).is_empty():
+		return -1
+	if i % 2 == 0:
+		return i + 1 if i + 1 < _functions.size() else -1
+	return i - 1
+
+
 func _set_hint(text: String, bad: bool) -> void:
 	if _hint == null:
 		return
@@ -327,6 +436,12 @@ func _zoom_by(f: float) -> void:
 
 func _on_left_press(pos: Vector2) -> void:
 	if not _closed:
+		if not String(_sym_axis).is_empty():
+			if _half.size() >= 3 and _to_screen(_half[0]).distance_to(pos) <= HIT_VERTEX:
+				_close_symmetric()
+				return
+			_add_symmetric_point(_to_local(pos))
+			return
 		# 点回起点 = 闭合（比"另设一个按钮"自然，也不容易误点）
 		if _points.size() >= 3 and _to_screen(_points[0]).distance_to(pos) <= HIT_VERTEX:
 			_close_shape()
@@ -335,6 +450,9 @@ func _on_left_press(pos: Vector2) -> void:
 		return
 	# 已闭合：手柄优先（正向 > 功能圆 > 顶点），都不是才当成"在边上加端口"
 	if _hit_forward(pos):
+		if not String(_sym_axis).is_empty():
+			_set_hint("轴对称件正向固定 +X（与对称轴对齐），保证落盘的对称轴的标签不错位", false)
+			return
 		_drag = {"kind": "forward"}
 		return
 	var k := _hit_func(pos)
@@ -355,6 +473,11 @@ func _on_right_press(pos: Vector2) -> void:
 		return
 	var k := _hit_func(pos)
 	if k >= 0:
+		# 对称模式下删一个就删一对
+		var pair := _mirror_func_index(k)
+		if pair >= 0 and pair < k:
+			_functions.remove_at(pair)
+			k -= 1
 		_functions.remove_at(k)
 		_refresh_counts()
 		_set_hint("删掉了一个功能圆（腾出来的地方可以放别的）", false)
@@ -389,6 +512,14 @@ func _undo_point() -> void:
 	if _closed:
 		_set_hint("已经闭合了：改形状请拖顶点，想重来按「重画」", true)
 		return
+	if not String(_sym_axis).is_empty():
+		if _half.is_empty():
+			return
+		var h := _half.duplicate()
+		h.remove_at(h.size() - 1)
+		_apply_half(h)
+		_set_hint("撤回了一个点", false)
+		return
 	if _points.is_empty():
 		return
 	_points.remove_at(_points.size() - 1)
@@ -400,6 +531,9 @@ func _undo_point() -> void:
 
 func _close_shape() -> void:
 	if _closed:
+		return
+	if not String(_sym_axis).is_empty():
+		_close_symmetric()
 		return
 	var res := ForgeRules.fix_shape(_points)
 	if String(res["error"]) != "":
@@ -414,7 +548,14 @@ func _close_shape() -> void:
 
 
 func _reset() -> void:
+	_reset_shape()
+	_set_hint("清空了，重新点形状", false)
+
+
+## 只清形状/功能/端口，不动轴对称模式选择（模式切换与重画都要用）
+func _reset_shape() -> void:
 	_points = PackedVector2Array()
+	_half = PackedVector2Array()
 	_crossings = []
 	_functions = []
 	_ports = []
@@ -424,7 +565,6 @@ func _reset() -> void:
 	_drag = {}
 	_show("", false)
 	_refresh_counts()
-	_set_hint("清空了，重新点形状", false)
 	queue_redraw()
 
 
@@ -435,18 +575,39 @@ func _drag_move(pos: Vector2) -> void:
 		"vertex":
 			_move_vertex(int(_drag["index"]), _to_local(pos))
 		"func":
-			var f: Dictionary = _functions[int(_drag["index"])]
+			var i := int(_drag["index"])
+			var f: Dictionary = _functions[i]
 			f["at"] = _to_local(pos)
+			var pair := _mirror_func_index(i)
+			if pair >= 0:
+				_functions[pair]["at"] = ForgeSymmetry.mirror_point(f["at"], _sym_axis)
 			queue_redraw()
 		"forward":
+			if not String(_sym_axis).is_empty():
+				return
 			var c := ForgeRules.centroid(_points)
 			_forward_deg = rad_to_deg((_to_local(pos) - c).angle())
 			queue_redraw()
 
 
 ## 拖顶点：**每次移动都重新削角**，凹角当场被绷直；削不下去（自交/面积不够）就不动。
+## 轴对称模式下改的是半边点列（镜像侧自动跟），轴上首尾只沿轴滑。
 func _move_vertex(index: int, p: Vector2) -> void:
 	if index < 0 or index >= _points.size():
+		return
+	if not String(_sym_axis).is_empty():
+		var hi := ForgeSymmetry.full_to_half_index(index, _half.size())
+		if hi < 0 or hi >= _half.size():
+			return
+		var before_n := _points.size()
+		var h := _half.duplicate()
+		var np := ForgeSymmetry.clamp_to_half(p, _sym_axis)
+		if hi == 0 or hi == _half.size() - 1:
+			np = ForgeSymmetry.snap_to_axis(np, _sym_axis)
+		h[hi] = np
+		_apply_half(h)
+		if _points.size() != before_n:
+			_drag = {}
 		return
 	var trial := _points.duplicate()
 	trial[index] = p
@@ -468,9 +629,18 @@ func _drag_end() -> void:
 	if kind == "func":
 		var i := int(_drag["index"])
 		var f: Dictionary = _functions[i]
-		if not _fits(i, f["at"]):
-			f["at"] = _drag["origin"]
-			_set_hint("这个功能圆放不进去（露边或与别的圆相交），已弹回原位", true)
+		var pair := _mirror_func_index(i)
+		if String(_sym_axis).is_empty():
+			if not _fits(i, f["at"]):
+				f["at"] = _drag["origin"]
+				_set_hint("这个功能圆放不进去（露边或与别的圆相交），已弹回原位", true)
+		else:
+			# 对称模式：成对一起弹回（origin 是拖拽起点，镜像侧同样回退）
+			if not _fits(i, f["at"]) or (pair >= 0 and not _fits(pair, _functions[pair]["at"])):
+				f["at"] = _drag["origin"]
+				if pair >= 0:
+					_functions[pair]["at"] = ForgeSymmetry.mirror_point(f["at"], _sym_axis)
+				_set_hint("对称位置放不下（露边或与别的圆相交），已弹回原位", true)
 	_drag = {}
 	queue_redraw()
 
@@ -539,8 +709,17 @@ func _add_function(t: StringName) -> void:
 			ForgeRules.label_of(t), ForgeRules.radius_of(t)], true)
 		return
 	_functions.append({"type": t, "at": at})
+	if not String(_sym_axis).is_empty():
+		var m := ForgeSymmetry.mirror_point(at, _sym_axis)
+		if not ForgeRules.circle_fits(_points, _functions, m, ForgeRules.radius_of(t)):
+			_functions.pop_back()
+			_set_hint("镜像位置放不下（露边或与别的圆相交）：把圆挪到离轴近一点", true)
+			queue_redraw()
+			return
+		_functions.append({"type": t, "at": m})
 	_refresh_counts()
-	_set_hint("放了一个%s（拖动改位置，右键删）" % ForgeRules.label_of(t), false)
+	_set_hint("放了一个%s%s（拖动改位置，右键删）" % [
+		ForgeRules.label_of(t), "及镜像一对" if not String(_sym_axis).is_empty() else ""], false)
 	queue_redraw()
 
 
@@ -570,8 +749,16 @@ func _add_port(pos: Vector2) -> void:
 	var ang := fposmod(rad_to_deg((_to_local(pos) - c).angle()), 360.0)
 	_port_seq += 1
 	_ports.append({"id": "p%d" % _port_seq, "angle": snappedf(ang, 0.01)})
+	if not String(_sym_axis).is_empty():
+		var mdir := ForgeSymmetry.mirror_point(
+			Vector2(cos(deg_to_rad(ang)), sin(deg_to_rad(ang))), _sym_axis)
+		var mang := fposmod(rad_to_deg(mdir.angle()), 360.0)
+		if absf(snappedf(mang, 0.01) - snappedf(ang, 0.01)) > 0.02:
+			_port_seq += 1
+			_ports.append({"id": "p%d" % _port_seq, "angle": snappedf(mang, 0.01)})
 	_refresh_counts()
-	_set_hint("加了一个端口（%.0f°）：位置由质心射线现算，右键可删" % ang, false)
+	_set_hint("加了一个端口（%.0f°）%s：位置由质心射线现算，右键可删" % [
+		ang, "及镜像端口" if not String(_sym_axis).is_empty() else ""], false)
 	queue_redraw()
 
 
@@ -601,8 +788,12 @@ func _on_forge() -> void:
 	for f in _functions:
 		var at: Vector2 = f["at"]
 		fns.append({"type": f["type"], "at": at.rotated(rot)})
+	var sym: StringName = _sym_axis
+	if not String(sym).is_empty() and not ForgeSymmetry.is_symmetric(_points, sym, 0.6):
+		_show("轮廓不是轴对称的，不能按轴对称件锻造", true)
+		return
 	var entry: Dictionary = ForgeRules.build_entry(
-		ForgeFile.file_name(name), norm["polygon"], _material, norm["ports"], fns)
+		ForgeFile.file_name(name), norm["polygon"], _material, norm["ports"], fns, sym)
 	var err := ForgeFile.save(name, entry)
 	if not err.is_empty():
 		_show("锻造失败：%s" % err, true)
@@ -625,6 +816,20 @@ func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), Color(0.07, 0.08, 0.10))
 	# 画布原点（局部 (0,0)）：缩放以它为锚，形状不会跑
 	draw_circle(_center, 2.5, Color(0.50, 0.55, 0.62, 0.55))
+	# 轴对称模式的对称轴（青色虚线）：作者只画一侧，另侧实时镜像出来
+	if not String(_sym_axis).is_empty():
+		var a := Vector2.ZERO
+		var b := Vector2.ZERO
+		if String(_sym_axis) == "x":
+			a = Vector2(0.0, _center.y)
+			b = Vector2(size.x, _center.y)
+		else:
+			a = Vector2(_center.x, 0.0)
+			b = Vector2(_center.x, size.y)
+		var segs := 40
+		for i in range(0, segs, 2):
+			draw_line(a.lerp(b, float(i) / segs), a.lerp(b, float(i + 1) / segs),
+				Color(0.35, 0.85, 0.95, 0.65), 1.5)
 
 	var pts := PackedVector2Array()
 	for p in _points:

@@ -554,6 +554,11 @@ var mirrored := false
 ##   * 上下对面（车顶 ↔ 车底）：**只有关于 X 轴翻能让 +X 前进方向保持不变**——
 ##     拿左右翻的件去挂车底，端口法线是反的，吸附公式会把它转 180°，炮管就朝后了。
 var mirror_axis: StringName = &""
+## 轴对称件（45 卡）：这份定义自身关于哪条轴对称（`&""` = 非轴对称，
+## `&"x"` = 关于 X 轴前后对称，`&"y"` = 关于 Y 轴左右对称）。
+## 由锻造台「轴对称编辑」落盘；装配台按 H 镜像时**不改变自身**（镜像一个
+## 轴对称件得到的是它自己，派生副本毫无意义且会白白翻转推进器/舷别）。
+var symmetric_axis: StringName = &""
 
 
 func add_mount_port(id: StringName, angle_deg: float) -> MountPort:

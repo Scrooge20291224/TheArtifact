@@ -277,7 +277,7 @@ static func circle_fits(poly: PackedVector2Array, placed: Array, center: Vector2
 ## `poly` / `ports` 必须是**已经归一化**的那份（`normalize_forward()` 的输出）；
 ## `functions` = `[{"type": &"turret", "at": Vector2}, …]`（at 只作记录，§24.3）。
 static func build_entry(name: String, poly: PackedVector2Array, material: StringName,
-		ports: Array, functions: Array) -> Dictionary:
+		ports: Array, functions: Array, symmetric_axis: StringName = &"") -> Dictionary:
 	var count := {}
 	for f in functions:
 		var t := StringName(String(f.get("type", "")))
@@ -391,6 +391,9 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 		ats.append({"type": String(f.get("type", "")),
 			"at": [snappedf(at.x, 0.01), snappedf(at.y, 0.01)]})
 	entry["forge"] = {"functions": ats, "unit": "radius"}
+	# 轴对称件（45 卡）：落盘记轴，装配台 H 镜像据此不改变自身
+	if not String(symmetric_axis).is_empty():
+		entry["symmetric_axis"] = String(symmetric_axis)
 	return entry
 
 

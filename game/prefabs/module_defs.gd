@@ -108,6 +108,10 @@ static func get_module(id: StringName, overrides: Dictionary = {}, faction: int 
 	if not perr.is_empty():
 		push_error("[module] %s" % perr)
 	var axis := mirror_axis_of(mirror)
+	# 轴对称件按 H 镜像不改变自身（45 卡）：镜像它得到的是它自己，
+	# 派生一次反而会白白翻掉推进器方向/舷别。直接返回原定义。
+	if not String(d.symmetric_axis).is_empty():
+		return d
 	if not String(axis).is_empty():
 		d.mirror_in_place(axis)
 	return d
