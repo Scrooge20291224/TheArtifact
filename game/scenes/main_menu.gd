@@ -292,9 +292,13 @@ func _scan_probes() -> PackedStringArray:
 
 
 ## 探针双击直进：不走关卡装载器，直接切场景（探针自身 Esc 回本菜单）。
+## 必须延迟切场景：双击的第二次事件还在处理中，立即 change_scene 会把
+## ItemList 连同视口当场销毁，垂死控件再查鼠标位置就报
+## 「get_viewport() is null」（真报错，非误报）。
 func _on_probe_selected(idx: int) -> void:
 	ContentResolver.set_level_file("")
-	get_tree().change_scene_to_file("res://%s/%s.tscn" % [PROBE_DIR, _probe_list.get_item_text(idx)])
+	get_tree().change_scene_to_file.call_deferred(
+		"res://%s/%s.tscn" % [PROBE_DIR, _probe_list.get_item_text(idx)])
 
 
 # ---------------------------------------------------------------- 动作
