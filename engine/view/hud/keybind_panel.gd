@@ -74,6 +74,13 @@ func toggle() -> void:
 		_refresh()
 
 
+## 刷新时机（2026-12-27 用户报「改键按不下去」）：只在这一刻手动调——
+## 开面板 / 改键完成 / 点默认。**不能**学 signal_panel 每帧轮询重建：
+## 行每帧 queue_free 重建，按钮只活一帧，鼠标按下抬起跨两帧，
+## clicked 永远落不到同一个按钮上（这正是"按不下去"的真凶）。
+## 面板数据是纯静态快照（键位只在改键时变化），无需轮询。
+
+
 ## 收起状态下按键不监听；展开且在改键态时把下一个按键写进覆盖表。
 func _input(event: InputEvent) -> void:
 	if not _panel.visible:
@@ -92,12 +99,6 @@ func _input(event: InputEvent) -> void:
 			_capturing = ""
 		_refresh()
 		get_viewport().set_input_as_handled()
-
-
-func _process(_delta: float) -> void:
-	if not _panel.visible or _capturing != "":
-		return
-	_refresh()
 
 
 func _refresh() -> void:
