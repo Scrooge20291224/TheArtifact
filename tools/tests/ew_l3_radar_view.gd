@@ -44,13 +44,14 @@ func _ready() -> void:
 
 
 func _reset() -> void:
-	# 雷达车在左（原点），干扰机贴边（150），三台目标在右侧不同距离。
+	# 雷达车在左（原点），三块板跨 174~346；干扰机在右，三块板跨 534~706
+	# （间距必须按 3 模块车算宽，350 时两车板重叠 22px——已修）。
 	_radar = _vehicle(Vector2(200, 400), [&"steel", &"steel"])
 	var rd := _plate_def()
 	rd.active_signal = SignalFieldScript.RADAR_TX
 	_radar_mod = _add(_radar, rd)
 	_radar_ab = AbilitiesScript.Radar.new()
-	_jam_car = _vehicle(Vector2(350, 400), [&"steel", &"steel"])
+	_jam_car = _vehicle(Vector2(560, 400), [&"steel", &"steel"])
 	var jd := _plate_def()
 	jd.jam_power = 0.35
 	jd.active_signal = 192200.0
