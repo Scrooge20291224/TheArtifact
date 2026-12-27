@@ -145,7 +145,12 @@ func _build_ui() -> void:
 	add_child(probe_title)
 
 	_probe_list = ItemList.new()
-	_probe_list.set_anchors_preset(Control.PRESET_FULL_RECT)
+	# 右列锚点必须整体右锚（anchor_left/right = 1）：若用 FULL_RECT（左锚=0）
+	# 配右偏移，坐标语义错位，整列会飞到屏幕左侧、横跨全屏，
+	# 后加入场景又画在上层——点关卡实际点中的是它（真 bug，点击模拟已复现）。
+	_probe_list.anchor_left = 1.0
+	_probe_list.anchor_right = 1.0
+	_probe_list.anchor_bottom = 1.0
 	_probe_list.offset_left = -410
 	_probe_list.offset_right = -120
 	_probe_list.offset_top = 206
