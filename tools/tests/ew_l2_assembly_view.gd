@@ -134,22 +134,26 @@ func _draw() -> void:
 			var closed := pts.duplicate()
 			closed.append(pts[0])
 			draw_polyline(closed, col, 1.5)
-		# 参考环（形状系数刻度）。
+		# 参考环（最终 RCS 绝对值刻度，两台车共用同一把尺）。
 		for v: float in [0.5, 1.0, 2.0]:
 			var rr := RING_BASE + v * RING_SCALE
 			draw_arc(car.position, rr, 0.0, TAU, 72,
 				Color(0.32, 0.38, 0.45, 0.5 if sel else 0.3), 1.0)
 			if sel:
 				draw_string(font, car.position + Vector2(rr + 4.0, -2.0),
-					"形状 %.1f" % v, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_FAINT)
-		# 极坐标回波曲线（形状系数，与 rcs_at 的 clamp 一致 0..2）。
+					"RCS %.1f" % v, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_FAINT)
+		# 极坐标回波曲线 = **最终 RCS**（形状 × 隐身系数 × 体积系数），
+		# 和 rcs_at 同口径：隐身/材料差异直接体现在曲线大小上。
 		var curve := car.rcs_curve()
+		var mul: float = (0.5 if car.stealthed() else 1.0) \
+			* SignalFieldScript.volume_coef(car._rcs_area)
 		if sel and curve.size() > 0:
 			var pts2 := PackedVector2Array()
 			var n := curve.size()
 			for i in n + 1:
 				var th := TAU * float(i % n) / float(n)
-				var sh := clampf(curve[i % n] / SignalFieldScript.SHAPE_NORM, 0.0, 2.0)
+				var sh := clampf(curve[i % n] / SignalFieldScript.SHAPE_NORM,
+					0.0, 2.0) * mul
 				pts2.append(car.position + \
 					Vector2(cos(th), sin(th)) * (RING_BASE + sh * RING_SCALE))
 			draw_polyline(pts2, C_CURVE, 2.0)
@@ -181,6 +185,7 @@ func _draw() -> void:
 		"  涂料路径：全车有效喷漆（血量>90%，破防即失效）",
 		"  两条路二选一，都让整车 RCS ×0.5，不叠加。",
 		"RCS = 1.0 × 隐身系数 × 体积系数 × 形状系数(随方位变)",
+		"左图极坐标曲线 = 最终 RCS，隐身车比钢板车整圈小一半。",
 	]:
 		draw_string(font, Vector2(x, y), s, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, C_DIM)
 		y += 19.0
@@ -199,7 +204,7 @@ func _draw() -> void:
 		"隐身系数 %.1f（%s）" % [stealth_mul,
 			"复合/涂料" if a.stealthed() else "无隐身"],
 		"体积系数 %.2f（Σ面积=%.0f，对数压缩）" % [vol, a._rcs_area],
-		"形状系数 %.2f（该方位，见左图曲线）" % shape,
+		"形状系数 %.2f（该方位；左图曲线已乘上隐身×体积=最终RCS）" % shape,
 	]:
 		draw_string(font, Vector2(x, y), s, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, C_DIM)
 		y += 19.0
