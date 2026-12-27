@@ -34,6 +34,7 @@ func _ready() -> void:
 	_t_stealth_all_or_nothing()
 	_t_rcs_cache()
 	_t_rcs_value()
+	_t_rcs_floor()
 	print("[test] 通过 %d · 失败 %d" % [_pass, _fail])
 	await get_tree().process_frame
 	get_tree().quit(_fail)
@@ -213,6 +214,22 @@ func _t_rcs_value() -> void:
 	(a.modules[0].def as ModuleDef).material = &"composite"
 	_check(absf(a.rcs_at(0.0) - rcs_front * 0.5) < 0.01,
 		"S2 隐身 → RCS 减半（got %.2f vs %.2f×0.5）" % [a.rcs_at(0.0), rcs_front])
+
+
+## S3 形状下限（2026-12-27 口述）：形状值不能为 0——零曲线也保底 SHAPE_MIN。
+## 注入全 0 曲线（绕过扫描器），rcs_at 应 = 材料 × 体积 × SHAPE_MIN。
+func _t_rcs_floor() -> void:
+	var a := _vehicle(Vector2.ZERO, [_def()])
+	a.rcs_curve()
+	a._rcs_curve = PackedFloat32Array()
+	a._rcs_curve.resize(72)   # 全 0：没有任何回波的「完美隐身外形」
+	var rcs0: float = a.rcs_at(0.0)
+	var want: float = SignalFieldScript.SHAPE_MIN * \
+		SignalFieldScript.volume_coef(a._rcs_area)
+	_check(absf(rcs0 - want) < 0.005,
+		"S3 零曲线 → 形状保底 %.2f（RCS %.3f = 0.25×体积%.2f）"
+			% [SignalFieldScript.SHAPE_MIN, rcs0, want / SignalFieldScript.SHAPE_MIN])
+	_check(rcs0 > 0.0, "S3 RCS 永远大于 0（got %.4f）" % rcs0)
 
 
 func _check(ok: bool, what: String) -> void:

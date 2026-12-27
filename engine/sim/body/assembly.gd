@@ -1652,7 +1652,8 @@ func rcs_at(aspect: float) -> float:
 	var shape := 1.0
 	if curve.size() > 0:
 		var idx := wrapi(roundi(aspect / TAU * float(curve.size())), 0, curve.size())
-		shape = clampf(curve[idx] / SignalFieldScript.SHAPE_NORM, 0.0, 2.0)
+		shape = clampf(curve[idx] / SignalFieldScript.SHAPE_NORM,
+			SignalFieldScript.SHAPE_MIN, 2.0)
 	return SignalFieldScript.rcs(stealthed(),
 		SignalFieldScript.volume_coef(_rcs_area), shape)
 

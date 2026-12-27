@@ -153,7 +153,7 @@ func _draw() -> void:
 			for i in n + 1:
 				var th := TAU * float(i % n) / float(n)
 				var sh := clampf(curve[i % n] / SignalFieldScript.SHAPE_NORM,
-					0.0, 2.0) * mul
+					SignalFieldScript.SHAPE_MIN, 2.0) * mul
 				pts2.append(car.position + \
 					Vector2(cos(th), sin(th)) * (RING_BASE + sh * RING_SCALE))
 			draw_polyline(pts2, C_CURVE, 2.0)
