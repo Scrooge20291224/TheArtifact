@@ -99,13 +99,16 @@ func _ready() -> void:
 	_check(arena._is_hijackable(hull), "demo_hull 核心可选为夺取目标")
 
 	# ⑤ 右键核心 + K 打满 → 攻根 DISABLED
+	# （§28.8 乘子 L3-1：跳板端到端质量 < 1，敲满次数按质量折算，上限放宽）
 	arena._try_right_click(anchor.module_world_position(hull))
 	_check(arena.hijack_sel.has(hull), "右键选中 demo_hull 核心")
-	for _i in 200:
+	for _i in 600:
 		if arena._duel_on(hull) == null and hull.state == TypesScript.State.DISABLED:
 			break
+		# 全力连打（每帧都敲）：q≈0.15 的弱通道下根级回拽很强，
+		# 隔帧敲的净速率是负的——弱通道夺根必须全力，这正是 §28.8 乘子的游戏性。
 		arena._hijack_step(DT, true)
-		arena._hijack_step(DT, false)
+		arena._hijack_step(DT, true)
 	_check(hull.state == TypesScript.State.DISABLED, "打满后 demo_hull 被禁用（攻根）")
 	# 0.0.6 原义：攻根摘核后 has_control_source 失 → intrusion_live 假 → owner_root 判 null；
 	# D6 的"固化"在拓扑层 connected_by（_rebuild_connected_by 按 intrusion_from != null 保留夺取边）。

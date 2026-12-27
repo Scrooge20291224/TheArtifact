@@ -24,6 +24,10 @@ const SignalViewScript = preload("res://engine/view/signal_view.gd")
 const TerrainViewScript = preload("res://engine/view/terrain_view.gd")
 const TerrainProbeScript = preload("res://engine/view/terrain_probe.gd")
 const AbilitiesScript = preload("res://engine/sim/body/abilities.gd")
+## EW 信号场（L3-1 拔河攻方乘子）：断链阈值 BROKEN_QUALITY 的唯一来源。
+const SignalFieldScript = preload("res://engine/sim/rules/signal_field.gd")
+## 视线判据（L3-1 跳板配对链的遮挡两档）：与感知/链路刷新同源。
+const VisibilityRulesScript = preload("res://engine/sim/rules/visibility.gd")
 const FxLayerScript = preload("res://engine/net/view/fx_layer.gd")
 const FxScript = preload("res://engine/net/view/fx.gd")
 const ModuleDefsScript = preload("res://game/prefabs/module_defs.gd")
@@ -1914,6 +1918,8 @@ func _duel_defender_core(d: Duel):
 
 ## 这一场的通道还在不在：焊在车上的永远算，远处的必须有一条**我这边发起的**活链路。
 ## 敌人的链路是单向的——它渗透我的无线模块，我并不能拿同一条信道反渗透回去。
+## EW 断链（§28.8 57-D4 + 第 7 条裁决补充，L3-1）：无线通道质量压穿 0.05 → 通道死
+## （干扰机 = 断路器）。死通道不推进、也不占算力分摊基数。物理通道不吃无线衰减。
 func _duel_channel_live(d: Duel) -> bool:
 	if not is_instance_valid(d.target) or not d.target.is_live():
 		return false
@@ -1922,12 +1928,18 @@ func _duel_channel_live(d: Duel) -> bool:
 	if d.is_attack():
 		if is_instance_valid(d.target.assembly) and d.target.assembly == sim.player_assembly:
 			return true
-		return _target_reachable(d.target)
+		return _target_reachable(d.target) \
+			and _duel_attack_quality(d) >= SignalFieldScript.BROKEN_QUALITY
 	if d.entry == null:
 		# 焊在我车上的敌方核心：它还活着、还在这台车上，这条就成立
 		return is_instance_valid(d.attacker) and is_instance_valid(d.attacker.assembly) \
 			and d.attacker.assembly == sim.player_assembly
-	return sim.player_assembly.intrusions.has(d.entry) and sim.player_assembly.intrusion_live(d.attacker)
+	if not (sim.player_assembly.intrusions.has(d.entry) and sim.player_assembly.intrusion_live(d.attacker)):
+		return false
+	# 远程敌攻：攻方（敌人）的无线通道质量走同一判据——干扰机压它一样有效。
+	if is_instance_valid(d.attacker) and is_instance_valid(d.target.assembly):
+		return _duel_attack_quality(d) >= SignalFieldScript.BROKEN_QUALITY
+	return true
 
 ## 推进一场对抗。**攻方主动投入（敲 K / AI 速率），守方自动抵抗**，两边作用在同一条上。
 ## 敲击冲量 = HIJACK_TAP × 我方黑客算力 / 场数：多开一场，每场就慢一半。
@@ -1955,20 +1967,27 @@ func _advance_duel(d: Duel, delta: float, tapped: bool, n: int) -> void:
 		if absf(d.progress) <= 0.0001:
 			_close_duel(d)
 		return
+	# EW 攻方乘子（§28.8 + 补充设计第 7 条裁决补充，L3-1 接线）：
+	# 攻方推力乘无线通道质量；断链（<0.05）已在 _duel_channel_live 拦下——
+	# 死通道不推进也不占分摊基数。守方回拽不乘 quality
+	# （§28.8：守方吃不到干扰，调用面就不可能传错）。
+	var atk_q := _duel_attack_quality(d)
 	if tapped:
 		d.window = 0.5
 	else:
 		d.window = maxf(0.0, d.window - delta)
 	# 两边的投入：攻方主动（敲 K / AI 速率），守方自动抵抗；停手的守方两边都不出。
+	# 攻方侧乘通道乘子（连打次数不变、冲量随质量衰减，§28.8 tap 口径）；
+	# 守方敲 K 的反击是守方侧，不乘。
 	var tap := HIJACK_TAP * _hack_capacity() / float(n) if tapped else 0.0
 	var resist := _hijack_pull(target, _duel_defender_core(d))
 	var my_push := 0.0
 	var foe_push := 0.0
 	if d.is_attack():
-		my_push = tap
+		my_push = tap * atk_q
 		foe_push = resist * delta
 	else:
-		foe_push = HIJACK_TAP * _duel_foe_hz(d) * delta
+		foe_push = HIJACK_TAP * _duel_foe_hz(d) * atk_q * delta
 		if d.engaged:
 			my_push = resist * delta + tap
 	d.progress = clampf(d.progress + my_push - foe_push, -1.0, 1.0)
@@ -1979,6 +1998,51 @@ func _advance_duel(d: Duel, delta: float, tapped: bool, n: int) -> void:
 	elif absf(d.progress) <= 0.0001 and d.window <= 0.0 and d.is_attack():
 		# 我主动开的进攻、什么都没推进（敲一下又被顶回来）：散场，把目标还回去。
 		_close_duel(d)
+
+## 这一场攻方的无线通道质量（§28.8，L3-1）：**直连与跳板链取较大值**。
+## 我攻 = 玩家车；敌攻远程 = d.attacker（entry 非空）；物理通道恒 1。
+## 跳板链（B3/D2′）：攻方 → 被夺跳板无线模块所在车 →（正常配对射频）→ 目标车，
+## 端到端取 min——直连被墙挡/超量程正是跳板存在的意义，不能拿直连口径掐死跳板。
+func _duel_attack_quality(d: Duel) -> float:
+	var atk = null
+	if d.is_attack():
+		if is_instance_valid(sim.player_assembly):
+			atk = sim.player_assembly
+	else:
+		atk = d.attacker
+	if not is_instance_valid(atk) or not is_instance_valid(d.target):
+		return 0.0
+	var asm = d.target.assembly
+	if not is_instance_valid(asm) or asm == atk:
+		return 1.0
+	if not d.is_attack() and d.entry == null:
+		return 1.0
+	var q: float = atk.link_quality_to(asm)
+	# 跳板第二腿：target 是无线模块、其正常配对 peer 已被我夺下 → 链式信道。
+	if d.target.def.bank_size > 0:
+		var peer = d.target.get_state(&"peer", null)
+		if is_instance_valid(peer) and is_instance_valid(peer.assembly) \
+				and peer.assembly != asm and peer.assembly != atk \
+				and peer.assembly.owner_root(peer) == atk.controller_module:
+			var q_hop: float = minf(atk.link_quality_to(peer.assembly),
+				_pair_quality(peer, d.target))
+			q = maxf(q, q_hop)
+	return q
+
+## 一条正常配对的无线链路质量（跳板链第二腿）：与配对链路同一公式——
+## d0 = 两端限量程的一半、遮挡两档、同一份噪声场、发射端取两端较小值。
+func _pair_quality(a, b) -> float:
+	var pa: Vector2 = a.assembly.module_world_position(a)
+	var pb: Vector2 = b.assembly.module_world_position(b)
+	var d0 := maxf(minf(a.def.wireless_range, b.def.wireless_range), 1.0) * 0.5
+	var occ := SignalFieldScript.OCCLUSION_CLEAR
+	if sim.nature != null and not VisibilityRulesScript.los_ok(sim.nature, pa, pb,
+			TerrainRulesScript.EYE_H, TerrainRulesScript.EYE_H):
+		occ = SignalFieldScript.OCCLUSION_BLOCKED
+	var s_raw := SignalFieldScript.signal_strength(
+		minf(a.def.tx_power, b.def.tx_power), pa.distance_to(pb), d0, occ)
+	var jam: float = a.assembly._jam_at(pa, a.def.jam_resist, b.def.jam_resist)
+	return SignalFieldScript.quality(s_raw, jam)
 
 ## 对方在这一场里的主动投入（下/秒）：无线入侵按链路算，焊进来的登舰核心按它自己的 AI 算。
 func _duel_foe_hz(d: Duel) -> float:

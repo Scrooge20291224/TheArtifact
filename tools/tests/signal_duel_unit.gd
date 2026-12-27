@@ -214,16 +214,20 @@ func _t3_capacity_split_across_duels() -> void:
 	var d1 = _duel_on(wl1)
 	var d2 = _duel_on(wl2)
 	_check(d1 != null and d2 != null, "两场都开着")
-	# 单场冲量 = 0.09 × 1.8 × 1/2 − 回拽×DT
-	var want1: float = TAP * 1.8 * 0.5 - 0.3 * 1.0 / TIME * DT
-	_check(absf(d1.progress - want1) < 0.002 and absf(d2.progress - want1) < 0.002,
-		"两场均摊：每场 %.4f（0.09 × 1.8 × 1/2）" % want1)
+	# 单场冲量 = 0.09 × 1.8 × 1/2 × 通道质量 − 回拽×DT
+	# （§28.8 攻方乘子 L3-1：冲量随攻方链路质量衰减，q 按 link_quality_to 实测）
+	var q1: float = _atk.link_quality_to(_tgt)
+	var q2: float = _atk.link_quality_to(_other)
+	var want1: float = TAP * 1.8 * 0.5 * q1 - 0.3 * 1.0 / TIME * DT
+	var want2b: float = TAP * 1.8 * 0.5 * q2 - 0.3 * 1.0 / TIME * DT
+	_check(absf(d1.progress - want1) < 0.002 and absf(d2.progress - want2b) < 0.002,
+		"两场均摊：%.4f/%.4f（0.09×1.8×1/2×q，q=%.3f/%.3f）" % [want1, want2b, q1, q2])
 	# 回到单场：冲量恢复满额（再敲一下）
 	_arena._close_duel(d2)
 	_arena._hijack_step(DT, true)
-	var want2: float = want1 + TAP * 1.8 - 0.3 * 1.0 / TIME * DT
+	var want2: float = want1 + TAP * 1.8 * q1 - 0.3 * 1.0 / TIME * DT
 	_check(absf(d1.progress - want2) < 0.002,
-		"回到单场后冲量恢复 %.4f（+%.4f）" % [d1.progress, TAP * 1.8])
+		"回到单场后冲量恢复 %.4f（+%.4f）" % [d1.progress, TAP * 1.8 * q1])
 
 
 ## ④ 右键正在守的模块 = 停手 / 接回，条子和进度都留着（0.0.6 `_toggle_defense`）。
@@ -379,7 +383,10 @@ func _t8_springboard_chain_channel() -> void:
 	_check(d2.progress > 0.0, "跳板场连打推进（进度 %.4f）" % d2.progress)
 	# 打满结算：落盘条目让夺取边的 connected_by 能在 bake/重建里被结构判断保留。
 	# 2026-12-26 定音：夺取纯拓扑，超距不再让 intrusion_live 判死。
-	for _i in 7:
+	# §28.8 乘子（L3-1）：跳板端到端质量 < 1，敲满次数按质量折算——自适应敲到收场。
+	for _i in 600:
+		if _duel_on(ship_wl) == null:
+			break
 		_arena._hijack_step(DT, true)
 	# 断跳板后归属不掉回守方（落盘的直接入侵关系仍在）
 	_tgt.unpair_wireless()

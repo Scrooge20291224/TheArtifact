@@ -1117,6 +1117,38 @@ func _jam_at(pa: Vector2, resist_a: float, resist_b: float) -> float:
 	return SignalFieldScript.jam_noise(sources, minf(resist_a, resist_b))
 
 
+## 攻方链路质量（§28.8 + 补充设计第 7 条裁决补充，L3-1 接线）：
+## 本车作为**入侵发起端**对 other 的无线链路质量——与 _refresh_link_now 同一条公式、
+## 同一份噪声场，只是**不要求 peer 配对**（入侵链路不是配对，§28.8 原口径）。
+## 发射端 = 第一块活的无线/黑客模块（黑客是加强版无线，同表）；没有 → 0（没有发射端）。
+## other == self = 物理通道（目标焊在本体上）→ 恒 1，不吃无线衰减。
+## 跳板链（B3/D2′）按对目标车的直连无线口径算：同一对射频、同一份衰减。
+func link_quality_to(other) -> float:
+	if other == null:
+		return 0.0
+	if other == self:
+		return 1.0
+	var m = null
+	for mod in modules:
+		if mod.is_active() and mod.def.bank_size > 0:
+			m = mod
+			break
+	if m == null:
+		return 0.0
+	var pa := module_world_position(m)
+	var pb: Vector2 = other.global_transform * other.center_of_mass
+	# §28.3：发起端无线量程的一半当半功率半径（与配对链路同口径）。
+	var d0 := maxf(m.def.wireless_range, 1.0) * 0.5
+	var occ := SignalFieldScript.OCCLUSION_CLEAR
+	if nature != null and not VisibilityScript.los_ok(nature, pa, pb,
+			TerrainRulesScript.EYE_H, TerrainRulesScript.EYE_H):
+		occ = SignalFieldScript.OCCLUSION_BLOCKED
+	var s_raw := SignalFieldScript.signal_strength(
+		m.def.tx_power, pa.distance_to(pb), d0, occ)
+	var jam := _jam_at(pa, m.def.jam_resist, m.def.jam_resist)
+	return SignalFieldScript.quality(s_raw, jam)
+
+
 # ---- EW 雷达回波（补充设计第 4/5/6/7 条，L3-2 接线）----
 
 ## 本车作为雷达，对目标车的回波读数：{"r" 误差圆半径, "lost" 是否视同看不见}。
