@@ -38,6 +38,13 @@ func _ready() -> void:
 	bg.content_margin_bottom = 8.0
 	_panel.add_theme_stylebox_override("panel", bg)
 	_panel.visible = false
+	# 摆位（2026-12-27 用户报「叠在一起看不清」）：左上=常驻帮助、右上=地形探针、
+	# 左中=油门台、左下=HUD、右下=信号面板——唯一空的锚点是顶部居中。
+	# grow 双向让面板按内容变宽时保持居中。
+	_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_panel.grow_vertical = Control.GROW_DIRECTION_END
+	_panel.offset_top = 14.0
 	add_child(_panel)
 
 	var box := VBoxContainer.new()
