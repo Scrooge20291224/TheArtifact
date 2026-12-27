@@ -119,15 +119,18 @@ func _refresh() -> void:
 	for e in items:
 		_rows.add_child(_make_row(e))
 	_hint.text = "点「改键」后按任意键完成绑定；按 Esc 取消" if _capturing == "" \
-		else "正在改键：%s —— 按下一个键…" % _capturing
+		else "正在改键：%s —— 按下一个键…" % String(_capturing).trim_prefix("core:")
 
 
 func _make_row(e: Dictionary) -> HBoxContainer:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
 
+	var def_id := String(e["module"].def.id)
 	var name_l := Label.new()
-	name_l.text = str(e["module"].def.label)
+	# ModuleDef 没有 label 字段（显示名表在 game 层的 ModuleDefs，engine/view 不反向依赖），
+	# 与 signal_panel 同口径：显示模块 id，掐掉 core: 前缀让玩家看得顺眼。
+	name_l.text = def_id.trim_prefix("core:")
 	name_l.custom_minimum_size = Vector2(120.0, 0.0)
 	name_l.add_theme_font_size_override("font_size", 13)
 	name_l.add_theme_color_override("font_color", C_TEXT)
@@ -144,7 +147,6 @@ func _make_row(e: Dictionary) -> HBoxContainer:
 		C_ACCENT if overridden else C_DIM)
 	row.add_child(key_l)
 
-	var def_id := String(e["module"].def.id)
 	var btn := Button.new()
 	btn.text = "改键"
 	btn.add_theme_font_size_override("font_size", 12)
