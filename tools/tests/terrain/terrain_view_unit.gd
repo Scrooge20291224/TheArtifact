@@ -137,9 +137,19 @@ func _t_probe_toggle() -> void:
 	await get_tree().process_frame
 	probe.setup(_plain(), Callable())
 	probe._process(0.0)
-	_ok(probe._label != null and probe._label.text.contains("地形探针"),
+	_ok(probe._label != null and probe._label.text.contains("鼠标世界坐标"),
 		"一帧后读数面板有文本")
 	probe.toggle()
 	_ok(not probe.is_enabled() and not probe.visible, "toggle 后隐藏")
 	probe.toggle()
 	_ok(probe.is_enabled() and probe.visible, "再 toggle 恢复")
+	# 收起/展开（2026-12-27 用户反馈：与信号面板同款，右上角可收）。
+	probe._toggle()
+	_ok(not probe._label.visible and probe._arrow.text == "▸",
+		"收起后只剩标题条（读数隐藏、箭头朝右）")
+	probe._process(0.0)
+	_ok(probe._label.text.is_empty() or probe._label.text.contains("鼠标世界坐标"),
+		"收起期间 _process 不崩")
+	probe._toggle()
+	_ok(probe._label.visible and probe._arrow.text == "▾",
+		"展开恢复（读数可见、箭头朝下）")
