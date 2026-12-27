@@ -1,4 +1,4 @@
-extends Node2D
+extends "res://tools/tests/test_kit.gd"
 
 ## 【测试工装 · 不属于引擎】战略图速度接入冒烟（DESIGN §26.6 P1）。
 ##
@@ -20,12 +20,11 @@ const StrategyTravel = preload("res://engine/strategy/travel.gd")
 const StrategyMapScene = preload("res://game/scenes/strategy_map.tscn")
 const StrategyMapScript = preload("res://game/scenes/strategy_map.gd")
 
-var _pass := 0
-var _fail := 0
 var _backup := {}
 
 
 func _ready() -> void:
+	_tag = "test"
 	_backup[PlayerFleet.PATH] = _read_text(PlayerFleet.PATH)
 	_backup[CampaignSave.AVATAR_PATH] = _read_text(CampaignSave.AVATAR_PATH)
 
@@ -151,10 +150,3 @@ func _restore() -> void:
 		f.close()
 
 
-func _check(cond: bool, what: String) -> void:
-	if cond:
-		_pass += 1
-		print("[test] PASS  %s" % what)
-	else:
-		_fail += 1
-		print("[test] FAIL  %s" % what)

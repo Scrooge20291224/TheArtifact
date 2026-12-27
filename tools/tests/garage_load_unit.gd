@@ -1,4 +1,4 @@
-extends Node2D
+extends "res://tools/tests/test_kit.gd"
 
 ## 【测试工装 · 不属于引擎】装配台加载已导出 JSON + 同名覆盖（2026-12-26）。
 ##
@@ -12,17 +12,15 @@ extends Node2D
 
 const GarageScene = preload("res://game/scenes/garage.tscn")
 const BuildFile = preload("res://game/prefabs/build_file.gd")
-const ModuleDefs = preload("res://game/prefabs/module_defs.gd")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 
 const TEST_NAME := "__garage_load_test__"
 
-var _pass := 0
-var _fail := 0
 var _garage = null
 
 
 func _ready() -> void:
+	_tag = "garage_load"
 	_garage = GarageScene.instantiate()
 	add_child(_garage)
 	await get_tree().process_frame
@@ -108,16 +106,3 @@ func _snapshot() -> Array:
 	return out
 
 
-func _check(cond: bool, what: String) -> void:
-	if cond:
-		_pass += 1
-		print("[garage_load] PASS  ", what)
-	else:
-		_fail += 1
-		print("[garage_load] FAIL  ", what)
-
-
-func _finish() -> void:
-	print("[garage_load] 通过 %d · 失败 %d" % [_pass, _fail])
-	await get_tree().process_frame
-	get_tree().quit(_fail)

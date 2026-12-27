@@ -1,4 +1,4 @@
-extends Node2D
+extends "res://tools/tests/test_kit.gd"
 
 ## 【测试工装 · 不属于引擎】资源删除与进关缺失拦截回归（2026-12-26）。
 ##
@@ -19,15 +19,12 @@ const BuildFile = preload("res://game/prefabs/build_file.gd")
 const ForgeFile = preload("res://game/prefabs/forge_file.gd")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const ContentManifest = preload("res://game/framework/content_manifest.gd")
-const ModuleDefs = preload("res://game/prefabs/module_defs.gd")
 const GameSession = preload("res://game/scenes/game_session.gd")
 
 const TEST_BUILD := "__resource_check_build__"
 const TEST_FORGED := "__resource_check_mod__"
 const TEST_LEVEL := "__resource_check_level__"
 
-var _pass := 0
-var _fail := 0
 var _menu = null
 var _garage = null
 var _forge = null
@@ -37,6 +34,7 @@ var _saved_selected := ""
 
 
 func _ready() -> void:
+	_tag = "resource_check"
 	_saved_selected = BuildFile.selected
 	_clean_temp()
 	await _scene_menu_delete()
@@ -47,6 +45,7 @@ func _ready() -> void:
 	await _scene_arena_missing_draw()
 	await _scene_generic_nested()
 	await _scene_invalid_id_nested()
+	_manifest_contract()
 	_clean_temp()
 	BuildFile.selected = _saved_selected
 	ModuleDefs.reload()
@@ -365,6 +364,34 @@ func _scene_invalid_id_nested() -> void:
 		"关卡自带 regions 快照时 map 同名不误报「无效的id」")
 
 
+## 联机清单契约（原 netplay_unit._t_content_manifest 迁入）：
+## 一关要哪些文件、角色/大小是否齐全、未知关卡能否点名并带祖先链。
+func _manifest_contract() -> void:
+	var m: Dictionary = ContentManifest.build(&"dock_demo")
+	var names: PackedStringArray = ContentManifest.names(m)
+	_check(names.size() == 8, "清单覆盖 8 个内容文件（当前 %d）" % names.size())
+	for want in ["data/levels.json", "data/world/maps.json", "data/units/npcs.json",
+			"data/units/vehicles.json", "data/units/modules.json",
+			"data/units/evolutions.json", "data/units/artifact_materials.json",
+			"data/world/nature_materials.json"]:
+		_check(names.has(want), "清单含 %s" % want)
+	var all_draw := true
+	var size_ok := true
+	for e in m["entries"]:
+		if String(e["kind"]) != "draw":
+			all_draw = false
+		if int(e["size"]) <= 0:
+			size_ok = false
+	_check(all_draw and size_ok, "每个条目都是 draw 且带正文件大小")
+	_check(ContentManifest.is_clean(m), "出厂内容没有缺文件 / 断引用")
+	var bad: Dictionary = ContentManifest.build(&"no_such_level")
+	var broken: Array = bad["broken"]
+	_check(broken.size() == 1 and String(broken[0]["what"]).contains("no_such_level"),
+		"未知关卡被点名")
+	var chain: PackedStringArray = broken[0]["chain"] if broken.size() > 0 else PackedStringArray()
+	_check(chain.has("data/levels.json"), "未知关卡的链从 data/levels.json 起")
+
+
 func _write_text(abs: String, text: String) -> bool:
 	DirAccess.make_dir_recursive_absolute(abs.get_base_dir())
 	var f := FileAccess.open(abs, FileAccess.WRITE)
@@ -395,16 +422,3 @@ func _rm_tree(path: String) -> void:
 	DirAccess.remove_absolute(abs)
 
 
-func _check(cond: bool, what: String) -> void:
-	if cond:
-		_pass += 1
-		print("[resource_check] PASS  ", what)
-	else:
-		_fail += 1
-		print("[resource_check] FAIL  ", what)
-
-
-func _finish() -> void:
-	print("[resource_check] 通过 %d · 失败 %d" % [_pass, _fail])
-	await get_tree().process_frame
-	get_tree().quit(_fail)

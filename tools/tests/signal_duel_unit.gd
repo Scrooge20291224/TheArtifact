@@ -1,4 +1,4 @@
-extends Node2D
+extends "res://tools/tests/test_kit.gd"
 
 ## 【测试工装 · 不属于引擎】电子战拔河全链（0.0.6 arena.gd 原文实现，2026-12-25 置换后重写）。
 ##
@@ -18,7 +18,6 @@ extends Node2D
 const ArenaScene = preload("res://game/scenes/arena_view.tscn")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
-const ModuleDefs = preload("res://game/prefabs/module_defs.gd")
 const TypesScript = preload("res://engine/core/types.gd")
 
 const FLAT := "res://tools/tests/signal/levels/e1_link.json"
@@ -30,8 +29,6 @@ const SHRUG := 0.3
 const RESK := 0.10
 const KLOCK := 3.0
 
-var _pass := 0
-var _fail := 0
 var _backup := ""
 var _arena = null
 var _atk = null   # 攻方（玩家车 A）：hull + hacker + wl（算力 1.8）
@@ -42,7 +39,8 @@ var _ship = null  # 锚点替身：hull + wl（与无人机的 wl 正常配对�
 
 
 func _ready() -> void:
-	_backup = _read(PlayerFleet.PATH)
+	_tag = "signal_duel"
+	_backup = read_text(PlayerFleet.PATH)
 	PlayerFleet.clear()
 	ContentResolver.set_level_file(FLAT)
 	_arena = ArenaScene.instantiate()
@@ -55,10 +53,8 @@ func _ready() -> void:
 	else:
 		await _run()
 	PlayerFleet.clear()
-	_restore(PlayerFleet.PATH, _backup)
-	print("[signal_duel] 通过 %d · 失败 %d" % [_pass, _fail])
-	await get_tree().process_frame
-	get_tree().quit(_fail)
+	restore_text(PlayerFleet.PATH, _backup)
+	await _finish()
 
 
 func _build() -> void:
@@ -70,22 +66,14 @@ func _build() -> void:
 		"内容件 core:hull_track / core:wl1_link / core:hacker / core:s1_aim 都在")
 	if hull == null or wl == null or hack == null or aim == null:
 		return
-	_atk = _spawn([hull, hack, wl])
-	_tgt = _spawn([hull, wl, aim])
-	_tgt_h = _spawn([hull, hack, wl])
-	_other = _spawn([hull, wl])
-	_ship = _spawn([hull, wl])
+	_atk = spawn_ew(_arena, [hull, hack, wl])
+	_tgt = spawn_ew(_arena, [hull, wl, aim])
+	_tgt_h = spawn_ew(_arena, [hull, hack, wl])
+	_other = spawn_ew(_arena, [hull, wl])
+	_ship = spawn_ew(_arena, [hull, wl])
 	# 工装摆位是散开的（为量链路距离），手动补物理邻接 links 供 D2′ frontier 与归属上溯判据
-	for b in [_atk, _tgt, _tgt_h, _other, _ship]:
-		for i in range(1, b.modules.size()):
-			_arena.sim.bake.link(b.modules[0], b.modules[i])
-	for b in [_atk, _tgt, _tgt_h, _other]:
-		b.freeze = true
-	# 测试场必须显式指认控制核心（assembly.gd：TEST_FAKE_CONTROLLER=false，
-	# 无核自动指认被禁止——否则 `_is_hijackable` 的 mine 判空直接拦掉全部目标）
-	for b in [_atk, _tgt, _tgt_h, _other, _ship]:
-		b.controller_module = b.modules[0]
-	_ship.freeze = true
+	link_star(_arena, [_atk, _tgt, _tgt_h, _other, _ship])
+	freeze_with_core([_atk, _tgt, _tgt_h, _other, _ship])
 	_arena.sim.player_assembly = _atk
 	# 0.0.6 口径：K 的总推进力 = 1.0 + 活黑客强度（`_hack_capacity` 原文）
 	_check(absf(_arena._hack_capacity() - 1.8) < 0.001,
@@ -130,11 +118,11 @@ func _reset() -> void:
 			m.hack_lock_remaining = 0.0
 			m.hack_lock_core = null
 		b.refresh_links()
-	_place(_atk, Vector2(0.0, 0.0))
-	_place(_tgt, Vector2(80.0, 0.0))
-	_place(_tgt_h, Vector2(0.0, -80.0))
-	_place(_other, Vector2(-80.0, 0.0))
-	_place(_ship, Vector2(900.0, 0.0))
+	place_ew(_atk, Vector2(0.0, 0.0))
+	place_ew(_tgt, Vector2(80.0, 0.0))
+	place_ew(_tgt_h, Vector2(0.0, -80.0))
+	place_ew(_other, Vector2(-80.0, 0.0))
+	place_ew(_ship, Vector2(900.0, 0.0))
 	# 物理空间同一帧内不反映刚体传送，等一帧再让右键点查询能命中
 	await get_tree().physics_frame
 
@@ -337,7 +325,7 @@ func _t7_broken_link_restores_topology() -> void:
 		_arena._hijack_step(DT, true)
 	_check(_tgt.owner_root(wl) == _atk.control_core(), "夺下后 wl 归攻方")
 	# 距离拉开不拆关系（夺取纯拓扑）
-	_place(_tgt, Vector2(900.0, 0.0))
+	place_ew(_tgt, Vector2(900.0, 0.0))
 	_tgt._tick_intrusion(0.0)
 	_check(_tgt.intrusion_from(_atk) != null, "超距 → 入侵关系仍活（夺取纯拓扑）")
 	# 无线模块本体失效 = 物理链路断了 → 关系自然失效
@@ -463,54 +451,3 @@ func _t10_destroy_middle_orphan_adopt_or_null() -> void:
 		"孤儿自成为游离树的根（可被其它有核车对接收编）")
 
 
-func _spawn(defs: Array):
-	var specs: Array = [{"def": defs[0], "xform": Transform2D.IDENTITY}]
-	var y := -34.0
-	var bank_n := 0
-	for i in range(1, defs.size()):
-		# bank 模块沿 +x 一字排开（不重叠）：端点选普通无线后，右键要能点中每一块
-		var at := Vector2(60.0, 44.0 * bank_n) if defs[i].bank_size > 0 \
-			else Vector2(0.0, y)
-		if defs[i].bank_size <= 0:
-			y -= 40.0
-		else:
-			bank_n += 1
-		specs.append({"def": defs[i], "xform": Transform2D(0.0, at)})
-	var asm = _arena.sim.bake.spawn_component(specs)
-	if asm == null:
-		return null
-	_arena.sim.assemblies.append(asm)
-	return asm
-
-
-func _place(asm, pos: Vector2) -> void:
-	if asm == null:
-		return
-	asm.position = pos
-	asm.rotation = 0.0
-
-
-func _check(cond: bool, what: String) -> void:
-	if cond:
-		_pass += 1
-		print("[signal_duel] PASS  ", what)
-	else:
-		_fail += 1
-		print("[signal_duel] FAIL  ", what)
-
-
-func _read(path: String) -> String:
-	if not FileAccess.file_exists(path):
-		return ""
-	var f := FileAccess.open(path, FileAccess.READ)
-	var s = f.get_as_text()
-	f.close()
-	return s
-
-
-func _restore(path: String, text: String) -> void:
-	if text.is_empty():
-		return
-	var f := FileAccess.open(path, FileAccess.WRITE)
-	f.store_string(text)
-	f.close()

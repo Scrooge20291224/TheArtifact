@@ -1,4 +1,4 @@
-extends Node2D
+extends "res://tools/tests/test_kit.gd"
 
 ## 【测试工装 · 不属于引擎】"重置战役进度"（DESIGN §25.12 / §26，主菜单 1.13）。
 ##
@@ -20,12 +20,11 @@ const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
 const LEGACY_FLEET := PlayerFleet.LEGACY_PATH
 const TEMPLATE := "res://game/data/strategy/templates/dock.json"
 
-var _pass := 0
-var _fail := 0
 var _backup: Dictionary = {}
 
 
 func _ready() -> void:
+	_tag = "test"
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(StrategyLevelForge.OUT_DIR))
 	_backup = _read_dir()
 	print("[test] 重置战役 · 现有副本 %d 份（测完原样写回）" % _backup.size())
@@ -151,10 +150,3 @@ func _write(name: String, text: String) -> void:
 	f.close()
 
 
-func _check(cond: bool, what: String) -> void:
-	if cond:
-		_pass += 1
-		print("[test] PASS  %s" % what)
-	else:
-		_fail += 1
-		print("[test] FAIL  %s" % what)

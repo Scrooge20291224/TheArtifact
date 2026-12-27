@@ -1,4 +1,4 @@
-extends Node2D
+extends "res://tools/tests/test_kit.gd"
 
 ## 【测试工装 · 不属于引擎】自定义键位（2026-12-27 落地）。
 ##
@@ -23,13 +23,12 @@ const ArtifactModuleScript = preload("res://engine/sim/body/artifact_module.gd")
 const AbilitiesScript = preload("res://engine/sim/body/abilities.gd")
 const KeybindsScript = preload("res://engine/sim/input/keybinds.gd")
 
-var _pass := 0
-var _fail := 0
 ## 玩家真键位文件的内容备份（测试完还原）
 var _backup := ""
 
 
 func _ready() -> void:
+	_tag = "test"
 	_backup_user_file()
 	_t_store()
 	_t_persist()
@@ -44,15 +43,6 @@ func _ready() -> void:
 	print("[test] 通过 %d · 失败 %d" % [_pass, _fail])
 	await get_tree().process_frame
 	get_tree().quit(_fail)
-
-
-func _check(cond: bool, name: String) -> void:
-	if cond:
-		_pass += 1
-		print("  [PASS] " + name)
-	else:
-		_fail += 1
-		print("  [FAIL] " + name)
 
 
 ## ---- 工装：一台单模块车 + 指定能力，能力表已登记 ----

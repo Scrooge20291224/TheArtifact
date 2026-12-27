@@ -1,4 +1,4 @@
-extends Node2D
+extends "res://tools/tests/test_kit.gd"
 
 ## 【测试工装 · 不属于引擎】EW 49 卡 · 喷涂器 + 油漆弹（DESIGN EW 第 10 条，L3-4）。
 ##
@@ -14,30 +14,18 @@ extends Node2D
 const AssemblyScript = preload("res://engine/sim/body/assembly.gd")
 const ModuleDefScript = preload("res://engine/sim/body/module_def.gd")
 const ArtifactModuleScript = preload("res://engine/sim/body/artifact_module.gd")
-const ModuleDefs = preload("res://game/prefabs/module_defs.gd")
 const ArenaSimScript = preload("res://engine/sim/arena_sim.gd")
 const TypesG = preload("res://engine/core/types.gd")
 
-var _pass := 0
-var _fail := 0
-
 
 func _ready() -> void:
+	_tag = "test"
 	_t_defs()
 	_t_aggregate()
 	_t_apply_paint()
 	print("[test] 通过 %d · 失败 %d" % [_pass, _fail])
 	await get_tree().process_frame
 	get_tree().quit(_fail)
-
-
-func _check(cond: bool, name: String) -> void:
-	if cond:
-		_pass += 1
-		print("  [PASS] " + name)
-	else:
-		_fail += 1
-		print("  [FAIL] " + name)
 
 
 func _def(polygon := PackedVector2Array([Vector2(-26, -17), Vector2(26, -17),

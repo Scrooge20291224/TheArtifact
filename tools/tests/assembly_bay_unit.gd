@@ -1,4 +1,4 @@
-extends Node2D
+extends "res://tools/tests/test_kit.gd"
 
 ## 【测试工装 · 不属于引擎】装配间地基单测（DESIGN §26.12，P5 + P9）。
 ##
@@ -26,13 +26,12 @@ const DemoDefs = preload("res://game/prefabs/demo_defs.gd")
 
 const HULL := "core:mothership_corvette"
 
-var _pass := 0
-var _fail := 0
 var _bake = null
 var _backup := {}
 
 
 func _ready() -> void:
+	_tag = "test"
 	print("[test] 装配间地基 · 工程目录 %s" % ProjectSettings.globalize_path("res://"))
 	_backup[PlayerFleet.PATH] = _read_text(PlayerFleet.PATH)
 	_backup[PlayerFleet.LEGACY_PATH] = _read_text(PlayerFleet.LEGACY_PATH)
@@ -399,7 +398,6 @@ func _t_deploy_rules() -> void:
 	_check(bool(c["known"]), "舰队速度算得出来（%s）" % String(c["reason"]))
 
 
-
 # ---------------------------------------------------------------- ⑤ 初始载具入账
 
 ## 玩家自己的默认车（`player_demo`）本来就该在账本里：它是每关现造的，
@@ -482,15 +480,6 @@ func _stats_equal(a: Dictionary, b: Dictionary, what: String) -> void:
 		_check(is_equal_approx(float(a.get(k, -1.0)), float(b.get(k, -2.0))),
 			"%s · %s 一致（%.3f / %.3f）"
 			% [what, k, float(a.get(k, -1.0)), float(b.get(k, -2.0))])
-
-
-func _check(cond: bool, what: String) -> void:
-	if cond:
-		_pass += 1
-		print("[test] PASS  %s" % what)
-	else:
-		_fail += 1
-		print("[test] FAIL  %s" % what)
 
 
 # ---------------------------------------------------------------- 存档备份/写回

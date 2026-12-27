@@ -1,4 +1,4 @@
-extends Node2D
+extends "res://tools/tests/test_kit.gd"
 
 ## 【测试工装 · 不属于引擎】装配中心（DESIGN §26.13）：生产 / 库存 / 加装 / 新建 / 对接。
 ##
@@ -14,7 +14,6 @@ extends Node2D
 
 const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
 const BuildPlan = preload("res://game/prefabs/build_plan.gd")
-const ModuleDefs = preload("res://game/prefabs/module_defs.gd")
 const FleetConfigScene = preload("res://game/scenes/fleet_config.tscn")
 const GarageScene = preload("res://game/scenes/garage.tscn")
 const BuildFile = preload("res://game/prefabs/build_file.gd")
@@ -25,13 +24,12 @@ const LifecycleScript = preload("res://engine/sim/rules/lifecycle_service.gd")
 const EventBusScript = preload("res://engine/core/event_bus.gd")
 const VehiclesScript = preload("res://game/prefabs/vehicles.gd")
 
-var _pass := 0
-var _fail := 0
 var _backup := {}
 var _bake = null
 
 
 func _ready() -> void:
+	_tag = "test"
 	_backup[PlayerFleet.PATH] = _read_text(PlayerFleet.PATH)
 	_backup[PlayerFleet.LEGACY_PATH] = _read_text(PlayerFleet.LEGACY_PATH)
 	_remove(PlayerFleet.PATH)
@@ -604,15 +602,6 @@ func _click_module(sv, id: StringName) -> void:
 	down.position = pos
 	sv._gui_input(down)
 	_release_at(sv, pos)
-
-
-func _check(ok: bool, what: String) -> void:
-	if ok:
-		_pass += 1
-		print("[test] PASS  %s" % what)
-	else:
-		_fail += 1
-		print("[test] FAIL  %s" % what)
 
 
 func _read_text(path: String) -> String:

@@ -1,4 +1,4 @@
-extends Node2D
+extends "res://tools/tests/test_kit.gd"
 
 ## 【测试工装 · 不属于引擎】出击编队界面（DESIGN §26.12 P4）。
 ##
@@ -21,12 +21,11 @@ const ID_PAIRED := "npc:随队@3,4"
 const ID_BARE := "npc:裸块@3,5"
 const ID_CORE2 := "npc:二核@3,6"
 
-var _pass := 0
-var _fail := 0
 var _backup := {}
 
 
 func _ready() -> void:
+	_tag = "test"
 	_backup[PlayerFleet.PATH] = _read_text(PlayerFleet.PATH)
 	_backup[PlayerFleet.LEGACY_PATH] = _read_text(PlayerFleet.LEGACY_PATH)
 	PlayerFleet.clear()
@@ -263,15 +262,6 @@ func _row(flags: Dictionary) -> Dictionary:
 		"core": bool(flags.get("core", false)),
 		"wireless": bool(flags.get("wireless", false)),
 	}
-
-
-func _check(cond: bool, what: String) -> void:
-	if cond:
-		_pass += 1
-		print("[test] PASS  %s" % what)
-	else:
-		_fail += 1
-		print("[test] FAIL  %s" % what)
 
 
 func _read_text(path: String) -> String:

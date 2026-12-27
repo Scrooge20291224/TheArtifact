@@ -1,4 +1,4 @@
-extends Node2D
+extends "res://tools/tests/test_kit.gd"
 
 ## 【测试工装 · 不属于引擎】45 卡 · 锻造台轴对称编辑 + H 镜像不改变自身。
 ##
@@ -12,13 +12,10 @@ extends Node2D
 
 const ForgeSymmetry = preload("res://game/prefabs/forge_symmetry.gd")
 const ForgeRules = preload("res://game/prefabs/forge_rules.gd")
-const ModuleDefs = preload("res://game/prefabs/module_defs.gd")
-
-var _pass := 0
-var _fail := 0
 
 
 func _ready() -> void:
+	_tag = "test"
 	_t_geom()
 	_t_half_to_polygon()
 	_t_off_axis_start()
@@ -29,15 +26,6 @@ func _ready() -> void:
 	print("[test] 通过 %d · 失败 %d" % [_pass, _fail])
 	await get_tree().process_frame
 	get_tree().quit(_fail)
-
-
-func _check(cond: bool, name: String) -> void:
-	if cond:
-		_pass += 1
-		print("  [PASS] " + name)
-	else:
-		_fail += 1
-		print("  [FAIL] " + name)
 
 
 # ---------------------------------------------------------------- S1

@@ -1,4 +1,4 @@
-extends Node2D
+extends "res://tools/tests/test_kit.gd"
 
 ## 【测试工装 · 不属于引擎】战役关卡持久化（DESIGN §25.15）。
 ##
@@ -30,11 +30,9 @@ const FleetSpawn = preload("res://engine/strategy/fleet_spawn.gd")
 const TEMPLATE := "res://game/data/strategy/templates/dock.json"
 const CELL := Vector2i(99, 99)
 
-var _pass := 0
-var _fail := 0
-
 
 func _ready() -> void:
+	_tag = "test"
 	var path := LevelState.StrategyLevelForge.level_path(CELL)
 	_cleanup(path)
 	_make_copy(path)
@@ -536,10 +534,3 @@ func _restore_text(path: String, text: String) -> void:
 		f.close()
 
 
-func _check(cond: bool, what: String) -> void:
-	if cond:
-		_pass += 1
-		print("[test] PASS  %s" % what)
-	else:
-		_fail += 1
-		print("[test] FAIL  %s" % what)

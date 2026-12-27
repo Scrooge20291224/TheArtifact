@@ -1,4 +1,4 @@
-extends Node2D
+extends "res://tools/tests/test_kit.gd"
 
 ## 【E6 跳板全链回归】从 0.0.6 原文入口驱动，验 2026-12-26 用户手测反馈：
 ## "demo_hull 的子模块被夺取后，demo_hull 无法被选中为夺取目标，预期能够夺取并在成功后 disable"。
@@ -14,17 +14,14 @@ extends Node2D
 
 const ArenaScene = preload("res://game/scenes/arena_view.tscn")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
-const ModuleDefs = preload("res://game/prefabs/module_defs.gd")
 const TypesScript = preload("res://engine/core/types.gd")
 
 const FLAT := "res://game/data/levels/e6_springboard_manual.json"
 const DT := 1.0 / 60.0
 
-var _pass := 0
-var _fail := 0
-
 
 func _ready() -> void:
+	_tag = "e6_springboard"
 	ContentResolver.set_level_file(FLAT)
 	var arena = ArenaScene.instantiate()
 	add_child(arena)
@@ -125,16 +122,3 @@ func _hammer_to_capture(arena, m, target_body, player) -> void:
 		arena._hijack_step(DT, false)
 
 
-func _check(cond: bool, what: String) -> void:
-	if cond:
-		_pass += 1
-		print("[e6_springboard] PASS  ", what)
-	else:
-		_fail += 1
-		print("[e6_springboard] FAIL  ", what)
-
-
-func _finish() -> void:
-	print("[e6_springboard] 通过 %d · 失败 %d" % [_pass, _fail])
-	await get_tree().process_frame
-	get_tree().quit(_fail)

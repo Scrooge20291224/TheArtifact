@@ -1,4 +1,4 @@
-extends Node2D
+extends "res://tools/tests/test_kit.gd"
 
 ## 【测试工装 · 不属于引擎】EW L2 装配体层（TESTPLAN 阶段 57-D）。
 ##
@@ -20,11 +20,9 @@ const ArenaSimScript = preload("res://engine/sim/arena_sim.gd")
 const RANGE := 620.0            # 无线量程（d0 = 310）
 const DT := 1.0 / 60.0
 
-var _pass := 0
-var _fail := 0
-
 
 func _ready() -> void:
+	_tag = "test"
 	_t_link_off()
 	_t_link_near()
 	_t_link_half_range()
@@ -232,10 +230,3 @@ func _t_rcs_floor() -> void:
 	_check(rcs0 > 0.0, "S3 RCS 永远大于 0（got %.4f）" % rcs0)
 
 
-func _check(ok: bool, what: String) -> void:
-	if ok:
-		_pass += 1
-		print("  [PASS] " + what)
-	else:
-		_fail += 1
-		print("  [FAIL] " + what)

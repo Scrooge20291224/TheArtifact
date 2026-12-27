@@ -1,4 +1,4 @@
-extends Node2D
+extends "res://tools/tests/test_kit.gd"
 
 ## 【测试工装 · 不属于引擎】EW L3-1 拔河攻方乘子（§28.8 + 第 7 条裁决补充）。
 ##
@@ -18,11 +18,9 @@ const ArenaSimScript = preload("res://engine/sim/arena_sim.gd")
 
 const RANGE := 620.0
 
-var _pass := 0
-var _fail := 0
-
 
 func _ready() -> void:
+	_tag = "test"
 	_t_physical()
 	_t_near_full()
 	_t_half_range()
@@ -35,15 +33,6 @@ func _ready() -> void:
 	print("[test] 通过 %d · 失败 %d" % [_pass, _fail])
 	await get_tree().process_frame
 	get_tree().quit(_fail)
-
-
-func _check(cond: bool, name: String) -> void:
-	if cond:
-		_pass += 1
-		print("  [PASS] " + name)
-	else:
-		_fail += 1
-		print("  [FAIL] " + name)
 
 
 func _def(bank := 0) -> ModuleDef:

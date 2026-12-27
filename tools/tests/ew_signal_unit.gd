@@ -1,4 +1,4 @@
-extends Node2D
+extends "res://tools/tests/test_kit.gd"
 
 ## 【测试工装 · 不属于引擎】电子战信号场单测（L1，补充设计冻结版分层测试计划）。
 ##
@@ -16,12 +16,11 @@ extends Node2D
 const SF = preload("res://engine/sim/rules/signal_field.gd")
 const SCAN = preload("res://engine/sim/rules/rcs_scan.gd")
 
-var _pass := 0
-var _fail := 0
 var _group := ""
 
 
 func _ready() -> void:
+	_tag = "ew_signal_unit"
 	_g1_distance_jam()
 	_g2_endpoints()
 	_g3_detect_paths()
@@ -32,14 +31,6 @@ func _ready() -> void:
 	print("[ew_signal] 通过 %d · 失败 %d" % [_pass, _fail])
 	await get_tree().process_frame
 	get_tree().quit(1 if _fail > 0 else 0)
-
-
-func _check(cond: bool, what: String) -> void:
-	if cond:
-		_pass += 1
-	else:
-		_fail += 1
-		print("  [FAIL][%s] %s" % [_group, what])
 
 
 func _approx(a: float, b: float, eps: float, what: String) -> void:

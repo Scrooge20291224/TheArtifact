@@ -1,4 +1,4 @@
-extends Node2D
+extends "res://tools/tests/test_kit.gd"
 
 const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
 ## 【测试工装 · 不属于引擎】C6 曲射规则回归（弹道弧 vs terrain_height_at）。
@@ -15,11 +15,9 @@ const TypesScript = preload("res://engine/core/types.gd")
 const CASE_FILE := "res://tools/tests/terrain/cases/c6_arc.json"
 const DT := 1.0 / 60.0
 
-var _pass := 0
-var _fail := 0
-
 
 func _ready() -> void:
+	_tag = "arc"
 	print("[arc] C6 曲射规则回归 · %s" % ProjectSettings.globalize_path("res://"))
 	var f := FileAccess.open(CASE_FILE, FileAccess.READ)
 	if f == null:
@@ -37,12 +35,6 @@ func _ready() -> void:
 	for lv in doc.get("levels", []):
 		await _run_level(lv, grenade_def)
 	_finish()
-
-
-func _finish() -> void:
-	print("[arc] 通过 %d · 失败 %d" % [_pass, _fail])
-	await get_tree().process_frame
-	get_tree().quit(_fail)
 
 
 func _ok(cond: bool, msg: String) -> void:

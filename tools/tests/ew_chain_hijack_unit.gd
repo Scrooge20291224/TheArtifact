@@ -1,4 +1,4 @@
-extends Node2D
+extends "res://tools/tests/test_kit.gd"
 
 ## 【测试工装 · 不属于引擎】链式拓扑的逐格夺取（用户 2026-12-27 bug 复现）。
 ##
@@ -11,14 +11,11 @@ extends Node2D
 const ArenaScene = preload("res://game/scenes/arena_view.tscn")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
-const ModuleDefs = preload("res://game/prefabs/module_defs.gd")
 const TypesScript = preload("res://engine/core/types.gd")
 
 const FLAT := "res://tools/tests/signal/levels/e1_link.json"
 const DT := 1.0 / 60.0
 
-var _pass := 0
-var _fail := 0
 var _backup := ""
 var _arena = null
 var _atk = null   # 攻方：hull + hacker + wl
@@ -26,7 +23,8 @@ var _tgt = null   # 守方链：hull(核) — mid(上级) — wl(无线)，链�
 
 
 func _ready() -> void:
-	_backup = _read(PlayerFleet.PATH)
+	_tag = "chain_hijack"
+	_backup = read_text(PlayerFleet.PATH)
 	PlayerFleet.clear()
 	ContentResolver.set_level_file(FLAT)
 	_arena = ArenaScene.instantiate()
@@ -36,19 +34,8 @@ func _ready() -> void:
 	_build()
 	await _run()
 	PlayerFleet.clear()
-	_restore(PlayerFleet.PATH, _backup)
-	print("[chain_hijack] 通过 %d · 失败 %d" % [_pass, _fail])
-	await get_tree().process_frame
-	get_tree().quit(_fail)
-
-
-func _check(cond: bool, what: String) -> void:
-	if cond:
-		_pass += 1
-		print("[chain_hijack] PASS  ", what)
-	else:
-		_fail += 1
-		print("[chain_hijack] FAIL  ", what)
+	restore_text(PlayerFleet.PATH, _backup)
+	await _finish()
 
 
 func _build() -> void:
@@ -59,11 +46,9 @@ func _build() -> void:
 	if hull == null or wl == null or hack == null or aim == null:
 		_check(false, "内容件缺失")
 		return
-	_atk = _spawn([hull, hack, wl])
-	_tgt = _spawn([hull, aim, wl])
-	for b in [_atk, _tgt]:
-		for i in range(1, b.modules.size()):
-			_arena.sim.bake.link(b.modules[0], b.modules[i])
+	_atk = spawn_ew(_arena, [hull, hack, wl])
+	_tgt = spawn_ew(_arena, [hull, aim, wl])
+	link_star(_arena, [_atk, _tgt])
 	# 守方改链式：核心—上级—无线（拆掉 核心↔无线，补 上级↔无线）
 	var t_hull: ArtifactModule = _tgt.modules[0]
 	var t_mid: ArtifactModule = _tgt.modules[1]
@@ -71,13 +56,10 @@ func _build() -> void:
 	t_hull.links = t_hull.links.filter(func(w): return w.get_ref() != t_wl)
 	t_wl.links = t_wl.links.filter(func(w): return w.get_ref() != t_hull)
 	_arena.sim.bake.link(t_mid, t_wl)
-	for b in [_atk, _tgt]:
-		b.freeze = true
-		b.controller_module = b.modules[0]
-		b.refresh_links()
+	freeze_with_core([_atk, _tgt])
 	_arena.sim.player_assembly = _atk
-	_place(_atk, Vector2(0.0, 0.0))
-	_place(_tgt, Vector2(80.0, 0.0))
+	place_ew(_atk, Vector2(0.0, 0.0))
+	place_ew(_tgt, Vector2(80.0, 0.0))
 	await get_tree().physics_frame
 	# 拓扑自证：无线的树上上级确实是 mid（BFS 父 = mid，不是核心）
 	_check(t_wl.connected_by == t_mid, "链式拓扑成立：无线的逻辑父 = 上级 mid")
@@ -130,45 +112,3 @@ func _duel_on(m):
 		if d.target == m:
 			return d
 	return null
-
-
-func _spawn(defs: Array):
-	var specs: Array = [{"def": defs[0], "xform": Transform2D.IDENTITY}]
-	var y := -34.0
-	var bank_n := 0
-	for i in range(1, defs.size()):
-		var at := Vector2(60.0, 44.0 * bank_n) if defs[i].bank_size > 0 \
-			else Vector2(0.0, y)
-		if defs[i].bank_size <= 0:
-			y -= 40.0
-		else:
-			bank_n += 1
-		specs.append({"def": defs[i], "xform": Transform2D(0.0, at)})
-	var asm = _arena.sim.bake.spawn_component(specs)
-	if asm == null:
-		_check(false, "spawn_component 失败")
-	return asm
-
-
-func _place(asm, pos: Vector2) -> void:
-	if asm == null:
-		return
-	asm.position = pos
-	asm.rotation = 0.0
-
-
-func _read(path: String) -> String:
-	if not FileAccess.file_exists(path):
-		return ""
-	var f := FileAccess.open(path, FileAccess.READ)
-	var s = f.get_as_text()
-	f.close()
-	return s
-
-
-func _restore(path: String, text: String) -> void:
-	if text.is_empty():
-		return
-	var f := FileAccess.open(path, FileAccess.WRITE)
-	f.store_string(text)
-	f.close()

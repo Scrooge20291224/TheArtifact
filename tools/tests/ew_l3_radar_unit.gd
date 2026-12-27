@@ -1,4 +1,4 @@
-extends Node2D
+extends "res://tools/tests/test_kit.gd"
 
 ## 【测试工装 · 不属于引擎】EW L3 雷达接线（实现层级分析 L3-2）。
 ##
@@ -18,11 +18,9 @@ const SignalFieldScript = preload("res://engine/sim/rules/signal_field.gd")
 const ArenaSimScript = preload("res://engine/sim/arena_sim.gd")
 const AbilitiesScript = preload("res://engine/sim/body/abilities.gd")
 
-var _pass := 0
-var _fail := 0
-
 
 func _ready() -> void:
+	_tag = "test"
 	_t_echo_distance()
 	_t_echo_stealth()
 	_t_echo_listen()
@@ -35,14 +33,6 @@ func _ready() -> void:
 
 
 # ---------------------------------------------------------------- 工装
-
-func _check(cond: bool, name: String) -> void:
-	if cond:
-		_pass += 1
-		print("  [PASS] " + name)
-	else:
-		_fail += 1
-		print("  [FAIL] " + name)
 
 
 ## 一块 52×34 标准模块定义。active_signal 可选；composite = 隐身材质。

@@ -1,4 +1,4 @@
-extends Node2D
+extends "res://tools/tests/test_kit.gd"
 
 ## 【测试工装 · 不属于引擎】电子战控制延迟（TESTPLAN 阶段 57-C）。
 ##
@@ -16,9 +16,6 @@ const ControllerScript = preload("res://engine/sim/input/controller.gd")
 
 const DT := 1.0 / 60.0
 
-var _pass := 0
-var _fail := 0
-
 
 ## 被控端替身：只需要控制器会读的两个字段
 class FakeBody:
@@ -27,6 +24,7 @@ class FakeBody:
 
 
 func _ready() -> void:
+	_tag = "test"
 	_t_local()
 	_t_remote_zero()
 	_t_remote_delayed()
@@ -105,10 +103,3 @@ func _frame(throttle: float, fire: bool) -> InputFrame:
 	return f
 
 
-func _check(cond: bool, what: String) -> void:
-	if cond:
-		_pass += 1
-		print("[test] PASS  %s" % what)
-	else:
-		_fail += 1
-		print("[test] FAIL  %s" % what)

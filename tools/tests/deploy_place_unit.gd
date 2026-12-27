@@ -1,4 +1,4 @@
-extends Node2D
+extends "res://tools/tests/test_kit.gd"
 
 ## 【测试工装 · 不属于引擎】空投布场（DESIGN §26.12 P4b）。
 ##
@@ -27,13 +27,12 @@ const CELL := Vector2i(94, 94)
 const ID_MAIN := "npc:player_demo@94,94"
 const ID_SCOUT := "npc:player_demo@94,95"
 
-var _pass := 0
-var _fail := 0
 var _path := ""
 var _fleet_backup := ""
 
 
 func _ready() -> void:
+	_tag = "test"
 	_fleet_backup = _read_text(PlayerFleet.PATH)
 	_path = LevelState.StrategyLevelForge.level_path(CELL)
 	_cleanup(_path)
@@ -202,15 +201,6 @@ func _wall_centre(arena) -> Vector2:
 			if is_instance_valid(b) and inner.has_point(b.global_position):
 				return b.global_position
 	return Vector2.INF
-
-
-func _check(cond: bool, what: String) -> void:
-	if cond:
-		_pass += 1
-		print("[test] PASS  %s" % what)
-	else:
-		_fail += 1
-		print("[test] FAIL  %s" % what)
 
 
 func _read_text(path: String) -> String:

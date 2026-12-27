@@ -1,4 +1,4 @@
-extends Node2D
+extends "res://tools/tests/test_kit.gd"
 
 ## 【测试工装 · 不属于引擎】舰队配置 / 装配间界面冒烟（DESIGN §26.5 P2 / §26.12 P9）。
 ##
@@ -23,13 +23,12 @@ const LifecycleScript = preload("res://engine/sim/rules/lifecycle_service.gd")
 const EventBusScript = preload("res://engine/core/event_bus.gd")
 const DemoDefs = preload("res://game/prefabs/demo_defs.gd")
 
-var _pass := 0
-var _fail := 0
 var _backup := {}
 var _bake = null
 
 
 func _ready() -> void:
+	_tag = "test"
 	_backup[PlayerFleet.PATH] = _read_text(PlayerFleet.PATH)
 	_backup[PlayerFleet.LEGACY_PATH] = _read_text(PlayerFleet.LEGACY_PATH)
 	_backup[CampaignSave.AVATAR_PATH] = _read_text(CampaignSave.AVATAR_PATH)
@@ -366,14 +365,6 @@ func _row_area(area: float, passable: bool, core: bool) -> Dictionary:
 
 
 # ---------------------------------------------------------------- 断言 / 存档
-
-func _check(cond: bool, what: String) -> void:
-	if cond:
-		_pass += 1
-		print("[test] PASS  %s" % what)
-	else:
-		_fail += 1
-		print("[test] FAIL  %s" % what)
 
 
 func _restore() -> void:
