@@ -55,6 +55,7 @@ const BuildFileScript = preload("res://game/prefabs/build_file.gd")
 const LevelLoaderScript = preload("res://game/prefabs/level_loader.gd")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const ContentManifestScript = preload("res://game/framework/content_manifest.gd")
+const MissingResourceDialog = preload("res://game/framework/missing_resource_dialog.gd")
 ## 局内读数（DESIGN §17）：视图模型 + 出力控制台（燃料条 / 总出力 / 分模块限幅）。
 const ViewBuilderScript = preload("res://engine/view/model/view_builder.gd")
 const PowerConsoleScript = preload("res://engine/view/hud/power_console.gd")
@@ -281,21 +282,10 @@ func _ready() -> void:
 ## 资源缺失：报「找不到资源 xxx」，确认后回进关前的界面。
 ## 这里不生成 sim、不摆场，避免半截数据把关卡拉起来再炸一堆二次错误。
 func _show_missing_and_return(missing: PackedStringArray) -> void:
-	var msg := "\n".join(missing)
-	push_error("[view] %s" % msg)
-	var dlg := AcceptDialog.new()
-	dlg.title = "找不到资源"
-	dlg.dialog_text = "%s，无法加载！\n\n返回上一界面，请检查内容目录。" % msg
-	dlg.ok_button_text = "返回"
-	var go_back := func() -> void:
-		GameSession.external_file = ""
-		ContentResolver.set_level_file("")
-		dlg.queue_free()
-		get_tree().change_scene_to_file(GameSession.return_scene)
-	dlg.confirmed.connect(go_back)
-	dlg.canceled.connect(go_back)
-	add_child(dlg)
-	dlg.popup_centered(Vector2i(540, 0))
+	MissingResourceDialog.show(self, missing, GameSession.return_scene,
+		"返回上一界面，请检查内容目录。", func() -> void:
+			GameSession.external_file = ""
+			ContentResolver.set_level_file(""))
 
 
 # ---------------------------------------------------------------- 战略打击视角

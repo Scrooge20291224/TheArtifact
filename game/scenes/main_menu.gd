@@ -11,6 +11,8 @@ extends Control
 
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const GameSession = preload("res://game/scenes/game_session.gd")
+const ContentManifest = preload("res://game/framework/content_manifest.gd")
+const MissingResourceDialog = preload("res://game/framework/missing_resource_dialog.gd")
 ## 单机进关也能选自己的车（DESIGN §23.9）：下拉列 `data/builds/*.json`（装配台产物）。
 const BuildFile = preload("res://game/prefabs/build_file.gd")
 ## 只为了调它的 static `reset_campaign()`（重置战役进度）。
@@ -60,6 +62,10 @@ var _entries: Array = []
 
 
 func _ready() -> void:
+	# 关卡表及其任意层级的嵌套引用统一体检；缺文件先报「找不到资源 xxx，无法加载！」
+	var missing := ContentManifest.missing_of(LEVELS_PATH)
+	if not missing.is_empty():
+		MissingResourceDialog.show(self, missing)
 	_build_ui()
 	_refresh_list()
 	_refresh_vehicles()

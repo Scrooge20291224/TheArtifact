@@ -45,6 +45,7 @@ func _ready() -> void:
 	await _scene_missing_resources()
 	await _scene_arena_dialog()
 	await _scene_arena_missing_draw()
+	await _scene_generic_nested()
 	_clean_temp()
 	BuildFile.selected = _saved_selected
 	ModuleDefs.reload()
@@ -232,6 +233,104 @@ func _scene_arena_missing_draw() -> void:
 	_arena.queue_free()
 	await get_tree().process_frame
 	BuildFile.selected = ""
+
+
+## 通用嵌套引用体检：不限业务链、不限层级、不限键名，缺哪份 JSON 都报「找不到资源」。
+func _scene_generic_nested() -> void:
+	# ① 任意深度的字典/数组里的 module → 锻造件 JSON（第 5 层）
+	_write_forged(TEST_FORGED, "armor")
+	_check(ForgeFile.discard(TEST_FORGED).is_empty(), "删掉深层嵌套引用的锻造件")
+	ModuleDefs.reload()
+	var deep := {"a": [{"b": {"c": [{"d": {"module": "forged:" + TEST_FORGED}}]}}]}
+	var miss := ContentManifest.missing_of(deep)
+	_check(miss.has("找不到资源 %s" % ForgeFile.rel_path(TEST_FORGED)),
+		"任意层级嵌套的 module → 锻造件 JSON 缺失也报「找不到资源」")
+	_check(ContentManifest.message(miss).contains("无法加载！"),
+		"统一文案带「无法加载！」")
+
+	# ② 任意键名、任意层级的 .json 路径字符串
+	var deep_path := {"a": {"b": [{"c": {"any_key":
+		"data/strategy/templates/__no_such_tpl__.json"}}]}}
+	miss = ContentManifest.missing_of(deep_path)
+	_check(miss.has("找不到资源 data/strategy/templates/__no_such_tpl__.json"),
+		"任意键名/层级的 .json 路径缺失也报「找不到资源」")
+
+	# ③ 注释/纯文本里的路径不误报
+	_check(ContentManifest.missing_of({
+		"comment": "data/xxx.json", "label": "data/yyy.json"}).is_empty(),
+		"注释与纯文本里的路径不误报")
+
+	# ④ 三层业务链：build → 锻造模块 → 弹药（锻造件）
+	var bullet_forged := "__resource_check_bullet__"
+	var entry := {"id": "forged:" + TEST_FORGED, "label": TEST_FORGED, "material": "armor",
+		"polygon": [[-10, -10], [10, -10], [10, 10], [-10, 10]],
+		"abilities": [{"type": "weapon", "bullet": "forged:" + bullet_forged}]}
+	_check(ForgeFile.save(TEST_FORGED, entry).is_empty(), "写入带嵌套弹药引用的锻造件")
+	ModuleDefs.reload()
+	_write_build(TEST_BUILD, ["core:demo_hull", "forged:" + TEST_FORGED])
+	BuildFile.selected = TEST_BUILD
+	miss = ContentManifest.missing_resources(&"dock_demo")
+	_check(miss.has("找不到资源 %s" % ForgeFile.rel_path(bullet_forged)),
+		"build → 锻造模块 → 弹药 3 层嵌套缺文件也能报出")
+	BuildFile.selected = ""
+
+	# ⑤ 战略图 JSON → templates 路径 → 模板文件：端到端弹窗，不崩
+	var dir := "user://__resource_check_session__"
+	_rm_tree(dir)
+	_write_text(ProjectSettings.globalize_path(dir).path_join("data/strategy/map.json"),
+		JSON.stringify({"templates": {
+			"open": "data/strategy/templates/__missing_tpl__.json"}}))
+	ContentResolver.set_session_root(ProjectSettings.globalize_path(dir))
+	miss = ContentManifest.missing_of("data/strategy/map.json")
+	_check(miss.has("找不到资源 data/strategy/templates/__missing_tpl__.json"),
+		"战略模板路径嵌套引用缺失被通用体检抓出")
+	var strat = load("res://game/scenes/strategy_map.tscn").instantiate()
+	add_child(strat)
+	await get_tree().process_frame
+	var dlg: AcceptDialog = null
+	for c in strat.get_children():
+		if c is AcceptDialog:
+			dlg = c
+			break
+	_check(dlg != null and String(dlg.dialog_text).contains("__missing_tpl__.json"),
+		"战略图嵌套引用缺失弹「找不到资源」而非崩溃")
+	_check(dlg != null and String(dlg.dialog_text).contains("无法加载！"),
+		"战略图弹窗文案统一为「无法加载！」")
+	_check(strat._map == null, "战略图缺资源时不开局")
+	strat.queue_free()
+	await get_tree().process_frame
+	ContentResolver.set_session_root("")
+	_rm_tree(dir)
+
+
+func _write_text(abs: String, text: String) -> bool:
+	DirAccess.make_dir_recursive_absolute(abs.get_base_dir())
+	var f := FileAccess.open(abs, FileAccess.WRITE)
+	if f == null:
+		return false
+	f.store_string(text)
+	f.close()
+	return true
+
+
+func _rm_tree(path: String) -> void:
+	var abs := ProjectSettings.globalize_path(path)
+	if not DirAccess.dir_exists_absolute(abs):
+		return
+	var d := DirAccess.open(abs)
+	if d == null:
+		return
+	d.list_dir_begin()
+	var n := d.get_next()
+	while not n.is_empty():
+		var sub := abs.path_join(n)
+		if d.current_is_dir():
+			_rm_tree(sub)
+		else:
+			DirAccess.remove_absolute(sub)
+		n = d.get_next()
+	d.list_dir_end()
+	DirAccess.remove_absolute(abs)
 
 
 func _check(cond: bool, what: String) -> void:

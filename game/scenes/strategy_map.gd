@@ -35,6 +35,9 @@ const UITheme = preload("res://engine/view/ui_theme.gd")
 ## 进关要交给 arena 的两件事：关卡文件（ContentResolver）+ 关卡 id（这里）。
 const GameSession = preload("res://game/scenes/game_session.gd")
 
+const ContentManifest = preload("res://game/framework/content_manifest.gd")
+const MissingResourceDialog = preload("res://game/framework/missing_resource_dialog.gd")
+
 const MAP_PATH := "data/strategy/map.json"
 const ARENA := "res://game/scenes/arena_view.tscn"
 ## 进战术关之前先选编队（§26.12 P4）：这个场景的「出击」才真正切到 ARENA。
@@ -107,6 +110,12 @@ static func reset_campaign() -> int:
 
 
 func _ready() -> void:
+	# 战略地图 JSON 及其任意层级嵌套引用（templates → 模板关卡 → NPC → 载具 → 模块…）
+	# 统一走内容体检；缺任何一份都报「找不到资源 xxx，无法加载！」，不带半份数据开局。
+	var missing := ContentManifest.missing_of(MAP_PATH)
+	if not missing.is_empty():
+		MissingResourceDialog.show(self, missing, MENU)
+		return
 	var def := StrategyMapDef.new()
 	if not def.read(MAP_PATH):
 		# 数据不合法就**不开局**：以前是静默退化成 1×1 的空图继续跑，错出在别处最难查。
