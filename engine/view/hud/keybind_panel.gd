@@ -52,7 +52,7 @@ func _ready() -> void:
 	_panel.add_child(box)
 
 	var title := Label.new()
-	title.text = "模块键位（B 收起）· 覆盖键全局按模块 id 生效"
+	title.text = "键位设置（B 收起）· 覆盖键全局按模块/动作 id 生效"
 	title.add_theme_font_size_override("font_size", 14)
 	title.add_theme_color_override("font_color", C_ACCENT)
 	box.add_child(title)
@@ -103,51 +103,63 @@ func _process(_delta: float) -> void:
 func _refresh() -> void:
 	for c in _rows.get_children():
 		c.queue_free()
-	if assembly_provider == null:
-		return
-	var a = assembly_provider.call()
-	if a == null or not is_instance_valid(a):
-		var lbl := Label.new()
-		lbl.text = "（场上没有玩家载具）"
-		lbl.add_theme_font_size_override("font_size", 13)
-		lbl.add_theme_color_override("font_color", C_DIM)
-		_rows.add_child(lbl)
-		_hint.text = ""
-		return
-	var items: Array = a.triggerable_abilities()
-	if items.is_empty():
+	# 段一：游戏动作（Keybinds.action_list()，arena 启动时登记）
+	var actions: Array = KeybindsScript.action_list()
+	if not actions.is_empty():
+		_section("游戏动作")
+		for a in actions:
+			_rows.add_child(_make_row(String(a["label"]), String(a["id"]),
+				int(a["current_key"]), int(a["default_key"])))
+	# 段二：模块能力（主动能力 listens_key != 0 自动进来，无需逐个配置）
+	var items: Array = []
+	if assembly_provider != null:
+		var a2 = assembly_provider.call()
+		if a2 != null and is_instance_valid(a2):
+			items = a2.triggerable_abilities()
+	if not items.is_empty():
+		_section("模块能力")
+		for e in items:
+			_rows.add_child(_make_row(
+				String(e["module"].def.id).trim_prefix("core:"),
+				String(e["module"].def.id),
+				int(e["current_key"]), int(e["default_key"])))
+	if actions.is_empty() and items.is_empty():
 		var lbl := Label.new()
 		lbl.text = "这台车没有任何监听键盘的能力（推进/射击走鼠标与油门）"
 		lbl.add_theme_font_size_override("font_size", 13)
 		lbl.add_theme_color_override("font_color", C_DIM)
 		_rows.add_child(lbl)
-		_hint.text = ""
-		return
-	for e in items:
-		_rows.add_child(_make_row(e))
 	_hint.text = "点「改键」后按任意键完成绑定；按 Esc 取消" if _capturing == "" \
 		else "正在改键：%s —— 按下一个键…" % String(_capturing).trim_prefix("core:")
 
 
-func _make_row(e: Dictionary) -> HBoxContainer:
+func _section(title: String) -> void:
+	var l := Label.new()
+	l.text = title
+	l.add_theme_font_size_override("font_size", 12)
+	l.add_theme_color_override("font_color", C_DIM)
+	_rows.add_child(l)
+
+
+## 统一行构造：name_text 显示名、bind_id 改键写覆盖表用的 id、
+## 当前键/默认键（default_key 仅在有覆盖时展示）。
+func _make_row(name_text: String, bind_id: String,
+		current_key: int, default_key: int) -> HBoxContainer:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
 
-	var def_id := String(e["module"].def.id)
 	var name_l := Label.new()
-	# ModuleDef 没有 label 字段（显示名表在 game 层的 ModuleDefs，engine/view 不反向依赖），
-	# 与 signal_panel 同口径：显示模块 id，掐掉 core: 前缀让玩家看得顺眼。
-	name_l.text = def_id.trim_prefix("core:")
+	name_l.text = name_text
 	name_l.custom_minimum_size = Vector2(120.0, 0.0)
 	name_l.add_theme_font_size_override("font_size", 13)
 	name_l.add_theme_color_override("font_color", C_TEXT)
 	row.add_child(name_l)
 
 	var key_l := Label.new()
-	var overridden: bool = KeybindsScript.is_overridden(e["module"].def.id)
+	var overridden: bool = KeybindsScript.is_overridden(bind_id)
 	key_l.text = ("*" if overridden else "") \
-		+ KeybindsScript.key_label(int(e["current_key"])) \
-		+ ("（默认 %s）" % KeybindsScript.key_label(int(e["default_key"])) if overridden else "")
+		+ KeybindsScript.key_label(current_key) \
+		+ ("（默认 %s）" % KeybindsScript.key_label(default_key) if overridden else "")
 	key_l.custom_minimum_size = Vector2(130.0, 0.0)
 	key_l.add_theme_font_size_override("font_size", 13)
 	key_l.add_theme_color_override("font_color",
@@ -158,7 +170,7 @@ func _make_row(e: Dictionary) -> HBoxContainer:
 	btn.text = "改键"
 	btn.add_theme_font_size_override("font_size", 12)
 	btn.pressed.connect(func() -> void:
-		_capturing = def_id
+		_capturing = bind_id
 		_refresh())
 	row.add_child(btn)
 
@@ -167,8 +179,8 @@ func _make_row(e: Dictionary) -> HBoxContainer:
 		reset.text = "默认"
 		reset.add_theme_font_size_override("font_size", 12)
 		reset.pressed.connect(func() -> void:
-			KeybindsScript.set_key(def_id, 0)
-			if _capturing == def_id:
+			KeybindsScript.set_key(bind_id, 0)
+			if _capturing == bind_id:
 				_capturing = ""
 			_refresh())
 		row.add_child(reset)

@@ -95,6 +95,54 @@ var _terrain_view = null
 var _terrain_probe = null
 ## 模块键位面板（B 键开关）
 var _keybind_panel = null
+
+## 游戏动作注册表（2026-12-27 键位解耦）：场景级动作不再各写一个按键分支。
+## 按键链统一按 Keybinds.key_of(id, 默认键) 解析派发，键位面板经
+## Keybinds.action_list() 自动枚举。加一个新动作 = 这里多登记一条。
+## K 入侵连打是轮询型（fn=null），在 _tick_hijack 里用 key_of 解析。
+var _actions: Array = []
+
+
+func _register_actions() -> void:
+	_actions = [
+		{"id": "game:wireless_link", "label": "无线配对 / 入侵链",
+			"default_key": KEY_U, "fn": _act_wireless_link},
+		{"id": "game:dock", "label": "对接 / 强制对接",
+			"default_key": KEY_F, "fn": _act_dock},
+		{"id": "game:undock", "label": "解除对接",
+			"default_key": KEY_G, "fn": _act_undock},
+		{"id": "game:hijack_tap", "label": "入侵连打（每按一下推一格）",
+			"default_key": HIJACK_KEY, "fn": null},
+		{"id": "game:refuel", "label": "加满燃料（测试）",
+			"default_key": KEY_5, "fn": _act_refuel},
+	]
+	for a in _actions:
+		KeybindsScript.register_action(String(a["id"]), String(a["label"]),
+			int(a["default_key"]))
+
+
+func _act_wireless_link() -> void:
+	_try_wireless_link()
+
+
+func _act_dock() -> void:
+	if _dock_blocked():
+		_hint = "对接已由内容层屏蔽（当前 demo 不提供；引擎保留）"
+	else:
+		_try_dock()
+
+
+func _act_undock() -> void:
+	if _dock_blocked():
+		_hint = "解除对接已由内容层屏蔽（当前 demo 不提供；引擎保留）"
+	else:
+		_try_undock()
+
+
+func _act_refuel() -> void:
+	if is_instance_valid(sim.player_assembly):
+		sim.player_assembly.refuel()
+		_hint = "燃料已加满"
 ## 电子战可视化层（入侵链路 / 拔河条），只读 `sim.duels`。
 var _ew = null
 ## 右键多选的"下一拳打谁"集合（0.0.6 `hijack_sel`，黄框）：
@@ -203,9 +251,10 @@ func _ready() -> void:
 			return []
 		return [car.global_transform * car.center_of_mass,
 			TerrainRulesScript.EYE_H, car.get_control_forward()])
-	# 模块键位面板（B 键开关）：列出玩家车监听键盘的能力，点击改键
-	# 写 user://keybinds.json（按模块 id 全局覆盖）。启动时装载覆盖表。
+	# 模块键位面板（B 键开关）：列出游戏动作 + 玩家车监听键盘的能力，点击改键
+	# 写 user://keybinds.json（按 id 全局覆盖）。启动时装载覆盖表 + 登记游戏动作。
 	KeybindsScript.load()
+	_register_actions()
 	_keybind_panel = KeybindPanelScript.new()
 	add_child(_keybind_panel)
 	_keybind_panel.assembly_provider = func() -> Variant:
@@ -882,54 +931,34 @@ func _unhandled_input(event: InputEvent) -> void:
 			_set_zoom(_zoom / 1.1)
 	elif event is InputEventKey and (event as InputEventKey).pressed:
 		var k := event as InputEventKey
-		if k.physical_keycode == KEY_F3 or k.keycode == KEY_F3:
-			if _vision != null:
-				_vision.fog_enabled = not _vision.fog_enabled
-		elif k.physical_keycode == KEY_X or k.keycode == KEY_X:
-			# X 切换对空/对地（2026-12-22 用户定）：按键派发给玩家装配体上的
-			# 全部能力，只有 can_aa 的武器会响应（单模式武器按了没效果）。
-			# 注意：能力 trigger 现走 Keybinds.key_of——玩家把某类模块的
-			# 对空切换改到别的键后，X 对它就没效果了，改的键走下面兜底分支。
-			if is_instance_valid(sim.player_assembly):
-				sim.player_assembly.try_abilities(KEY_X)
-		elif k.physical_keycode == KEY_B or k.keycode == KEY_B:
-			# 模块键位面板开关（2026-12-27 自定义键位落地）
-			if _keybind_panel != null:
-				_keybind_panel.toggle()
-		elif k.physical_keycode == KEY_U or k.keycode == KEY_U:
-			# **不能**整键屏蔽：U 上有两件事——普通配对/解链（遥控驾驶）和
-			# 强制入侵链（电子战）。拦截在 `_toggle_link_with` 的④号分支里
-			# （只有它才是电子战）。0.0.6 原口径。
-			_try_wireless_link()
-		elif k.physical_keycode == KEY_F or k.keycode == KEY_F:
-			if _dock_blocked():
-				_hint = "对接已由内容层屏蔽（当前 demo 不提供；引擎保留）"
-			else:
-				_try_dock()
-		elif k.physical_keycode == KEY_G or k.keycode == KEY_G:
-			if _dock_blocked():
-				_hint = "解除对接已由内容层屏蔽（当前 demo 不提供；引擎保留）"
-			else:
-				_try_undock()
-		elif k.physical_keycode == KEY_F9 or k.keycode == KEY_F9:
-			# 地形数值探针开关（0.0.6 F9 同键）：鼠标处高度/摩擦读数 + 视线诊断。
-			if _terrain_probe != null:
-				_terrain_probe.toggle()
-		elif k.physical_keycode == KEY_5 or k.keycode == KEY_5:
-			# 阶段 55-6 测试键：加满燃料（§17 本轮不做补给点，测试用 5 键）。
-			if is_instance_valid(sim.player_assembly):
-				sim.player_assembly.refuel()
-				_hint = "燃料已加满"
-		elif k.physical_keycode == KEY_ESCAPE or k.keycode == KEY_ESCAPE:
+		var key: int = k.keycode if k.keycode != 0 else k.physical_keycode
+		# 元级键不进解耦体系（2026-12-27）：B 是改键面板开关本身、F3 黑雾/F9 地形
+		# 探针是调试、ESC 是导航——这些被玩家改丢就没救了，保持硬编码。
+		if key == KEY_ESCAPE:
 			InputSourcesScript.mouse_fire_held = false
 			get_tree().change_scene_to_file(MENU_SCENE)
+		elif key == KEY_B and _keybind_panel != null:
+			_keybind_panel.toggle()
+		elif key == KEY_F3:
+			if _vision != null:
+				_vision.fog_enabled = not _vision.fog_enabled
+		elif key == KEY_F9:
+			if _terrain_probe != null:
+				_terrain_probe.toggle()
 		else:
-			# 兜底派发（2026-12-27 自定义键位）：其余任意按键都喂给能力——
-			# 能力各自比对 Keybinds.key_of(def_id, 默认键)，不匹配就返回 false。
-			# R 助推 / T 悬浮这些历史上没接线的能力从此可达；改键后的新键也走这里。
-			if not k.echo and is_instance_valid(sim.player_assembly):
-				var ability_key: int = k.keycode if k.keycode != 0 else k.physical_keycode
-				sim.player_assembly.try_abilities(ability_key)
+			# 解耦派发（2026-12-27 键位统一）：先游戏动作（注册表按 Keybinds
+			# 解析），再模块能力兜底（能力各自比对 key_of(def_id, 默认键)）。
+			# 加一个新动作 = _register_actions 多登记一条，不写按键分支。
+			var handled := false
+			for a in _actions:
+				if a["fn"] == null:
+					continue
+				if key == KeybindsScript.key_of(String(a["id"]), int(a["default_key"])):
+					a["fn"].call()
+					handled = true
+					break
+			if not handled and not k.echo and is_instance_valid(sim.player_assembly):
+				sim.player_assembly.try_abilities(key)
 
 
 func _set_zoom(v: float) -> void:
@@ -1811,7 +1840,11 @@ func _next_hack_target(me):
 ## 每帧推进所有对抗场。按键只决定"这一帧有没有敲下去"，其余全在 `_advance_duel` 里，
 ## 这样 headless 探针可以没有键盘，直接按帧喂 tapped 来验证同一条链路。
 func _tick_hijack(delta: float) -> void:
-	var down := Input.is_physical_key_pressed(HIJACK_KEY)
+	# 连打键走 Keybinds（game:hijack_tap，出厂 K，可改）：覆盖键存的是
+	# keycode，物理键码兜底——两把查一把，字母键两口径本就一致。
+	var hk: int = KeybindsScript.key_of(&"game:hijack_tap", HIJACK_KEY)
+	var down := Input.is_key_pressed(hk as Key) \
+		or Input.is_physical_key_pressed(hk as Key)
 	# 只认**按下那一帧**：按住不放不会持续推进，必须连打
 	var tapped := down and not _hijack_held_prev
 	_hijack_held_prev = down

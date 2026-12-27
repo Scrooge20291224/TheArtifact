@@ -694,7 +694,9 @@ func _rebuild_abilities(com: Vector2) -> void:
 	if TEST_FAKE_CONTROLLER and controller_module == null and modules.size() > 0:
 		controller_module = modules[0]
 	for m in modules:
-		if not m.is_active():
+		# 注册闸 = is_online（不认玩家开关）：关掉的干扰机要能用 J 重开，
+		# 能力条目必须在（出力闸在 tick/输入口那边）。被 EMP 打满/归属别人的照旧不放行。
+		if not m.is_online():
 			continue
 		# 归属别人的模块（强制焊上来的敌方件）不吃本车输入：
 		# 推进器与武器、被动一律不登记。放行的只有"自带动力源"的能力——
@@ -736,10 +738,13 @@ func _rebuild_abilities(com: Vector2) -> void:
 
 
 ## 触发所有能力中监听该按键的那些，返回生效数量。
+## 闸是 **is_online**（state 活着且未被 EMP 打满），不是 is_active：
+## 玩家关掉的模块（halted）仍要接键——否则关掉的干扰机连 J 都重开不了。
+## 关掉该拦的是出力（各能力自己走输入口/tick 闸），不是触发。
 func try_abilities(key: int) -> int:
 	var n := 0
 	for e in abilities:
-		if not e["module"].is_active():
+		if not e["module"].is_online():
 			continue
 		if e["ability"].trigger(self, e["module"], key):
 			n += 1

@@ -18,6 +18,29 @@ const SAVE_PATH := "user://keybinds.json"
 ## def_id(String) → 按键码(int)。空表 = 全部用默认键。
 static var overrides := {}
 
+## 游戏动作注册表（2026-12-27 键位解耦）：不属于任何模块能力的**场景级动作**
+## （无线配对 U / 对接 F / 解对接 G / 入侵连打 K / 测试加油 5）。宿主场景启动时
+## register_action 登记，改键面板自动枚举，覆盖键与模块能力共用同一张表
+## （动作 id 形如 "game:xxx"，与模块 id 同一命名空间，互不撞键）。
+## 加一个新动作 = 宿主多登记一条，**不写任何按键分支**。
+static var actions := {}
+
+
+## 登记一个游戏动作：id、面板显示名、出厂默认键。
+static func register_action(id: String, label: String, default_key: int) -> void:
+	actions[id] = {"label": label, "default": default_key}
+
+
+## 面板枚举用：全部已登记动作 [{id, label, default_key, current_key}]。
+static func action_list() -> Array:
+	var out: Array = []
+	for id in actions:
+		var a: Dictionary = actions[id]
+		out.append({"id": id, "label": String(a["label"]),
+			"default_key": int(a["default"]),
+			"current_key": key_of(id, int(a["default"]))})
+	return out
+
 
 ## 某类模块当前生效的触发键：玩家覆盖 > 出厂默认。
 static func key_of(def_id, default_key: int) -> int:

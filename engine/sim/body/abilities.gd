@@ -661,6 +661,23 @@ class Hover extends ModuleAbility:
 		return multiplier if bool(module.get_state(&"hover", false)) else 1.0
 
 
+## 干扰机开关（2026-12-27 用户定稿）：不再常开，默认 J，玩家可改（按模块 id）。
+## 关 = §25.18 停摆口径：不出力、不干扰、不烧油，仍导电仍可被夺——
+## 与信号面板的 ⏻ 是**同一把闸**（set_module_halted），不是新状态位。
+class JamToggle extends ModuleAbility:
+	func listens_key(_module = null) -> int:
+		return KEY_J
+
+	func trigger(_body, module, key: int) -> bool:
+		if key != KeybindsScript.key_of(module.def.id, KEY_J):
+			return false
+		var a = module.assembly
+		if a == null or not is_instance_valid(a):
+			return false
+		a.set_module_halted(int(module.uid), not a.module_halted(int(module.uid)))
+		return true
+
+
 ## 手刹漂移：按住空格强制进入漂移，松开回到正常的双阈值判定。
 ## 只有在"尚未满足恢复条件"时按才有效——已经稳住的车按手刹不该原地甩尾。
 ## 这个能力挂在轮式底盘模块上，悬浮/坦克底盘没有它就按不出手刹。
@@ -1947,7 +1964,9 @@ class ShieldRail extends ModuleAbility:
 	var closed_offset := Vector2.ZERO
 	## 自身相对宿主的固定倾角（度）。两块盾取相反符号，合拢后自然成尖顶
 	var tilt_deg := 0.0
-	## 滑移目标 0..1：按键只改它；进度在模块状态里追着目标走
+	## 滑移目标 0..1：按键只改它；进度在模块状态里追着目标走。
+	## 目标本身也进**模块状态**（rail_target）：def 共享实例，两台车的盾
+	## 不该被一个开关一起翻——与 Weapon.aa_mode 同一个坑，同一套解法。
 	var slide_target := 0.0
 	## 每秒滑移进度：3.0 ≈ 0.33 秒走完全程
 	var slide_rate := 3.0
@@ -1958,11 +1977,23 @@ class ShieldRail extends ModuleAbility:
 	var k_omega := 30.0
 	var max_alpha := 120.0
 
+	## 开/合盾切换。默认键 V，玩家可改（按模块 id）。
+	func listens_key(_module = null) -> int:
+		return KEY_V
+
+	func trigger(_body, module, key: int) -> bool:
+		if key != KeybindsScript.key_of(module.def.id, KEY_V):
+			return false
+		module.set_state(&"rail_target",
+			1.0 - float(module.get_state(&"rail_target", 0.0)))
+		return true
+
 	func tick(body, module, delta: float) -> void:
 		if body == null or host == null or not is_instance_valid(host):
 			return
+		var tgt: float = float(module.get_state(&"rail_target", slide_target))
 		var slide: float = move_toward(
-			float(module.get_state(&"rail_slide", 0.0)), slide_target, slide_rate * delta)
+			float(module.get_state(&"rail_slide", 0.0)), tgt, slide_rate * delta)
 		module.set_state(&"rail_slide", slide)
 		var hx: Transform2D = host.global_transform
 		var target: Vector2 = hx * open_offset.lerp(closed_offset, slide)

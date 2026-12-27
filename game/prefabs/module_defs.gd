@@ -355,6 +355,8 @@ static func _new_ability(t: StringName):
 			return Abilities.Boost.new()
 		&"hover":
 			return Abilities.Hover.new()
+		&"jam_toggle":
+			return Abilities.JamToggle.new()
 		&"handbrake":
 			return Abilities.Handbrake.new()
 		&"mouse_aim":
