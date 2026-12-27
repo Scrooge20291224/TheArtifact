@@ -33,15 +33,18 @@ const NUKE_BLAST := {
 }
 ## 核辐射：低 DoT、持续久、半径最大。
 ## `block_scale` 拉到极大 → `_block_amount` 恒为 0：**不做遮挡减伤**，只要在圈里就掉血。
+## 2026-12-27 用户反馈「范围太大、DoT 太大」：1000→600 / 55→30。
 const NUKE_RADIATION := {
-	"radius": 1000.0, "dps": 55.0, "lifetime": 12.0, "impulse": 0.0,
+	"radius": 600.0, "dps": 30.0, "lifetime": 12.0, "impulse": 0.0,
 }
 ## 核弹 EMP 环（DESIGN EW 第 8 条）：最外面的第三圈。圈里所有装配体的
 ## **全模块**干扰条一次抬满——普通件 offline 后随回落复活；核心件走
 ## `lifecycle.jam` 的 C1 通道 = DISABLED（战术层永久，俘获回去付费修复）。
-## 半径与抬满量是 L4 数值轮的找平对象。
+## 半径锚（2026-12-27 用户定稿）：**第七码头面积的三分之一**——
+## 第七码头 3120×3120（maps.json），3120²÷3 = 3,244,800 px²，
+## ÷π 开方 ≈ 1016 px（同回合一固定值，不随场景缩放）。
 const NUKE_EMP := {
-	"radius": 1600.0, "jam": 1.0,
+	"radius": 1016.0, "jam": 1.0,
 }
 const NO_COVER := 1.0e9
 const RADIATION_COLOR := Color(0.55, 0.95, 0.45, 0.14)

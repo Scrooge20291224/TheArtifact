@@ -210,6 +210,10 @@ func _t_emp_ring() -> void:
 	var rad: Dictionary = CruiseMissile.radiation_spec()
 	_ok(float(emp["radius"]) > float(rad["radius"]),
 		"EMP 环在最外面（%.0f > 辐射 %.0f）" % [float(emp["radius"]), float(rad["radius"])])
+	# 半径锚（2026-12-27 用户定稿）：第七码头（3120²）面积的三分之一换算的圆
+	var anchored := sqrt(3120.0 * 3120.0 / 3.0 / PI)
+	_ok(absf(float(emp["radius"]) - anchored) < 1.0,
+		"EMP 半径锚 = 第七码头面积 1/3（%.0f ≈ %.1f）" % [float(emp["radius"]), anchored])
 	_ok(float(emp["jam"]) >= 1.0, "干扰条一次抬满（+%.1f ≥ 1.0）" % float(emp["jam"]))
 
 	# 功能测试：圈里全模块抬条、圈外不碰、非 ACTIVE 不碰、null lifecycle 不崩
