@@ -27,6 +27,12 @@ const FORGE_SCENE := "res://game/scenes/forge.tscn"
 const LEVELS_PATH := "data/levels.json"
 ## 单关文件目录：菜单把这里的 *.json 也列出来（每个文件就是一关）。
 const LEVEL_DIR := "data/levels"
+## 手测探针目录：引擎层手测场景（非关卡），按前缀白名单列进清单尾部，
+## 双击直接 change_scene 进入（不走关卡装载器）。探针里 Esc 原路回本菜单。
+## 前缀用 ew_l（L0/L1/L2…手测探针统一命名）——tools/tests 里 ew_ 开头的
+## 还有自动化单测（ew_signal_unit 等，跑断言就退出），不能混进来。
+const PROBE_DIR := "tools/tests"
+const PROBE_PREFIX := "ew_l"
 
 const C_BG := Color(0.07, 0.09, 0.12)
 const C_TEXT := Color(0.92, 0.96, 1.0)
@@ -225,9 +231,42 @@ func _refresh_list() -> void:
 	for i in _entries.size():
 		var e: Dictionary = _entries[i]
 		_list.add_item("%s    —    %s" % [String(e["label"]), String(e["id"])])
+	# 手测探针分组：引擎层场景（L0 巡检器 / L1 曲线视图……）不是关卡，
+	# 但「每层都要有手测入口」——列出来双击直进，Esc 回本菜单。
+	# 白名单按前缀（ew_）：tools/tests 里还有几十个自动化 tscn，不能全列。
+	var probes := _scan_probes()
+	if not probes.is_empty():
+		_list.add_item("────── 手测探针（双击直进，Esc 返回）──────")
+		_list.set_item_disabled(_list.item_count - 1, true)
+		for p in probes:
+			_entries.append({"id": String(p), "label": String(p),
+				"external": false, "path": "", "probe": true})
+			_list.add_item("    [探针] %s" % String(p))
 	if _entries.size() > 0:
 		_list.select(0)
-	_status.text = "共 %d 关" % _entries.size()
+	_status.text = "共 %d 关 + %d 探针" % [
+		_entries.size() - _count_probes(), _count_probes()]
+
+
+## 扫手测探针：tools/tests/ 下 PROBE_PREFIX 开头的 .tscn，返回名字列表（无扩展名）。
+func _scan_probes() -> PackedStringArray:
+	var out := PackedStringArray()
+	var dir := DirAccess.open("res://" + PROBE_DIR)
+	if dir == null:
+		return out
+	for f in dir.get_files():
+		if f.begins_with(PROBE_PREFIX) and f.ends_with(".tscn"):
+			out.append(f.get_basename())
+	out.sort()
+	return out
+
+
+func _count_probes() -> int:
+	var n := 0
+	for e in _entries:
+		if e.get("probe", false):
+			n += 1
+	return n
 
 
 # ---------------------------------------------------------------- 动作
@@ -323,6 +362,11 @@ func _on_start() -> void:
 		_status.add_theme_color_override("font_color", Color(1.0, 0.75, 0.4))
 		return
 	var e: Dictionary = _entries[sel[0]]
+	# 探针条目：不走关卡装载器，直接切场景（探针自身 Esc 回本菜单）。
+	if e.get("probe", false):
+		ContentResolver.set_level_file("")
+		get_tree().change_scene_to_file("res://%s/%s.tscn" % [PROBE_DIR, String(e["id"])])
+		return
 	_start_level(String(e["id"]), bool(e["external"]), String(e["path"]))
 
 

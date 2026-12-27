@@ -52,7 +52,8 @@ func _input(e: InputEvent) -> void:
 		if k.keycode >= KEY_1 and k.keycode <= KEY_5:
 			_idx = clampi(int(k.keycode) - int(KEY_1), 0, _order.size() - 1)
 		elif k.keycode == KEY_ESCAPE:
-			get_tree().quit(0)
+			# 从主菜单进来的手测探针：Esc 回主菜单（命令行直启时进菜单也成立）。
+			get_tree().change_scene_to_file("res://game/scenes/main_menu.tscn")
 			return
 		else:
 			return

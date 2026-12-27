@@ -31,7 +31,8 @@ func _input(e: InputEvent) -> void:
 			_idx = (_idx + 1) % _ids.size()
 			queue_redraw()
 		elif k.keycode == KEY_ESCAPE:
-			get_tree().quit(0)
+			# 从主菜单进来的手测探针：Esc 回主菜单（命令行直启时进菜单也成立）。
+			get_tree().change_scene_to_file("res://game/scenes/main_menu.tscn")
 
 
 func _draw() -> void:

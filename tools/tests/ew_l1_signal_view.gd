@@ -33,7 +33,8 @@ func _input(e: InputEvent) -> void:
 		if k.keycode == KEY_J:
 			_jam_on = not _jam_on
 		elif k.keycode == KEY_ESCAPE:
-			get_tree().quit(0)
+			# 从主菜单进来的手测探针：Esc 回主菜单（命令行直启时进菜单也成立）。
+			get_tree().change_scene_to_file("res://game/scenes/main_menu.tscn")
 
 
 func _draw() -> void:
