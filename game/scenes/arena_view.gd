@@ -815,6 +815,8 @@ func _physics_process(delta: float) -> void:
 	sim.assemblies = sim.assemblies.filter(func(a): return is_instance_valid(a))
 	for a in sim.assemblies:
 		a.step_physics(delta)
+	# EW 噪声脉冲场衰减（§28.5）：EMP 弹/EMP 环的 ttl 推进，空表零开销。
+	sim.tick_ew_pulses(delta)
 	# 强夺读条：必须在装配体步进之后推——候选判定读的是这一帧的控制源与位姿（0.0.6 顺序）。
 	# 电子战被内容层屏蔽时整条链路（入侵 / 防守对抗 / 敌方登舰）都不推进：
 	# 屏蔽发生在入口，引擎里的实现对局外保留，以后要回来只需关掉 flag。

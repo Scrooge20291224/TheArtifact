@@ -53,6 +53,9 @@ var combat = null
 ## 拔河场清单（0.0.6 `game.duels` 原形态：普通数组，场对象 = arena_view.Duel）。
 ## 推进/开/收场归场景层电子战代码（0.0.6 arena.gd 原文搬运），宿主只管持有。
 var duels: Array = []
+## EW 噪声脉冲场（§28.5）：EMP 弹/EMP 环写入的短时噪声源，与干扰机共用同一份
+## 噪声场（signal_field.jam_noise）。条目 {pos, power, d0, ttl}，ttl 由 tick_ew_pulses 推进。
+var ew_pulses: Array = []
 ## 墙中心（loader 记账，感知/部署校验消费）。
 var _wall_centers: Array = []
 
@@ -152,3 +155,23 @@ func nature_rects() -> Array:
 		if c is NatureBlockerScript:
 			out.append(c.rect)
 	return out
+
+
+## ---- EW 噪声脉冲场（§28.5）----
+
+## 登记一个短时噪声脉冲（EMP 弹命中 / 核弹 EMP 环展开时调用）。
+func ew_pulse(pos: Vector2, power: float, d0: float, ttl: float) -> void:
+	ew_pulses.append({"pos": pos, "power": power, "d0": d0, "ttl": ttl})
+
+
+## 推进脉冲衰减：ttl 归零的条目移除。空数组零开销，由场景层每帧调一次。
+func tick_ew_pulses(delta: float) -> void:
+	if ew_pulses.is_empty():
+		return
+	var alive: Array = []
+	for p in ew_pulses:
+		var ttl: float = p["ttl"] - delta
+		if ttl > 0.0:
+			p["ttl"] = ttl
+			alive.append(p)
+	ew_pulses = alive

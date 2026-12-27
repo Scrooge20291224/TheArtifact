@@ -58,6 +58,7 @@ func make_module(def: ModuleDef, faction := Types.Faction.NEUTRAL) -> ArtifactMo
 ## `mate` 可选：`{to, self, other}`，这一块接在哪个下标的哪个口上（端口对端口建 links）。
 func spawn_component(specs: Array) -> AssemblyBody:
 	var body := AssemblyBody.new()
+	body.sim = host
 	body.nature = nature
 	body.bus = bus
 	body.lifecycle = lifecycle
@@ -759,6 +760,7 @@ func undock_last(body) -> AssemblyBody:
 	body.bake(body.modules)
 
 	var nb := AssemblyBody.new()
+	nb.sim = host
 	nb.nature = nature
 	nb.bus = bus
 	nb.lifecycle = lifecycle
@@ -924,6 +926,7 @@ func _split_components(body, comps: Array) -> Array:
 			out.append(body)
 		else:
 			var nb := AssemblyBody.new()
+			nb.sim = host
 			nb.nature = nature
 			nb.bus = bus
 			nb.lifecycle = lifecycle

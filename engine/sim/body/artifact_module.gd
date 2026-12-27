@@ -63,6 +63,23 @@ var emp_effect = null
 ## 锁带守方核心引用（引用失效时锁按时间照常到期，退化成普通锁）。
 var hack_lock_remaining := 0.0
 var hack_lock_core = null
+## 隐身涂料 buff（补充设计第 10 条）：喷涂器打上的**永久**状态，没有倒计时。
+## 唯一失效触发是血量：功能血量 ≤ 90% 即失效（与构造即检同一阈值）。
+## 不挂事件——阈值是常量，读取时按血量现判（is_coated）；战场内血量不会回升
+## （战术层无维修，§裁决③），所以「破防后需重涂」的语义由它自然成立。
+var coated := false
+
+
+## 喷涂：构造即检——残血（≤90%）模块涂了也立即失效，涂不出隐身。
+## 返回是否真的涂上（调用方给反馈用）。
+func apply_coating() -> bool:
+	coated = hp_ratio() > 0.9
+	return coated
+
+
+## 涂料是否有效：flag × 血量阈值（第 9 条：功能血量 > 90% 涂料才有效）。
+func is_coated() -> bool:
+	return coated and hp_ratio() > 0.9
 
 
 ## EMP 去父的标记：非 null = 正被 EMP 去父（connected_by 已写成 null）。

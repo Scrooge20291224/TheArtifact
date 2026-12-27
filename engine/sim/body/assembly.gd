@@ -11,6 +11,10 @@ const MASS_EPS := 0.0001
 const ArtifactMaterialsScript = preload("res://game/prefabs/artifact_materials.gd")
 ## 地形规则（Δ 档位表等）。用 preload 而非全局类名：headless 首跑时新文件不在类缓存。
 const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
+## 信号场 / RCS 扫描 / 视线判据（EW 补充设计 L1 纯函数层，2026-12-27 冻结版）。
+const SignalFieldScript = preload("res://engine/sim/rules/signal_field.gd")
+const RcsScanScript = preload("res://engine/sim/rules/rcs_scan.gd")
+const VisibilityScript = preload("res://engine/sim/rules/visibility.gd")
 ## 首触 Δ 每档对应的高度（DESIGN §766-771 判据，§810 待拍数值）。
 ## 60px：手工关外圈高地 60=1 档、内圈台地 120=2 档、墙 40 不足 1 档不触发爬坡减速。
 ## 每档高度（DESIGN §810 待拍，2026-12-21 用户定）：50px。
@@ -132,6 +136,9 @@ var _fall_cd := 0.0
 ## 矮障碍重叠查询用的临时形状（复用，避免每帧 new）。
 var _low_query_shape: ConvexPolygonShape2D = null
 var nature = null
+## 仿真宿主（ArenaSim）：干扰噪声源从这里枚举（全场干扰机 + EMP 脉冲场）。
+## 测试里可以直接给 null——没有宿主就没有外部噪声源，链路照算。
+var sim = null
 
 # ---------------------------------------------------------------- 电子战链路（DESIGN §28）
 # 本刚体对外那条无线上行链路。只写读数，不消费——消费方（Human 延迟队列、
@@ -288,6 +295,8 @@ func bake(p_modules: Array) -> void:
 	var v := linear_velocity
 	var w := angular_velocity
 
+	# RCS 形状曲线作废（冻结版裁决③：装配体形状变化 → 完整重扫）。
+	_rcs_dirty = true
 	modules = p_modules.duplicate()
 	modules.sort_custom(func(a, b): return a.uid < b.uid)
 	_clear_baked_nodes()
@@ -1026,6 +1035,88 @@ func refresh_links() -> void:
 	_rebuild_connected_by()
 
 
+## §28.3 + 冻结版：链路读数的**写入侧**。0.25s 节流（LINK_REFRESH）；
+## 建链/断链事件把 _link_t 顶满 → 下一个物理帧立即刷（"建链立即一次"口径）。
+## 只写读数不消费——消费方（Human 延迟队列 signal_delay_unit、黑客拔河）已就位。
+func _refresh_wireless_links(delta: float) -> void:
+	if _link_t < LINK_REFRESH:
+		_link_t += delta
+		if _link_t < LINK_REFRESH:
+			return
+	_link_t = 0.0
+	_refresh_link_now()
+
+
+## 立即重算一次上行星链路（节流到期 / 建链 / 断链共用同一份）。
+func _refresh_link_now() -> void:
+	var m = _uplink_module()
+	if m == null:
+		# 不走无线：quality=0、latency=0。本地驾驶没有这条链路，控制器不读（§28.4）。
+		link_quality = 0.0
+		uplink_latency = 0.0
+		return
+	var peer = m.get_state(&"peer", null)
+	var pa := module_world_position(m)
+	var pb: Vector2 = module_world_position(peer)
+	# §28.3：d0 = 无线量程的一半当"半功率半径"（两端限量程取较小值，与配对判定同口径）。
+	var d0 := maxf(_pair_range_limit(m, peer), 1.0) * 0.5
+	# 遮挡两档（§28.3）：被墙/地形挡 0.35。视线判据与感知共用（两端按车高看）。
+	var occ := SignalFieldScript.OCCLUSION_CLEAR
+	if nature != null and not VisibilityScript.los_ok(nature, pa, pb,
+			TerrainRulesScript.EYE_H, TerrainRulesScript.EYE_H):
+		occ = SignalFieldScript.OCCLUSION_BLOCKED
+	# 发射端取两端较小值：链路质量受最弱发射端限制（§28.3 未细分，此为保守口径）。
+	var s_raw := SignalFieldScript.signal_strength(
+		minf(m.def.tx_power, peer.def.tx_power), pa.distance_to(pb), d0, occ)
+	# 干扰 = 全场噪声源（干扰机模块 + EMP 脉冲场，§28.5 同一份场）；
+	# 抗干扰取两端较小值——一端听不见就等于这条链路不通（§28.7）。
+	var jam := _jam_at(pa, m.def.jam_resist, peer.def.jam_resist)
+	link_quality = SignalFieldScript.quality(s_raw, jam)
+	uplink_latency = SignalFieldScript.latency(link_quality)
+
+
+## 本装配体的上行星链路模块：无线配对、对端有核、在量程内（与 _link_host 同判据）。
+## 返回 null = 本端不走无线（本地驾驶没有链路，§28.4）。
+func _uplink_module():
+	for m in modules:
+		if not m.is_active() or m.def.bank_size <= 0:
+			continue
+		var peer = m.get_state(&"peer", null)
+		if not is_instance_valid(peer) or peer.state != Types.State.ACTIVE:
+			continue
+		var other = peer.assembly
+		if other == null or other == self:
+			continue
+		if not other.has_active_core():
+			continue
+		if not wireless_in_range(m, peer):
+			continue
+		return m
+	return null
+
+
+## 位置 pa 处的干扰噪声总量（§28.3 第二行 + §28.5 EMP 脉冲场，同一份场叠加）。
+## 干扰机是"常开 + 耗能"（§28.4）：只认活着的 jam_power 模块；断油停扰由
+## 模块 is_active 承接（油尽 = 模块不活跃），不在这里另查燃料。
+func _jam_at(pa: Vector2, resist_a: float, resist_b: float) -> float:
+	var sources: Array = []
+	if sim != null and is_instance_valid(sim):
+		for other in sim.assemblies:
+			if other == self or not is_instance_valid(other):
+				continue
+			for m2 in other.modules:
+				if not m2.is_active() or m2.def.jam_power <= 0.0:
+					continue
+				sources.append({"power": m2.def.jam_power,
+					"dist": pa.distance_to(module_world_position(m2)),
+					"d0": SignalFieldScript.JAM_D0})
+		# EMP 脉冲场：宿主登记的短时噪声源（ttl 由宿主推进，§28.5 脉冲形状）。
+		for p in sim.ew_pulses:
+			sources.append({"power": p["power"],
+				"dist": pa.distance_to(p["pos"]), "d0": p["d0"]})
+	return SignalFieldScript.jam_noise(sources, minf(resist_a, resist_b))
+
+
 ## 重烘焙时重建本刚体内部的逻辑树（connected_by）。
 ## 显式逻辑边（跨刚体无线边 B3 / 跨树夺取边 D4）是"事件写入"的事实，重建时保留；
 ## 只有"物理邻接推导的默认边"（含失效让位 D9）才重算。
@@ -1351,6 +1442,10 @@ func _break_wireless(m, peer) -> void:
 		peer.connected_by = null
 	m.set_state(&"peer", null)
 	m.set_state(&"peer_initiator", false)
+	# 断链当帧生效（§28.3）：刷新计时顶满，两个刚体下一帧都立即重算读数。
+	_link_t = LINK_REFRESH
+	if is_instance_valid(other_body) and other_body != self:
+		other_body._link_t = LINK_REFRESH
 	# 对端刚体也要重新铺一次：它的子树原本挂在这块无线下面，
 	# 而这次的断链是**我**发起方之一判定出来的，对端自己的 `_prune_dead_peers`
 	# 看到 peer 已被清空就不会再处理，不在这里补一次就永远留在旧父指针上。
@@ -1422,18 +1517,24 @@ func module_world_position(m) -> Vector2:
 
 ## 两端距离是否还在链路半径内。0 表示该端不限距，两端都限距时取较小值。
 func wireless_in_range(a, b) -> bool:
-	var ra: float = a.def.wireless_range
-	var rb: float = b.def.wireless_range
-	var limit := 0.0
-	if ra > 0.0 and rb > 0.0:
-		limit = minf(ra, rb)
-	elif ra > 0.0:
-		limit = ra
-	elif rb > 0.0:
-		limit = rb
-	if limit <= 0.0:
+	var limit := _pair_range_limit(a, b)
+	if limit == INF:
 		return true
 	return module_world_position(a).distance_to(module_world_position(b)) <= limit
+
+
+## 配对量程：两端都限量程取较小值，单端限用该端，都不限 = INF（配对判定与
+## §28.3 的 d0 换算共用同一份，避免两处口径漂移）。
+func _pair_range_limit(a, b) -> float:
+	var ra: float = a.def.wireless_range
+	var rb: float = b.def.wireless_range
+	if ra > 0.0 and rb > 0.0:
+		return minf(ra, rb)
+	if ra > 0.0:
+		return ra
+	if rb > 0.0:
+		return rb
+	return INF
 
 
 ## 本装配体上第一块无线模块（没有返回 null）。
@@ -1442,6 +1543,84 @@ func wireless_module():
 		if m.is_active() and m.def.bank_size > 0:
 			return m
 	return null
+
+
+# ---------------------------------------------------------------- RCS（补充设计第 9/11/12 条，冻结版）
+
+## 形状曲线缓存：装配体形状只在烘焙时变（模块增删/换形状）→ bake 置脏、
+## 懒执行**完整重扫**（冻结版裁决③拍板：不做角度增量——丢失外部模块暴露的
+## 形状会反射到更多角度，增量扫描会漏）。实时路径只剩按方位角查表。
+var _rcs_curve := PackedFloat32Array()
+var _rcs_area := 0.0
+var _rcs_dirty := true
+## 重烘计数（测试口径：装配体未变时不重烘）。
+var rcs_bakes := 0
+
+
+## 按装配体轮廓扫出的回波曲线（72 方位，RcsScan 口径）。懒烘焙。
+func rcs_curve() -> PackedFloat32Array:
+	if _rcs_dirty:
+		_rcs_dirty = false
+		rcs_bakes += 1
+		_rcs_area = 0.0
+		var poly := PackedVector2Array()
+		for m in modules:
+			var mp: PackedVector2Array = m.def.polygon
+			# 体积系数的面积 = 模块 draw 面积求和（第 11 条裁决②：不去重、叠加就叠加）。
+			_rcs_area += SignalFieldScript.polygon_area(mp)
+			var local_poly := PackedVector2Array()
+			for v in mp:
+				local_poly.append(m.local_xform * v)
+			poly = _merge_into(poly, local_poly)
+		_rcs_curve = RcsScanScript.scan(poly) if poly.size() >= 3 else PackedFloat32Array()
+	return _rcs_curve
+
+
+## 该方位角（相对车体，弧度；世界方位角减 rotation 即可）的整车 RCS：
+## 基准 × 材料 × 体积 × 形状（冻结版合成公式，材料/涂料二选一全有全无）。
+func rcs_at(aspect: float) -> float:
+	var curve := rcs_curve()
+	var shape := 1.0
+	if curve.size() > 0:
+		var idx := wrapi(roundi(aspect / TAU * float(curve.size())), 0, curve.size())
+		shape = clampf(curve[idx] / SignalFieldScript.SHAPE_NORM, 0.0, 2.0)
+	return SignalFieldScript.rcs(stealthed(),
+		SignalFieldScript.volume_coef(_rcs_area), shape)
+
+
+## 整车隐身判定（第 9 条，全有全无硬跳变——任何一块不满足，整车回 1）：
+## 材料路径 = 全车都是隐身材质（composite，常驻，受伤不失效）；
+## 涂料路径 = 全车都带有效涂料（功能血量 > 90%，破防即失效）。
+## 两条路径二选一（第 9 条裁决③不叠加）：混装（有的走材料、有的走涂料）
+## 两侧都不成立 → 不隐身。
+func stealthed() -> bool:
+	if modules.is_empty():
+		return false
+	var mat := true
+	var coat := true
+	for m in modules:
+		if m.def.material != SignalFieldScript.STEALTH_MATERIAL:
+			mat = false
+		if not m.is_coated():
+			coat = false
+	return mat or coat
+
+
+## 把 local_poly 并进当前轮廓（Geometry2D 合并；合并可能出现多块，
+## 取面积最大的一块当主体——凹形车体断裂的残块影响在扫描噪声以下）。
+func _merge_into(cur: PackedVector2Array, add: PackedVector2Array) -> PackedVector2Array:
+	if cur.size() < 3:
+		return add
+	var parts: Array = Geometry2D.merge_polygons(cur, add)
+	var best := cur
+	var best_a := -1.0
+	for p in parts:
+		var pa := PackedVector2Array(p)
+		var a := SignalFieldScript.polygon_area(pa)
+		if a > best_a:
+			best_a = a
+			best = pa
+	return best
 
 
 ## 逻辑树范围：本刚体 + 沿活着的无线配对可达的其他刚体。
@@ -1560,6 +1739,10 @@ func pair_wireless(other_module) -> bool:
 	other_module.set_state(&"peer", mine)
 	mine.set_state(&"peer_initiator", true)
 	other_module.set_state(&"peer_initiator", false)
+	# §28.3「建链立即一次」：把两端刷新计时顶满，下一个物理帧立即重算链路读数。
+	_link_t = LINK_REFRESH
+	if is_instance_valid(other_module.assembly):
+		other_module.assembly._link_t = LINK_REFRESH
 	# B3 / D11.0：只有"正常配对"（目标是无主游离体）才写父指针——把对方根（它的无线模块）
 	# 挂到己方无线模块下；己方无线模块若还没有父，挂到己方核心（保证上溯能到根核心）。
 	var other_body = other_module.assembly
@@ -3175,6 +3358,9 @@ func step_physics(delta: float) -> void:
 	_tick_intrusion(delta)
 	# 链路超距/端点失效要当帧就生效：失控立刻停出力，不等谁发事件
 	_refresh_control()
+	# 链路读数写入（§28.3 + 冻结版）：quality/latency 只写不读，消费方已就位
+	# （Human 延迟队列、黑客拔河攻方乘子），这里不写它们就永远吃到 0。
+	_refresh_wireless_links(delta)
 	_resolve_impacts()
 	# 无害析构（2026-12-22 用户定音）：直射弹的消亡不看时钟，看物理能力。
 	# ImpactRules.MIN_SPEED 是伤害公式的零伤线——低于它的命中恒为 0 伤害。
