@@ -40,6 +40,8 @@ const C_DIM := Color(0.55, 0.63, 0.72)
 const C_ACCENT := Color(0.35, 0.95, 0.85)
 
 var _list: ItemList
+## 探针列（另起一列）：引擎层手测场景，与关卡列表分开。
+var _probe_list: ItemList
 var _status: Label
 var _open_btn: Button
 var _dialog: FileDialog
@@ -114,7 +116,8 @@ func _build_ui() -> void:
 	_list = ItemList.new()
 	_list.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_list.offset_left = 120
-	_list.offset_right = -120
+	# 右侧留出探针列（另起一列，不混进关卡列表——关卡列表只放能玩的）。
+	_list.offset_right = -430
 	_list.offset_top = 176
 	_list.offset_bottom = -96
 	_list.add_theme_font_size_override("font_size", 17)
@@ -128,6 +131,31 @@ func _build_ui() -> void:
 	var vbar := _list.get_v_scroll_bar()
 	if vbar != null:
 		vbar.custom_minimum_size.x = 14
+
+	# 探针列：引擎层手测场景（非关卡），单独一列，双击直进、Esc 回本菜单。
+	var probe_title := Label.new()
+	probe_title.text = "手测探针（引擎层）"
+	probe_title.add_theme_font_size_override("font_size", 15)
+	probe_title.add_theme_color_override("font_color", C_DIM)
+	probe_title.anchor_left = 1.0
+	probe_title.anchor_right = 1.0
+	probe_title.offset_left = -410
+	probe_title.offset_right = -120
+	probe_title.offset_top = 178
+	add_child(probe_title)
+
+	_probe_list = ItemList.new()
+	_probe_list.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_probe_list.offset_left = -410
+	_probe_list.offset_right = -120
+	_probe_list.offset_top = 206
+	_probe_list.offset_bottom = -96
+	_probe_list.add_theme_font_size_override("font_size", 15)
+	_probe_list.item_selected.connect(_on_probe_selected)
+	add_child(_probe_list)
+	var pbar := _probe_list.get_v_scroll_bar()
+	if pbar != null:
+		pbar.custom_minimum_size.x = 14
 
 	var row := HBoxContainer.new()
 	row.position = Vector2(120, 0)
@@ -231,21 +259,15 @@ func _refresh_list() -> void:
 	for i in _entries.size():
 		var e: Dictionary = _entries[i]
 		_list.add_item("%s    —    %s" % [String(e["label"]), String(e["id"])])
-	# 手测探针分组：引擎层场景（L0 巡检器 / L1 曲线视图……）不是关卡，
-	# 但「每层都要有手测入口」——列出来双击直进，Esc 回本菜单。
-	# 白名单按前缀（ew_）：tools/tests 里还有几十个自动化 tscn，不能全列。
-	var probes := _scan_probes()
-	if not probes.is_empty():
-		_list.add_item("────── 手测探针（双击直进，Esc 返回）──────")
-		_list.set_item_disabled(_list.item_count - 1, true)
-		for p in probes:
-			_entries.append({"id": String(p), "label": String(p),
-				"external": false, "path": "", "probe": true})
-			_list.add_item("    [探针] %s" % String(p))
 	if _entries.size() > 0:
 		_list.select(0)
-	_status.text = "共 %d 关 + %d 探针" % [
-		_entries.size() - _count_probes(), _count_probes()]
+	_status.text = "共 %d 关" % _entries.size()
+	# 探针列：只列引擎层手测场景（ew_l 前缀 = L0/L1/L2…手测统一命名；
+	# ew_ 开头的自动化单测 ew_signal_unit 等跑断言就退出，不列）。
+	if _probe_list != null:
+		_probe_list.clear()
+		for n in _scan_probes():
+			_probe_list.add_item(n)
 
 
 ## 扫手测探针：tools/tests/ 下 PROBE_PREFIX 开头的 .tscn，返回名字列表（无扩展名）。
@@ -261,12 +283,10 @@ func _scan_probes() -> PackedStringArray:
 	return out
 
 
-func _count_probes() -> int:
-	var n := 0
-	for e in _entries:
-		if e.get("probe", false):
-			n += 1
-	return n
+## 探针双击直进：不走关卡装载器，直接切场景（探针自身 Esc 回本菜单）。
+func _on_probe_selected(idx: int) -> void:
+	ContentResolver.set_level_file("")
+	get_tree().change_scene_to_file("res://%s/%s.tscn" % [PROBE_DIR, _probe_list.get_item_text(idx)])
 
 
 # ---------------------------------------------------------------- 动作
@@ -362,11 +382,6 @@ func _on_start() -> void:
 		_status.add_theme_color_override("font_color", Color(1.0, 0.75, 0.4))
 		return
 	var e: Dictionary = _entries[sel[0]]
-	# 探针条目：不走关卡装载器，直接切场景（探针自身 Esc 回本菜单）。
-	if e.get("probe", false):
-		ContentResolver.set_level_file("")
-		get_tree().change_scene_to_file("res://%s/%s.tscn" % [PROBE_DIR, String(e["id"])])
-		return
 	_start_level(String(e["id"]), bool(e["external"]), String(e["path"]))
 
 
