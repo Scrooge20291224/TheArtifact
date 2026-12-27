@@ -1098,12 +1098,16 @@ func _uplink_module():
 ## 位置 pa 处的干扰噪声总量（§28.3 第二行 + §28.5 EMP 脉冲场，同一份场叠加）。
 ## 干扰机是"常开 + 耗能"（§28.4）：只认活着的 jam_power 模块；断油停扰由
 ## 模块 is_active 承接（油尽 = 模块不活跃），不在这里另查燃料。
+## 2026-12-27 定稿：干扰场是**全局的，含本车自己的干扰机**——自己压自己，
+## 双刃剑。攻方带着干扰机入侵，自家噪声源贴脸（d≈0）反噬比敌方远距离干扰
+## 更狠；干扰机制上无解，攻方反制只有靠近拉信号或加大功率（与现实物理一致）。
+## 开干扰机因此是**防守行为**：守方开它压无线的攻方，守方自己走有线不吃。
 func _jam_at(pa: Vector2, resist_a: float, resist_b: float) -> float:
 	var sources: Array = []
 	if sim != null and is_instance_valid(sim):
 		# 断油停扰按**干扰机宿主**的油箱算（§28.4）：那台车油箱见底 = 它的干扰机熄火。
 		for other in sim.assemblies:
-			if other == self or not is_instance_valid(other):
+			if not is_instance_valid(other):
 				continue
 			# 宿主断油（且真带油箱）→ 它的干扰机全部熄火，油耗与噪声一起消失。
 			if other.has_fuel_tank() and other.fuel_left() <= 0.0:
