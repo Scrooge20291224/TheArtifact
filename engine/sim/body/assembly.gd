@@ -993,7 +993,9 @@ func is_hostile_to(mine: int) -> bool:
 func conducts(u, p) -> bool:
 	if u == null or p == null or not is_instance_valid(u) or not is_instance_valid(p):
 		return false
-	if not u.is_active() or not p.is_active():
+	# 导电看「在线」不看「在工作」：§25.18 关掉的模块停摆但**仍导电**（is_online
+	# 不认 halted）——否则串行链里关中段件会把玩家自己的逻辑树拦成两截。
+	if not u.is_online() or not p.is_online():
 		return false
 	if u.assembly == p.assembly:
 		return true

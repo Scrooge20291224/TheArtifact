@@ -188,6 +188,15 @@ func is_active() -> bool:
 	return true
 
 
+## 导电在线（§16.2 conducts 用，2026-12-27 回归修复）：is_active 但**不认 halted**。
+## is_active 升格认玩家的显式开关（§25.18）后，conducts 里的 is_active 被连带收紧——
+## 关掉链路中段的模块（串行车体→干扰机→黑客里关干扰机）会把整棵逻辑树拦断，
+## 被夺模块与下游黑客全部失根变「无写入者」，违背「关掉 = 停摆但**仍导电**」的定稿。
+## 口径：state ACTIVE 且没被 EMP 打满；开关（halted）不参与导电。
+func is_online() -> bool:
+	return state == Types.State.ACTIVE and not _jam_offline
+
+
 ## 结构上是否活着：只认 state，**不认干扰条**。
 ## 配对判定、"有没有核"这类结构性语义必须走它——否则一次 EMP 就会把配对关系拆掉，
 ## 而干扰只是暂时的，关系不该被临时状态改写。

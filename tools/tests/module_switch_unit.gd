@@ -40,6 +40,7 @@ func _ready() -> void:
 	_t_always_on_halt()
 	_t_jam_fuel()
 	_t_jam_starve()
+	_t_halt_conducts()
 
 	print("[test] 通过 %d · 失败 %d" % [_pass, _fail])
 	await get_tree().process_frame
@@ -206,6 +207,33 @@ func _t_jam_starve() -> void:
 	_ok(is_zero_approx(n1), "宿主断油：干扰静默")
 	rx.free()
 	jam_car.free()
+
+
+## ⑩ 停摆仍导电（§16.2 × §25.18 交叉回归，2026-12-27 conducts 修复）：
+## 串行链 核→干扰机→无线，关掉中段干扰机——它停摆（不出力）但逻辑树
+## 不能被玩家的开关拦断：下游无线模块的写入者必须仍是核。
+## 没有这条，串行 Fulton 关干扰机后黑客失根，被夺来的模块全部变「无写入者」。
+func _t_halt_conducts() -> void:
+	var car = _spawn([
+		{"def": DemoDefs.spar_core(), "xform": Transform2D.IDENTITY},
+		{"def": _jammer(), "xform": Transform2D(0.0, Vector2(32.0, 0.0))},
+		{"def": DemoDefs.wireless(1), "xform": Transform2D(0.0, Vector2(64.0, 0.0))},
+	])
+	var core = car.modules[0]
+	var j = car.modules[1]
+	var wl = car.modules[2]
+	_bake.link(core, j)
+	_bake.link(j, wl)
+	_ok(car.owner_root(wl) == core, "串行链成立：无线的写入者 = 核")
+	car.set_module_halted(int(j.uid), true)
+	_ok(not j.is_active(), "中段干扰机关掉：停摆（is_active=false）")
+	_ok(car.conducts(core, j) and car.conducts(j, wl),
+		"停摆仍导电：两段逻辑边都通（§25.18 定稿）")
+	_ok(car.owner_root(wl) == core, "关掉中段件后无线的写入者仍是核（不失根）")
+	_ok(car.owner_root(j) == core, "中段件自己的写入者也还在")
+	car.set_module_halted(int(j.uid), false)
+	_ok(j.is_active() and car.owner_root(wl) == core, "重新打开恢复工作，归属不受影响")
+	car.free()
 
 
 # ---------------------------------------------------------------- 工装
