@@ -127,17 +127,26 @@ static func build(level_id: StringName) -> Dictionary:
 
 
 ## 通用体检入口：从**任意** JSON 文档 / 文件路径 / 路径列表出发，递归扫任意层级的
-## 嵌套引用，返回「找不到资源 xxx」的中文提示行（去重）。
+## 嵌套引用，返回中文提示行（去重）：
+##   * 引用到的 JSON 文件不存在 → 「找不到资源 xxx」；
+##   * 纯 id 在候选表里查不到 → 「无效的id:xxxx」。
 ## 与 `missing_resources` 共用同一套规则与文案，任何场景的 JSON 加载都能直接调用。
 static func missing_of(roots: Variant) -> PackedStringArray:
-	return _lines(JsonRefs.scan(roots, KINDS).get("missing", []))
+	return _lines_all(JsonRefs.scan(roots, KINDS))
 
 
-## 把缺失列表拼成给人看的弹窗文案：「找不到资源 xxx，无法加载！」。
-static func message(missing: PackedStringArray) -> String:
-	if missing.is_empty():
+## 把体检结果拼成给人看的弹窗文案：缺文件行「找不到资源 xxx，无法加载！」，
+## 无效 id 行「无效的id:xxxx」。
+static func message(lines: PackedStringArray) -> String:
+	if lines.is_empty():
 		return ""
-	return "%s，无法加载！" % "\n".join(missing)
+	var out := PackedStringArray()
+	for line in lines:
+		if line.begins_with("无效的id:"):
+			out.append(line)
+		else:
+			out.append("%s，无法加载！" % line)
+	return "\n".join(out)
 
 
 ## 把清单打成人看的两行式：一行汇总，断掉的一条一行（带祖先链）。
@@ -179,21 +188,28 @@ static func is_clean(m: Dictionary) -> bool:
 	return miss.is_empty() and broken.is_empty()
 
 
-## 进关前的资源体检：返回给人看的「找不到资源 xxx」列表。
-## 只拦**JSON 文件本身找不到**（missing）：关卡表、载具表、模块表、材质表、
-## 锻造件单文件、战略模板……任何层级的嵌套引用缺哪一份都报路径并退回；
-## 文件还在只是某个 id 没登记（broken）属于既有回落语义（手测关常由脚本补造 id），
-## 不拦在门外。
+## 进关前的资源体检：返回给人看的提示行（去重）。
+##   * 任何层级的嵌套引用缺 JSON 文件 → 「找不到资源 xxx」；
+##   * 纯 id 在候选表里查不到 → 「无效的id:xxxx」。
+## 两类都弹窗退回，不带着半份数据进关。
 static func missing_resources(level_id: StringName) -> PackedStringArray:
-	return _lines(build(level_id).get("missing", []))
+	return _lines_all(build(level_id))
 
 
 # ---------------------------------------------------------------- 内部
 
-static func _lines(missing: Array) -> PackedStringArray:
+## 只把「文件缺失」和「无效 id」两类送进玩家提示；其它 broken（如关卡 id 对不上）
+## 仍只在清单 report / is_clean 里体现，沿用既有联机契约。
+static func _lines_all(res: Dictionary) -> PackedStringArray:
 	var out := PackedStringArray()
-	for x in missing:
+	for x in res.get("missing", []):
 		var line := "找不到资源 %s" % String(x["name"])
+		if not out.has(line):
+			out.append(line)
+	for x in res.get("broken", []):
+		if String(x.get("kind", "")) != "invalid_id":
+			continue
+		var line := "无效的id:%s" % String(x.get("id", ""))
 		if not out.has(line):
 			out.append(line)
 	return out

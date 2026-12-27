@@ -1,6 +1,7 @@
 extends RefCounted
 
-## 通用「找不到资源 xxx，无法加载！」弹窗：所有 JSON 加载入口共用同一套提示。
+## 通用「找不到资源 xxx，无法加载！」/「无效的id:xxxx」弹窗：
+## 所有 JSON 加载入口共用同一套提示。
 ##
 ## 配合 `ContentManifest.missing_of(任意根)` 使用：
 ##   var missing := ContentManifest.missing_of(root)
@@ -20,7 +21,7 @@ static func show(parent: Node, missing: PackedStringArray,
 	var msg := ContentManifest.message(missing)
 	push_error("[content] %s" % msg)
 	var dlg := AcceptDialog.new()
-	dlg.title = "找不到资源"
+	dlg.title = "资源校验失败"
 	dlg.dialog_text = "%s\n\n%s" % [msg, note] if not note.is_empty() else msg
 	dlg.ok_button_text = "返回" if not return_scene.is_empty() else "知道了"
 	var go_back := func() -> void:

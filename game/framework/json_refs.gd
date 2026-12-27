@@ -11,8 +11,8 @@ extends RefCounted
 ##     material / build / bullet* / base …），按规则定位目标文件与目标条目；
 ##   * 遇到值本身就是 `.json` 路径的字符串（如 strategy/map.json 的 templates），
 ##     直接当作文件引用；
-##   * 目标文件不存在 → 记入 `missing`（「找不到资源 xxx」）；目标条目不存在 →
-##     记入 `broken`（既有回落语义，不拦在门外）；
+##   * 目标文件不存在 → 记入 `missing`（「找不到资源 xxx」）；纯 id 在候选表里
+##     查不到对应条目 → 记入 `broken` 并标 `kind=invalid_id`（「无效的id:xxxx」）；
 ##   * 加载到的目标条目 / 整份文件继续递归扫，**不限制嵌套层数**，环由
 ##     `ctx.json` / `ctx.entries` 防重。
 ##
@@ -125,12 +125,16 @@ static func scan_node(ctx: Dictionary, node: Variant,
 	if depth > MAX_DEPTH:
 		return
 	if node is Dictionary:
-		for k in (node as Dictionary).keys():
+		var d := node as Dictionary
+		# 与 level_loader._build_map 同口径：关卡自带 regions 地形快照时以它为准，
+		# 不再去 maps.json 查 `map` 同名条目（手测关常这么写）。
+		var inline_regions := d.get("regions", null) is Array
+		for k in d.keys():
 			var key := String(k)
 			if SKIP_KEYS.has(key) or key.begins_with("_"):
 				continue
-			var v = (node as Dictionary)[k]
-			if RULES.has(key):
+			var v = d[k]
+			if RULES.has(key) and not (inline_regions and key == "map"):
 				_resolve(ctx, key, v, chain)
 			scan_node(ctx, v, chain, depth + 1)
 	elif node is Array:
@@ -210,7 +214,7 @@ static func _resolve(ctx: Dictionary, key: String, value: Variant,
 					ctx.entries[ekey] = true
 					scan_node(ctx, entry, _child(chain, String(table)))
 		if not hit and not tables.is_empty():
-			broken(ctx, "%s %s" % [key, id], chain)
+			invalid_id(ctx, id, chain)
 
 
 ## 字符串值本身就是 `.json` 内容路径（strategy/map.json 的 templates 等）：
@@ -290,6 +294,17 @@ static func add_missing(ctx: Dictionary, rel: String, chain: PackedStringArray) 
 
 static func broken(ctx: Dictionary, what: String, chain: PackedStringArray) -> void:
 	(ctx["broken"] as Array).append({"what": what, "chain": chain.duplicate()})
+
+
+## 纯 id 引用在候选表里找不到对应条目：统一提示「无效的id:xxxx」（与缺文件的
+## 「找不到资源 xxx.json」分开，便于按两种原因各自修数据）。
+static func invalid_id(ctx: Dictionary, id: String, chain: PackedStringArray) -> void:
+	(ctx["broken"] as Array).append({
+		"what": "无效的id:%s" % id,
+		"id": id,
+		"kind": "invalid_id",
+		"chain": chain.duplicate(),
+	})
 
 
 static func _child(chain: PackedStringArray, rel: String) -> PackedStringArray:

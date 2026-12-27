@@ -46,6 +46,7 @@ func _ready() -> void:
 	await _scene_arena_dialog()
 	await _scene_arena_missing_draw()
 	await _scene_generic_nested()
+	await _scene_invalid_id_nested()
 	_clean_temp()
 	BuildFile.selected = _saved_selected
 	ModuleDefs.reload()
@@ -169,11 +170,14 @@ func _scene_missing_resources() -> void:
 	_check(miss.is_empty(), "关卡点名的可选 build 不存在时不误拦")
 	ContentResolver.set_level_file("")
 
-	# ② 载具 JSON 引用的模块 id 未登记（文件都在）：按既有回落语义不拦
+	# ② 载具 JSON 引用的模块 id 未登记（文件都在）：报「无效的id:xxxx」
 	_write_build(TEST_BUILD, ["core:demo_hull", "core:__no_such_module__"])
 	BuildFile.selected = TEST_BUILD
 	miss = ContentManifest.missing_resources(&"dock_demo")
-	_check(miss.is_empty(), "模块 id 未登记但文件都在时不误拦")
+	_check(miss.has("无效的id:core:__no_such_module__"),
+		"模块 id 未登记报「无效的id:core:__no_such_module__」")
+	_check(not miss.has("找不到资源 data/units/modules.json"),
+		"纯 id 断引用不误报成「找不到资源」")
 	_check(not ContentManifest.is_clean(ContentManifest.build(&"dock_demo")),
 		"清单 is_clean 仍能报出断引用")
 
@@ -183,10 +187,11 @@ func _scene_missing_resources() -> void:
 	_check(miss.has("找不到资源 %s" % ForgeFile.rel_path(TEST_FORGED)),
 		"缺模块 JSON 报「找不到资源 %s」" % ForgeFile.rel_path(TEST_FORGED))
 
-	# ④ 模块引用的材质 id 未登记（材质 JSON 文件还在）：不拦
+	# ④ 模块引用的材质 id 未登记（材质 JSON 文件还在）：报「无效的id:xxxx」
 	_write_forged(TEST_FORGED, "__no_such_mat__")
 	miss = ContentManifest.missing_resources(&"dock_demo")
-	_check(miss.is_empty(), "材质 id 未登记但材质文件还在时不误拦")
+	_check(miss.has("无效的id:__no_such_mat__"),
+		"材质 id 未登记报「无效的id:__no_such_mat__」")
 	_check(not ContentManifest.is_clean(ContentManifest.build(&"dock_demo")),
 		"清单 is_clean 仍能报出材质断引用")
 	BuildFile.selected = ""
@@ -301,6 +306,63 @@ func _scene_generic_nested() -> void:
 	await get_tree().process_frame
 	ContentResolver.set_session_root("")
 	_rm_tree(dir)
+
+
+## 第三种情况：纯 id 在候选表里查不到 → 「无效的id:xxxx」，且与缺文件提示分开。
+## 覆盖「关卡 → 地图 json → nature json → 丢失的 nature 材质 id」四层链，以及端到端弹窗。
+func _scene_invalid_id_nested() -> void:
+	var dir := "user://__resource_check_invalid_id__"
+	_rm_tree(dir)
+	var root := ProjectSettings.globalize_path(dir)
+	var lost_id := "__lost_nature_mat__"
+
+	# ① 任意层级纯 id 断引用
+	var miss := ContentManifest.missing_of({
+		"a": [{"b": {"c": {"material": lost_id}}}]})
+	_check(miss.has("无效的id:%s" % lost_id),
+		"任意层级纯 id 断引用报「无效的id:%s」" % lost_id)
+	_check(ContentManifest.message(miss) == "无效的id:%s" % lost_id,
+		"无效 id 提示不加「无法加载！」，与缺文件口径分开")
+
+	# ② 关卡 → 地图 json → nature json → 材质纯 id（真实四层链）
+	_write_text(root.path_join("data/levels/__invalid_id_level__.json"),
+		JSON.stringify({"id": "__invalid_id_level__", "map": "dock_chain"}))
+	_write_text(root.path_join("data/world/maps.json"),
+		JSON.stringify({"maps": [{"id": "dock_chain",
+			"nature": "data/world/__nature_chain__.json"}]}))
+	_write_text(root.path_join("data/world/__nature_chain__.json"),
+		JSON.stringify({"regions": [{"material": lost_id}]}))
+	ContentResolver.set_session_root(root)
+	miss = ContentManifest.missing_of("data/levels/__invalid_id_level__.json")
+	_check(miss.has("无效的id:%s" % lost_id),
+		"关卡→地图→nature→材质纯 id 四层链报「无效的id:%s」" % lost_id)
+	_check(not miss.has("找不到资源 data/world/nature_materials.json"),
+		"材质表文件还在时不误报「找不到资源」")
+
+	# ③ 端到端弹窗：战略入口挂同一条 nature 链
+	_write_text(root.path_join("data/strategy/map.json"),
+		JSON.stringify({"templates": {"open": "data/world/__nature_chain__.json"}}))
+	var strat = load("res://game/scenes/strategy_map.tscn").instantiate()
+	add_child(strat)
+	await get_tree().process_frame
+	var dlg: AcceptDialog = null
+	for c in strat.get_children():
+		if c is AcceptDialog:
+			dlg = c
+			break
+	_check(dlg != null and String(dlg.dialog_text).contains("无效的id:%s" % lost_id),
+		"嵌套纯 id 断引用弹「无效的id:%s」而非崩溃" % lost_id)
+	_check(strat._map == null, "无效 id 时战略图不开局")
+	strat.queue_free()
+	await get_tree().process_frame
+	ContentResolver.set_session_root("")
+	_rm_tree(dir)
+
+	# ④ 关卡自带 regions 地形快照时，map 同名标签不查 maps.json（与 level_loader 同口径）
+	_check(ContentManifest.missing_of({
+		"id": "inline_snapshot", "map": "inline_snapshot",
+		"regions": [{"material": "ground"}]}).is_empty(),
+		"关卡自带 regions 快照时 map 同名不误报「无效的id」")
 
 
 func _write_text(abs: String, text: String) -> bool:

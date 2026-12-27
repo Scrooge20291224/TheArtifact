@@ -279,7 +279,7 @@ func _ready() -> void:
 		_spawn_deploy_escorts()
 
 
-## 资源缺失：报「找不到资源 xxx」，确认后回进关前的界面。
+## 资源缺失 / 无效 id：报「找不到资源 xxx」或「无效的id:xxxx」，确认后回进关前的界面。
 ## 这里不生成 sim、不摆场，避免半截数据把关卡拉起来再炸一堆二次错误。
 func _show_missing_and_return(missing: PackedStringArray) -> void:
 	MissingResourceDialog.show(self, missing, GameSession.return_scene,
