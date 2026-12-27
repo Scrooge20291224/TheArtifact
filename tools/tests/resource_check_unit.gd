@@ -44,6 +44,7 @@ func _ready() -> void:
 	await _scene_forge_delete()
 	await _scene_missing_resources()
 	await _scene_arena_dialog()
+	await _scene_arena_missing_draw()
 	_clean_temp()
 	BuildFile.selected = _saved_selected
 	ModuleDefs.reload()
@@ -204,6 +205,33 @@ func _scene_arena_dialog() -> void:
 	_check((dlg as AcceptDialog).ok_button_text == "返回", "弹窗按钮为「返回」")
 	_arena.queue_free()
 	await get_tree().process_frame
+
+
+## 真·删掉锻造件 JSON 后用引用它的车进关：_ready 早退（sim==null），
+## 后续绘制帧不得解引用 sim 而崩，必须安稳弹出「找不到资源」。
+func _scene_arena_missing_draw() -> void:
+	_write_forged(TEST_FORGED, "armor")
+	_check(ForgeFile.discard(TEST_FORGED).is_empty(), "模拟玩家删掉锻造模块 JSON")
+	ModuleDefs.reload()
+	_write_build(TEST_BUILD, ["core:demo_hull", "forged:" + TEST_FORGED])
+	BuildFile.selected = TEST_BUILD
+	GameSession.return_scene = "res://game/scenes/main_menu.tscn"
+	_arena = ArenaScene.instantiate()
+	add_child(_arena)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(_arena.sim == null, "缺模块 JSON 时 arena 不建仿真")
+	var dlg: AcceptDialog = null
+	for c in _arena.get_children():
+		if c is AcceptDialog:
+			dlg = c
+			break
+	_check(dlg != null, "缺模块 JSON 时弹出 AcceptDialog 而非崩溃")
+	_check(dlg != null and String((dlg as AcceptDialog).dialog_text).contains(
+		ForgeFile.rel_path(TEST_FORGED)), "弹窗点名缺失的模块 JSON")
+	_arena.queue_free()
+	await get_tree().process_frame
+	BuildFile.selected = ""
 
 
 func _check(cond: bool, what: String) -> void:

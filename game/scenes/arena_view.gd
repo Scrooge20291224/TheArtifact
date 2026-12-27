@@ -285,7 +285,7 @@ func _show_missing_and_return(missing: PackedStringArray) -> void:
 	push_error("[view] %s" % msg)
 	var dlg := AcceptDialog.new()
 	dlg.title = "找不到资源"
-	dlg.dialog_text = "%s\n\n返回上一界面，请检查内容目录。" % msg
+	dlg.dialog_text = "%s，无法加载！\n\n返回上一界面，请检查内容目录。" % msg
 	dlg.ok_button_text = "返回"
 	var go_back := func() -> void:
 		GameSession.external_file = ""
@@ -913,6 +913,9 @@ func _physics_process(delta: float) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	# 资源缺失弹窗期间 sim 未建：所有游戏输入一律不接，交还弹窗/返回按钮
+	if sim == null:
+		return
 	# 关前导演先看：它接了的事，arena 一律不管（那一屏根本没有玩家的车，
 	# 左键开火 / Esc 回菜单落到这里只会走进"操作一台不存在的车"的分支）。
 	if _phase != null and _phase.wants_input(event):
@@ -1555,6 +1558,9 @@ func _collect_low_obstacles() -> void:
 
 
 func _draw() -> void:
+	# 资源缺失时 _ready 早退、sim 未建：弹窗还在，但这一帧及后续绘制都不能碰 sim
+	if sim == null:
+		return
 	for cell in _ground_cells:
 		draw_rect(cell["r"], cell["col"], true)
 	# 地形高度视觉（0.0.6 `_draw` 同序）：贴在地面之上、网格之下。
