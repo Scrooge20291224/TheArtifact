@@ -385,17 +385,8 @@ func _close_symmetric() -> void:
 	_crossings = []
 	_closed = true
 	_refresh_counts()
-	_set_hint("轴对称形状定稿：功能圆与端口会自动成对镜像 · 正向固定 +X", false)
+	_set_hint("轴对称形状定稿：功能圆自由摆放（只验可容纳性）· 端口成对镜像 · 正向固定 +X", false)
 	queue_redraw()
-
-
-## 对称模式下成对的功能圆下标（偶数↔紧邻的奇数）
-func _mirror_func_index(i: int) -> int:
-	if String(_sym_axis).is_empty():
-		return -1
-	if i % 2 == 0:
-		return i + 1 if i + 1 < _functions.size() else -1
-	return i - 1
 
 
 func _set_hint(text: String, bad: bool) -> void:
@@ -498,11 +489,6 @@ func _on_right_press(pos: Vector2) -> void:
 		return
 	var k := _hit_func(pos)
 	if k >= 0:
-		# 对称模式下删一个就删一对
-		var pair := _mirror_func_index(k)
-		if pair >= 0 and pair < k:
-			_functions.remove_at(pair)
-			k -= 1
 		_functions.remove_at(k)
 		_refresh_counts()
 		_set_hint("删掉了一个功能圆（腾出来的地方可以放别的）", false)
@@ -604,9 +590,6 @@ func _drag_move(pos: Vector2) -> void:
 			var i := int(_drag["index"])
 			var f: Dictionary = _functions[i]
 			f["at"] = _to_local(pos)
-			var pair := _mirror_func_index(i)
-			if pair >= 0:
-				_functions[pair]["at"] = ForgeSymmetry.mirror_point(f["at"], _sym_axis)
 			queue_redraw()
 		"forward":
 			if not String(_sym_axis).is_empty():
@@ -672,18 +655,9 @@ func _drag_end() -> void:
 	if kind == "func":
 		var i := int(_drag["index"])
 		var f: Dictionary = _functions[i]
-		var pair := _mirror_func_index(i)
-		if String(_sym_axis).is_empty():
-			if not _fits(i, f["at"]):
-				f["at"] = _drag["origin"]
-				_set_hint("这个功能圆放不进去（露边或与别的圆相交），已弹回原位", true)
-		else:
-			# 对称模式：成对一起弹回（origin 是拖拽起点，镜像侧同样回退）
-			if not _fits(i, f["at"]) or (pair >= 0 and not _fits(pair, _functions[pair]["at"])):
-				f["at"] = _drag["origin"]
-				if pair >= 0:
-					_functions[pair]["at"] = ForgeSymmetry.mirror_point(f["at"], _sym_axis)
-				_set_hint("对称位置放不下（露边或与别的圆相交），已弹回原位", true)
+		if not _fits(i, f["at"]):
+			f["at"] = _drag["origin"]
+			_set_hint("这个功能圆放不进去（露边或与别的圆相交），已弹回原位", true)
 	_drag = {}
 	queue_redraw()
 
@@ -758,18 +732,9 @@ func _add_function(t: StringName) -> void:
 	queue_redraw()
 
 
-## 预览圆能不能落在 `at`（对称模式连镜像一对一起验，不改动已放列表）
+## 预览圆能不能落在 `at`（功能圆只判可容纳性，轴对称件也不要求成对）
 func _preview_fits(t: StringName, at: Vector2) -> bool:
-	var r := ForgeRules.radius_of(t)
-	if not ForgeRules.circle_fits(_points, _functions, at, r):
-		return false
-	if not String(_sym_axis).is_empty():
-		var m := ForgeSymmetry.mirror_point(at, _sym_axis)
-		var trial := _functions.duplicate()
-		trial.append({"type": t, "at": at})
-		if not ForgeRules.circle_fits(_points, trial, m, r):
-			return false
-	return true
+	return ForgeRules.circle_fits(_points, _functions, at, ForgeRules.radius_of(t))
 
 
 func _cancel_placement() -> void:
@@ -782,19 +747,14 @@ func _commit_placement(pos: Vector2) -> void:
 	var t: StringName = _placing.get("type", &"")
 	var at := _to_local(pos)
 	if not _preview_fits(t, at):
-		_set_hint("%s 放不下：绿圈才落得下（整圆在内、不与别的圆相交）%s" % [
-			ForgeRules.label_of(t),
-			"；对称件还需离轴远一点让镜像圆不重叠" if not String(_sym_axis).is_empty() else ""],
-			true)
+		_set_hint("%s 放不下：绿圈才落得下（整圆在内、不与别的圆相交）" % [
+			ForgeRules.label_of(t)], true)
 		return
 	_functions.append({"type": t, "at": at})
-	if not String(_sym_axis).is_empty():
-		_functions.append({"type": t,
-			"at": ForgeSymmetry.mirror_point(at, _sym_axis)})
 	_placing = {}
 	_refresh_counts()
-	_set_hint("放了一个%s%s（拖动改位置，右键删）" % [
-		ForgeRules.label_of(t), "及镜像一对" if not String(_sym_axis).is_empty() else ""], false)
+	_set_hint("放了一个%s（拖动改位置，右键删；功能圆只判可容纳性，轴对称件也不必成对）" % [
+		ForgeRules.label_of(t)], false)
 	queue_redraw()
 
 
@@ -958,7 +918,7 @@ func _draw() -> void:
 		draw_arc(at, r, 0.0, TAU, 40, col, 2.0)
 		draw_circle(at, 2.0, col)
 
-	# 摆放预览：跟着鼠标走，绿=可落位、红=放不下；对称模式连镜像圆一起预览
+	# 摆放预览：跟着鼠标走，绿=可落位、红=放不下（轴对称件也不画镜像圆）
 	if not _placing.is_empty():
 		var t: StringName = _placing.get("type", &"")
 		var at := _to_local(_mouse)
@@ -966,9 +926,6 @@ func _draw() -> void:
 		var ok := _preview_fits(t, at)
 		var col := Color(0.35, 0.85, 0.60, 0.95) if ok else Color(1.0, 0.35, 0.30, 0.95)
 		_draw_place_ring(_to_screen(at), r, col)
-		if not String(_sym_axis).is_empty():
-			_draw_place_ring(
-				_to_screen(ForgeSymmetry.mirror_point(at, _sym_axis)), r, col)
 
 	# 端口：黄点（位置由质心射线现算，与进场后完全一致）
 	for p in _ports:
