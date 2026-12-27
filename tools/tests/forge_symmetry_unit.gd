@@ -21,6 +21,7 @@ var _fail := 0
 func _ready() -> void:
 	_t_geom()
 	_t_half_to_polygon()
+	_t_off_axis_start()
 	_t_drawing_preview()
 	_t_fix_shape()
 	_t_entry()
@@ -92,6 +93,37 @@ func _t_half_to_polygon() -> void:
 		PackedVector2Array([Vector2(-20, 0), Vector2(0, -12),
 			Vector2(20, 0), Vector2(5, 12)]), &"y"),
 		"非对称轴被拦下（菱形对两轴都对称，用偏心多边形验）")
+
+
+# ---------------------------------------------------------------- S2c · 首点不必落轴
+# 用户口述：「第一点为啥一定要落在对称轴上，我想第一点点在对称轴一侧立刻画出
+# 第二点，这样第一条边一定垂直于对称轴」。
+
+func _t_off_axis_start() -> void:
+	var p := Vector2(22, -30)
+	var one := ForgeSymmetry.half_to_polygon(PackedVector2Array([p]), &"y")
+	_check(one.size() == 2 and one[1] == Vector2(-22, -30),
+		"第一点在轴一侧：立刻镜像出第二点（2 点）")
+	_check(absf(one[0].y - one[1].y) < 0.001,
+		"第一条边垂直于对称轴（左右对称 → 水平边）")
+	var half := PackedVector2Array([Vector2(22, -30), Vector2(40, -10),
+		Vector2(26, 18)])
+	var ring := ForgeSymmetry.half_to_polygon(half, &"y")
+	_check(ring.size() == 6, "首末都不在轴 → 2k 环")
+	_check(ForgeSymmetry.is_symmetric(ring, &"y"),
+		"首末离轴的完整环逐点对称")
+	_check(absf(ring[2].y - ring[3].y) < 0.001
+		and absf(ring[5].y - ring[0].y) < 0.001,
+		"两端跨轴边垂直于对称轴")
+	var res := ForgeSymmetry.fix_shape(ring, &"y")
+	_check(String(res["error"]).is_empty()
+		and ForgeSymmetry.is_symmetric(res["polygon"], &"y", 0.6),
+		"首末离轴的环削角后仍合法且对称")
+	# X 轴（前后对称）：第一条边应竖直（x 相同）
+	var one_x := ForgeSymmetry.half_to_polygon(
+		PackedVector2Array([Vector2(-18, -25)]), &"x")
+	_check(one_x.size() == 2 and absf(one_x[0].x - one_x[1].x) < 0.001,
+		"X 轴模式第一条边垂直于对称轴（竖直边）")
 
 
 # ---------------------------------------------------------------- S2b · 绘制中预览

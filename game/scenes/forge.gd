@@ -62,7 +62,8 @@ var _drag: Dictionary = {}
 
 ## 轴对称编辑模式（45 卡）：&"" = 自由画；&"x" = 关于 X 轴前后对称（画 y≤0 半边）；
 ## &"y" = 关于 Y 轴左右对称（画 x≥0 半边）。`_half` 是轴对称模式下唯一权威点列，
-## 首尾落在轴上；`_points` 由它现算成完整环（ForgeSymmetry.half_to_polygon）。
+## 只画轴一侧的开放折线（首尾不必落轴）；`_points` 由它现算成完整环
+## （ForgeSymmetry.half_to_polygon），两端跨轴边自动垂直于对称轴。
 var _sym_axis: StringName = &""
 var _half := PackedVector2Array()
 var _sym_check: CheckButton
@@ -309,7 +310,7 @@ func _on_sym_toggle(on: bool) -> void:
 		_sym_check.set_pressed_no_signal(on)
 	_sym_axis = StringName(String(_axis_pick.get_item_metadata(_axis_pick.selected))) if on else &""
 	_reset_shape()
-	_set_hint("轴对称模式：起点落在轴上，只画半边轮廓；另半边自动镜像" if on
+	_set_hint("轴对称模式：第一点点在轴一侧即镜像出第二点（第一条边垂直于对称轴）；只画半边，回车闭合" if on
 		else "已切回自由绘制", false)
 
 
@@ -340,26 +341,27 @@ func _apply_half(half: PackedVector2Array) -> void:
 
 
 func _add_symmetric_point(p: Vector2) -> void:
+	# 首尾都不必落轴：第一点哪怕在轴外侧，也只在作者半边内取点，
+	# 镜像侧立刻补出对称点，两点连线垂直于对称轴。
+	p = ForgeSymmetry.clamp_to_half(p, _sym_axis)
 	var first := _half.is_empty()
-	if first:
-		p = ForgeSymmetry.snap_to_axis(p, _sym_axis)
-	else:
-		p = ForgeSymmetry.clamp_to_half(p, _sym_axis)
 	var h := _half.duplicate()
 	h.append(p)
 	_apply_half(h)
 	if first:
-		_set_hint("起点已落在对称轴上，继续点半边轮廓", false)
-	elif ForgeSymmetry.is_on_axis(p, _sym_axis) and h.size() >= 3:
-		_set_hint("末点落在轴上：点回起点或回车闭合，另半边自动镜像", false)
+		if ForgeSymmetry.is_on_axis(p, _sym_axis):
+			_set_hint("起点落在轴上：继续点半边轮廓（也可以先点在轴一侧）", false)
+		else:
+			_set_hint("已立刻镜像出第二点，第一条边垂直于对称轴；继续点半边轮廓", false)
+	elif h.size() >= 2:
+		_set_hint("两端跨轴边自动垂直于对称轴：点回起点或回车闭合", false)
 
 
 func _close_symmetric() -> void:
-	if _half.size() < 3:
-		_set_hint("半边至少 3 个点（含轴上首尾两点）", true)
+	if _half.size() < 2:
+		_set_hint("半边至少 2 个点（点下第一点后镜像已补出第二点）", true)
 		return
 	var h := _half.duplicate()
-	h[h.size() - 1] = ForgeSymmetry.snap_to_axis(h[h.size() - 1], _sym_axis)
 	var full := ForgeSymmetry.half_to_polygon(h, _sym_axis)
 	var res := ForgeSymmetry.fix_shape(full, _sym_axis)
 	if String(res["error"]) != "" or not res["crossings"].is_empty():
@@ -441,7 +443,7 @@ func _zoom_by(f: float) -> void:
 func _on_left_press(pos: Vector2) -> void:
 	if not _closed:
 		if not String(_sym_axis).is_empty():
-			if _half.size() >= 3 and _to_screen(_half[0]).distance_to(pos) <= HIT_VERTEX:
+			if _half.size() >= 2 and _to_screen(_half[0]).distance_to(pos) <= HIT_VERTEX:
 				_close_symmetric()
 				return
 			_add_symmetric_point(_to_local(pos))
@@ -594,11 +596,9 @@ func _drag_move(pos: Vector2) -> void:
 			queue_redraw()
 
 
-## 完整环的顶点下标 → 半边点列下标。点数仍与 2k-2 对应时走精确映射；
-## 对称削角删过点后用几何最近点兜底，避免拖拽改错半边顶点。
+## 完整环的顶点下标 → 半边点列下标。对称模式下环长可能是 2k / 2k-1 / 2k-2，
+## 且对称削角还会删点，所以统一用几何最近点（含镜像）定位，避免拖拽改错顶点。
 func _half_index_for_full_point(index: int) -> int:
-	if _points.size() == 2 * _half.size() - 2:
-		return ForgeSymmetry.full_to_half_index(index, _half.size())
 	var p: Vector2 = _points[index]
 	var best := -1
 	var bd := INF
@@ -624,7 +624,8 @@ func _move_vertex(index: int, p: Vector2) -> void:
 		var before_n := _points.size()
 		var h := _half.duplicate()
 		var np := ForgeSymmetry.clamp_to_half(p, _sym_axis)
-		if hi == 0 or hi == _half.size() - 1:
+		# 仅当这个端点本来就落在轴上时才沿轴滑；离轴端点自由拖动（仍限作者半边）
+		if ForgeSymmetry.is_on_axis(_half[hi], _sym_axis):
 			np = ForgeSymmetry.snap_to_axis(np, _sym_axis)
 		h[hi] = np
 		_apply_half(h)

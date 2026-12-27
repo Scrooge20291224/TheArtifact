@@ -9,8 +9,11 @@ extends RefCounted
 ##   &"x" = 关于 X 轴前后对称（y → -y），作者只画 y ≤ 0 的半边；
 ##   &"y" = 关于 Y 轴左右对称（x → -x），作者只画 x ≥ 0 的半边。
 ##
-## 半边点列 `_half` = [a0(轴上), h1, ..., h_{k-2}, a1(轴上)]，首尾在轴上；
-## 完整环 = half + reversed(mirror(half))[1..k-2]（即镜像去掉轴上的首尾两点）。
+## 半边点列 `_half` = [h0, h1, ..., h_{k-1}]，作者只在轴一侧点折线：
+##   * 第一点可以**不落在轴上**——点下就立刻镜像出另一端点，两点连线垂直
+##     于对称轴（Y 轴左右对称 → 水平边；X 轴前后对称 → 竖直边）；
+##   * 首尾都不必落轴：完整环 = half + reversed(mirror(half))，镜像侧跳过
+##     已经落在轴上的端点；两端跨轴边自动垂直于对称轴。
 ## 这样产生的多边形**逐点对称**，与 fix_shape 削角无关；对称件落盘带
 ## `symmetric_axis`，装配台 H 镜像对它不做任何改变。
 
@@ -45,19 +48,19 @@ static func clamp_to_half(p: Vector2, axis: StringName) -> Vector2:
 ## 半边点列 → 完整闭合环（点序不去重，交给 `fix_shape` 整理）。
 ## 少于 2 个半边点时只回半边本身（绘制预览用）。
 ##
-## 两种收尾都要逐点对称：
-##   * 末点已落在轴上（定稿半边 [a0, h1…, a1]）：镜像只取中间 k-2 点，2k-2 环；
-##   * 末点还没回到轴（绘制中 [a0, h1…, h_{k-1}]）：末点也要镜像，2k-1 环。
-## 以前无脑按 k-2 截镜像，绘制中把离轴的末点当成轴上点，镜像侧直接缺一块。
+## 镜像侧只跳过**已经落在轴上**的首/末点，其余全镜像：
+##   * 首末都在轴 → 2k-2 环；* 一端在轴 → 2k-1 环；* 两端都不在轴 → 2k 环。
+## 首点在轴一侧时 k=1 也返回 [p, mirror(p)]：点一下就画出垂直于轴的第一条边。
 static func half_to_polygon(half: PackedVector2Array, axis: StringName) -> PackedVector2Array:
 	var out := PackedVector2Array()
 	var k := half.size()
-	if k < 2:
-		return half
+	if k == 0:
+		return out
 	for p in half:
 		out.append(p)
-	var first_mirror := k - 2 if is_on_axis(half[k - 1], axis) else k - 1
-	for i in range(first_mirror, 0, -1):
+	var hi := k - 2 if is_on_axis(half[k - 1], axis) else k - 1
+	var lo := 1 if is_on_axis(half[0], axis) else 0
+	for i in range(hi, lo - 1, -1):
 		out.append(mirror_point(half[i], axis))
 	return out
 
@@ -118,8 +121,7 @@ static func _remove_reflex_pair(p: PackedVector2Array, r: int,
 	return {"polygon": ForgeRules.clean(out), "removed": 2 if j >= 0 else 1}
 
 
-## 完整环的顶点下标 → 半边点列下标。
-## full = [h0, h1, ..., h_{k-1}, m(h_{k-2}), ..., m(h_1)]，长度 2k-2。
+## 完整环的顶点下标 → 半边点列下标（首末都在轴、2k-2 环时精确对应）。
 static func full_to_half_index(full_index: int, half_size: int) -> int:
 	if half_size <= 0:
 		return -1
