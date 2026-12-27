@@ -18,6 +18,8 @@ class ViewModel extends RefCounted:
 	var signal_outputs: Array = []
 	var signal_module_total := 0
 	var signal_body_total := 0
+	## 全部模块清单（2026-12-27 用户口径）：无输入的常开件也列出、也能关。
+	var signal_modules: Array = []
 
 var panel = null
 var view: ViewModel = ViewModel.new()
@@ -47,6 +49,7 @@ func update(delta: float) -> void:
 func refresh() -> void:
 	view.signal_inputs.clear()
 	view.signal_outputs.clear()
+	view.signal_modules.clear()
 	view.signal_module_total = 0
 	view.signal_body_total = 0
 	if _sim == null:
@@ -63,6 +66,17 @@ func refresh() -> void:
 		view.signal_body_total += 1
 		view.signal_module_total += mods.size()
 		var rep: Dictionary = body.signal_report(mods)
+		# 全部模块清单（2026-12-27）：无输入的常开件也列出来、也能关。
+		# 核心不列——关核走夺根/摧毁语义，不是面板上一个开关的事。
+		for m in mods:
+			if m.state == Types.State.DESTROYED or m.def.is_core:
+				continue
+			view.signal_modules.append({
+				"uid": int(m.uid),
+				"module_id": String(m.def.id),
+				"enabled": body.module_enabled(m),
+				"has_input": m.def.input_ports.size() > 0,
+			})
 		for e in rep["inputs"]:
 			var m = e["module"]
 			view.signal_inputs.append({

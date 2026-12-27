@@ -41,6 +41,8 @@ var shape_count := 0
 ##   state      int     Types.State
 ##   active     bool    还在工作（is_active）
 ##   thrusters  bool    带推进器（出力控制台只列这些）
+##   burns_fuel bool    耗油件（推进器或干扰机；出力控制台必列，2026-12-27 用户口径：
+##                       「只要消耗了油，那油门的模块列表中必出现」）
 ##   output     float   这一块的出力限幅（0–1）
 var modules: Array = []
 
@@ -66,6 +68,11 @@ var signal_outputs: Array = []
 ## 面板标题：逻辑树上有多少模块 / 多少台刚体
 var signal_module_total := 0
 var signal_body_total := 0
+
+## 信号面板的**全部模块清单**（2026-12-27 用户口径：带输入槽的排前面，
+## 无输入的常开件——干扰机之类——也列出来、也能关）。
+## 每项：{uid, module_id, enabled, has_input}；残骸不列（关一块废铁没有意义）。
+var signal_modules: Array = []
 
 
 ## 取一块模块的快照，找不到返回空字典（HUD 用 is_empty 判断"已毁"）

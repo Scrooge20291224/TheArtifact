@@ -1101,14 +1101,22 @@ func _uplink_module():
 func _jam_at(pa: Vector2, resist_a: float, resist_b: float) -> float:
 	var sources: Array = []
 	if sim != null and is_instance_valid(sim):
+		# 断油停扰按**干扰机宿主**的油箱算（§28.4）：那台车油箱见底 = 它的干扰机熄火。
 		for other in sim.assemblies:
 			if other == self or not is_instance_valid(other):
+				continue
+			# 宿主断油（且真带油箱）→ 它的干扰机全部熄火，油耗与噪声一起消失。
+			if other.has_fuel_tank() and other.fuel_left() <= 0.0:
 				continue
 			for m2 in other.modules:
 				if not m2.is_active() or m2.def.jam_power <= 0.0:
 					continue
-				sources.append({"power": m2.def.jam_power,
-					"dist": pa.distance_to(module_world_position(m2)),
+				# 分模块出力限幅读**干扰机宿主**的那一份（出力控制台滑条只写玩家车，
+				# 敌车默认全开）。EMP 脉冲场不受限幅——那是环境噪声，不是某台干扰机。
+				var lim := clampf(float(other.module_output.get(int(m2.uid), 1.0)),
+					0.0, MAX_OUTPUT_SCALE)
+				sources.append({"power": m2.def.jam_power * lim,
+					"dist": pa.distance_to(other.module_world_position(m2)),
 					"d0": SignalFieldScript.JAM_D0})
 		# EMP 脉冲场：宿主登记的短时噪声源（ttl 由宿主推进，§28.5 脉冲形状）。
 		for p in sim.ew_pulses:
@@ -3658,6 +3666,19 @@ func _fuel_gate() -> float:
 	return 1.0 if fuel_left() > 0.0 else 0.0
 
 
+## 干扰机的燃料负载（§28.4，2026-12-27 落地）：Σ 有效 jam_power（封顶 1.0），
+## 只认活着的干扰机，并吃**这一块自己的出力限幅**（出力控制台分模块滑条）。
+## 加进 _burn_fuel 的出力比例——与推进共用同一个燃料桶、同一条超线性油耗曲线；
+## 带干扰机就得带油箱，代价可算，不引入新资源。
+func jam_load() -> float:
+	var s := 0.0
+	for m in modules:
+		if m.is_active() and m.def.jam_power > 0.0:
+			s += m.def.jam_power * clampf(float(module_output.get(int(m.uid), 1.0)),
+				0.0, 1.0)
+	return minf(s, 1.0)
+
+
 ## 油耗：按**实际出力比例**扣，且超线性（0.25x + 0.45x²）。
 ## 满推 1 秒烧 0.7 秒油；两成出力只烧 0.068 秒/秒，续航约 10 倍。
 ## 多油箱按各自余量等比例抽：不按容量摊，否则空箱先被抽干、满箱一直满着，
@@ -3666,7 +3687,8 @@ func _burn_fuel(delta: float) -> void:
 	var tanks := fuel_tanks()
 	if tanks.is_empty():
 		return
-	var out := maxf(_output_fraction, 0.0)
+	# 出力比例 = 推进与干扰机取大（§28.4）：干扰机常开耗能，车停着也在烧。
+	var out := maxf(_output_fraction, jam_load())
 	if out <= 0.0:
 		return
 	var burn := (0.25 * out + 0.45 * out * out) * delta

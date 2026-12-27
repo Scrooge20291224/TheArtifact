@@ -151,6 +151,10 @@ func refresh() -> void:
 	for e in ins:
 		sig += "%d:%s=%s/%s/%d;" % [e["uid"], e["port"], e["source"], e["state"],
 			int(bool(e.get("enabled", true)))]
+	# 无信号模块的开关状态也进签名：点 ⏻ 后面板必须重画。
+	for e in view.signal_modules:
+		if not bool(e.get("has_input", false)):
+			sig += "m%d=%d;" % [int(e["uid"]), int(bool(e.get("enabled", true)))]
 	if sig == _sig:
 		return
 	_sig = sig
@@ -163,6 +167,20 @@ func refresh() -> void:
 	_in_head.text = "输入 (%d)    点一行改来源 · ⏻ 关模块" % ins.size()
 	for e in ins:
 		_in_box.add_child(_in_row(e))
+	# 无信号模块（2026-12-27 用户口径）：带输入槽的排上面，无输入的常开件
+	# （干扰机之类）列在下面、也能关——关掉 = 整块模块停摆（引擎 is_active 闸）。
+	var plain: Array = []
+	for e in view.signal_modules:
+		if not bool(e.get("has_input", false)):
+			plain.append(e)
+	if not plain.is_empty():
+		var head2 := Label.new()
+		head2.text = "无信号模块 (%d)    ⏻ 关常开件" % plain.size()
+		head2.add_theme_font_size_override("font_size", 12)
+		head2.modulate = Color(0.85, 0.78, 0.6)
+		_in_box.add_child(head2)
+		for e in plain:
+			_in_box.add_child(_plain_row(e))
 
 	_out_head.text = "输出 (%d)" % outs.size()
 	for e in outs:
@@ -204,6 +222,28 @@ func _in_row(e: Dictionary) -> Control:
 	var btn := _src_button(e)
 	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(btn)
+	return row
+
+
+## 无输入模块一行 = 开关 + 名字。它不读任何输入口，开关直接停摆整块模块
+## （干扰机停止干扰与烧油；结构量不受影响，仍导电、仍能被夺）。
+func _plain_row(e: Dictionary) -> Control:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
+	var on := bool(e.get("enabled", true))
+	var sw := Button.new()
+	sw.text = "⏻" if on else "⨂"
+	sw.tooltip_text = "停摆这块常开模块（不出力/不干扰）" if on else "唤醒这块模块"
+	sw.flat = true
+	sw.add_theme_font_size_override("font_size", 12)
+	sw.modulate = Color(0.75, 0.95, 0.75) if on else Color(1.0, 0.55, 0.45)
+	sw.pressed.connect(_on_module_toggle.bind(int(e["uid"]), not on))
+	row.add_child(sw)
+	var lb := Label.new()
+	lb.text = "%s·常开" % _short(String(e["module_id"]))
+	lb.add_theme_font_size_override("font_size", 11)
+	lb.modulate = Color(0.80, 0.90, 1.0) if on else Color(0.55, 0.55, 0.60)
+	row.add_child(lb)
 	return row
 
 

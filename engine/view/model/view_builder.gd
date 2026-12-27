@@ -46,6 +46,9 @@ static func build(asm, session: Dictionary, tree: Array = []):
 			"state": int(m.state),
 			"active": bool(m.is_active()),
 			"thrusters": not m.def.thrusters.is_empty(),
+			# 耗油件（2026-12-27 用户口径）：推进器之外，干扰机这类常开件也烧油，
+			# 出力控制台的分模块列表必须出现——不然「烧我的油却限不了它」。
+			"burns_fuel": not m.def.thrusters.is_empty() or m.def.jam_power > 0.0,
 			"output": float(asm.module_output.get(m.uid, 1.0)),
 		})
 	_build_signal_rows(v, tree)
@@ -64,6 +67,17 @@ static func _build_signal_rows(v, tree: Array) -> void:
 		v.signal_body_total += 1
 		v.signal_module_total += mods.size()
 		var rep: Dictionary = body.signal_report(mods)
+		# 全部模块清单（2026-12-27）：无输入的常开件也列出来、也能关。
+		# 核心不列——关核走夺根/摧毁语义，不是面板上一个开关的事。
+		for m in mods:
+			if m.state == Types.State.DESTROYED or m.def.is_core:
+				continue
+			v.signal_modules.append({
+				"uid": int(m.uid),
+				"module_id": String(m.def.id),
+				"enabled": body.module_enabled(m),
+				"has_input": m.def.input_ports.size() > 0,
+			})
 		for e in rep["inputs"]:
 			var m = e["module"]
 			v.signal_inputs.append({

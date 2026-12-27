@@ -174,8 +174,18 @@ func set_state(key: StringName, value) -> void:
 	state_data[key] = value
 
 
+## 「活着且在工作」总闸（2026-12-27 升格）：除了 state 与干扰条，还认
+## **玩家的显式开关**（§25.18 halted_modules）。此前开关只让输入口读 0
+## （`_port_value` 那一道），对干扰机这类**无输入口的常开件**关了等于没关——
+## 现在关掉 = 整块模块停摆：不出力、不干扰、不 tick、不触发，但仍导电、
+## 仍能被夺（结构性语义走 is_live，不看这里）。
 func is_active() -> bool:
-	return state == Types.State.ACTIVE and not _jam_offline
+	if state != Types.State.ACTIVE or _jam_offline:
+		return false
+	var a = assembly
+	if a != null and is_instance_valid(a) and a.module_halted(int(uid)):
+		return false
+	return true
 
 
 ## 结构上是否活着：只认 state，**不认干扰条**。

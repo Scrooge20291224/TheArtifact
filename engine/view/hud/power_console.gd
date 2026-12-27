@@ -152,14 +152,15 @@ func _refresh_fuel() -> void:
 	_master_text.text = "总出力 %d%%" % pct
 
 
-## 分模块列表：只列**带推进器**的模块——没有推力可限的模块列进来只会误导。
-## 数据来自视图模型，面板不再自己翻刚体的模块表。
+## 分模块列表（2026-12-27 用户口径）：**只要消耗了油就必出现**——
+## 带推进器的（限推力）+ 耗油的常开件如干扰机（限干扰功率，滑条同时降它的油耗）。
+## 没有推力、也不烧油的模块列进来只会误导，仍然不列。
 func _thruster_rows() -> Array:
 	var out: Array = []
 	if view == null or not view.has_vehicle:
 		return out
 	for m in view.modules:
-		if bool(m["thrusters"]):
+		if bool(m.get("thrusters", false)) or bool(m.get("burns_fuel", false)):
 			out.append(m)
 	return out
 
@@ -176,7 +177,7 @@ func _rebuild_if_changed() -> void:
 		c.queue_free()
 	if mods.is_empty():
 		var l := Label.new()
-		l.text = "（没有推进器模块）"
+		l.text = "（没有推进器/耗油模块）"
 		l.add_theme_font_size_override("font_size", 11)
 		l.modulate = Color(0.6, 0.62, 0.68)
 		_detail_box.add_child(l)

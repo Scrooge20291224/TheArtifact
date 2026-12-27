@@ -14,6 +14,7 @@ extends Node2D
 const BakeServiceScript = preload("res://engine/sim/body/bake_service.gd")
 const LifecycleScript = preload("res://engine/sim/rules/lifecycle_service.gd")
 const EventBusScript = preload("res://engine/core/event_bus.gd")
+const ArenaSimScript = preload("res://engine/sim/arena_sim.gd")
 const DemoDefs = preload("res://game/prefabs/demo_defs.gd")
 
 var _pass := 0
@@ -36,6 +37,9 @@ func _ready() -> void:
 	await _t_wireless()
 	_t_wreck_core()
 	_t_free_body_inert()
+	_t_always_on_halt()
+	_t_jam_fuel()
+	_t_jam_starve()
 
 	print("[test] 通过 %d · 失败 %d" % [_pass, _fail])
 	await get_tree().process_frame
@@ -139,6 +143,71 @@ func _t_free_body_inert() -> void:
 	car.free()
 
 
+## ⑦ 无输入口的常开件（干扰机）也能关（2026-12-27 用户口径）：
+## 开关从「输入口读 0」升格为「整块停摆」——is_active 总闸。
+func _t_always_on_halt() -> void:
+	var car = _spawn([
+		{"def": DemoDefs.spar_core(), "xform": Transform2D.IDENTITY},
+		{"def": _jammer(), "xform": Transform2D(0.0, Vector2(32.0, 0.0))},
+	])
+	var j = car.modules[1]
+	_ok(j.is_active(), "常开干扰机默认在工作（无输入口也开着）")
+	car.set_module_halted(int(j.uid), true)
+	_ok(not car.module_enabled(j), "面板口径：关掉后 module_enabled=false")
+	_ok(not j.is_active(), "关掉后整块停摆（is_active=false）")
+	_ok(is_zero_approx(car.jam_load()), "停摆的干扰机不再产生燃料负载")
+	car.set_module_halted(int(j.uid), false)
+	_ok(j.is_active() and absf(car.jam_load() - 0.35) < 0.001,
+		"重新打开恢复工作与负载")
+	car.free()
+
+
+## ⑧ 干扰机烧油（§28.4 jam_load 落地）：推进不出力也按 jam 负载扣油；
+## 关掉干扰机 = 不再烧。
+func _t_jam_fuel() -> void:
+	var car = _spawn([
+		{"def": DemoDefs.spar_core(), "xform": Transform2D.IDENTITY},
+		{"def": _tank(), "xform": Transform2D(0.0, Vector2(32.0, 0.0))},
+		{"def": _jammer(), "xform": Transform2D(0.0, Vector2(64.0, 0.0))},
+	])
+	var tank = car.modules[1]
+	var j = car.modules[2]
+	var f0: float = tank.fuel
+	car._burn_fuel(1.0)
+	var want: float = 0.25 * 0.35 + 0.45 * 0.35 * 0.35
+	_ok(absf((f0 - tank.fuel) - want) < 0.005,
+		"常开干扰机按 jam 负载烧油（%.3f 秒油/秒）" % (f0 - tank.fuel))
+	car.set_module_halted(int(j.uid), true)
+	var f1: float = tank.fuel
+	car._burn_fuel(1.0)
+	_ok(is_zero_approx(f1 - tank.fuel), "关掉干扰机后不再烧油")
+	car.free()
+
+
+## ⑨ 断油停扰（§28.4）：干扰机宿主油箱见底 = 噪声一起消失（按宿主油箱算）。
+func _t_jam_starve() -> void:
+	var sim = ArenaSimScript.new()
+	var rx = _spawn([
+		{"def": DemoDefs.spar_core(), "xform": Transform2D.IDENTITY},
+	])
+	var jam_car = _spawn([
+		{"def": DemoDefs.spar_core(), "xform": Transform2D.IDENTITY},
+		{"def": _tank(), "xform": Transform2D(0.0, Vector2(32.0, 0.0))},
+		{"def": _jammer(), "xform": Transform2D(0.0, Vector2(64.0, 0.0))},
+	])
+	rx.sim = sim
+	sim.assemblies.append(rx)
+	jam_car.sim = sim
+	sim.assemblies.append(jam_car)
+	var n0: float = rx._jam_at(Vector2.ZERO, 0.0, 0.0)
+	_ok(n0 > 0.0, "干扰机宿主有油：有噪声（%.3f）" % n0)
+	jam_car.modules[1].fuel = 0.0
+	var n1: float = rx._jam_at(Vector2.ZERO, 0.0, 0.0)
+	_ok(is_zero_approx(n1), "宿主断油：干扰静默")
+	rx.free()
+	jam_car.free()
+
+
 # ---------------------------------------------------------------- 工装
 
 ## 一块非核心、带油门口的推进件（单块摆放时推力线过质心，布局合法）。
@@ -150,6 +219,28 @@ func _thruster() -> ModuleDef:
 	d.hp = 20.0
 	d.add_input_port(&"drive", &"throttle")
 	d.add_channel_thruster(Vector2.ZERO, Vector2.RIGHT, 500.0, ModuleDef.CH_FORWARD)
+	return d
+
+
+## 无输入口的常开件：干扰机样板（§28.4，jam_power 常开、烧油）。
+func _jammer() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"test:sw_jammer"
+	d.polygon = ModuleDef.make_rect(30.0, 30.0)
+	d.mass = 0.5
+	d.hp = 20.0
+	d.jam_power = 0.35
+	return d
+
+
+## 油箱（DESIGN §17）：fuel_seconds 记容量。
+func _tank() -> ModuleDef:
+	var d := ModuleDef.new()
+	d.id = &"test:sw_tank"
+	d.polygon = ModuleDef.make_rect(30.0, 30.0)
+	d.mass = 0.5
+	d.hp = 20.0
+	d.fuel_seconds = 90.0
 	return d
 
 
