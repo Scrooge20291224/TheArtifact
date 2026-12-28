@@ -110,10 +110,16 @@ func enter_watch() -> void:
 	watch = true
 	_buffer = SnapshotBuffer.new()
 	var local_car = host.sim.player_assembly
+	# 本机玩家的键位翻译留在客户端：原样轮询，把帧发上去（服务端只见到推力与转向）。
+	# 0.0.6 口径：有现成 Human 源就沿用（保留底盘对应的键位翻译），没有就**新建**——
+	# 客户端本地没车（或控制器被清）时 _local_source 绝不能是 null，否则一帧都发不出，
+	# 表现就是"客户端什么都动不了，服务端车对着房主的鼠标转"。
 	for c in host.sim.controllers:
-		if c.source is InputSources.Human:
+		if _local_source == null and c.source is InputSources.Human:
 			_local_source = c.source
 		c.source = null
+	if _local_source == null:
+		_local_source = InputSources.Human.new()
 	for a in host.sim.assemblies:
 		if is_instance_valid(a):
 			a.freeze = true
@@ -165,10 +171,17 @@ func watch_step(delta: float) -> void:
 	_log_t += delta
 	if _log_t >= 2.0:
 		_log_t = 0.0
-		print("[net] 客户端：快照 %d · 刚体 %d · 影子 %d · 未识别 %d · 上行aim=%s" % [
+		# 上行aim 必须打**实际发出的那一帧**：_local_source 为 null / 帧没带瞄准点
+		# 时这里显示"无"，而不是拿本机鼠标坐标充数——真机排障就靠这一行分辨
+		# "客户端没发 aim"还是"服务端没写进车"。
+		var aim_txt := "无源"
+		if _local_source != null:
+			aim_txt = ("无aim" if frame == null or not frame.has_aim()
+				else str(frame.mouse_world))
+		print("[net] 客户端：快照 %d · 刚体 %d · 影子 %d · 未识别 %d · 发帧 %d · 上行aim=%s" % [
 			NetSession.snapshots, NetSession.snapshot.get("bodies", []).size(),
 			PuppetWorld.spawned, PuppetWorld.unknown,
-			str(host.get_global_mouse_position())])
+			NetSession.tx_inputs, aim_txt])
 
 
 func host_step(delta: float) -> void:

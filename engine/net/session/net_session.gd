@@ -59,6 +59,8 @@ static var _send_accum := 0.0
 static var _snapshot_tick := 0
 ## 服务端收到的上行包总数（统计）
 static var rx_inputs := 0
+## 客户端发出的上行输入包总数（统计：诊断"客户端到底发没发帧"）
+static var tx_inputs := 0
 ## 服务端最近一次发出的快照字节数（统计：看有没有超 MTU）
 static var last_snapshot_bytes := 0
 
@@ -380,6 +382,7 @@ static func poll_client(delta: float, frame: InputFrame = null) -> bool:
 		_input_accum = 0.0
 		_input_tick += 1
 		peer.put_packet(InputCodec.encode(frame if frame != null else InputFrame.new(), _input_tick))
+		tx_inputs += 1
 	# 命令重发：丢包 / 回执丢包都靠这里补上
 	_flush_commands()
 	if connected and Time.get_ticks_msec() - last_rx_ms > int(TIMEOUT * 1000.0):
