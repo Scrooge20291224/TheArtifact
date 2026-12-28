@@ -22,6 +22,7 @@ const MENU_SCENE := "res://game/scenes/main_menu.tscn"
 const ARENA_SCENE := "res://game/scenes/arena_view.tscn"
 ## 战役地图（战略层）：进关 / 编队 / 装配间都从那里走，本菜单只留一个入口。
 const STRATEGY_SCENE := "res://game/scenes/strategy_map.tscn"
+const LOBBY_SCENE := "res://engine/net/lobby/lobby.tscn"
 ## 主菜单只挂"装配台"（搭车）。装配间（整队装配）属于战略地图的子功能，
 ## 锻造暂时留在这里，等战略地图迁过来再挪进去。
 const GARAGE_SCENE := "res://game/scenes/garage.tscn"
@@ -212,6 +213,13 @@ func _build_ui() -> void:
 	garage.add_theme_font_size_override("font_size", 17)
 	garage.pressed.connect(func() -> void: get_tree().change_scene_to_file(GARAGE_SCENE))
 	row.add_child(garage)
+
+	var net := Button.new()
+	net.text = "联机"
+	net.custom_minimum_size = Vector2(90, 40)
+	net.add_theme_font_size_override("font_size", 17)
+	net.pressed.connect(func() -> void: get_tree().change_scene_to_file(LOBBY_SCENE))
+	row.add_child(net)
 
 	var reset := Button.new()
 	reset.text = "重置战役"

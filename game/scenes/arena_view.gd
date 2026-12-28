@@ -44,6 +44,7 @@ const FleetScript = preload("res://engine/strategy/fleet.gd")
 ## 富尔顿结算层号（与 `fleet.gd` 同源，不复制数字）
 const FultonRulesScript = preload("res://engine/sim/rules/fulton_rules.gd")
 const NetSessionScript = preload("res://engine/net/session/net_session.gd")
+const NetplayViewScript = preload("res://game/scenes/netplay_view.gd")
 ## 战役进关（§26.12 P4）：编队、账本、空投布场。
 const CampaignPlan = preload("res://engine/strategy/campaign_plan.gd")
 const PlayerFleet = preload("res://engine/strategy/player_fleet.gd")
@@ -78,6 +79,8 @@ const C_BOUNDS := Color(0.4, 0.8, 0.9, 0.35)
 const C_LOW := Color(0.045, 0.055, 0.07, 0.92)
 
 var sim = null
+## 联机视图适配层（ Solo 模式不实例化；快照 ↔ 场、按键 ↔ 命令都在那里）。
+var _netplay = null
 ## 关前导演（观瞄打击 / 观测打击；空投布场将来也走这里）。非 null 时它接管输入与相机。
 ## 只认三条接口：`wants_input / handle_input / tick`（`engine/view/level_phase.gd`）。
 var _phase = null
@@ -202,6 +205,7 @@ var nature:
 
 
 func _ready() -> void:
+	_read_net_cmdline()
 	# 进关前先顺着内容清单把这一关需要的 JSON 全走一遍：载具、载具引用的模块、
 	# 模块引用的材质……缺任何一份就报「找不到资源 xxx」并原路返回，不带半份数据进战场。
 	var missing := ContentManifestScript.missing_resources(GameSession.level_id)
@@ -209,6 +213,9 @@ func _ready() -> void:
 		_show_missing_and_return(missing)
 		return
 	InputSourcesScript.mouse_fire_held = false
+	if NetSessionScript.mode != NetSessionScript.SOLO:
+		_netplay = NetplayViewScript.new()
+		_netplay.setup(self)
 	sim = ArenaSimScript.new()
 	add_child(sim)
 	# 富尔顿命中后结算（`bus.fulton_resolved`）：引擎只广播，入账 / 撤场 / 提示在这里接。
@@ -227,6 +234,9 @@ func _ready() -> void:
 	_bounds = _arena_bounds(out)
 	_cache_ground()
 	_collect_low_obstacles()
+	# 联机客户端：摆场完成后、建 HUD 之前冻结本地模拟，第一帧读数就是空的。
+	if NetSessionScript.mode == NetSessionScript.CLIENT:
+		_netplay.enter_watch()
 	_build_hud()
 	_build_camera(_spawn_point(out))
 	_vision = VisionViewScript.new()
@@ -277,6 +287,30 @@ func _ready() -> void:
 	if not _begin_deploy_placement():
 		# 不带编队 / 已经放好：其余载具按包围盒排开（放完再开打）。
 		_spawn_deploy_escorts()
+	if _netplay != null:
+		_netplay.start()
+
+
+## 命令行联机开关（同机双进程验收 / 无头服务端）：`--host` / `--connect <ip>`。
+## 图形界面下的正常入口仍是主菜单的「联机」大厅。
+func _read_net_cmdline() -> void:
+	if NetSessionScript.mode != NetSessionScript.SOLO:
+		return
+	var args := OS.get_cmdline_args()
+	args.append_array(OS.get_cmdline_user_args())
+	for i in args.size():
+		match String(args[i]):
+			"--host":
+				var err := NetSessionScript.start_host()
+				if err != "":
+					print("[net] %s" % err)
+			"--connect":
+				var ip := "127.0.0.1"
+				if i + 1 < args.size() and not String(args[i + 1]).begins_with("--"):
+					ip = String(args[i + 1])
+				var err2 := NetSessionScript.start_client(ip)
+				if err2 != "":
+					print("[net] %s" % err2)
 
 
 ## 资源缺失 / 无效 id：报「找不到资源 xxx」或「无效的id:xxxx」，确认后回进关前的界面。
@@ -521,6 +555,8 @@ func abort_deploy_placement() -> void:
 ## 非战役关卡（主菜单选内置关、打开本地 JSON）这里什么都不做——
 ## `dump` 自己按副本路径判，普通开局 `source_path` 是空的。
 func _exit_tree() -> void:
+	if _netplay != null:
+		_netplay.stop()
 	if sim == null:
 		return
 	# 联机观看端不写：它看到的是服务器快照，本地文件不该被它改。
@@ -544,18 +580,22 @@ func _exit_tree() -> void:
 
 ## 玩家 = vehicles.json 的 player_demo 出厂清单烘焙成装配体，控制器挂车体核心。
 ## 必须赶在 load_level 之前：NPC 的 VisionAI 与出生点回写都读 host.player_assembly。
-func _spawn_player() -> void:
-	# 优先级：入口选的车（主菜单下拉）→ 关卡点名（player.build）→ 战役编队第一台 → 出厂模板。
-	# 前两条都是"玩家/关卡自己点名的装配台产物"（`data/builds/<名字>.json`），**不读单人账本**。
+## 本机玩家（以及联机服务端为新连接玩家）共用的载具 prefab 决议：
+## 入口选的车 → 关卡点名 → 战役编队第一台 → 出厂模板。
+func net_player_prefab() -> Dictionary:
 	var prefab: Dictionary = _selected_build_prefab()
 	if prefab.is_empty():
 		prefab = _level_player_prefab()
 	if prefab.is_empty():
-		# 战役进关：玩家主控车 = 编队第一台（账本快照）；普通单人开局才回落到出厂模板。
 		prefab = _campaign_prefab()
 	if prefab.is_empty():
 		prefab = VehiclePrefabsScript.get_prefab(
 			PLAYER_VEHICLE, TypesScript.Faction.PLAYER)
+	return prefab
+
+
+func _spawn_player() -> void:
+	var prefab: Dictionary = net_player_prefab()
 	if prefab.is_empty() or prefab.get("specs", []).is_empty():
 		push_error("[view] 玩家载具 %s 造不出来（检查 vehicles.json / modules.json）"
 			% String(PLAYER_VEHICLE))
@@ -837,6 +877,9 @@ func _duel_text() -> String:
 func _physics_process(delta: float) -> void:
 	if sim == null:
 		return
+	if NetSessionScript.mode == NetSessionScript.CLIENT and _netplay != null:
+		_netplay.watch_step(delta)
+		return
 	_pulse += delta
 	# 关前导演（观瞄 / 观测打击）：它接管的只是输入与相机，物理照常推——
 	# 导弹要飞、NPC 要动，都得靠下面这一段。
@@ -900,11 +943,18 @@ func _physics_process(delta: float) -> void:
 			target, clampf(delta * 6.0, 0.0, 1.0))
 	_refresh_howitzer_aim()
 	_update_status()
+	if NetSessionScript.mode == NetSessionScript.HOST and _netplay != null:
+		_netplay.host_step(delta)
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	# 资源缺失弹窗期间 sim 未建：所有游戏输入一律不接，交还弹窗/返回按钮
 	if sim == null:
+		return
+	# 联机客户端的 A 类交互只发命令，绝不在影子世界本地执行
+	if NetSessionScript.mode == NetSessionScript.CLIENT and _netplay != null \
+			and event is InputEventKey and _netplay.client_key(event):
+		get_viewport().set_input_as_handled()
 		return
 	# 关前导演先看：它接了的事，arena 一律不管（那一屏根本没有玩家的车，
 	# 左键开火 / Esc 回菜单落到这里只会走进"操作一台不存在的车"的分支）。
@@ -929,7 +979,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		# 探针是调试、ESC 是导航——这些被玩家改丢就没救了，保持硬编码。
 		if key == KEY_ESCAPE:
 			InputSourcesScript.mouse_fire_held = false
-			get_tree().change_scene_to_file(MENU_SCENE)
+			get_tree().change_scene_to_file(GameSession.return_scene)
 		elif key == KEY_B and _keybind_panel != null:
 			_keybind_panel.toggle()
 		elif key == KEY_F3:
