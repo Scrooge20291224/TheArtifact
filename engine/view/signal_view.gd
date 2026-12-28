@@ -45,7 +45,9 @@ func update(delta: float) -> void:
 		refresh()
 
 
-## 把引擎现场读成面板纯数据。玩家车排第一，其后按登记顺序。
+## 把引擎现场读成面板纯数据。**只读整棵逻辑树**（0.0.6 口径）：归属根是玩家
+## 活核的模块才列——本车全部 + 无线配对/夺取边挂上来的远程模块；
+## 场上别的车（NPC / 其他玩家）有自己的核，不属于这棵树，绝不出现。
 func refresh() -> void:
 	view.signal_inputs.clear()
 	view.signal_outputs.clear()
@@ -54,27 +56,35 @@ func refresh() -> void:
 	view.signal_body_total = 0
 	if _sim == null:
 		return
-	var bodies: Array = []
 	var player = _sim.player_assembly
-	if is_instance_valid(player):
-		bodies.append(player)
+	if not is_instance_valid(player):
+		return
+	var my_core = player.control_core()
+	if my_core == null:
+		return
 	for a in _sim.assemblies:
-		if is_instance_valid(a) and a != player:
-			bodies.append(a)
-	for body in bodies:
-		var mods: Array = body.modules
+		if not is_instance_valid(a):
+			continue
+		var mods: Array = []
+		for m in a.modules:
+			if m.state == Types.State.DESTROYED:
+				continue
+			if a.signal_source(m) == my_core:
+				mods.append(m)
+		if mods.is_empty():
+			continue
 		view.signal_body_total += 1
 		view.signal_module_total += mods.size()
-		var rep: Dictionary = body.signal_report(mods)
+		var rep: Dictionary = a.signal_report(mods)
 		# 全部模块清单（2026-12-27）：无输入的常开件也列出来、也能关。
 		# 核心不列——关核走夺根/摧毁语义，不是面板上一个开关的事。
 		for m in mods:
-			if m.state == Types.State.DESTROYED or m.def.is_core:
+			if m.def.is_core:
 				continue
 			view.signal_modules.append({
 				"uid": int(m.uid),
 				"module_id": String(m.def.id),
-				"enabled": body.module_enabled(m),
+				"enabled": a.module_enabled(m),
 				"has_input": m.def.input_ports.size() > 0,
 			})
 		for e in rep["inputs"]:
@@ -86,7 +96,7 @@ func refresh() -> void:
 				"source": String(e["source"]),
 				"state": String(e["state"]),
 				"default_label": String(e["default_label"]),
-				"enabled": body.module_enabled(m),
+				"enabled": a.module_enabled(m),
 			})
 		for e in rep["outputs"]:
 			var m = e["module"]

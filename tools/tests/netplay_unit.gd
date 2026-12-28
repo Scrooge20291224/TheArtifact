@@ -354,6 +354,21 @@ func _t_netplay_view() -> void:
 	_check(not sp.visible, "服务端管理面板可关")
 	sp.queue_free()
 
+	# ⑨ 信号面板只列玩家逻辑树（0.0.6 口径）：场上别的车不进面板
+	var sv := preload("res://engine/view/signal_view.gd").new()
+	sv.setup(arena, arena.sim)
+	var before := int(sv.view.signal_body_total)
+	var prefab: Dictionary = arena.factory_net_prefab()
+	var extra = arena.sim.bake.spawn_component(prefab["specs"])
+	if extra != null and is_instance_valid(extra):
+		arena.sim.assemblies.append(extra)
+	sv.refresh()
+	_check(before >= 1 and int(sv.view.signal_body_total) == before,
+		"信号面板只列玩家逻辑树，场上别车不进面板（%d 体)" % before)
+	if extra != null and is_instance_valid(extra):
+		arena.sim.assemblies.erase(extra)
+		extra.queue_free()
+
 	# 还原全局规则，别污染别的用例
 	HostRules.default_allow = false
 	HostRules.max_modules = 0
