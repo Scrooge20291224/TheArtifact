@@ -665,27 +665,49 @@ static func _validate(e: Dictionary, strict := false) -> String:
 			if String(a.get("type", "")).is_empty():
 				return "abilities 里有条目缺 type"
 			if strict:
-				var err := _validate_refs(a)
+				var err := _ability_ref_err(a)
 				if not err.is_empty():
 					return err
-	# `ability` 覆盖段：type 选目标（认不出=无操作），strict 下弹种引用也要验
+	# `ability` 覆盖段：type 选目标（认不出=无操作），strict 下同样按代码引用验
 	var patches = e.get("ability", [])
 	if strict and patches is Array:
 		for p in patches:
 			if not (p is Dictionary):
 				continue
-			var err := _validate_refs(p)
+			var err := _ability_ref_err(p)
 			if not err.is_empty():
 				return err
 	return ""
 
 
-## 严格校验一条能力参数字典：type 必须落得到代码注册表，
-## 弹种引用必须是已登记的抛射体。返回 "" = 全认得出。
-static func _validate_refs(a: Dictionary) -> String:
+## 严格校验一条能力字典的**代码引用**：type 必须落得到本机代码注册表。
+## （弹种是数据引用，不在这里拦——见 validate_ballistic_refs，那是
+## "能不能凑齐"的问题，由进件侧先重写再验。）
+static func _ability_ref_err(a: Dictionary) -> String:
 	var t := StringName(String(a.get("type", "")))
 	if not t.is_empty() and not ability_known(t):
 		return "能力代码 type=%s 本机不认识（客户端 mod 与服务端不同版）" % String(t)
+	return ""
+
+
+## 验一条（锻造件）条目里的**弹种数据引用**：每个 bullet 键都必须是已登记
+## 抛射体。调用方负责先把"引用同包上传的弹种"重写好（进件侧 _ingest_forged），
+## 所以这里只做最终裁决：认不出 = 拒绝。返回 "" = 全认得出。
+static func validate_ballistic_refs(e: Dictionary) -> String:
+	for a in e.get("abilities", []):
+		if a is Dictionary:
+			var err := _ballistic_ref_err(a)
+			if not err.is_empty():
+				return err
+	for p in e.get("ability", []):
+		if p is Dictionary:
+			var err := _ballistic_ref_err(p)
+			if not err.is_empty():
+				return err
+	return ""
+
+
+static func _ballistic_ref_err(a: Dictionary) -> String:
 	for key in ["bullet", "bullet_def", "payload", "bullet_aa", "bullet_direct", "bullet_air"]:
 		var v = a.get(key, null)
 		if v is String and not String(v).is_empty() \

@@ -410,10 +410,21 @@ func _register_request(key: String, payload: PackedByteArray) -> void:
 ## 房主：注册上传的锻造件（内存，id 加 token 命名空间防撞）+ 重写 build 里的
 ## 锻造 id。返回重写后的 build 字典（或 {} = 没带车，走出厂链路）；
 ## 失败返回一句给人看的原因（调用方据此拒绝）。
+##
+## 引用分两档裁决（2026-12-28）：
+##   * **代码引用**（ability 的 type 字符串）——注册时严格验，认不出整条拒：
+##     代码不同步，落到类的才是引擎相同，否则就是"缺能力的车静默进场"。
+##   * **数据引用**（弹种 bullet / 继承 base）——先按**本包 idmap** 重写成
+##     token id（客户端的炮引用同包上传的自定义弹是合法操作），注册完再验
+##     validate_ballistic_refs：core 弹种或同包弹种凑得齐就放行，凑不齐才拒。
 func _ingest_forged(req: Dictionary) -> Variant:
 	var token := String(req["token"])
 	_token_seq += 1
+	# idmap 先于一切注册算好：零件之间互相引用（base / bullet）靠它重写
 	var idmap: Dictionary = {}
+	for fname in req["forged"]:
+		idmap[String(fname)] = "forged:%s_%s" % [token, String(fname)]
+	# 第一段：拆包装 + 数据引用重写（在注册前改，注册时存进去的就是改完的）
 	for fname in req["forged"]:
 		var e = req["forged"][fname]
 		# 允许整文件包一层 {"modules":[…]}：与锻造间落盘格式同形
@@ -422,11 +433,19 @@ func _ingest_forged(req: Dictionary) -> Variant:
 			e = (e["modules"] as Array)[0]
 		if not (e is Dictionary) or (e as Dictionary).is_empty():
 			return "锻造件 %s 不是合法 JSON" % String(fname)
-		var new_id := "forged:%s_%s" % [token, String(fname)]
-		var err := ModuleDefs.register_runtime(StringName(new_id), e)
+		_rewrite_refs(e, idmap)
+		req["forged"][fname] = e
+	# 第二段：注册（严格验代码引用）
+	for fname in req["forged"]:
+		var err := ModuleDefs.register_runtime(StringName(idmap[String(fname)]),
+			req["forged"][fname])
 		if not err.is_empty():
 			return "锻造件 %s 注册失败：%s" % [String(fname), err]
-		idmap[String(fname)] = new_id
+	# 第三段：数据引用最终裁决——凑不齐才拒，凑得齐的已经重写到位
+	for fname in req["forged"]:
+		var err := ModuleDefs.validate_ballistic_refs(req["forged"][fname])
+		if not err.is_empty():
+			return "锻造件 %s：%s" % [String(fname), err]
 	var b = req.get("build", null)
 	if not (b is Dictionary) or (b as Dictionary).is_empty():
 		return {}
@@ -442,6 +461,29 @@ func _ingest_forged(req: Dictionary) -> Variant:
 			return "build 引用了没上传的锻造件 %s" % mid.trim_prefix("forged:")
 		m["module"] = new_id
 	return rewritten
+
+
+## 把条目里的**数据引用**按 idmap 重写成 token id：
+##   * `base`（继承同包另一件）
+##   * abilities / ability 覆盖段里的弹种键（bullet / bullet_aa / payload …）
+## 只动 `forged:` 开头的引用——core: 弹种是服务端自有的，原样保留。
+func _rewrite_refs(e: Dictionary, idmap: Dictionary) -> void:
+	var base := String(e.get("base", ""))
+	if base.begins_with("forged:") and idmap.has(base.trim_prefix("forged:")):
+		e["base"] = idmap[base.trim_prefix("forged:")]
+	var bullets := ["bullet", "bullet_def", "payload", "bullet_aa", "bullet_direct", "bullet_air"]
+	for key in ["abilities", "ability"]:
+		var arr = e.get(key, [])
+		if not (arr is Array):
+			continue
+		for a in arr:
+			if not (a is Dictionary):
+				continue
+			for bk in bullets:
+				var v = a.get(bk, null)
+				if v is String and String(v).begins_with("forged:") \
+						and idmap.has(String(v).trim_prefix("forged:")):
+					a[bk] = idmap[String(v).trim_prefix("forged:")]
 
 
 ## 房主：从（重写后的）build 算统计——模块数、总面积、逐模块血量清单。

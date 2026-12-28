@@ -232,6 +232,36 @@ func _t_netplay_view() -> void:
 		"模块数超上限：自动放行也被挡进待审批")
 	np.deny("unit-c4")
 
+	# ⑥½ 同包自定义弹：炮引用同包上传的弹种是**合法数据引用**，
+	# 进件侧要按 idmap 重写成 token id 后放行，烘出来的炮真能吃到弹
+	HostRules.max_modules = 2
+	var c5_forged := {
+		"unit_bullet_a": {"label": "测试弹", "hp": 1.0, "ballistic": true,
+			"polygon": [[0, 0], [4, 0], [4, 4], [0, 4]]},
+		"unit_gun_a": {"label": "测试炮", "hp": 30.0,
+			"polygon": [[0, 0], [16, 0], [16, 16], [0, 16]],
+			"abilities": [{"type": "weapon", "bullet": "forged:unit_bullet_a"}]},
+	}
+	var c5_build := {"modules": [
+		{"module": "core:hull_track", "role": "hull", "pos": [0, 0], "rot": 0},
+		{"module": "forged:unit_gun_a", "pos": [0, -32], "rot": 0},
+	]}
+	_feed_join(np, "unit-c5", _join_chunks("自定义弹车", c5_build, c5_forged))
+	var c5: Dictionary = np.join("unit-c5")
+	_check(int(c5.get("slot", -1)) >= 0, "同包弹种引用重写后放行进场")
+	var bullet_ok := false
+	for c in arena.sim.controllers:
+		if int(c.slot) != int(c5.get("slot", -1)):
+			continue
+		for m in c.assemblies[0].modules:
+			if not String(m.def.id).contains("unit_gun_a"):
+				continue
+			for ab in m.def.abilities:
+				if ab is Abilities.Weapon and ab.bullet_def != null \
+						and String(ab.bullet_def.id).contains("unit_bullet_a"):
+					bullet_ok = true
+	_check(bullet_ok, "炮的弹种引用随 token 重写并解析到位")
+
 	# ⑦ 命令裁决（跑在规则放行的那台车上，沿用既有口径）
 	var asm = ctrl.assemblies[0]
 	var m = asm.modules[0]
@@ -338,11 +368,19 @@ func _t_register_strict() -> void:
 		"abilities": [{"type": "mod_laser_gun"}]})
 	_check(not err.is_empty() and err.contains("能力代码"),
 		"未知能力代码整条拒绝（不静默跳过）")
-	err = ModuleDefs.register_runtime(&"forged:unit_bad_bullet", {
-		"label": "坏弹", "polygon": [[0, 0], [16, 0], [16, 16], [0, 16]],
-		"abilities": [{"type": "weapon", "bullet": "core:not_a_bullet"}]})
-	_check(not err.is_empty() and err.contains("弹种"), "未登记弹种整条拒绝")
+	err = ModuleDefs.register_runtime(&"forged:unit_bad_patch", {
+		"label": "坏覆盖", "polygon": [[0, 0], [16, 0], [16, 16], [0, 16]],
+		"ability": [{"type": "mod_laser_gun", "range": 5.0}]})
+	_check(not err.is_empty() and err.contains("能力代码"),
+		"覆盖段里的未知能力代码同样拒绝")
 	_check(not ModuleDefs.has(&"forged:unit_bad_type"), "被拒的 id 不进注册表")
+	# 弹种是**数据引用**，不挡注册（进件侧会先重写同包引用再验）：
+	err = ModuleDefs.validate_ballistic_refs(
+		{"abilities": [{"type": "weapon", "bullet": "core:not_a_bullet"}]})
+	_check(not err.is_empty() and err.contains("弹种"), "未登记弹种：最终裁决拒绝")
+	_check(ModuleDefs.validate_ballistic_refs(
+		{"abilities": [{"type": "weapon", "bullet": "core:bullet"}]}).is_empty(),
+		"已登记弹种放行")
 
 
 func _t_join_store() -> void:
