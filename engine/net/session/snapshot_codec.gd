@@ -13,6 +13,7 @@ extends RefCounted
 ##       uid(u32)  hp(f32)  state(u8)
 ##       局部变换 x.x x.y y.x y.y o.x o.y（6 × f32）
 ##       def id 长度(u8) + UTF-8 字节（≤ 24）
+##       halted(u8)：玩家显式开关（⏻）的服务端真值，客户端面板据此显示
 ##
 ## 为什么带 def id：客户端不跑内容推进，服务端运行时才生成的实体（子弹、分裂碎片、
 ## 增援）在客户端**根本不存在**。给它 id + 局部变换，客户端就能用同一份模块定义
@@ -24,7 +25,8 @@ const MAGIC_A := 65
 const MAGIC_S := 83
 ## 3：末尾追加快照型特效表（爆炸圈 / 激光束）
 ## 4：每个实体后面追加"输入槽接线覆盖"表——客户端面板要看的是**服务端真实接线**
-const VERSION := 4
+## 5：每个模块末尾追加 halted(u8)——模块开关（⏻）是命令执行后的服务端真值
+const VERSION := 5
 ## 一帧最多这么多实体：UDP 单个数据报有上限，超了会被拆包/丢弃。
 const MAX_ENTITIES := 200
 const MAX_DEF_LEN := 24
@@ -70,6 +72,7 @@ static func encode(snap: Dictionary, tick: int) -> PackedByteArray:
 			sp.put_8(len)
 			if len > 0:
 				sp.put_data(raw.slice(0, len))
+			sp.put_8(1 if bool(m.get("h", false)) else 0)
 		# 接线覆盖：客户端要显示"这块模块的哪个输入口被哪块模块接管"，
 		# 而接线只存在于服务器（信号图不是可推导数据），只能随快照带下去
 		var ovs: Array = e.get("ov", [])
@@ -142,7 +145,7 @@ static func decode(buf: PackedByteArray) -> Dictionary:
 		var nmods := int(sp.get_8())
 		var mods: Array = []
 		for j in nmods:
-			if sp.get_available_bytes() < 35:
+			if sp.get_available_bytes() < 36:
 				break
 			var sm := {}
 			sm["uid"] = int(sp.get_u32())
@@ -161,6 +164,7 @@ static func decode(buf: PackedByteArray) -> Dictionary:
 				sm["def"] = (r[1] as PackedByteArray).get_string_from_utf8()
 			else:
 				sm["def"] = ""
+			sm["h"] = int(sp.get_8()) == 1
 			mods.append(sm)
 		# 接线覆盖表（v4；缺省 / 截断都当"没有覆盖"，不影响位姿与血量）
 		var ovs: Array = []

@@ -29,6 +29,8 @@ static func capture(game) -> Dictionary:
 				# def id + 局部变换：客户端要靠这两个把"本端没有的实体"现场建出来
 				"def": String(m.def.id),
 				"xf": m.local_xform,
+				# 玩家显式开关（⏻）：信号面板的开关状态是服务端真值，随快照回灌
+				"h": a.module_halted(int(m.uid)),
 			})
 		bodies.append({
 			"id": int(a.net_id),
@@ -132,6 +134,10 @@ static func apply(game, snap: Dictionary, smooth := 1.0) -> void:
 				continue
 			m.hp = float(sm["hp"])
 			m.state = int(sm["state"])
+			# 玩家显式开关回灌：客户端面板不落笔（写路径是命令），这里的真值
+			# 只来自服务端；没有这个字段的旧快照不动它
+			if sm.has("h"):
+				body.set_module_halted(int(sm["uid"]), bool(sm["h"]))
 		# 接线也同步：信号面板 / 蒙皮状态看的是服务器那棵树，不是本地默认值
 		_sync_overrides(game, body, e.get("ov", []))
 		# 客户端这些刚体不跑自己的 `_process`，没人替它们申请重绘；

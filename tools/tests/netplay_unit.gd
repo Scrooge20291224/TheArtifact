@@ -340,6 +340,29 @@ func _t_netplay_view() -> void:
 	NetSession.mode = NetSession.CLIENT
 	_check(np.client_key(key_ev), "客户端 A 类按键转命令")
 
+	# ⑦½ 模块开关命令（信号面板 ⏻）：只许动自己树上的模块，往返生效
+	var mm = asm.modules[asm.modules.size() - 1]
+	_check(np.apply_command(int(auto["slot"]), Command.make(
+		Command.T_MODULE_ENABLE, mm.uid, "", -1, "off")) == Command.OK,
+		"模块开关 off 裁决放行")
+	_check(not asm.module_enabled(mm), "关掉的模块 module_enabled=false")
+	_check(np.apply_command(int(auto["slot"]), Command.make(
+		Command.T_MODULE_ENABLE, mm.uid, "", -1, "on")) == Command.OK,
+		"模块开关 on 裁决放行")
+	_check(asm.module_enabled(mm), "重开后 module_enabled=true")
+	_check(np.apply_command(int(auto["slot"]), Command.make(
+		Command.T_MODULE_ENABLE, 424242, "", -1, "off")) == Command.NO_TARGET,
+		"开关别家树的模块被拒")
+
+	# ⑦¾ 出生点选择：放一个 player 出生标记，新车应落到标记中心（空位检测）
+	var marker := preload("res://game/prefabs/player_spawn_nature.gd").new()
+	marker.setup(Rect2(5000, 5000, 120, 120))
+	arena.add_child(marker)
+	np._place_at_spawn(asm)
+	_check(asm.global_position.distance_to(marker.position) < 1.0,
+		"新车落在空出生点标记中心")
+	marker.queue_free()
+
 	# ⑧ 摘要与面板冒烟
 	var has_net := false
 	for p in np.players_summary():

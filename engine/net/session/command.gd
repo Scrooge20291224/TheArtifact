@@ -44,6 +44,8 @@ const T_SIGNAL_OVERRIDE := 3
 const T_REPAIR := 4
 const T_BREAK_WRECK := 5
 const T_RESTART := 6
+## 模块开关（信号面板 ⏻）。开/关放在 `semantic`："on" / "off"。
+const T_MODULE_ENABLE := 7
 ## B 类（对接 / 黑客）：协议号先占住，服务端一律回 BAD_CMD。
 ## 等 L6 把"谁有这个权限"想清楚再实现，避免到时候改版本号。
 const T_RESERVED_DOCK := 101
@@ -58,7 +60,7 @@ const BAD_CMD := 5
 
 
 static func is_known(t: int) -> bool:
-	return t >= T_SWITCH_CIWS and t <= T_RESTART
+	return t >= T_SWITCH_CIWS and t <= T_MODULE_ENABLE
 
 
 static func type_name(t: int) -> String:
@@ -69,6 +71,8 @@ static func type_name(t: int) -> String:
 			return "切对空"
 		T_SIGNAL_OVERRIDE:
 			return "面板接线"
+		T_MODULE_ENABLE:
+			return "模块开关"
 		T_REPAIR:
 			return "修复"
 		T_BREAK_WRECK:

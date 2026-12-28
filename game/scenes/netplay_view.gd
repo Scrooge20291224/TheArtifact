@@ -119,7 +119,27 @@ func enter_watch() -> void:
 			a.collision_layer = 0
 			a.collision_mask = 0
 	host.sim.player_assembly = null
+	_rewire_signal_panel()
 	print("[net] 观看模式：本地模拟已冻结，上传自带载具后等房主审批")
+
+
+## 客户端：信号面板的**写路径**改成上行命令（面板一行不改，NETPLAY L5 口径）。
+## 本地影子是冻结体，直接落笔毫无效果——改接线/⏻ 开关必须由服务端真车执行，
+## 再随快照的接线同步（`_sync_overrides`）与模块状态回灌回来。
+func _rewire_signal_panel() -> void:
+	var sig = host.get("_signal")
+	if sig == null:
+		return
+	sig.on_signal_apply = func(uid: int, port: String, src_uid: int, semantic: String) -> void:
+		var seq := NetSession.send_command(Command.make(
+			Command.T_SIGNAL_OVERRIDE, uid, port, src_uid, semantic))
+		host._set_hint("还没连上服务器，改线没生效" if seq < 0
+			else "接线已发出 #%d，等服务器回执" % seq)
+	sig.on_module_enable = func(uid: int, on: bool) -> void:
+		var seq := NetSession.send_command(Command.make(
+			Command.T_MODULE_ENABLE, uid, "", -1, "on" if on else "off"))
+		host._set_hint("还没连上服务器，开关没生效" if seq < 0
+			else "开关已发出 #%d，等服务器回执" % seq)
 
 
 func watch_step(delta: float) -> void:
@@ -225,7 +245,22 @@ func apply_command(slot: int, cmd: Dictionary) -> int:
 			return Command.OK if host._hurt_first_module(asm) else Command.NO_TARGET
 		Command.T_SIGNAL_OVERRIDE:
 			return _apply_signal(asm, cmd)
+		Command.T_MODULE_ENABLE:
+			return _apply_module_enable(asm, cmd)
 	return Command.BAD_CMD
+
+
+## 模块开关命令归属校验：目标模块必须在这台车自己的逻辑树里（与接线同口径）。
+func _apply_module_enable(asm, cmd: Dictionary) -> int:
+	var core = asm.controller_module
+	if core == null:
+		return Command.NOT_OWNED
+	var m = _module_by_uid(int(cmd.get("uid", -1)))
+	if m == null or not is_instance_valid(m.assembly) or m.assembly.signal_source(m) != core:
+		return Command.NO_TARGET
+	var on := String(cmd.get("semantic", "")) != "off"
+	m.assembly.set_module_halted(int(cmd.get("uid", -1)), not on)
+	return Command.OK
 
 
 ## 接线命令归属校验：目标模块与源模块都必须在这台车自己的逻辑树里。
@@ -647,6 +682,7 @@ func _spawn_for(key: String) -> Dictionary:
 	if hi < 0 or hi >= asm.modules.size():
 		hi = 0
 	asm.controller_module = asm.modules[hi]
+	_place_at_spawn(asm)
 	if not host.sim.assemblies.has(asm):
 		host.sim.assemblies.append(asm)
 	if host.sim.player_assembly == null:
@@ -674,6 +710,45 @@ func _spawn_for(key: String) -> Dictionary:
 		veh_name if not veh_name.is_empty() else "出厂链路"])
 	_joined[key] = true  # 进件去重：从现在起这个 key 的重发全部忽略
 	return {"slot": ctrl.slot, "net_id": asm.net_id}
+
+
+## 房主：新车放去玩家出生点——在场上全部 player 出生标记里**随机挑一个
+## 「车心落在那里时不与任何载具/墙/地形重叠」的**（2026-12-29 用户口径）；
+## 全不干净就退第一个候选——宁可挤在出生点，也不回世界原点。
+## 半径按模块最远安装位 + 余量估（圆形近似，够用：出生点本来就是留好的空位）。
+func _place_at_spawn(asm) -> void:
+	var spots: Array = []
+	for n in host.get_children():
+		if not (n is Node2D) or not is_instance_valid(n):
+			continue
+		var t = n.get("tag")
+		if t == null:
+			t = n.get("spawn_tag")
+		if t is String and t == "player":
+			spots.append(n.position)
+	if spots.is_empty():
+		return
+	spots.shuffle()
+	var r := 24.0
+	for m in asm.modules:
+		if is_instance_valid(m):
+			r = maxf(r, (m.local_xform.origin as Vector2).length() + 24.0)
+	var space: PhysicsDirectSpaceState2D = host.get_world_2d().direct_space_state
+	var circle := CircleShape2D.new()
+	circle.radius = r
+	var q := PhysicsShapeQueryParameters2D.new()
+	q.shape = circle
+	q.collision_mask = Types.LAYER_NATURE | Types.LAYER_ARTIFACT | Types.LAYER_TERRAIN
+	q.exclude = [asm.get_rid()]
+	var pos: Vector2 = spots[0]
+	for s in spots:
+		q.transform = Transform2D(0.0, s)
+		if space.intersect_shape(q, 8).is_empty():
+			pos = s
+			break
+	asm.global_position = pos
+	print("[net] 新玩家出生点 (%.0f, %.0f) · 候选 %d · 半径 %.0f" % [
+		pos.x, pos.y, spots.size(), r])
 
 
 ## 房主：手动放行（管理面板按钮）。"" = 成功，否则是给人看的原因。
