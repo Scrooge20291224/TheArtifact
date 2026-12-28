@@ -397,6 +397,10 @@ func _register_request(key: String, payload: PackedByteArray) -> void:
 	req["stats"] = _stats_of(ingested)
 	_pending[key] = req  # 先登记再裁决：_spawn_for 从 _pending 取请求
 	var verdict := HostRules.verdict(req["stats"])
+	if verdict.is_empty() and bool(req.get("violated", false)) \
+			and HostRules.param_mode == "deny":
+		# 数值越界已被钳回边界（稳定性底线），但房主要知情确认这一台
+		verdict = "参数越界（已压回合法区间），等房主确认"
 	if verdict.is_empty():
 		req["auto"] = true
 		print("[net] %s 自带载具「%s」规则放行（%s）" % [
@@ -435,13 +439,23 @@ func _ingest_forged(req: Dictionary) -> Variant:
 			return "锻造件 %s 不是合法 JSON" % String(fname)
 		_rewrite_refs(e, idmap)
 		req["forged"][fname] = e
-	# 第二段：注册（严格验代码引用）
+	# 第二段：数值护栏（防君子不防小人——只碰引擎认识的字段键）。
+	# clamp/deny 都把越界值钳回边界（稳定性底线，物理不许炸）；
+	# 差别在 deny 会记下越界，让请求进待审批由房主确认。off = 不查。
+	var bad := PackedStringArray()
+	if HostRules.param_mode != "off":
+		for fname in req["forged"]:
+			_apply_param_limits(req["forged"][fname], bad)
+	if not bad.is_empty():
+		req["violated"] = true
+		print("[net] 参数越界已钳回：%s" % "；".join(bad))
+	# 第三段：注册（严格验代码引用）
 	for fname in req["forged"]:
 		var err := ModuleDefs.register_runtime(StringName(idmap[String(fname)]),
 			req["forged"][fname])
 		if not err.is_empty():
 			return "锻造件 %s 注册失败：%s" % [String(fname), err]
-	# 第三段：数据引用最终裁决——凑不齐才拒，凑得齐的已经重写到位
+	# 第四段：数据引用最终裁决——凑不齐才拒，凑得齐的已经重写到位
 	for fname in req["forged"]:
 		var err := ModuleDefs.validate_ballistic_refs(req["forged"][fname])
 		if not err.is_empty():
@@ -460,7 +474,50 @@ func _ingest_forged(req: Dictionary) -> Variant:
 		if new_id.is_empty():
 			return "build 引用了没上传的锻造件 %s" % mid.trim_prefix("forged:")
 		m["module"] = new_id
+	# overrides 是对已知模块的参数覆盖，字段全在引擎字段表里——全查
+	if HostRules.param_mode != "off":
+		var before := bad.size()
+		for m in rewritten.get("modules", []):
+			if not (m is Dictionary):
+				continue
+			var ovs = m.get("overrides", {})
+			if ovs is Dictionary and not (ovs as Dictionary).is_empty():
+				_apply_param_limits(ovs, bad)
+		if bad.size() > before:
+			req["violated"] = true
+			print("[net] overrides 参数越界已钳回：%s" % "；".join(
+				bad.slice(before)))
 	return rewritten
+
+
+## 数值护栏：把 target（锻造件条目或 overrides 覆盖段）里**引擎认识的数值键**
+## 钳回合法区间，越界的记进 bad。clamp/deny 模式都钳（稳定性底线：物理不许炸），
+## 区别只在 deny 会把请求推进待审批。不认识的键原样保留——那可能是新模块
+## 自己的参数，服务端没有区间可设。abilities / ability 覆盖段里的同名键
+## （冷却、散布、弹速、激光 dps……）一并管。
+func _apply_param_limits(target: Dictionary, bad: PackedStringArray) -> void:
+	for key in HostRules.PARAM_LIMITS:
+		var lim: Array = HostRules.PARAM_LIMITS[key]
+		var v = target.get(key, null)
+		if not ((v is float or v is int) and not (v is bool)):
+			continue
+		var f := float(v)
+		var c := clampf(f, float(lim[0]), float(lim[1]))
+		if is_equal_approx(f, c):
+			continue
+		bad.append("%s=%s（合法 %s~%s）" % [key, _fmt(f), _fmt(lim[0]), _fmt(lim[1])])
+		target[key] = c
+	for arrkey in ["abilities", "ability"]:
+		var arr = target.get(arrkey, [])
+		if not (arr is Array):
+			continue
+		for a in arr:
+			if a is Dictionary:
+				_apply_param_limits(a, bad)
+
+
+static func _fmt(f: float) -> String:
+	return String.num(f, 4)
 
 
 ## 把条目里的**数据引用**按 idmap 重写成 token id：
@@ -486,11 +543,14 @@ func _rewrite_refs(e: Dictionary, idmap: Dictionary) -> void:
 					a[bk] = idmap[String(v).trim_prefix("forged:")]
 
 
-## 房主：从（重写后的）build 算统计——模块数、总面积、逐模块血量清单。
-## 数据源是**上传的那份 JSON**（经内存注册的 def），不是房主本地的同名件。
+## 房主：从（重写后的）build 算统计——模块数、总面积、总血量、总质量、
+## 逐模块血量清单。数据源是**上传的那份 JSON**（经内存注册的 def），
+## 不是房主本地的同名件。
 func _stats_of(build: Dictionary) -> Dictionary:
 	var n := 0
 	var area := 0.0
+	var hp := 0.0
+	var mass := 0.0
 	var list: Array = []
 	for m in build.get("modules", []):
 		if not (m is Dictionary):
@@ -503,9 +563,11 @@ func _stats_of(build: Dictionary) -> Dictionary:
 			continue
 		n += 1
 		area += def.area()
+		hp += def.hp
+		mass += def.mass
 		if list.size() < 40:
 			list.append({"label": _short_id(def.id), "hp": def.hp})
-	return {"modules": n, "area": area, "list": list}
+	return {"modules": n, "area": area, "hp": hp, "mass": mass, "list": list}
 
 
 static func _short_id(id) -> String:
@@ -513,8 +575,9 @@ static func _short_id(id) -> String:
 
 
 static func _stats_line(stats: Dictionary) -> String:
-	return "%d 模块 · 面积 %.0f" % [int(stats.get("modules", 0)),
-		float(stats.get("area", 0.0))]
+	return "%d 模块 · 面积 %.0f · 血量 %.0f · 质量 %.1f" % [
+		int(stats.get("modules", 0)), float(stats.get("area", 0.0)),
+		float(stats.get("hp", 0.0)), float(stats.get("mass", 0.0))]
 
 
 ## 房主：给 key 对应的客户端烘车并进场。请求里带车就用上传的（锻造件已注册、
@@ -594,7 +657,7 @@ func deny(key: String) -> void:
 	NetSession.send_join_deny(key, "房主拒绝了你的接入请求")
 
 
-## 管理面板：待审批请求摘要 [{key, name, modules, area, list}]
+## 管理面板：待审批请求摘要 [{key, name, modules, area, hp, mass, list}]
 func pending_summary() -> Array:
 	var out: Array = []
 	for key in _pending:
@@ -603,6 +666,9 @@ func pending_summary() -> Array:
 		out.append({"key": String(key), "name": String(req.get("name", "")),
 			"modules": int(st.get("modules", 0)),
 			"area": float(st.get("area", 0.0)),
+			"hp": float(st.get("hp", 0.0)),
+			"mass": float(st.get("mass", 0.0)),
+			"violated": bool(req.get("violated", false)),
 			"list": st.get("list", [])})
 	return out
 

@@ -87,6 +87,24 @@ func _ready() -> void:
 		func(v: float) -> void: HostRules.max_modules = int(v)))
 	rules.add_child(_num("总面积上限(0=不限)", HostRules.max_area, 100000000.0,
 		func(v: float) -> void: HostRules.max_area = v))
+	rules.add_child(_num("总血量上限(0=不限)", HostRules.max_total_hp, 1000000.0,
+		func(v: float) -> void: HostRules.max_total_hp = v))
+	rules.add_child(_num("总质量上限(0=不限)", HostRules.max_total_mass, 100000.0,
+		func(v: float) -> void: HostRules.max_total_mass = v))
+	rules.add_child(_num("锻造件数上限(0=不限)", HostRules.max_forged, 200,
+		func(v: float) -> void: HostRules.max_forged = int(v)))
+	# 参数越界档位：压回（稳定性底线，照常走规则）/ 拒绝（压回后仍进待审批）/
+	# 不查（房主自负）。检查面只有引擎认识的字段键，防君子不防小人。
+	var ob := OptionButton.new()
+	ob.add_item("参数越界=压回")
+	ob.add_item("参数越界=拒绝")
+	ob.add_item("参数越界=不查")
+	ob.selected = {"clamp": 0, "deny": 1, "off": 2}.get(HostRules.param_mode, 0)
+	ob.item_selected.connect(func(i: int) -> void:
+		HostRules.param_mode = ["clamp", "deny", "off"][i]
+		HostRules.save()
+		_refresh_rules_text())
+	rules.add_child(ob)
 	_rule_label = Label.new()
 	col.add_child(_rule_label)
 	_refresh_rules_text()
@@ -160,10 +178,12 @@ func _refresh_reqs() -> void:
 func _request_row(r: Dictionary) -> Control:
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 3)
-	var head := "%s「%s」 · %d 模块 · 面积 %.0f · 来自 %s" % [
+	var head := "%s「%s」 · %d 模块 · 面积 %.0f · 血量 %.0f · 来自 %s%s" % [
 		"载具" if not String(r["name"]).is_empty() else "未命名载具",
 		String(r["name"]) if not String(r["name"]).is_empty() else "出厂申请",
-		int(r["modules"]), float(r["area"]), String(r["key"])]
+		int(r["modules"]), float(r["area"]), float(r.get("hp", 0.0)),
+		String(r["key"]),
+		" · ⚠参数越界已钳回" if bool(r.get("violated", false)) else ""]
 	box.add_child(_row(head))
 	var mods: Array = r.get("list", [])
 	if mods.is_empty():

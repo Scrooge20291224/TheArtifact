@@ -262,6 +262,42 @@ func _t_netplay_view() -> void:
 					bullet_ok = true
 	_check(bullet_ok, "炮的弹种引用随 token 重写并解析到位")
 
+	# ⑥¾ 数值护栏（防君子不防小人，只碰引擎认识的字段键）：
+	# clamp = 越界压回边界照常走规则；deny = 压回后仍进待审批等房主确认
+	HostRules.max_modules = 0
+	var over := {"label": "离谱弹", "hp": 1.0, "ballistic": true,
+		"polygon": [[0, 0], [8, 0], [8, 8], [0, 8]],
+		"explode_radius": 999999.0}
+	var over_build := {"modules": [
+		{"module": "core:hull_track", "role": "hull", "pos": [0, 0], "rot": 0},
+		{"module": "core:m4_fuel", "pos": [0, -32], "rot": 0},
+		{"module": "forged:unit_over", "pos": [0, -64], "rot": 0},
+	]}
+	HostRules.param_mode = "clamp"
+	_feed_join(np, "unit-c6", _join_chunks("离谱弹车", over_build,
+		{"unit_over": over}))
+	var c6: Dictionary = np.join("unit-c6")
+	_check(int(c6.get("slot", -1)) >= 0, "clamp 模式：越界弹压回边界照常进场")
+	var clamped := false
+	for c in arena.sim.controllers:
+		if int(c.slot) != int(c6.get("slot", -1)):
+			continue
+		for m in c.assemblies[0].modules:
+			if String(m.def.id).contains("unit_over"):
+				clamped = absf(float(m.def.explode_radius) - 500.0) < 0.01
+	_check(clamped, "explode_radius 999999 被钳到 500")
+	HostRules.param_mode = "deny"
+	_feed_join(np, "unit-c7", _join_chunks("越界待审车", over_build,
+		{"unit_over": over}))
+	var c7: Dictionary = np.join("unit-c7")
+	_check(int(c7.get("slot", -1)) == -1 and np.pending_summary().size() == 1,
+		"deny 模式：参数越界压回后进待审批等房主确认")
+	var pend_c7: Array = np.pending_summary()
+	_check(bool(pend_c7[0].get("violated", false)) if not pend_c7.is_empty() else false,
+		"待审批请求带越界标记（面板可见）")
+	_check(np.approve("unit-c7").is_empty(), "deny 模式下房主仍可手动放行")
+	HostRules.param_mode = "clamp"
+
 	# ⑦ 命令裁决（跑在规则放行的那台车上，沿用既有口径）
 	var asm = ctrl.assemblies[0]
 	var m = asm.modules[0]
@@ -294,6 +330,10 @@ func _t_netplay_view() -> void:
 	HostRules.default_allow = false
 	HostRules.max_modules = 0
 	HostRules.max_area = 0.0
+	HostRules.max_total_hp = 0.0
+	HostRules.max_total_mass = 0.0
+	HostRules.max_forged = 0
+	HostRules.param_mode = "clamp"
 	NetSession.mode = NetSession.SOLO
 	np.stop()
 	arena.queue_free()
@@ -348,6 +388,19 @@ func _t_host_rules() -> void:
 	HostRules.max_area = 100.0
 	_check(HostRules.verdict({"modules": 1, "area": 100.5}) != "", "总面积超上限被挡")
 	_check(HostRules.verdict({"modules": 1, "area": 100.0}) == "", "总面积正好上限放行")
+	HostRules.max_area = 0.0
+	HostRules.max_total_hp = 500.0
+	_check(HostRules.verdict({"modules": 1, "hp": 500.5}) != "", "总血量超上限被挡")
+	_check(HostRules.verdict({"modules": 1, "hp": 500.0}) == "", "总血量正好上限放行")
+	HostRules.max_total_hp = 0.0
+	HostRules.max_total_mass = 10.0
+	_check(HostRules.verdict({"modules": 1, "mass": 10.1}) != "", "总质量超上限被挡")
+	HostRules.max_total_mass = 0.0
+	HostRules.max_forged = 3
+	_check(HostRules.verdict({"modules": 1, "forged": 4}) != "", "锻造件数超上限被挡")
+	HostRules.max_forged = 0
+	_check(HostRules.PARAM_LIMITS.get("cooldown", [0, 0])[0] > 0.0,
+		"参数区间表：冷却有下限（防 0 冷却死循环）")
 	HostRules.default_allow = keep_allow
 	HostRules.max_modules = keep_mods
 	HostRules.max_area = keep_area
