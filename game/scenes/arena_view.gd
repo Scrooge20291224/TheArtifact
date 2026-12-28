@@ -120,7 +120,7 @@ func _register_actions() -> void:
 		{"id": "game:refuel", "label": "加满燃料（测试）",
 			"default_key": KEY_5, "fn": _act_refuel},
 		{"id": "game:server_panel", "label": "服务端管理面板（联机）",
-			"default_key": KEY_TAB, "fn": _act_server_panel},
+			"default_key": KEY_F6, "fn": _act_server_panel},
 	]
 	for a in _actions:
 		KeybindsScript.register_action(String(a["id"]), String(a["label"]),

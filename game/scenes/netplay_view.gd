@@ -39,6 +39,9 @@ var _log_clients := -1
 var _parts: Dictionary = {}
 ## 服务端：完整待审批请求 key -> {name, build, forged, token, prefab_json, stats, auto}
 var _pending: Dictionary = {}
+## 服务端：已进场客户端 key 集合。进件去重用——客户端每 1s 重发全部分块，
+## 不挡的话会反复重注册（token 递增、锻造件注册表泄漏、重复给车）。
+var _joined: Dictionary = {}
 ## 服务端：进件 token 发号（落盘留档 + 锻造件 id 命名空间用）
 var _token_seq := 0
 ## 服务端：管理面板（start 时建，Tab 开关）
@@ -93,6 +96,7 @@ func stop() -> void:
 	_local_source = null
 	_parts = {}
 	_pending = {}
+	_joined = {}
 	_token_seq = 0
 	_join_state = ""
 	_join_text = ""
@@ -150,6 +154,7 @@ func host_step(delta: float) -> void:
 		_leave(int(e["slot"]))
 		_pending.erase(String(e["key"]))
 		_parts.erase(String(e["key"]))
+		_joined.erase(String(e["key"]))  # 掉线重连要能重新走进件
 	if NetSession.clients.size() != _log_clients:
 		_log_clients = NetSession.clients.size()
 		print("[net] 服务端：客户端 %d" % _log_clients)
@@ -313,7 +318,7 @@ func _client_join(delta: float) -> void:
 		var what := String(BuildFile.selected)
 		_join_state = "waiting"
 		_join_text = ("自带载具「%s」已上传，等待房主审批…" % what) \
-			if not what.is_empty() else "申请进场，等待房主审批…"
+			if not what.is_empty() else "申请进场…"
 
 
 ## 客户端：把自己选的载具打包成进件载荷（build 全文 + 引用到的锻造件定义）。
@@ -346,6 +351,9 @@ func _begin_join() -> void:
 		_join_text = "载具数据超过 %.0fKB，服务端拒收" % [
 			JoinProto.MAX_CHUNKS * JoinProto.CHUNK_MAX / 1024.0]
 		print("[net] %s" % _join_text)
+	else:
+		# 关键：推进状态。停在 "" 会让 _client_join 每帧 return，永远发不出去
+		_join_state = "uploading"
 
 
 # ================================================================ 服务端 · 审批与生成
@@ -377,6 +385,11 @@ func _on_join_frame(key: String, buf: PackedByteArray) -> void:
 ## 房主：进件齐了。注册锻造件进内存 → 算统计 → 过规则：
 ## 放行（自动）标记 auto，客户端第一个心跳到达或已在场就给车；否则进待审批队列。
 func _register_request(key: String, payload: PackedByteArray) -> void:
+	# 客户端每 1s 重发全部分块：已进场或已在待审批队列的，重发一律忽略。
+	if _joined.has(key):
+		return
+	if _pending.has(key):
+		return
 	var parsed = JSON.parse_string(payload.get_string_from_utf8())
 	if not (parsed is Dictionary) or not (parsed.get("forged", {}) is Dictionary):
 		NetSession.send_join_deny(key, "载具数据不是合法 JSON")
@@ -394,6 +407,18 @@ func _register_request(key: String, payload: PackedByteArray) -> void:
 		print("[net] %s 进件被拒：%s" % [key, String(ingested)])
 		return
 	req["prefab_json"] = ingested
+	var b0 = req.get("build", null)
+	if not (b0 is Dictionary and not (b0 as Dictionary).is_empty()) \
+			and (req["forged"] as Dictionary).is_empty():
+		# 零自定义内容：没带车，申请的就是房主出厂链路的车——审批管的是
+		# "注入新内容"的进件，这个没什么可审的，直接上场（0.0.6 行为）。
+		# auto 同样置位：当场没赶上的（心跳未到），join() 兜底也放行
+		req["auto"] = true
+		_pending[key] = req
+		print("[net] %s 申请进场（无自带载具）→ 出厂车直接给" % key)
+		if NetSession.clients.has(key):
+			_spawn_for(key)
+		return
 	req["stats"] = _stats_of(ingested)
 	_pending[key] = req  # 先登记再裁决：_spawn_for 从 _pending 取请求
 	var verdict := HostRules.verdict(req["stats"])
@@ -602,10 +627,15 @@ func _spawn_for(key: String) -> Dictionary:
 				return {"slot": -1}
 		else:
 			prefab = host.factory_net_prefab()
-		var err := JoinStore.save_approved(String(req.get("token", key)),
-			veh_name, req.get("build", null), req.get("forged", {}))
-		if not err.is_empty():
-			push_warning("[join] 留档失败：%s" % err)
+		var b_save = req.get("build", null)
+		var f_save: Dictionary = req.get("forged", {})
+		if (b_save is Dictionary and not (b_save as Dictionary).is_empty()) \
+				or not f_save.is_empty():
+			# temporary 只留档真带数据的批准件；出厂车没东西可存
+			var err := JoinStore.save_approved(String(req.get("token", key)),
+				veh_name, b_save, f_save)
+			if not err.is_empty():
+				push_warning("[join] 留档失败：%s" % err)
 	if prefab.is_empty() or prefab.get("specs", []).is_empty():
 		NetSession.send_join_deny(key, "没有可用的出场车（出厂链路也失败了）")
 		return {"slot": -1}
@@ -637,6 +667,7 @@ func _spawn_for(key: String) -> Dictionary:
 	print("[net] 新玩家 %s → 槽位 %d · 载具 #%d（自带「%s」）" % [
 		key, ctrl.slot, asm.net_id,
 		veh_name if not veh_name.is_empty() else "出厂链路"])
+	_joined[key] = true  # 进件去重：从现在起这个 key 的重发全部忽略
 	return {"slot": ctrl.slot, "net_id": asm.net_id}
 
 

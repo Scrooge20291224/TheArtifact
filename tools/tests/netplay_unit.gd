@@ -177,6 +177,32 @@ func _t_netplay_view() -> void:
 	var joined: Dictionary = np.join("unit-c0")
 	_check(int(joined.get("slot", 0)) == -1, "没有进件的 join 只算心跳不给车")
 
+	# ①½ 无车申请：零自定义内容，不走审批直接出厂车上场（0.0.6 行为）
+	var net_c8 := _net_controllers(arena)
+	_feed_join(np, "unit-c8", _join_chunks("", null, {}))
+	var c8: Dictionary = np.join("unit-c8")
+	_check(int(c8.get("slot", -1)) >= 0 and int(c8.get("net_id", -1)) > 0,
+		"无车申请不进审批，直接出厂车上场")
+	_check(_net_controllers(arena) == net_c8 + 1, "出厂车挂 Network 输入源")
+	_check(np.pending_summary().is_empty(), "无车申请不进待审批队列")
+	# 重发护栏：已在场的 key 再喂进件，不重复注册（token 不递增、不出第二台车）
+	var seq0 := np._token_seq
+	_feed_join(np, "unit-c8", _join_chunks("", null, {}))
+	_check(np._token_seq == seq0 and _net_controllers(arena) == net_c8 + 1,
+		"已在场客户端的重发进件被忽略")
+
+	# ①¾ 客户端发送路径：_begin_join 成功后必须推进到 uploading。曾经停在
+	# 空状态让 _client_join 每帧 return——进件永远发不出去（真机卡死根因）
+	var saved_mode := NetSession.mode
+	NetSession.mode = NetSession.CLIENT
+	np._begin_join()
+	_check(np._join_state == "uploading" \
+			and not (np._join_chunks as Array).is_empty(),
+		"客户端 _begin_join 成功后状态推进到 uploading")
+	NetSession.mode = saved_mode
+	np._join_state = ""
+	np._join_chunks = []
+
 	# ② 默认不放行：进件齐了也先不给车，进待审批队列（带载具名/统计/血量清单）
 	HostRules.default_allow = false
 	var net_before := _net_controllers(arena)
