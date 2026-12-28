@@ -128,6 +128,12 @@ func enter_watch() -> void:
 			a.freeze = true
 			a.collision_layer = 0
 			a.collision_mask = 0
+			# 本地尸体全部改挂**负数保留号段**（2026-12-29 审计）：net_id 是
+			# 每进程独立的 _ready 自增，两端计数器互不相干——本地尸体的正数 id
+			# 与服务端任一实体撞号时，PuppetWorld.apply 会把服务端那台车的
+			# 位姿套到尸体上、还把它取消隐藏（"场上有两辆车"的真根因）。
+			# 服务端 id 恒为正数，负号段永不进快照，撞号从此不可能。
+			a.net_id = -(1 + host.sim.assemblies.find(a))
 	host.sim.player_assembly = null
 	# 本地冻结的玩家车是具尸体：真车由服务端快照的影子呈现，位置也不同
 	# （服务端随机挑了出生点）。不藏掉的话场上有两辆一模一样的车，

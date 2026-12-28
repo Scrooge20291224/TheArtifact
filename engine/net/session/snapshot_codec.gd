@@ -8,7 +8,7 @@ extends RefCounted
 ##   [3..6]   tick（u32）
 ##   [7..8]   实体数（u16）
 ##   每个实体：
-##     id(u16)  pos.x pos.y  rot  vel.x vel.y（全是 f32）  模块数(u8)
+##     id(u16)  pos.x pos.y  rot  vel.x vel.y（全是 f32）  模块数(u16)
 ##     每个模块：
 ##       uid(u32)  hp(f32)  state(u8)
 ##       局部变换 x.x x.y y.x y.y o.x o.y（6 × f32）
@@ -26,7 +26,9 @@ const MAGIC_S := 83
 ## 3：末尾追加快照型特效表（爆炸圈 / 激光束）
 ## 4：每个实体后面追加"输入槽接线覆盖"表——客户端面板要看的是**服务端真实接线**
 ## 5：每个模块末尾追加 halted(u8)——模块开关（⏻）是命令执行后的服务端真值
-const VERSION := 5
+## 6：模块数 u8→u16——规则面板允许模块数上限 10000，u8 的 255 会**静默截断**
+##    大车的模块表（编解码各丢各的半张清单，还不报错）
+const VERSION := 6
 ## 一帧最多这么多实体：UDP 单个数据报有上限，超了会被拆包/丢弃。
 const MAX_ENTITIES := 200
 const MAX_DEF_LEN := 24
@@ -55,7 +57,7 @@ static func encode(snap: Dictionary, tick: int) -> PackedByteArray:
 		sp.put_float(vel.x)
 		sp.put_float(vel.y)
 		var mods: Array = e["modules"]
-		sp.put_8(mods.size() & 0xFF)
+		sp.put_u16(mods.size())
 		for m in mods:
 			sp.put_u32(int(m["uid"]))
 			sp.put_float(float(m["hp"]))
@@ -133,7 +135,7 @@ static func decode(buf: PackedByteArray) -> Dictionary:
 	var bodies: Array = []
 	for i in n:
 		# 包被截断就地停：已经解出来的部分照样能用（下一帧会补全）
-		if sp.get_available_bytes() < 23:
+		if sp.get_available_bytes() < 24:
 			break
 		var e := {}
 		e["id"] = int(sp.get_u16())
@@ -142,10 +144,11 @@ static func decode(buf: PackedByteArray) -> Dictionary:
 		var rot := sp.get_float()
 		var vx := sp.get_float()
 		var vy := sp.get_float()
-		var nmods := int(sp.get_8())
+		var nmods := int(sp.get_u16())
 		var mods: Array = []
 		for j in nmods:
-			if sp.get_available_bytes() < 36:
+			# 最少 35 字节：uid4 + hp4 + state1 + 变换24 + def长1 + halted1
+			if sp.get_available_bytes() < 35:
 				break
 			var sm := {}
 			sm["uid"] = int(sp.get_u32())

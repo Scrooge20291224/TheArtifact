@@ -54,7 +54,8 @@ static func encode_req(total: int, index: int, payload: PackedByteArray) -> Pack
 
 ## buf 是整个 UDP 包（含魔数头）。解析失败返回 {"ok": false}。
 static func decode_req(buf: PackedByteArray) -> Dictionary:
-	if buf.size() < 6 or int(buf[0]) != MAGIC_A or int(buf[1]) != MAGIC_J \
+	# 帧头 3 + 总块数 2 + 块序号 2 = 至少 7 字节（少一字节 decode_u16 就越界读 0）
+	if buf.size() < 7 or int(buf[0]) != MAGIC_A or int(buf[1]) != MAGIC_J \
 			or int(buf[2]) != T_REQ:
 		return {"ok": false}
 	var total := int(buf.decode_u16(3))
@@ -76,7 +77,8 @@ static func encode_deny(reason: String) -> PackedByteArray:
 
 ## buf 是整个 UDP 包（含魔数头）。
 static func decode_deny(buf: PackedByteArray) -> Dictionary:
-	if buf.size() < 4 or int(buf[0]) != MAGIC_A or int(buf[1]) != MAGIC_J \
+	# 帧头 3 + 长度 2 = 至少 5 字节
+	if buf.size() < 5 or int(buf[0]) != MAGIC_A or int(buf[1]) != MAGIC_J \
 			or int(buf[2]) != T_DENY:
 		return {"ok": false}
 	var n := int(buf.decode_u16(3))

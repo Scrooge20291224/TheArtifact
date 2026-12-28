@@ -52,6 +52,7 @@ func _ready() -> void:
 	await _t_codecs()
 	_t_buffer()
 	await _t_puppet()
+	await _t_watch_ids()
 	await _t_join_proto()
 	_t_host_rules()
 	_t_register_strict()
@@ -104,6 +105,25 @@ func _t_codecs() -> void:
 	var b: Dictionary = ds["bodies"][0]
 	_check(int(b["id"]) == 7 and (b["pos"] as Vector2).distance_to(Vector2(12.5, -3.0)) < 0.01,
 		"快照编解码往返（位姿与模块）")
+	# v6：模块数 u16——规则上限允许 10000 模块，u8 的 255 会静默截断
+	var big_mods: Array = []
+	for i in 300:
+		big_mods.append({"uid": 1000 + i, "hp": 10.0, "state": 0})
+	var big := {"bodies": [{"id": 1, "pos": Vector2.ZERO, "rot": 0.0,
+		"vel": Vector2.ZERO, "modules": big_mods, "ov": []}], "effects": []}
+	var db := SnapshotCodec.decode(SnapshotCodec.encode(big, 1))
+	_check(not (db["bodies"] as Array).is_empty()
+		and int((db["bodies"][0]["modules"] as Array).size()) == 300,
+		"快照模块数超 255 不截断（u16）")
+	# 进件帧头边界：帧头3+总块数2+块序号2=7，6 字节必须整包拒收（不越界读）
+	_check(not bool(JoinProto.decode_req(
+		PackedByteArray([65, 74, 1, 1, 0, 0]))["ok"]), "进件 REQ 缺字节包拒收")
+	# DENY 同理：帧头3+长度2=5，4 字节拒收；5 字节合法（空原因）
+	_check(not bool(JoinProto.decode_deny(
+		PackedByteArray([65, 74, 2, 0]))["ok"]), "进件 DENY 缺字节包拒收")
+	var deny_ok := JoinProto.decode_deny(PackedByteArray([65, 74, 2, 0, 0]))
+	_check(bool(deny_ok["ok"]) and String(deny_ok["reason"]).is_empty(),
+		"进件 DENY 空原因往返")
 
 
 func _t_buffer() -> void:
@@ -159,6 +179,56 @@ func _t_puppet() -> void:
 			proxy = a
 	_check(proxy != null and proxy.freeze and proxy.collision_layer == 0,
 		"PuppetWorld 为未知 net_id 建只读影子体")
+	arena.queue_free()
+
+
+## 客户端进观看模式后，本地冻结尸体必须改挂**负数** net_id（2026-12-29 审计）：
+## net_id 是每进程独立自增，两端撞号时 PuppetWorld.apply 会把服务端实体套到
+## 尸体上并把它取消隐藏——"场上有两辆车"的真根因。服务端 id 恒为正，负号段
+## 永不进快照，撞号从此不可能。
+func _t_watch_ids() -> void:
+	var arena = ArenaScene.instantiate()
+	add_child(arena)
+	for _i in 20:
+		await get_tree().physics_frame
+	if arena.sim == null:
+		_check(false, "观看模式测试建出 sim")
+		arena.queue_free()
+		return
+	var specs: Array = arena.net_player_prefab()["specs"]
+	var corpse = arena.sim.bake.spawn_component(specs)
+	if corpse == null:
+		_check(false, "观看模式测试车造出来")
+		arena.queue_free()
+		return
+	arena.sim.assemblies.append(corpse)
+	NetSession.mode = NetSession.CLIENT
+	var np := NetplayViewScript.new()
+	np.setup(arena)
+	np.enter_watch()
+	var all_negative := true
+	for a in arena.sim.assemblies:
+		all_negative = all_negative and is_instance_valid(a) and int(a.net_id) < 0
+	_check(all_negative, "进观看模式：本地尸体全部改挂负数 net_id")
+	# 撞号场景：快照带一个 id 恰好等于尸体旧号（≥1）的实体——绝不能套到尸体上。
+	# 模块表带真实 def id，影子体才烘得出来。
+	var old_id := 1
+	var snap := {"bodies": [{"id": old_id, "pos": Vector2(777, 888), "rot": 0.0,
+		"vel": Vector2.ZERO,
+		"modules": [{"uid": 50001, "hp": 30.0, "state": 0,
+			"def": String(corpse.modules[0].def.id),
+			"xf": corpse.modules[0].local_xform, "h": false}],
+		"ov": []}], "effects": []}
+	PuppetWorld.apply(arena, snap)
+	var proxy = null
+	for a in arena.sim.assemblies:
+		if int(a.net_id) == old_id:
+			proxy = a
+	_check(proxy != null and proxy != corpse and proxy.freeze
+		and int(proxy.modules[0].uid) == 50001,
+		"服务端同号实体建影子体，不套本地尸体")
+	NetSession.mode = NetSession.SOLO
+	NetSession.stop()
 	arena.queue_free()
 
 
