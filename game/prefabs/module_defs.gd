@@ -333,7 +333,7 @@ static func _ability_type(ab) -> StringName:
 
 ## 能力类型注册表：JSON 的 `type` 在这里落到具体的 ModuleAbility 子类。
 ## 加一种新能力 = 这里多一行；能力的字段不用登记，直接写 JSON 就会 set 进去。
-static func _new_ability(t: StringName):
+static func _new_ability(t: StringName, quiet := false):
 	match t:
 		&"turret_ai":
 			return Abilities.TurretAI.new()
@@ -395,8 +395,16 @@ static func _new_ability(t: StringName):
 			return Abilities.Oscillate.new()
 		&"learning_ai":
 			return Abilities.LearningAI.new()
-	push_error("[module] 未知能力类型 type=%s（已跳过）" % String(t))
+	if not quiet:
+		push_error("[module] 未知能力类型 type=%s（已跳过）" % String(t))
 	return null
+
+
+## 这个能力类型字符串在本机代码里落得到类吗？（联机进件的严格校验用）
+## 代码是引擎的一部分，不同步：客户端带了服务端没有的 ability mod，
+## 服务端只能"认不出 → 拒绝"，绝不能静默跳过让一台缺能力的车进场。
+static func ability_known(t: StringName) -> bool:
+	return _new_ability(t, true) != null
 
 
 ## 能力参数：键名即能力字段名，有就写、没有就跳过。
@@ -606,9 +614,35 @@ static func reload() -> void:
 	_ensure()
 
 
+## 联机进件（2026-12-28）：把**客户端上传**的锻造件条目直接注册进运行时注册表。
+## 不落盘、不覆盖已有 id——房主据此在内存里烘出客户端自带的车；
+## 落盘留档是另一条路（JoinStore，只批准才写）。返回 "" = 成功，否则是原因。
+static func register_runtime(id: StringName, entry: Dictionary) -> String:
+	_ensure()
+	var sid := String(id)
+	if sid.is_empty():
+		return "id 为空"
+	if _db.has(id):
+		return "id=%s 已被占用" % sid
+	var e := flatten(entry)
+	e["id"] = id
+	if String(e.get("label", "")).is_empty():
+		e["label"] = sid.trim_prefix(FORGED_PREFIX)
+	# 严格模式：能力代码 / 弹种 / 材质引用认不出就整条拒——客户端带 mod 的
+	# 零件不会"缺能力进场"，而是拿回一句看得懂的拒绝原因。
+	var err := _validate(e, true)
+	if not err.is_empty():
+		return err
+	_db[id] = e
+	return ""
+
+
 ## 只校验"字段化填不出来"的必要结构：形状、材质、底盘、能力类型、性能曲线。
 ## 其余字段要么由通用写入兜住，要么写错了也只是没人读——不在这里拦。
-static func _validate(e: Dictionary) -> String:
+## `strict` = 联机进件模式：**代码与弹药引用也必须认得出**。本机内容靠
+## push_error 容错（自己的机器，代码和数据总是一套），别人的机器上传来的
+## 数据必须整条验过——认不出的代码引用不是"跳过"，是"拒绝"。
+static func _validate(e: Dictionary, strict := false) -> String:
 	# base 继承的条目本身可以只写差异（比如只换颜色），形状由底座提供。
 	if not e.has("base") and _poly(e.get("polygon", [])).size() < 3:
 		return "polygon 少于 3 点"
@@ -630,4 +664,31 @@ static func _validate(e: Dictionary) -> String:
 				return "abilities 里有不是对象的条目"
 			if String(a.get("type", "")).is_empty():
 				return "abilities 里有条目缺 type"
+			if strict:
+				var err := _validate_refs(a)
+				if not err.is_empty():
+					return err
+	# `ability` 覆盖段：type 选目标（认不出=无操作），strict 下弹种引用也要验
+	var patches = e.get("ability", [])
+	if strict and patches is Array:
+		for p in patches:
+			if not (p is Dictionary):
+				continue
+			var err := _validate_refs(p)
+			if not err.is_empty():
+				return err
+	return ""
+
+
+## 严格校验一条能力参数字典：type 必须落得到代码注册表，
+## 弹种引用必须是已登记的抛射体。返回 "" = 全认得出。
+static func _validate_refs(a: Dictionary) -> String:
+	var t := StringName(String(a.get("type", "")))
+	if not t.is_empty() and not ability_known(t):
+		return "能力代码 type=%s 本机不认识（客户端 mod 与服务端不同版）" % String(t)
+	for key in ["bullet", "bullet_def", "payload", "bullet_aa", "bullet_direct", "bullet_air"]:
+		var v = a.get(key, null)
+		if v is String and not String(v).is_empty() \
+				and not is_ballistic(StringName(v)):
+			return "弹种 %s=%s 没登记或不是抛射体" % [key, String(v)]
 	return ""

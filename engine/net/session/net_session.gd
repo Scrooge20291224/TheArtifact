@@ -15,6 +15,7 @@ const SnapshotCodec = preload("res://engine/net/session/snapshot_codec.gd")
 const Command = preload("res://engine/net/session/command.gd")
 const CommandOutbox = preload("res://engine/net/session/command_outbox.gd")
 const CommandInbox = preload("res://engine/net/session/command_inbox.gd")
+const JoinProto = preload("res://engine/net/session/join_proto.gd")
 
 const SOLO := 0
 const HOST := 1
@@ -39,6 +40,9 @@ static var clients := {}
 ## 归属是**会话层**的事（加入 / 选车），传输层不猜：回调返回 {slot, net_id}，
 ## 返回 {slot: -1} 表示"现在没有车"——命令会被拒，客户端面板为空。
 static var on_arrival: Callable = Callable()
+## 服务端：收到客户端自带载具的进件分块（2026-12-28）。
+## 回调拿 (key, 整个 UDP 包)，由上层用 JoinProto 解块重装——传输层不懂载具。
+static var on_join_frame: Callable = Callable()
 ## 服务端：所有远端玩家的输入收件箱（slot -> 最新帧），hub 的 Network 源直接读它
 static var input_inbox = InputInbox.new()
 ## 服务端：本帧解出来的命令，等上层执行 [{key, slot, cmd}]
@@ -76,6 +80,10 @@ static var tx_commands := 0
 static var rx_acks := 0
 static var last_ack_seq := 0
 static var last_ack_code := -1
+## 客户端：房主拒绝接入的原因（2026-12-28）。空 = 没被拒（等审批/已放行）。
+static var join_denied := ""
+## 服务端：收到的进件分块包数（统计）
+static var rx_joins := 0
 
 
 static func mode_name() -> String:
@@ -144,6 +152,9 @@ static func stop() -> void:
 	rx_acks = 0
 	last_ack_seq = 0
 	last_ack_code = -1
+	join_denied = ""
+	rx_joins = 0
+	on_join_frame = Callable()
 	last_snapshot_bytes = 0
 	_send_accum = 0.0
 	_snapshot_tick = 0
@@ -189,6 +200,11 @@ static func poll_server(delta: float) -> int:
 		elif buf[0] == Command.MAGIC_A and buf[1] == Command.MAGIC_C:
 			rx_commands += 1
 			_accept_command(key, buf)
+		elif buf[0] == JoinProto.MAGIC_A and buf[1] == JoinProto.MAGIC_J:
+			# 客户端自带载具的进件分块：交给上层重装（传输层只认路，不认车）
+			rx_joins += 1
+			if on_join_frame.is_valid():
+				on_join_frame.call(key, buf)
 	for k in clients.keys():
 		if now - int(clients[k]["seen"]) > int(TIMEOUT * 1000.0):
 			# 掉线：把槽位交回上层，由它回收那台车（传输层不认识车）
@@ -264,6 +280,29 @@ static func send_hello(key: String, slot: int, net_id: int) -> void:
 	peer.put_packet(Command.encode_hello(slot, net_id))
 
 
+## 客户端 → 服务端：自带载具的进件分块**整包重发**（应用层重试补 UDP 不可靠）。
+## 返回发出的块数；没连上（没有 socket）返回 0。
+static func send_join_chunks(chunks: Array) -> int:
+	if mode != CLIENT or peer == null or chunks.is_empty():
+		return 0
+	var sent := 0
+	for i in chunks.size():
+		if peer.put_packet(JoinProto.encode_req(chunks.size(), i, chunks[i])) == OK:
+			sent += 1
+	return sent
+
+
+## 服务端 → 客户端：拒绝接入，带一句给人看的原因。放行走 hello，不发专门的帧。
+static func send_join_deny(key: String, reason: String) -> void:
+	if mode != HOST or peer == null:
+		return
+	var c = clients.get(key)
+	if c == null:
+		return
+	peer.set_dest_address(String(c["ip"]), int(c["port"]))
+	peer.put_packet(JoinProto.encode_deny(reason))
+
+
 ## 客户端：把一条命令交给链路（seq 由 `CommandOutbox` 发号）。
 ## 还没连上（没有 socket）时返回 -1 且不入队：排队等连接只会让上线瞬间刷一串旧操作。
 static func send_command(cmd: Dictionary) -> int:
@@ -330,6 +369,11 @@ static func poll_client(delta: float, frame: InputFrame = null) -> bool:
 			if hh["ok"]:
 				my_slot = int(hh["slot"])
 				my_net_id = int(hh["net_id"])
+		elif buf[0] == JoinProto.MAGIC_A and buf[1] == JoinProto.MAGIC_J:
+			# 房主拒绝接入：记下原因，客户端停止重发（放行走 hello，不经过这里）
+			var d := JoinProto.decode_deny(buf)
+			if d["ok"]:
+				join_denied = String(d["reason"])
 	# 心跳 + 占位：服务端靠它认识"我在这个地址"
 	_input_accum += delta
 	if _input_accum >= 1.0 / SEND_HZ:

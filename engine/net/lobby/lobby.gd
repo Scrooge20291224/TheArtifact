@@ -19,6 +19,8 @@ const ContentResolver = preload("res://game/framework/content_resolver.gd")
 ## 装配台产物（`data/builds/<名字>.json`）：进场景前在这里过一道校验（DESIGN §23.9）
 const BuildFile = preload("res://game/prefabs/build_file.gd")
 const GameSession = preload("res://game/scenes/game_session.gd")
+## 客户端自带载具的临时缓存：大厅也可能被命令行直进，同样做启动清空
+const JoinStore = preload("res://engine/net/session/join_store.gd")
 const ARENA := "res://game/scenes/arena_view.tscn"
 const MENU_SCENE := "res://game/scenes/main_menu.tscn"
 ## 只为了调它的 static `reset_campaign()`（重置战役进度）
@@ -40,6 +42,7 @@ var _build_pick: OptionButton
 
 
 func _ready() -> void:
+	JoinStore.clear_all()
 	var col := VBoxContainer.new()
 	col.set_anchors_preset(Control.PRESET_CENTER)
 	col.grow_horizontal = Control.GROW_DIRECTION_BOTH

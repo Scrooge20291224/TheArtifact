@@ -119,6 +119,8 @@ func _register_actions() -> void:
 			"default_key": HIJACK_KEY, "fn": null},
 		{"id": "game:refuel", "label": "加满燃料（测试）",
 			"default_key": KEY_5, "fn": _act_refuel},
+		{"id": "game:server_panel", "label": "服务端管理面板（联机）",
+			"default_key": KEY_TAB, "fn": _act_server_panel},
 	]
 	for a in _actions:
 		KeybindsScript.register_action(String(a["id"]), String(a["label"]),
@@ -147,6 +149,19 @@ func _act_refuel() -> void:
 	if is_instance_valid(sim.player_assembly):
 		sim.player_assembly.refuel()
 		_hint = "燃料已加满"
+
+
+## 服务端管理面板（2026-12-28）：房主在局内审批客户端自带载具 / 配置放行规则。
+## 面板本体由 netplay_view.start() 在房主角色下创建；这里只做开关派发。
+func _act_server_panel() -> void:
+	if _netplay == null:
+		return
+	if NetSessionScript.mode != NetSessionScript.HOST:
+		_set_hint("只有房主可以打开服务端管理面板")
+		return
+	_netplay.toggle_panel()
+
+
 ## 电子战可视化层（入侵链路 / 拔河条），只读 `sim.duels`。
 var _ew = null
 ## 右键多选的"下一拳打谁"集合（0.0.6 `hijack_sel`，黄框）：
@@ -586,6 +601,18 @@ func net_player_prefab() -> Dictionary:
 	var prefab: Dictionary = _selected_build_prefab()
 	if prefab.is_empty():
 		prefab = _level_player_prefab()
+	if prefab.is_empty():
+		prefab = _campaign_prefab()
+	if prefab.is_empty():
+		prefab = VehiclePrefabsScript.get_prefab(
+			PLAYER_VEHICLE, TypesScript.Faction.PLAYER)
+	return prefab
+
+
+## 联机客户端**没带载具**时的出场车（2026-12-28）：关卡点名 → 战役编队 → 出厂模板。
+## 刻意不吃房主自己在入口选的车——那是房主的车，不该静默套给每个空手进来的客户端。
+func factory_net_prefab() -> Dictionary:
+	var prefab: Dictionary = _level_player_prefab()
 	if prefab.is_empty():
 		prefab = _campaign_prefab()
 	if prefab.is_empty():

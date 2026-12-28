@@ -150,6 +150,16 @@ static func load_build(name: String, faction: int = Types.Faction.PLAYER) -> Dic
 		push_error("[build] %s 不可用：%s" % [rel_path(name), err])
 		return {}
 	var parsed = JSON.parse_string(ContentResolver.read_text(rel_path(name)))
+	return from_parsed(parsed, faction)
+
+
+## 字典直载（2026-12-28 联机进件用）：与 load_build 同一套排序 / 装配 / 车体提位
+## 逻辑，只是数据来源不是本机文件，而是**客户端上传的那份 JSON**。
+## 解析失败 / 没有车体照样返回 {}（调用方据此拒绝这个请求）。
+static func from_parsed(parsed, faction: int = Types.Faction.PLAYER,
+		origin := "（上传数据）") -> Dictionary:
+	if not (parsed is Dictionary):
+		return {}
 	var mods: Array = parsed.get("modules", [])
 	# 车体排第一位：控制器、输入组、镜头都挂在 `modules[0]` 上，prefab 那条路也是这么排的，
 	# 两条路共用下游代码，不能在两处用两种下标约定。
@@ -176,7 +186,7 @@ static func load_build(name: String, faction: int = Types.Faction.PLAYER) -> Dic
 		var def: ModuleDef = ModuleDefsScript.get_module(
 			StringName(String(m.get("module", ""))), m.get("overrides", {}), faction, _mirror_of(m))
 		if def == null:
-			push_error("[build] %s 的模块造不出来，整台车跳过" % rel_path(name))
+			push_error("[build] %s 的模块造不出来，整台车跳过" % origin)
 			return {}
 		var pos := Vector2(float(m["pos"][0]), float(m["pos"][1]))
 		var rot := deg_to_rad(float(m.get("rot", 0.0)))
@@ -195,7 +205,7 @@ static func load_build(name: String, faction: int = Types.Faction.PLAYER) -> Dic
 		specs.append({"def": def, "xform": Transform2D(rot, pos), "faction": faction,
 			"mate": mate_out})
 	if out_hull < 0:
-		push_error("[build] %s 没有车体（role=hull），整台车跳过" % rel_path(name))
+		push_error("[build] %s 没有车体（role=hull），整台车跳过" % origin)
 		return {}
 	var hull_def: ModuleDef = specs[out_hull]["def"]
 	return {

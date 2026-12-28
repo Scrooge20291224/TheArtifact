@@ -3,7 +3,8 @@ extends "res://tools/tests/test_kit.gd"
 ## 【测试工装 · 不属于引擎】v0.0.5 联机栈回归（从 0.0.6 搬运后适配新分层）。
 ##
 ## 覆盖：内容同步协议、命令/快照编解码、插值缓冲、PuppetWorld 捕获/套用/影子体、
-## NetplayView 的 join / 命令裁决 / 客户端按键 / 快照广播、联机入口与内容主机组件。
+## NetplayView 的 join / 命令裁决 / 客户端按键 / 快照广播、联机入口与内容主机组件、
+## 自带载具进件（协议 / 房主规则 / 临时缓存 / 审批 / 锻造件内存注册 / 管理面板）。
 ##
 ## 用法：godot --headless --path . res://tools/tests/netplay_unit.tscn
 
@@ -21,6 +22,22 @@ const ArenaScene = preload("res://game/scenes/arena_view.tscn")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const ContentManifest = preload("res://game/framework/content_manifest.gd")
 const LobbyScene = preload("res://engine/net/lobby/lobby.tscn")
+const JoinProto = preload("res://engine/net/session/join_proto.gd")
+const HostRules = preload("res://engine/net/session/host_rules.gd")
+const JoinStore = preload("res://engine/net/session/join_store.gd")
+const ContentCache = preload("res://engine/net/content/content_cache.gd")
+const ServerPanelScript = preload("res://engine/view/hud/server_panel.gd")
+
+## 测试车：车体 + 油箱（与 stage55_light.json 同款最小配置）
+const TEST_BUILD := {
+	"modules": [
+		{"module": "core:hull_track", "role": "hull", "pos": [0, 0], "rot": 0},
+		{"module": "core:m4_fuel", "pos": [0, -32], "rot": 0},
+	],
+}
+## 测试锻造件：合法的最小条目（polygon ≥ 3 点）
+const FORGED_DEF := {"label": "测试装甲", "hp": 55.0,
+	"polygon": [[0, 0], [16, 0], [16, 16], [0, 16]]}
 
 
 func _ready() -> void:
@@ -28,13 +45,21 @@ func _ready() -> void:
 	NetSession.stop()
 	ContentResolver.set_level_file("")
 	ContentResolver.set_session_root("")
+	# 落盘全部引到隔离目录，测完清掉——不碰真实内容根
+	ContentCache._root = "user://unit_join_cache"
 	await _t_protocol()
 	await _t_codecs()
 	_t_buffer()
 	await _t_puppet()
+	await _t_join_proto()
+	_t_host_rules()
+	_t_register_strict()
+	await _t_join_store()
 	await _t_netplay_view()
 	_t_entries()
 	NetSession.stop()
+	JoinStore.clear_all()
+	ContentCache._root = ""
 	await _finish()
 
 
@@ -147,21 +172,72 @@ func _t_netplay_view() -> void:
 	var np := NetplayViewScript.new()
 	np.setup(arena)
 	NetSession.mode = NetSession.HOST
-	var joined: Dictionary = np.join("unit-client")
-	_check(int(joined.get("slot", -1)) >= 0 and int(joined.get("net_id", -1)) > 0,
-		"服务端 join 分配槽位与 net_id")
+
+	# ① 没有进件的 join：只算心跳，绝不白给车
+	var joined: Dictionary = np.join("unit-c0")
+	_check(int(joined.get("slot", 0)) == -1, "没有进件的 join 只算心跳不给车")
+
+	# ② 默认不放行：进件齐了也先不给车，进待审批队列（带载具名/统计/血量清单）
+	HostRules.default_allow = false
+	var net_before := _net_controllers(arena)
+	_feed_join(np, "unit-c1", _join_chunks("带件车",
+		_forged_build(), {"unit_armor_a": FORGED_DEF}))
+	joined = np.join("unit-c1")
+	_check(int(joined.get("slot", 0)) == -1, "默认不放行：进件齐了也先不给车")
+	var pend: Array = np.pending_summary()
+	_check(pend.size() == 1 and String(pend[0]["name"]) == "带件车"
+		and int(pend[0]["modules"]) == 2 and float(pend[0]["area"]) > 0.0,
+		"待审批队列登记载具名/模块数/总面积")
+	_check(not (pend[0]["list"] as Array).is_empty(), "待审批带逐模块血量清单")
+
+	# ③ 房主手动放行：锻造件注册进内存、build 的锻造 id 已重写，当场烘车进场
+	var err := np.approve("unit-c1")
+	_check(err.is_empty(), "房主手动放行成功")
+	_check(_net_controllers(arena) == net_before + 1, "放行后挂上 Network 输入源的控制器")
+	var forged_ok := false
+	for c in arena.sim.controllers:
+		if c.source is InputSources.Network and not c.assemblies.is_empty():
+			for m in c.assemblies[0].modules:
+				if String(m.def.id).contains("unit_armor_a"):
+					forged_ok = true
+	_check(forged_ok, "上传的锻造件经内存注册烘进了车")
+	_check(np.pending_summary().is_empty(), "放行后请求出队")
+	_check(_temp_count(JoinStore.BUILD_TEMP) >= 1, "批准的 build 落盘 temporary")
+	_check(_temp_count(JoinStore.FORGED_TEMP) >= 1, "批准的锻造件逐个落盘 temporary")
+
+	# ④ 拒绝路径：房主点拒绝，请求出队（客户端会收到 DENY 帧）
+	_feed_join(np, "unit-c2", _join_chunks("拒收车", TEST_BUILD, {}))
+	_check(np.pending_summary().size() == 1, "第二辆车照常进队")
+	np.deny("unit-c2")
+	_check(np.pending_summary().is_empty(), "拒绝后请求出队")
+
+	# ⑤ 规则自动放行：默认放行 + 上限内 → join 当场给车
+	HostRules.default_allow = true
+	HostRules.max_modules = 2
+	_feed_join(np, "unit-c3", _join_chunks("自动车", TEST_BUILD, {}))
+	var auto: Dictionary = np.join("unit-c3")
+	_check(int(auto.get("slot", -1)) >= 0 and int(auto.get("net_id", -1)) > 0,
+		"规则放行：join 分配槽位与 net_id")
 	var ctrl = null
 	for c in arena.sim.controllers:
-		if int(c.slot) == int(joined["slot"]):
+		if int(c.slot) == int(auto["slot"]):
 			ctrl = c
-	_check(ctrl != null and ctrl.source is InputSources.Network,
-		"新玩家挂 Network 输入源")
+	_check(ctrl != null and ctrl.source is InputSources.Network, "新玩家挂 Network 输入源")
+
+	# ⑥ 上限挡下：规则放行开着，超限照样进待审批
+	HostRules.max_modules = 1
+	_feed_join(np, "unit-c4", _join_chunks("超限车", TEST_BUILD, {}))
+	joined = np.join("unit-c4")
+	_check(int(joined.get("slot", 0)) == -1 and np.pending_summary().size() == 1,
+		"模块数超上限：自动放行也被挡进待审批")
+	np.deny("unit-c4")
+
+	# ⑦ 命令裁决（跑在规则放行的那台车上，沿用既有口径）
 	var asm = ctrl.assemblies[0]
 	var m = asm.modules[0]
-	# T_REPAIR 只修 WRECK：先把它打成残骸再验裁决与执行
 	arena.sim.lifecycle.damage(asm, m, float(m.hp) + 1.0)
 	var cmd := Command.make(Command.T_REPAIR, m.uid)
-	_check(np.apply_command(int(joined["slot"]), cmd) == Command.OK,
+	_check(np.apply_command(int(auto["slot"]), cmd) == Command.OK,
 		"服务端命令裁决 T_REPAIR 放行")
 	_check(np.apply_command(9999, cmd) == Command.NO_VEHICLE, "未知槽位命令被拒")
 	var key_ev := InputEventKey.new()
@@ -169,9 +245,159 @@ func _t_netplay_view() -> void:
 	key_ev.pressed = true
 	NetSession.mode = NetSession.CLIENT
 	_check(np.client_key(key_ev), "客户端 A 类按键转命令")
+
+	# ⑧ 摘要与面板冒烟
+	var has_net := false
+	for p in np.players_summary():
+		has_net = has_net or not bool(p["local"])
+	_check(has_net, "在玩玩家摘要含客户端（local=false）")
+	var sp := ServerPanelScript.new()
+	sp.npv = np
+	add_child(sp)
+	sp.toggle()
+	_check(sp.visible, "服务端管理面板可开")
+	sp.toggle()
+	_check(not sp.visible, "服务端管理面板可关")
+	sp.queue_free()
+
+	# 还原全局规则，别污染别的用例
+	HostRules.default_allow = false
+	HostRules.max_modules = 0
+	HostRules.max_area = 0.0
 	NetSession.mode = NetSession.SOLO
 	np.stop()
 	arena.queue_free()
+
+
+# ---------------------------------------------------------------- 进件链路用例
+
+func _t_join_proto() -> void:
+	# 含中文的载荷，块边界大概率切在 UTF-8 字符中间，重装必须还原原文
+	var text := "甲乙丙丁・join-payload".repeat(120)
+	var chunks: Array = JoinProto.split_payload(text)
+	_check(chunks.size() > 1, "进件协议载荷分块（避开 MTU）")
+	var reassembled := PackedByteArray()
+	var ok := true
+	for i in chunks.size():
+		var d: Dictionary = JoinProto.decode_req(
+			JoinProto.encode_req(chunks.size(), i, chunks[i]))
+		ok = ok and bool(d.get("ok", false)) and int(d.get("index", -1)) == i
+		reassembled.append_array(d.get("payload", PackedByteArray()))
+	_check(ok, "进件 REQ 帧逐块往返")
+	_check(reassembled.get_string_from_utf8() == text, "进件分块重装还原原文")
+	var deny := JoinProto.decode_deny(JoinProto.encode_deny("载具太大"))
+	_check(bool(deny.get("ok", false)) and String(deny["reason"]) == "载具太大",
+		"进件 DENY 帧往返")
+	_check(not bool(JoinProto.decode_req(
+		PackedByteArray([1, 2, 3, 4, 5, 6, 7])).get("ok", false)), "进件坏魔数拒收")
+	_check(not bool(JoinProto.decode_deny(
+		PackedByteArray([JoinProto.MAGIC_A, JoinProto.MAGIC_J, 9]))
+		.get("ok", false)), "进件 DENY 坏类型拒收")
+	_check(JoinProto.split_payload(
+		"x".repeat(JoinProto.MAX_CHUNKS * JoinProto.CHUNK_MAX + 1)).is_empty(),
+		"超上限载荷拒切（调用方别再发）")
+
+
+func _t_host_rules() -> void:
+	# 备份现场，测完还原（规则是全局静态，别污染后续用例）
+	var keep_allow := HostRules.default_allow
+	var keep_mods := HostRules.max_modules
+	var keep_area := HostRules.max_area
+	HostRules.default_allow = false
+	_check(HostRules.verdict({"modules": 1, "area": 10.0}) != "",
+		"默认不放行：一律进待审批")
+	HostRules.default_allow = true
+	HostRules.max_modules = 0
+	HostRules.max_area = 0.0
+	_check(HostRules.verdict({"modules": 99, "area": 9e9}) == "",
+		"默认放行且无上限：全过")
+	HostRules.max_modules = 8
+	_check(HostRules.verdict({"modules": 9, "area": 0.0}) != "", "模块数超上限被挡")
+	_check(HostRules.verdict({"modules": 8, "area": 0.0}) == "", "模块数正好上限放行")
+	HostRules.max_modules = 0
+	HostRules.max_area = 100.0
+	_check(HostRules.verdict({"modules": 1, "area": 100.5}) != "", "总面积超上限被挡")
+	_check(HostRules.verdict({"modules": 1, "area": 100.0}) == "", "总面积正好上限放行")
+	HostRules.default_allow = keep_allow
+	HostRules.max_modules = keep_mods
+	HostRules.max_area = keep_area
+
+
+## 进件严格校验：**代码引用认不出 = 整条拒绝**，绝不静默跳过。
+## ability 的 type 是字符串枚举映射到本机代码；客户端带了服务端没有的
+## ability mod 时，那种 type 在服务端落不到类，进件必须原路退回。
+func _t_register_strict() -> void:
+	var ok_def := {"label": "好件", "hp": 40.0,
+		"polygon": [[0, 0], [16, 0], [16, 16], [0, 16]],
+		"abilities": [{"type": "radar", "range": 900.0}],
+		"ability": [{"type": "radar", "range": 1200.0}]}
+	_check(ModuleDefs.register_runtime(&"forged:unit_ok_radar", ok_def).is_empty(),
+		"进件锻造件：已知能力代码照常注册（ability 覆盖段不受影响）")
+	var err := ModuleDefs.register_runtime(&"forged:unit_bad_type", {
+		"label": "坏件", "polygon": [[0, 0], [16, 0], [16, 16], [0, 16]],
+		"abilities": [{"type": "mod_laser_gun"}]})
+	_check(not err.is_empty() and err.contains("能力代码"),
+		"未知能力代码整条拒绝（不静默跳过）")
+	err = ModuleDefs.register_runtime(&"forged:unit_bad_bullet", {
+		"label": "坏弹", "polygon": [[0, 0], [16, 0], [16, 16], [0, 16]],
+		"abilities": [{"type": "weapon", "bullet": "core:not_a_bullet"}]})
+	_check(not err.is_empty() and err.contains("弹种"), "未登记弹种整条拒绝")
+	_check(not ModuleDefs.has(&"forged:unit_bad_type"), "被拒的 id 不进注册表")
+
+
+func _t_join_store() -> void:
+	JoinStore.clear_all()
+	var err := JoinStore.save_approved("t9", "unit/veh:name",
+		{"modules": []}, {"part_a": {"label": "x"}})
+	_check(err.is_empty(), "放行落盘成功")
+	_check(FileAccess.file_exists(ContentCache.root().path_join(
+		JoinStore.BUILD_TEMP.path_join("t9_unit_veh_name.json"))),
+		"build 落盘 temporary（名字已消毒）")
+	_check(FileAccess.file_exists(ContentCache.root().path_join(
+		JoinStore.FORGED_TEMP.path_join("t9_part_a.json"))), "锻造件逐个落盘 temporary")
+	_check(JoinStore.clear_all() >= 2, "启动清空删掉 temporary 里的文件")
+
+
+# ---------------------------------------------------------------- 测试工装
+
+## 测试车（带锻造件引用）：车体 + 一块 forged:unit_armor_a
+func _forged_build() -> Dictionary:
+	var b: Dictionary = TEST_BUILD.duplicate(true)
+	(b["modules"] as Array)[1] = {"module": "forged:unit_armor_a",
+		"pos": [0, -32], "rot": 0}
+	return b
+
+
+## 进件载荷 → 分块（与客户端 _begin_join 同一套打包）
+func _join_chunks(name: String, build, forged: Dictionary) -> Array:
+	return JoinProto.split_payload(JSON.stringify(
+		{"name": name, "build": build, "forged": forged}))
+
+
+## 测试侧直喂进件帧：绕过 UDP socket，走的就是服务端同一入口
+func _feed_join(np, key: String, chunks: Array) -> void:
+	for i in chunks.size():
+		np._on_join_frame(key, JoinProto.encode_req(chunks.size(), i, chunks[i]))
+
+
+func _net_controllers(arena) -> int:
+	var n := 0
+	for c in arena.sim.controllers:
+		if c.source is InputSources.Network:
+			n += 1
+	return n
+
+
+func _temp_count(rel: String) -> int:
+	var d := DirAccess.open(ContentCache.root().path_join(rel))
+	if d == null:
+		return 0
+	d.list_dir_begin()
+	var n := 0
+	while not d.get_next().is_empty():
+		n += 1
+	d.list_dir_end()
+	return n
 
 
 func _t_entries() -> void:

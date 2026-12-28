@@ -9,6 +9,9 @@ extends CanvasLayer
 const NetSession = preload("res://engine/net/session/net_session.gd")
 const Command = preload("res://engine/net/session/command.gd")
 
+## 宿主（netplay_view）：客户端进件状态（自带载具上传 / 等审批 / 已进场）
+var npv = null
+
 var _panel: PanelContainer
 var _status: Label
 var _ip: LineEdit
@@ -79,6 +82,9 @@ func _refresh() -> void:
 		_status.text = "未连接 · 本地模拟已冻结（只观看）"
 		return
 	var cmd_txt := _command_text()
+	var js: String = npv.client_join_status() if npv != null else ""
+	if not js.is_empty():
+		cmd_txt += " · " + js
 	var who := ""
 	if NetSession.my_net_id >= 0:
 		who = " · 我的车 #%d（槽位 %d）" % [NetSession.my_net_id, NetSession.my_slot]

@@ -15,6 +15,8 @@ const ContentManifest = preload("res://game/framework/content_manifest.gd")
 const MissingResourceDialog = preload("res://game/framework/missing_resource_dialog.gd")
 ## 单机进关也能选自己的车（DESIGN §23.9）：下拉列 `data/builds/*.json`（装配台产物）。
 const BuildFile = preload("res://game/prefabs/build_file.gd")
+## 客户端自带载具的临时缓存：每次游戏启动清空一遍
+const JoinStore = preload("res://engine/net/session/join_store.gd")
 ## 只为了调它的 static `reset_campaign()`（重置战役进度）。
 const StrategyMapScript = preload("res://game/scenes/strategy_map.gd")
 
@@ -63,6 +65,9 @@ var _entries: Array = []
 
 
 func _ready() -> void:
+	# 客户端自带载具的临时缓存：每次游戏启动清空一遍（批准生成的车当场已
+	# 烘进内存，缓存只是留档，清掉不影响任何一局）。
+	JoinStore.clear_all()
 	# 关卡表及其任意层级的嵌套引用统一体检；缺文件先报「找不到资源 xxx，无法加载！」
 	var missing := ContentManifest.missing_of(LEVELS_PATH)
 	if not missing.is_empty():

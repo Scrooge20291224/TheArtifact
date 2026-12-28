@@ -16,6 +16,15 @@ const ContentHostScript = preload("res://engine/net/content/content_host.gd")
 const Fx = preload("res://engine/net/view/fx.gd")
 const InputSources = preload("res://engine/sim/input/input_sources.gd")
 const ControllerScript = preload("res://engine/sim/input/controller.gd")
+## 客户端自带载具（2026-12-28）：协议 / 房主规则 / 临时缓存 / 装载
+const JoinProto = preload("res://engine/net/session/join_proto.gd")
+const HostRules = preload("res://engine/net/session/host_rules.gd")
+const JoinStore = preload("res://engine/net/session/join_store.gd")
+const BuildFile = preload("res://game/prefabs/build_file.gd")
+const ModuleDefs = preload("res://game/prefabs/module_defs.gd")
+const ContentResolver = preload("res://game/framework/content_resolver.gd")
+const Types = preload("res://engine/core/types.gd")
+const ServerPanelScript = preload("res://engine/view/hud/server_panel.gd")
 
 var host = null
 var watch := false
@@ -26,19 +35,54 @@ var _ack_seen := 0
 var _log_t := 0.0
 var _log_clients := -1
 
+## 服务端：进件重装缓冲 key -> {total, got:{序号:字节}}
+var _parts: Dictionary = {}
+## 服务端：完整待审批请求 key -> {name, build, forged, token, prefab_json, stats, auto}
+var _pending: Dictionary = {}
+## 服务端：进件 token 发号（落盘留档 + 锻造件 id 命名空间用）
+var _token_seq := 0
+## 服务端：管理面板（start 时建，Tab 开关）
+var _panel = null
+
+## 客户端：进件状态机 "" → uploading → waiting → approved / denied / too_big
+var _join_state := ""
+## 客户端：状态条 / 提示用的一句话
+var _join_text := ""
+## 客户端：切好的进件分块（split_payload 产出）
+var _join_chunks: Array = []
+## 客户端：整包重发计时
+var _join_retry := 0.0
+
 
 func setup(h) -> void:
 	host = h
 
 
-## 摆场完成后调用：服务端挂内容通道与命令归属，两端都挂状态条。
+## 摆场完成后调用：服务端挂内容通道、进件路由与管理面板，两端都挂状态条。
 func start() -> void:
 	if NetSession.mode == NetSession.HOST:
 		NetSession.on_arrival = Callable(self, "join")
+		NetSession.on_join_frame = Callable(self, "_on_join_frame")
+		HostRules.load()
 		host.add_child(ContentHostScript.new())
+		var sp := ServerPanelScript.new()
+		sp.npv = self
+		_panel = sp
+		host.add_child(sp)
 	if NetSession.mode != NetSession.SOLO:
-		host.add_child(NetOverlayScript.new())
-		print("[net] 角色 = %s · 端口 %d" % [NetSession.mode_name(), NetSession.port])
+		var ov := NetOverlayScript.new()
+		ov.npv = self
+		host.add_child(ov)
+		print("[net] 角色 = %s · 端口 %d · 规则 %s" % [
+			NetSession.mode_name(), NetSession.port, HostRules.summary()])
+
+
+## 服务端管理面板开关（arena_view 的 game:server_panel 动作派发到这里）。
+func toggle_panel() -> void:
+	if _panel != null:
+		_panel.toggle()
+	else:
+		host._set_hint("只有房主可以打开服务端管理面板")
 
 
 func stop() -> void:
@@ -47,9 +91,17 @@ func stop() -> void:
 	_buffer = null
 	_my_body = null
 	_local_source = null
+	_parts = {}
+	_pending = {}
+	_token_seq = 0
+	_join_state = ""
+	_join_text = ""
+	_join_chunks = []
+	_join_retry = 0.0
 
 
-## 客户端进场：冻结本地模拟，只留快照投影；本机键位轮询帧照常上行。
+## 客户端进场：冻结本地模拟，只留快照投影；本机键位轮询帧照常上行，
+## 同时开始上传自带载具的进件（见 `_client_join`）。
 func enter_watch() -> void:
 	watch = true
 	_buffer = SnapshotBuffer.new()
@@ -63,10 +115,11 @@ func enter_watch() -> void:
 			a.collision_layer = 0
 			a.collision_mask = 0
 	host.sim.player_assembly = null
-	print("[net] 观看模式：本地模拟已冻结，等服务器快照与 hello")
+	print("[net] 观看模式：本地模拟已冻结，上传自带载具后等房主审批")
 
 
 func watch_step(delta: float) -> void:
+	_client_join(delta)
 	var frame: InputFrame = _local_source.poll(delta) if _local_source != null else null
 	if frame != null:
 		frame.mouse_world = host.get_global_mouse_position()
@@ -95,6 +148,8 @@ func host_step(delta: float) -> void:
 		NetSession.send_ack(String(e["key"]), int(cmd["seq"]), code)
 	for e in NetSession.take_departures():
 		_leave(int(e["slot"]))
+		_pending.erase(String(e["key"]))
+		_parts.erase(String(e["key"]))
 	if NetSession.clients.size() != _log_clients:
 		_log_clients = NetSession.clients.size()
 		print("[net] 服务端：客户端 %d" % _log_clients)
@@ -105,36 +160,15 @@ func host_step(delta: float) -> void:
 	NetSession.broadcast(SnapshotCodec.encode(snap, t))
 
 
-## 新连接到达：按本机玩家同一份 prefab 再烘一台车，挂 Network 输入源，
-## 把 {slot, net_id} 交回传输层下发 hello。
+## 新连接到达：自带载具的进件**齐了且规则放行**才当场给车；
+## 否则先回 {slot: -1}——客户端保持观看，等进件重试齐或房主在管理面板放行
+## （放行走 approve()，hello 会补发）。
 func join(key: String) -> Dictionary:
-	var prefab: Dictionary = host.net_player_prefab()
-	if prefab.is_empty() or prefab.get("specs", []).is_empty():
+	if not _pending.has(key):
 		return {"slot": -1}
-	var asm = host.sim.bake.spawn_component(prefab["specs"])
-	if asm == null:
+	if not bool(_pending[key].get("auto", false)):
 		return {"slot": -1}
-	var hi := int(prefab.get("hull_index", 0))
-	if hi < 0 or hi >= asm.modules.size():
-		hi = 0
-	asm.controller_module = asm.modules[hi]
-	if not host.sim.assemblies.has(asm):
-		host.sim.assemblies.append(asm)
-	if host.sim.player_assembly == null:
-		host.sim.player_assembly = asm
-	var src := InputSources.Network.new()
-	src.inbox = NetSession.input_inbox
-	src.body = asm
-	var ctrl := ControllerScript.new()
-	ctrl.slot = host.sim.players.claim_slot()
-	ctrl.players = host.sim.players
-	ctrl.source = src
-	ctrl.assemblies = [asm]
-	src.slot = ctrl.slot
-	host.sim.controllers.append(ctrl)
-	host._apply_prefab_wiring(prefab, asm)
-	print("[net] 新玩家 %s → 槽位 %d · 载具 #%d" % [key, ctrl.slot, asm.net_id])
-	return {"slot": ctrl.slot, "net_id": asm.net_id}
+	return _spawn_for(key)
 
 
 func _leave(slot: int) -> void:
@@ -248,6 +282,304 @@ func _track_my_body() -> void:
 			a.controlled = true
 			host.sim.player_assembly = a
 			host._build_camera(a.global_position)
+			_join_state = "approved"
+			_join_text = "已进场：自己的载具 #%d（槽位 %d）" % [
+				NetSession.my_net_id, NetSession.my_slot]
 			print("[net] 客户端：认领自己的载具 net_id %d（槽位 %d）" % [
 				NetSession.my_net_id, NetSession.my_slot])
 			return
+
+
+# ================================================================ 客户端 · 自带载具进件
+
+## 客户端：上传自带载具 → 等审批（或拒绝）。每帧从 watch_step 调。
+func _client_join(delta: float) -> void:
+	if _join_state == "":
+		_begin_join()
+	if _join_state in ["", "approved", "denied", "too_big"]:
+		return
+	if not NetSession.join_denied.is_empty():
+		_join_state = "denied"
+		_join_text = "房主拒绝了接入：%s" % NetSession.join_denied
+		print("[net] %s" % _join_text)
+		return
+	if NetSession.my_net_id >= 0:
+		return  # hello 已到，_track_my_body 会置 approved
+	_join_retry -= delta
+	if _join_retry > 0.0:
+		return
+	_join_retry = 1.0
+	if NetSession.send_join_chunks(_join_chunks) > 0:
+		var what := String(BuildFile.selected)
+		_join_state = "waiting"
+		_join_text = ("自带载具「%s」已上传，等待房主审批…" % what) \
+			if not what.is_empty() else "申请进场，等待房主审批…"
+
+
+## 客户端：把自己选的载具打包成进件载荷（build 全文 + 引用到的锻造件定义）。
+## 没选车 = build 为 null（房主给出厂链路的车），照样要发——申请接入本身也是进件。
+func _begin_join() -> void:
+	var name := String(BuildFile.selected)
+	var data := {"name": name, "build": null, "forged": {}}
+	if not name.is_empty() and BuildFile.exists(name):
+		var parsed = JSON.parse_string(ContentResolver.read_text(BuildFile.rel_path(name)))
+		if parsed is Dictionary:
+			data["build"] = parsed
+			# 引用到的锻造件逐个带上：房主没有这些文件，注册进内存才烘得出这辆车
+			var forged: Dictionary = data["forged"]
+			for m in parsed.get("modules", []):
+				if not (m is Dictionary):
+					continue
+				var mid := String(m.get("module", ""))
+				if not mid.begins_with("forged:"):
+					continue
+				var fname := mid.trim_prefix("forged:")
+				if forged.has(fname):
+					continue
+				var txt := ContentResolver.read_text(
+					ModuleDefs.FORGED_DIR.path_join("%s.json" % fname))
+				var fdef = JSON.parse_string(txt) if not txt.is_empty() else null
+				forged[fname] = fdef if fdef is Dictionary else {}
+	_join_chunks = JoinProto.split_payload(JSON.stringify(data))
+	if _join_chunks.is_empty():
+		_join_state = "too_big"
+		_join_text = "载具数据超过 %.0fKB，服务端拒收" % [
+			JoinProto.MAX_CHUNKS * JoinProto.CHUNK_MAX / 1024.0]
+		print("[net] %s" % _join_text)
+
+
+# ================================================================ 服务端 · 审批与生成
+
+## 房主：收到进件分块 → 重装 → 齐了就登记请求（算统计、过规则）。
+func _on_join_frame(key: String, buf: PackedByteArray) -> void:
+	var r := JoinProto.decode_req(buf)
+	if not r["ok"]:
+		return
+	var total := int(r["total"])
+	var idx := int(r["index"])
+	var parts: Dictionary = _parts.get(key, {})
+	if parts.is_empty() or int(parts.get("total", -1)) != total:
+		parts = {"total": total, "got": {}}
+	var got: Dictionary = parts["got"]
+	if got.has(idx):
+		return  # 重发块，已收过
+	got[idx] = r["payload"]
+	_parts[key] = parts
+	if got.size() < total:
+		return
+	_parts.erase(key)
+	var payload := PackedByteArray()
+	for i in total:
+		payload.append_array(got[i])
+	_register_request(key, payload)
+
+
+## 房主：进件齐了。注册锻造件进内存 → 算统计 → 过规则：
+## 放行（自动）标记 auto，客户端第一个心跳到达或已在场就给车；否则进待审批队列。
+func _register_request(key: String, payload: PackedByteArray) -> void:
+	var parsed = JSON.parse_string(payload.get_string_from_utf8())
+	if not (parsed is Dictionary) or not (parsed.get("forged", {}) is Dictionary):
+		NetSession.send_join_deny(key, "载具数据不是合法 JSON")
+		return
+	var data: Dictionary = parsed
+	var req := {
+		"name": String(data.get("name", "")),
+		"build": data.get("build", null),
+		"forged": data["forged"],
+		"token": "t%d" % (_token_seq + 1),
+	}
+	var ingested: Variant = _ingest_forged(req)
+	if not (ingested is Dictionary):
+		NetSession.send_join_deny(key, String(ingested))
+		print("[net] %s 进件被拒：%s" % [key, String(ingested)])
+		return
+	req["prefab_json"] = ingested
+	req["stats"] = _stats_of(ingested)
+	_pending[key] = req  # 先登记再裁决：_spawn_for 从 _pending 取请求
+	var verdict := HostRules.verdict(req["stats"])
+	if verdict.is_empty():
+		req["auto"] = true
+		print("[net] %s 自带载具「%s」规则放行（%s）" % [
+			key, req["name"], _stats_line(req["stats"])])
+		if NetSession.clients.has(key):
+			_spawn_for(key)  # 客户端已心跳过：当场给车
+	else:
+		print("[net] %s 自带载具「%s」待审批：%s" % [key, req["name"], verdict])
+
+
+## 房主：注册上传的锻造件（内存，id 加 token 命名空间防撞）+ 重写 build 里的
+## 锻造 id。返回重写后的 build 字典（或 {} = 没带车，走出厂链路）；
+## 失败返回一句给人看的原因（调用方据此拒绝）。
+func _ingest_forged(req: Dictionary) -> Variant:
+	var token := String(req["token"])
+	_token_seq += 1
+	var idmap: Dictionary = {}
+	for fname in req["forged"]:
+		var e = req["forged"][fname]
+		# 允许整文件包一层 {"modules":[…]}：与锻造间落盘格式同形
+		if e is Dictionary and e.get("modules") is Array \
+				and not (e["modules"] as Array).is_empty():
+			e = (e["modules"] as Array)[0]
+		if not (e is Dictionary) or (e as Dictionary).is_empty():
+			return "锻造件 %s 不是合法 JSON" % String(fname)
+		var new_id := "forged:%s_%s" % [token, String(fname)]
+		var err := ModuleDefs.register_runtime(StringName(new_id), e)
+		if not err.is_empty():
+			return "锻造件 %s 注册失败：%s" % [String(fname), err]
+		idmap[String(fname)] = new_id
+	var b = req.get("build", null)
+	if not (b is Dictionary) or (b as Dictionary).is_empty():
+		return {}
+	var rewritten: Dictionary = (b as Dictionary).duplicate(true)
+	for m in rewritten.get("modules", []):
+		if not (m is Dictionary):
+			continue
+		var mid := String(m.get("module", ""))
+		if not mid.begins_with("forged:"):
+			continue
+		var new_id: String = idmap.get(mid.trim_prefix("forged:"), "")
+		if new_id.is_empty():
+			return "build 引用了没上传的锻造件 %s" % mid.trim_prefix("forged:")
+		m["module"] = new_id
+	return rewritten
+
+
+## 房主：从（重写后的）build 算统计——模块数、总面积、逐模块血量清单。
+## 数据源是**上传的那份 JSON**（经内存注册的 def），不是房主本地的同名件。
+func _stats_of(build: Dictionary) -> Dictionary:
+	var n := 0
+	var area := 0.0
+	var list: Array = []
+	for m in build.get("modules", []):
+		if not (m is Dictionary):
+			continue
+		var def = ModuleDefs.get_module(
+			StringName(String(m.get("module", ""))),
+			m.get("overrides", {}), Types.Faction.PLAYER,
+			BuildFile._mirror_of(m))
+		if def == null:
+			continue
+		n += 1
+		area += def.area()
+		if list.size() < 40:
+			list.append({"label": _short_id(def.id), "hp": def.hp})
+	return {"modules": n, "area": area, "list": list}
+
+
+static func _short_id(id) -> String:
+	return String(id).trim_prefix("core:").trim_prefix("forged:")
+
+
+static func _stats_line(stats: Dictionary) -> String:
+	return "%d 模块 · 面积 %.0f" % [int(stats.get("modules", 0)),
+		float(stats.get("area", 0.0))]
+
+
+## 房主：给 key 对应的客户端烘车并进场。请求里带车就用上传的（锻造件已注册、
+## id 已重写），没带走出厂链路；**批准即落盘** temporary 留档（失败不影响进场）。
+func _spawn_for(key: String) -> Dictionary:
+	var req: Dictionary = _pending.get(key, {})
+	_pending.erase(key)
+	var prefab := {}
+	var veh_name := ""
+	if req.is_empty():
+		prefab = host.factory_net_prefab()
+	else:
+		veh_name = String(req.get("name", ""))
+		var pj = req.get("prefab_json", {})
+		if pj is Dictionary and not (pj as Dictionary).is_empty():
+			prefab = BuildFile.from_parsed(pj, Types.Faction.PLAYER,
+				"客户端「%s」上传的载具" % veh_name)
+			if prefab.is_empty():
+				var why := "载具「%s」在服务端烘不出来（模块缺失或不合法）" % veh_name
+				print("[net] %s：%s，已拒绝" % [key, why])
+				NetSession.send_join_deny(key, why)
+				return {"slot": -1}
+		else:
+			prefab = host.factory_net_prefab()
+		var err := JoinStore.save_approved(String(req.get("token", key)),
+			veh_name, req.get("build", null), req.get("forged", {}))
+		if not err.is_empty():
+			push_warning("[join] 留档失败：%s" % err)
+	if prefab.is_empty() or prefab.get("specs", []).is_empty():
+		NetSession.send_join_deny(key, "没有可用的出场车（出厂链路也失败了）")
+		return {"slot": -1}
+	var asm = host.sim.bake.spawn_component(prefab["specs"])
+	if asm == null:
+		NetSession.send_join_deny(key, "装配体烘焙失败")
+		return {"slot": -1}
+	var hi := int(prefab.get("hull_index", 0))
+	if hi < 0 or hi >= asm.modules.size():
+		hi = 0
+	asm.controller_module = asm.modules[hi]
+	if not host.sim.assemblies.has(asm):
+		host.sim.assemblies.append(asm)
+	if host.sim.player_assembly == null:
+		host.sim.player_assembly = asm
+	var src := InputSources.Network.new()
+	src.inbox = NetSession.input_inbox
+	src.body = asm
+	var ctrl := ControllerScript.new()
+	ctrl.slot = host.sim.players.claim_slot()
+	ctrl.players = host.sim.players
+	ctrl.source = src
+	ctrl.assemblies = [asm]
+	src.slot = ctrl.slot
+	host.sim.controllers.append(ctrl)
+	host._apply_prefab_wiring(prefab, asm)
+	# hello = 放行凭证。这里显式下发：审批路径不走 on_arrival，也能当场给车
+	NetSession.send_hello(key, ctrl.slot, asm.net_id)
+	print("[net] 新玩家 %s → 槽位 %d · 载具 #%d（自带「%s」）" % [
+		key, ctrl.slot, asm.net_id,
+		veh_name if not veh_name.is_empty() else "出厂链路"])
+	return {"slot": ctrl.slot, "net_id": asm.net_id}
+
+
+## 房主：手动放行（管理面板按钮）。"" = 成功，否则是给人看的原因。
+func approve(key: String) -> String:
+	if not _pending.has(key):
+		return "没有这个请求（可能已处理，或客户端已掉线）"
+	var r := _spawn_for(key)
+	if int(r.get("slot", -1)) < 0:
+		return "生成失败（数据问题，客户端已收到拒绝原因）"
+	return ""
+
+
+## 房主：拒绝（管理面板按钮）。客户端收到原因后停止重发。
+func deny(key: String) -> void:
+	_pending.erase(key)
+	_parts.erase(key)
+	NetSession.send_join_deny(key, "房主拒绝了你的接入请求")
+
+
+## 管理面板：待审批请求摘要 [{key, name, modules, area, list}]
+func pending_summary() -> Array:
+	var out: Array = []
+	for key in _pending:
+		var req: Dictionary = _pending[key]
+		var st: Dictionary = req.get("stats", {})
+		out.append({"key": String(key), "name": String(req.get("name", "")),
+			"modules": int(st.get("modules", 0)),
+			"area": float(st.get("area", 0.0)),
+			"list": st.get("list", [])})
+	return out
+
+
+## 管理面板：在玩玩家摘要 [{slot, net_id, modules, local}]
+func players_summary() -> Array:
+	var out: Array = []
+	if host == null or host.sim == null:
+		return out
+	for c in host.sim.controllers:
+		if c.assemblies.is_empty() or not is_instance_valid(c.assemblies[0]):
+			continue
+		var asm = c.assemblies[0]
+		out.append({"slot": int(c.slot), "net_id": int(asm.net_id),
+			"modules": asm.modules.size(),
+			"local": not (c.source is InputSources.Network)})
+	return out
+
+
+## 状态条用：客户端进件状态一句话（空 = 没在等）。
+func client_join_status() -> String:
+	return _join_text
