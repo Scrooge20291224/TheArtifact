@@ -109,6 +109,7 @@ func stop() -> void:
 func enter_watch() -> void:
 	watch = true
 	_buffer = SnapshotBuffer.new()
+	var local_car = host.sim.player_assembly
 	for c in host.sim.controllers:
 		if c.source is InputSources.Human:
 			_local_source = c.source
@@ -119,6 +120,11 @@ func enter_watch() -> void:
 			a.collision_layer = 0
 			a.collision_mask = 0
 	host.sim.player_assembly = null
+	# 本地冻结的玩家车是具尸体：真车由服务端快照的影子呈现，位置也不同
+	# （服务端随机挑了出生点）。不藏掉的话场上有两辆一模一样的车，
+	# 用户会盯错那辆——鼠标怎么动"它"都不转。
+	if is_instance_valid(local_car):
+		local_car.visible = false
 	_rewire_signal_panel()
 	print("[net] 观看模式：本地模拟已冻结，上传自带载具后等房主审批")
 
@@ -159,9 +165,10 @@ func watch_step(delta: float) -> void:
 	_log_t += delta
 	if _log_t >= 2.0:
 		_log_t = 0.0
-		print("[net] 客户端：快照 %d · 刚体 %d · 影子 %d · 未识别 %d" % [
+		print("[net] 客户端：快照 %d · 刚体 %d · 影子 %d · 未识别 %d · 上行aim=%s" % [
 			NetSession.snapshots, NetSession.snapshot.get("bodies", []).size(),
-			PuppetWorld.spawned, PuppetWorld.unknown])
+			PuppetWorld.spawned, PuppetWorld.unknown,
+			str(host.get_global_mouse_position())])
 
 
 func host_step(delta: float) -> void:
@@ -183,6 +190,31 @@ func host_step(delta: float) -> void:
 	var snap: Dictionary = PuppetWorld.capture(host)
 	snap["effects"] = Fx.net_list()
 	NetSession.broadcast(SnapshotCodec.encode(snap, t))
+
+
+## 服务端链路诊断（F6 面板底部，半秒一刷）：每个联机玩家一行，把鼠标驾驶
+## 的每一环都打出来——断在哪环一目了然。空串 = 没有联机玩家。
+func diag_line() -> String:
+	var out := ""
+	for c in host.sim.controllers:
+		if not (c.source is InputSources.Network) or (c.assemblies as Array).is_empty():
+			continue
+		var asm = c.assemblies[0]
+		var core = asm.controller_module
+		if core == null:
+			core = asm.control_core()
+		var f: InputFrame = NetSession.input_inbox.latest(int(c.slot), -1)
+		var axes: Dictionary = asm.module_axes(core) if core != null else {}
+		out += "\n槽位 %d：上行aim=%s · 落车aim=%s · 绑定=%d · 受控=%s · 转向轴=%.2f · 接线=%s" % [
+			int(c.slot),
+			str(f.mouse_world) if f.has_aim() else "无",
+			str(asm.mouse_world),
+			host.sim.players.slot_of_core(core) if core != null else -99,
+			str(asm.controlled),
+			float(axes.get("steer", 0.0)),
+			("在" if asm.get_signal_override(core, &"turn") != null else "无")
+				if core != null else "?"]
+	return out
 
 
 ## 新连接到达：自带载具的进件**齐了且规则放行**才当场给车；

@@ -24,6 +24,7 @@ var _players: VBoxContainer
 var _reqs: VBoxContainer
 var _allow: CheckBox
 var _rule_label: Label
+var _diag: Label
 ## 内容签名：变了才重建行（半秒一刷的轮询不能把正要点的按钮拆了）
 var _players_sig := ""
 var _reqs_sig := ""
@@ -108,6 +109,12 @@ func _ready() -> void:
 	_rule_label = Label.new()
 	col.add_child(_rule_label)
 	_refresh_rules_text()
+	# 链路诊断区（2026-12-29）：鼠标驾驶断在哪一环，一眼可读——上行瞄准点、
+	# 落车坐标、核心绑定、controlled、转向轴读数、接线在否。
+	_diag = Label.new()
+	_diag.add_theme_font_size_override("font_size", 12)
+	_diag.modulate = Color(0.75, 0.9, 1.0)
+	col.add_child(_diag)
 
 
 func toggle() -> void:
@@ -135,6 +142,8 @@ func _refresh() -> void:
 		Keybinds.key_of("game:server_panel", KEY_TAB))
 	_refresh_players()
 	_refresh_reqs()
+	if _diag != null and npv != null and npv.has_method("diag_line"):
+		_diag.text = String(npv.diag_line())
 
 
 func _refresh_players() -> void:
