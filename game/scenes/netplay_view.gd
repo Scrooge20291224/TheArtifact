@@ -802,16 +802,14 @@ var _hubs: Array = []
 ## 全不干净就退第一个候选——宁可挤在出生点，也不回世界原点。
 ## 半径按模块最远安装位 + 余量估（圆形近似，够用：出生点本来就是留好的空位）。
 func _place_at_spawn(asm) -> void:
+	# 出生标记挂在 sim 下（level_loader 的 host = sim），**不在** arena_view 的
+	# 直接子节点里——必须递归扫整棵子树，否则 spots 恒为空、车永远留原地
+	# （2026-12-29 真机日志实锤：dock_demo 有 player_spawn 区块，但从未打出
+	# 「新玩家出生点」这行，即此处一直静默 return）。
 	var spots: Array = []
-	for n in host.get_children():
-		if not (n is Node2D) or not is_instance_valid(n):
-			continue
-		var t = n.get("tag")
-		if t == null:
-			t = n.get("spawn_tag")
-		if t is String and t == "player":
-			spots.append(n.position)
+	_collect_spawns(host, spots)
 	if spots.is_empty():
+		push_warning("[net] 关卡里没有 player 出生标记，载具留在烘焙原位")
 		return
 	spots.shuffle()
 	var r := 24.0
@@ -834,6 +832,19 @@ func _place_at_spawn(asm) -> void:
 	asm.global_position = pos
 	print("[net] 新玩家出生点 (%.0f, %.0f) · 候选 %d · 半径 %.0f" % [
 		pos.x, pos.y, spots.size(), r])
+
+
+## 递归收集子树里全部 player 出生标记的世界坐标（标记在 sim 下，层级不定，
+## 只认 `spawn_tag` 属性——PlayerSpawnNature 的约定）。
+func _collect_spawns(node: Node, out: Array) -> void:
+	for n in node.get_children():
+		if not is_instance_valid(n):
+			continue
+		if n is Node2D:
+			var t = n.get("spawn_tag")
+			if t is String and t == "player":
+				out.append(n.global_position)
+		_collect_spawns(n, out)
 
 
 ## 房主：手动放行（管理面板按钮）。"" = 成功，否则是给人看的原因。

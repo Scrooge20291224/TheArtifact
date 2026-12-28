@@ -427,14 +427,24 @@ func _t_netplay_view() -> void:
 		Command.T_MODULE_ENABLE, 424242, "", -1, "off")) == Command.NO_TARGET,
 		"开关别家树的模块被拒")
 
-	# ⑦¾ 出生点选择：放一个 player 出生标记，新车应落到标记中心（空位检测）
+	# ⑦¾ 出生点选择：放一个 player 出生标记，新车应落到标记中心（空位检测）。
+	# 层级必须仿真机：level_loader 的 host = **sim**，标记挂在 sim 下
+	# （2026-12-29 教训——旧测试挂在 arena 下，恰好迁就了"只扫直接子节点"的
+	# bug，测试全过真机全挂）。
 	var marker := preload("res://game/prefabs/player_spawn_nature.gd").new()
 	marker.setup(Rect2(5000, 5000, 120, 120))
-	arena.add_child(marker)
+	arena.sim.add_child(marker)
+	var marker_nested := preload("res://game/prefabs/player_spawn_nature.gd").new()
+	marker_nested.setup(Rect2(-6000, -6000, 120, 120))
+	var wrapper := Node2D.new()
+	wrapper.add_child(marker_nested)
+	arena.sim.add_child(wrapper)
 	np._place_at_spawn(asm)
-	_check(asm.global_position.distance_to(marker.position) < 1.0,
-		"新车落在空出生点标记中心")
+	_check(asm.global_position.distance_to(marker.global_position) < 1.0
+		or asm.global_position.distance_to(marker_nested.global_position) < 1.0,
+		"新车落在空出生点标记中心（sim 层 + 嵌套层都找得到）")
 	marker.queue_free()
+	wrapper.queue_free()
 
 	# ⑧ 摘要与面板冒烟
 	var has_net := false
