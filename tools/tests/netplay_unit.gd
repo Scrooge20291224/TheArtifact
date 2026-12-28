@@ -327,6 +327,42 @@ func _t_netplay_view() -> void:
 					bullet_ok = true
 	_check(bullet_ok, "炮的弹种引用随 token 重写并解析到位")
 
+	# ⑥⅓ 自带车鼠标驾驶整链（2026-12-29 真机 F6 诊断实锤的两处断点）：
+	# demo_hull 自带车走 from_parsed 进件（**没有 roles 数组**），出厂接线
+	# 必须按 hull_index 解析落上（0.0.6 _prefab_role_module 口径），核心经
+	# _open_hub 同帧绑进槽位，上行鼠标帧在转向轴读出非零舵量。
+	HostRules.max_modules = 4
+	var mouse_build := {"modules": [
+		{"module": "core:demo_hull", "role": "hull", "pos": [0, 0], "rot": 0},
+		{"module": "core:m4_fuel", "pos": [0, -32], "rot": 0},
+	]}
+	_feed_join(np, "unit-mouse", _join_chunks("鼠标车", mouse_build, {}))
+	var mj: Dictionary = np.join("unit-mouse")
+	_check(int(mj.get("slot", -1)) >= 0, "自带 demo_hull 车规则放行进场")
+	var mctrl = null
+	for c in arena.sim.controllers:
+		if int(c.slot) == int(mj["slot"]):
+			mctrl = c
+	_check(mctrl != null and mctrl.source is InputSources.Network, "鼠标车挂 Network 输入源")
+	if mctrl != null:
+		var masm = mctrl.assemblies[0]
+		var mcore = masm.controller_module
+		_check(String(mcore.def.id) == "core:demo_hull", "自带车核心是 demo_hull")
+		_check(masm.get_signal_override(mcore, &"turn") != null,
+			"自带车出厂接线落上（roles 缺失按 hull_index 解析，修「接线=无」）")
+		_check(arena.sim.players.slot_of_core(mcore) == int(mj["slot"]),
+			"自带车核心绑进玩家槽位（0.0.6 _open_hub 同帧绑定）")
+		var maim: Vector2 = masm.global_position + Vector2(0, -300)
+		var mup := InputFrame.new()
+		mup.mouse_world = maim
+		NetSession.input_inbox.receive(int(mj["slot"]), InputCodec.encode(mup, 5), -1)
+		for _i in 8:
+			await get_tree().physics_frame
+		var maxes: Dictionary = masm.module_axes(mcore)
+		_check(absf(float(maxes.get("steer", 0.0))) > 0.01,
+			"自带车转向轴随鼠标偏移（自带车鼠标驾驶整链贯通）")
+	HostRules.max_modules = 2
+
 	# ⑥¾ 数值护栏（防君子不防小人，只碰引擎认识的字段键）：
 	# clamp = 越界压回边界照常走规则；deny = 压回后仍进待审批等房主确认
 	HostRules.max_modules = 0

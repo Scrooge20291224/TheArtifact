@@ -703,17 +703,23 @@ func _build_prefab(build_name: String, what: String, loud_missing: bool) -> Dict
 func _apply_prefab_wiring(prefab: Dictionary, asm) -> void:
 	var roles: Array = prefab.get("roles", [])
 	var wiring: Array = prefab.get("wiring", [])
+	var hull_index := int(prefab.get("hull_index", -1))
 	for w in wiring:
 		if not (w is Dictionary):
 			continue
-		var dst = _role_module(roles, asm, String(w.get("module", "")))
-		var src = _role_module(roles, asm, String(w.get("source", "")))
+		var dst = _role_module(roles, asm, String(w.get("module", "")), hull_index)
+		var src = _role_module(roles, asm, String(w.get("source", "")), hull_index)
 		if dst != null and src != null:
 			asm.set_signal_override(dst, StringName(w.get("input", "")),
 				src, StringName(w.get("output", "")))
 
 
-func _role_module(roles: Array, asm, role: String):
+## 角色名 → 模块。0.0.6 口径（`_prefab_role_module`）："hull" 直接按
+## `hull_index` 解析。vehicles.json 的出厂清单带 `roles` 数组，走上面的表；
+## 而 `BuildFile.from_parsed`（玩家配装 / **客户端上传的载具**）不返回 roles
+## ——不回落 hull_index 的话，自带车的出厂接线（鼠标驾驶 turn ← hull·steer）
+## 会被**静默**丢掉，表现为"接线=无、鼠标动了车不转"。
+func _role_module(roles: Array, asm, role: String, hull_index := -1):
 	if role.is_empty():
 		return null
 	for i in roles.size():
@@ -721,6 +727,8 @@ func _role_module(roles: Array, asm, role: String):
 			break
 		if String(roles[i]) == role:
 			return asm.modules[i]
+	if role == "hull" and hull_index >= 0 and hull_index < asm.modules.size():
+		return asm.modules[hull_index]
 	return null
 
 

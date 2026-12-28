@@ -16,6 +16,8 @@ const ContentHostScript = preload("res://engine/net/content/content_host.gd")
 const Fx = preload("res://engine/net/view/fx.gd")
 const InputSources = preload("res://engine/sim/input/input_sources.gd")
 const ControllerScript = preload("res://engine/sim/input/controller.gd")
+## 0.0.6 L1 玩家身份层：hub = 一个"人"在服务器上的全部身份（NETPLAY L1）
+const PlayerHubScript = preload("res://engine/sim/input/player_hub.gd")
 ## 客户端自带载具（2026-12-28）：协议 / 房主规则 / 临时缓存 / 装载
 const JoinProto = preload("res://engine/net/session/join_proto.gd")
 const HostRules = preload("res://engine/net/session/host_rules.gd")
@@ -94,6 +96,7 @@ func stop() -> void:
 	_buffer = null
 	_my_body = null
 	_local_source = null
+	_hubs = []
 	_parts = {}
 	_pending = {}
 	_joined = {}
@@ -242,12 +245,20 @@ func join(key: String) -> Dictionary:
 
 
 func _leave(slot: int) -> void:
+	# 0.0.6 `_net_leave` 口径：回收那台车与 hub，**并把核心从槽位表摘掉**
+	# ——不摘的话绑定表里留悬空引用，重连的新车会撞上旧核心的幽灵绑定。
+	for h in _hubs:
+		if int(h.slot) != slot:
+			continue
+		if is_instance_valid(h.asm):
+			host.sim.players.unbind_core(h.asm.controller_module)
+			host.sim.assemblies.erase(h.asm)
+			h.asm.queue_free()
+		h.detach()
+		_hubs.erase(h)
+		break
 	for c in host.sim.controllers:
 		if int(c.slot) == slot:
-			for a in c.assemblies:
-				if is_instance_valid(a):
-					host.sim.assemblies.erase(a)
-					a.queue_free()
 			host.sim.controllers.erase(c)
 			return
 
@@ -728,33 +739,62 @@ func _spawn_for(key: String) -> Dictionary:
 		hi = 0
 	asm.controller_module = asm.modules[hi]
 	_place_at_spawn(asm)
-	if not host.sim.assemblies.has(asm):
-		host.sim.assemblies.append(asm)
 	if host.sim.player_assembly == null:
 		host.sim.player_assembly = asm
+	# 0.0.6 `_net_join` 口径：走 `_open_hub` 给身份——领槽位、建控制器、
+	# **当场绑核心**、登记 hub，不再绕开 PlayerHub 自己拼（引擎层早移植了，
+	# 视图层却一直没用它：单机 P1 与每个联机客户端在 0.0.6 走的是同一个函数）。
 	var src := InputSources.Network.new()
 	src.inbox = NetSession.input_inbox
 	src.body = asm
-	var ctrl := ControllerScript.new()
-	ctrl.slot = host.sim.players.claim_slot()
-	ctrl.players = host.sim.players
-	ctrl.source = src
-	ctrl.assemblies = [asm]
-	src.slot = ctrl.slot
-	host.sim.controllers.append(ctrl)
+	var hub = _open_hub(asm, src, "远端 %s" % key)
+	# 注意：`_open_hub` 里面才发槽位，所以 src.slot 只能开完再补（0.0.6 原注）
+	src.slot = int(hub.slot)
 	# 关键：回填传输层的 slot 记录。注册发生在进件到达那一刻（当时还没车，
 	# slot=-1），不回填的话服务端从此把这台客户端的所有输入帧当无名包丢弃
 	# ——表现就是"客户端的车动不了、按键无反应"。
 	if NetSession.clients.has(key):
-		NetSession.clients[key]["slot"] = ctrl.slot
+		NetSession.clients[key]["slot"] = int(hub.slot)
 	host._apply_prefab_wiring(prefab, asm)
 	# hello = 放行凭证。这里显式下发：审批路径不走 on_arrival，也能当场给车
-	NetSession.send_hello(key, ctrl.slot, asm.net_id)
+	NetSession.send_hello(key, int(hub.slot), asm.net_id)
 	print("[net] 新玩家 %s → 槽位 %d · 载具 #%d（自带「%s」）" % [
-		key, ctrl.slot, asm.net_id,
+		key, int(hub.slot), asm.net_id,
 		veh_name if not veh_name.is_empty() else "出厂链路"])
 	_joined[key] = true  # 进件去重：从现在起这个 key 的重发全部忽略
-	return {"slot": ctrl.slot, "net_id": asm.net_id}
+	return {"slot": int(hub.slot), "net_id": asm.net_id}
+
+
+## 0.0.6 `_open_hub` 的移植（engine/sim/input/player_hub.gd 的身份层）：
+## 给一台烘好的装配体开玩家身份——领槽位、建控制器、绑核心、登记 hub。
+## 核心 ↔ 槽位的绑定与给车**同帧**发生：默认输入沿逻辑树找到写入者核心，
+## 再取这颗核心的槽位帧；绑晚了/绑漏了，鼠标驾驶的 aim 默认链就整条失效。
+func _open_hub(asm, source, display_name: String):
+	var hub = PlayerHubScript.new()
+	hub.display_name = display_name
+	hub.source = source
+	hub.asm = asm
+	# 服务端不为远端玩家建相机（0.0.6 远端 hub 的相机同样是禁用态）
+	hub.camera = null
+	hub.slot = host.sim.players.claim_slot()
+	var ctrl := ControllerScript.new()
+	ctrl.slot = hub.slot
+	ctrl.players = host.sim.players
+	ctrl.source = source
+	ctrl.assemblies = [asm]
+	host.sim.controllers.append(ctrl)
+	hub.controller = ctrl
+	host.sim.players.bind_core(asm.controller_module, hub.slot)
+	if not host.sim.assemblies.has(asm):
+		host.sim.assemblies.append(asm)
+	hub.is_local = false
+	_hubs.append(hub)
+	print("[net] [hub] %s slot=%d 装配体=有" % [display_name, hub.slot])
+	return hub
+
+
+## 服务端：在场远端玩家的 hub（0.0.6 L1 口径：hub=身份，车可毁可换，身份不灭）。
+var _hubs: Array = []
 
 
 ## 房主：新车放去玩家出生点——在场上全部 player 出生标记里**随机挑一个
