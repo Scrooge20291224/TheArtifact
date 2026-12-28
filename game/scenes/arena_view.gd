@@ -851,7 +851,8 @@ func _update_status() -> void:
 		return
 	var p = sim.player_assembly
 	if not is_instance_valid(p):
-		_hud.text = "载具已损毁"
+		_hud.text = "等待进场…" \
+			if NetSessionScript.mode == NetSessionScript.CLIENT else "载具已损毁"
 		_hud.add_theme_color_override("font_color", Color(1.0, 0.5, 0.45))
 		return
 	var speed: float = p.linear_velocity.length()
@@ -905,7 +906,12 @@ func _physics_process(delta: float) -> void:
 	if sim == null:
 		return
 	if NetSessionScript.mode == NetSessionScript.CLIENT and _netplay != null:
+		# 客户端：仿真（控制器 / 物理 / AI）已在 enter_watch 冻结，快照投影在
+		# watch_step 里套用；但**视图层必须照跑**——黑幕 FogLayer 出生就是
+		# enabled 且视野区间为空，没人喂它就是一整屏黑（盖住地形）；地形 /
+		# 网格的 _draw 重绘、相机跟随、信号读数也全在这段里（2026-12-28 真机）。
 		_netplay.watch_step(delta)
+		_view_step(delta)
 		return
 	_pulse += delta
 	# 关前导演（观瞄 / 观测打击）：它接管的只是输入与相机，物理照常推——
@@ -915,12 +921,6 @@ func _physics_process(delta: float) -> void:
 	# 布场期间世界挂起：物理 / AI / 读数都不推，只有导演在动（它自己管相机与放置）。
 	if _world_suspended:
 		return
-	# 视图模型每 0.1s 重建一次：HUD 只读纯数据，不直读刚体（联机时换成快照填同一份结构）
-	_view_tick += delta
-	if _power != null and _view_tick >= 0.1:
-		_view_tick = 0.0
-		_power.view = ViewBuilderScript.build(sim.player_assembly, {
-			"model_name": _model_name, "score": 0, "kills_goal": 0, "destroyed": 0})
 	# 控制器统一 tick：玩家 Human 与 NPC VisionAI 走同一个 InputSource 口。
 	# 旧 arena.gd 把这段揉在主循环里，重构后 view 层只做"每帧问一次"。
 	# 鼠标世界坐标：MouseAim 与瞄准口都读它，必须在 step_physics 之前刷新。
@@ -955,6 +955,21 @@ func _physics_process(delta: float) -> void:
 	# 0.0.6 `dock_demo.tick` 原文 1200：每帧重绘。这同时覆盖 `arena.gd` `_physics_process`
 	# 5484-5512 的按需条件（富尔顿窗口 / 对抗条 / 链路箭头 / 最后一场断开那一帧）。
 	# 漏掉这一句，画在 `_draw()` 里的选中黄框 / 归属旗 / 有向链路虚线就会钉在旧坐标。
+	_view_step(delta)
+	if NetSessionScript.mode == NetSessionScript.HOST and _netplay != null:
+		_netplay.host_step(delta)
+
+
+## 视图层帧尾（主机与联机客户端共用）：只读纯数据 / 快照投影，不推仿真。
+## HUD 武器面板 0.1s 一重建、地形与对抗条的 _draw 重绘、黑幕与信号读数、
+## 相机跟随（客户端跟着自己的影子车）、瞄准预览。漏掉这段的表现就是
+## "客户端黑屏、镜头钉死、HUD 冻结"。
+func _view_step(delta: float) -> void:
+	_view_tick += delta
+	if _power != null and _view_tick >= 0.1:
+		_view_tick = 0.0
+		_power.view = ViewBuilderScript.build(sim.player_assembly, {
+			"model_name": _model_name, "score": 0, "kills_goal": 0, "destroyed": 0})
 	queue_redraw()
 	if _hint_t > 0.0:
 		_hint_t = maxf(_hint_t - delta, 0.0)
@@ -970,8 +985,6 @@ func _physics_process(delta: float) -> void:
 			target, clampf(delta * 6.0, 0.0, 1.0))
 	_refresh_howitzer_aim()
 	_update_status()
-	if NetSessionScript.mode == NetSessionScript.HOST and _netplay != null:
-		_netplay.host_step(delta)
 
 
 func _unhandled_input(event: InputEvent) -> void:

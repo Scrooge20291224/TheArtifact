@@ -27,6 +27,7 @@ const HostRules = preload("res://engine/net/session/host_rules.gd")
 const JoinStore = preload("res://engine/net/session/join_store.gd")
 const ContentCache = preload("res://engine/net/content/content_cache.gd")
 const ServerPanelScript = preload("res://engine/view/hud/server_panel.gd")
+const InputCodec = preload("res://engine/net/session/input_codec.gd")
 
 ## 测试车：车体 + 油箱（与 stage55_light.json 同款最小配置）
 const TEST_BUILD := {
@@ -56,6 +57,7 @@ func _ready() -> void:
 	_t_register_strict()
 	await _t_join_store()
 	await _t_netplay_view()
+	await _t_udp_loopback()
 	_t_entries()
 	NetSession.stop()
 	JoinStore.clear_all()
@@ -515,6 +517,71 @@ func _temp_count(rel: String) -> int:
 		n += 1
 	d.list_dir_end()
 	return n
+
+
+## 真 UDP 回环：单进程里开真服务端 socket + 一个独立伪客户端 socket，
+## 把「进件 → 生成 → hello → 快照广播 → 输入上行」整条链在真 UDP 上过一遍。
+## 背景：真机首测（2026-12-28）客户端收到 hello 却一条快照都没解出、车动不了
+## ——单测 _feed_join 直喂服务端，从未覆盖传输层，这类问题必须真 socket 才能暴露。
+func _t_udp_loopback() -> void:
+	var arena = ArenaScene.instantiate()
+	add_child(arena)
+	for _i in 20:
+		await get_tree().physics_frame
+	if arena.sim == null:
+		_check(false, "回环测试建出 sim")
+		arena.queue_free()
+		return
+	var np := NetplayViewScript.new()
+	np.setup(arena)
+	var err := NetSession.start_host(27415)
+	if err != "":
+		_check(false, "回环测试绑定端口（%s）" % err)
+		arena.queue_free()
+		return
+	NetSession.on_arrival = Callable(np, "join")
+	NetSession.on_join_frame = Callable(np, "_on_join_frame")
+	# 伪客户端：独立 socket 走真 UDP，无车申请（出厂链路直通）
+	var sock := PacketPeerUDP.new()
+	sock.connect_to_host("127.0.0.1", 27415)
+	var chunks := JoinProto.split_payload(JSON.stringify(
+		{"name": "", "build": null, "forged": {}}))
+	for i in chunks.size():
+		sock.put_packet(JoinProto.encode_req(chunks.size(), i, chunks[i]))
+	var hello := false
+	var snaps := 0
+	var client_key := ""
+	for _f in 600:
+		await get_tree().physics_frame
+		np.host_step(1.0 / 60.0)
+		while sock.get_available_packet_count() > 0:
+			var b := sock.get_packet()
+			if b.size() < 2:
+				continue
+			if b[0] == Command.MAGIC_A and b[1] == Command.MAGIC_H:
+				hello = true
+			elif b[0] == SnapshotCodec.MAGIC_A and b[1] == SnapshotCodec.MAGIC_S:
+				snaps += 1
+		if client_key.is_empty() and not NetSession.clients.is_empty():
+			client_key = String(NetSession.clients.keys()[0])
+		if hello and snaps > 5:
+			break
+	_check(hello, "真 UDP：hello 到达伪客户端")
+	_check(snaps > 0, "真 UDP：快照广播到达伪客户端（实际 %d 条）" % snaps)
+	_check(not client_key.is_empty()
+			and int(NetSession.clients[client_key]["slot"]) >= 0,
+		"延迟生成后回填 clients[key][slot]（不回填输入帧全被丢）")
+	# 输入上行：slot 回填后服务端收件箱才采纳
+	var rx0 := int(NetSession.input_inbox.accepted)
+	sock.put_packet(InputCodec.encode(InputFrame.new(), 1))
+	for _i in 3:
+		await get_tree().physics_frame
+		np.host_step(1.0 / 60.0)
+	_check(int(NetSession.input_inbox.accepted) > rx0, "输入帧经真 UDP 被收件箱采纳")
+	sock.close()
+	NetSession.stop()
+	np.stop()
+	arena.queue_free()
 
 
 func _t_entries() -> void:

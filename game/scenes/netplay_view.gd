@@ -661,6 +661,11 @@ func _spawn_for(key: String) -> Dictionary:
 	ctrl.assemblies = [asm]
 	src.slot = ctrl.slot
 	host.sim.controllers.append(ctrl)
+	# 关键：回填传输层的 slot 记录。注册发生在进件到达那一刻（当时还没车，
+	# slot=-1），不回填的话服务端从此把这台客户端的所有输入帧当无名包丢弃
+	# ——表现就是"客户端的车动不了、按键无反应"。
+	if NetSession.clients.has(key):
+		NetSession.clients[key]["slot"] = ctrl.slot
 	host._apply_prefab_wiring(prefab, asm)
 	# hello = 放行凭证。这里显式下发：审批路径不走 on_arrival，也能当场给车
 	NetSession.send_hello(key, ctrl.slot, asm.net_id)
