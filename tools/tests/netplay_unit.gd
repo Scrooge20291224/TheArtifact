@@ -193,6 +193,43 @@ func _t_netplay_view() -> void:
 	_check(np._token_seq == seq0 and _net_controllers(arena) == net_c8 + 1,
 		"已在场客户端的重发进件被忽略")
 
+	# ①⅔ 鼠标转向整链（真服务端车 + 假上行帧）：Network 源把上行瞄准点写进
+	# body.mouse_world → aim 口默认链（_default_point，要求核心绑进 players）
+	# → MouseAim 出舵量 → turn ← steer 出厂接线变成真实转向。鼠标驾驶断在哪
+	# 一环，这条用例就在哪一环挂。
+	var c8_ctrl = null
+	for c in arena.sim.controllers:
+		if int(c.slot) == int(c8["slot"]):
+			c8_ctrl = c
+	_check(c8_ctrl != null and c8_ctrl.source is InputSources.Network,
+		"c8 出厂车挂 Network 输入源")
+	if c8_ctrl != null:
+		var asm_net = c8_ctrl.assemblies[0]
+		var core_net = asm_net.controller_module
+		# 鼠标放在车正上方（车头朝 +x）：要转弯，cw/ccw 必然出非零舵量
+		var aim_point: Vector2 = asm_net.global_position + Vector2(0, -300)
+		var up := InputFrame.new()
+		up.mouse_world = aim_point
+		NetSession.input_inbox.receive(int(c8["slot"]),
+			InputCodec.encode(up, 1), -1)
+		for _i in 8:
+			await get_tree().physics_frame
+		_check(asm_net.mouse_world.is_finite()
+				and asm_net.mouse_world.distance_to(aim_point) < 1.0,
+			"上行瞄准点写进服务端车（Network 源 → body.mouse_world）")
+		_check(asm_net.point_value(core_net, &"aim").is_finite(),
+			"aim 口默认链给出瞄准点（核心绑定 players 守卫通过）")
+		var steer_val: float = asm_net._module_output(core_net, &"steer")
+		_check(absf(steer_val) > 0.01,
+			"mouse_aim 出非零舵量（鼠标转向整链贯通）")
+		# 最终裁决：转向轴读数（推进混控真正吃的就是这个）。出厂接线
+		# turn ← hull.steer 若没落上，这里恒等于上行帧的 A/D（0），舵量再大也白搭。
+		var turn_out = asm_net.get_signal_override(core_net, &"turn")
+		_check(turn_out != null, "出厂接线 turn ← hull.steer 落到联机出厂车")
+		var axes: Dictionary = asm_net.module_axes(core_net)
+		_check(absf(float(axes.get("steer", 0.0))) > 0.01,
+			"转向轴读数随鼠标偏移（联机客户端鼠标驾驶真生效）")
+
 	# ①¾ 客户端发送路径：_begin_join 成功后必须推进到 uploading。曾经停在
 	# 空状态让 _client_join 每帧 return——进件永远发不出去（真机卡死根因）
 	var saved_mode := NetSession.mode
@@ -616,6 +653,23 @@ func _t_udp_loopback() -> void:
 		await get_tree().physics_frame
 		np.host_step(1.0 / 60.0)
 	_check(int(NetSession.input_inbox.accepted) > rx0, "输入帧经真 UDP 被收件箱采纳")
+	# 瞄准点比特经真 UDP 全链：上行帧带 mouse_world → 服务端车的 body 真拿到
+	var slot := int(NetSession.clients[client_key]["slot"])
+	var aim_body = null
+	for c in arena.sim.controllers:
+		if int(c.slot) == slot:
+			aim_body = c.assemblies[0]
+	var want: Vector2 = aim_body.global_position + Vector2(0, -300) \
+			if aim_body != null else Vector2(42, 43)
+	var aimf := InputFrame.new()
+	aimf.mouse_world = want
+	sock.put_packet(InputCodec.encode(aimf, 2))
+	for _i in 5:
+		await get_tree().physics_frame
+		np.host_step(1.0 / 60.0)
+	_check(aim_body != null and aim_body.mouse_world.is_finite()
+			and (aim_body.mouse_world as Vector2).distance_to(want) < 1.0,
+		"真 UDP：瞄准点写入服务端车（鼠标驾驶的数据链贯通）")
 	sock.close()
 	NetSession.stop()
 	np.stop()
