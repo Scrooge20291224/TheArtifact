@@ -704,6 +704,7 @@ func _apply_prefab_wiring(prefab: Dictionary, asm) -> void:
 	var roles: Array = prefab.get("roles", [])
 	var wiring: Array = prefab.get("wiring", [])
 	var hull_index := int(prefab.get("hull_index", -1))
+	var applied := 0
 	for w in wiring:
 		if not (w is Dictionary):
 			continue
@@ -712,6 +713,13 @@ func _apply_prefab_wiring(prefab: Dictionary, asm) -> void:
 		if dst != null and src != null:
 			asm.set_signal_override(dst, StringName(w.get("input", "")),
 				src, StringName(w.get("output", "")))
+			applied += 1
+		else:
+			print("[wiring] 丢弃接线 %s ← %s·%s（角色解析不到，hull_index=%d）" % [
+				String(w.get("input", "")), String(w.get("source", "")),
+				String(w.get("output", "")), hull_index])
+	print("[wiring] %d/%d 条落到载具 #%d（hull_index=%d）" % [
+		applied, wiring.size(), asm.net_id, hull_index])
 
 
 ## 角色名 → 模块。0.0.6 口径（`_prefab_role_module`）："hull" 直接按
