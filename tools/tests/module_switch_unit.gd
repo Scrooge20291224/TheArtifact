@@ -16,6 +16,7 @@ const LifecycleScript = preload("res://engine/sim/rules/lifecycle_service.gd")
 const EventBusScript = preload("res://engine/core/event_bus.gd")
 const ArenaSimScript = preload("res://engine/sim/arena_sim.gd")
 const DemoDefs = preload("res://game/prefabs/demo_defs.gd")
+const ModuleDefsScript = preload("res://game/prefabs/module_defs.gd")
 
 var _pass := 0
 var _fail := 0
@@ -128,7 +129,7 @@ func _t_wreck_core() -> void:
 ## ⑥ 游离体的**能力链**也不跑：近防塔 / 雷达 / 伺服这些不读输入、靠自己 tick 的部件，
 ## 必须和输入闸一起停（用户口径：任意游离体、包括装了车尾近防塔的，未配对不工作）。
 func _t_free_body_inert() -> void:
-	var loose = _spawn([{"def": DemoDefs.weapon_cannon()}])
+	var loose = _spawn([{"def": ModuleDefsScript.get_module(&"core:w1_cannon")}])
 	var m = loose.modules[0]
 	loose.step_physics(0.05)
 	_ok(m.get_state(&"fire_cd", null) == null,
@@ -136,7 +137,7 @@ func _t_free_body_inert() -> void:
 	loose.free()
 	var car = _spawn([
 		{"def": DemoDefs.spar_core(), "xform": Transform2D.IDENTITY},
-		{"def": DemoDefs.weapon_cannon(), "xform": Transform2D(0.0, Vector2(37.0, 0.0))},
+		{"def": ModuleDefsScript.get_module(&"core:w1_cannon"), "xform": Transform2D(0.0, Vector2(37.0, 0.0))},
 	])
 	var gm = car.modules[1]
 	car.step_physics(0.05)

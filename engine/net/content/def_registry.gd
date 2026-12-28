@@ -5,8 +5,9 @@ extends RefCounted
 ## 客户端要画服务端运行时新生成的实体（子弹 / 分裂碎片 / 增援），
 ## 它手里只有快照里的 `def id`，所以必须有一条**两端一致**的解析路径。
 ##
-## 唯一数据源是内容表 `content/data/modules.json`（id 带 `core:` 命名空间）；
-## 这里只是把"表里没有、还在代码里造"的几个弹种补上，让解析只有一个入口。
+## 唯一数据源是内容表 `content/data/modules.json`（id 带 `core:` 命名空间）。
+## 武器/弹药已全部数据化（直射 weapon / 曲射 howitzer / 激光 laser 三类逻辑
+## 在代码里，参数全在 JSON），这里不再有"表里没有、代码里造"的兜底。
 
 const ModuleDefsScript = preload("res://game/prefabs/module_defs.gd")
 
@@ -15,16 +16,6 @@ const ModuleDefsScript = preload("res://game/prefabs/module_defs.gd")
 static func make(id: StringName):
 	if ModuleDefsScript.has(id):
 		return ModuleDefsScript.get_module(id)
-	# 还没搬进 JSON 的内置弹种：它们只在这一处兜着，搬一条删一行。
-	match String(ModuleDefsScript.qualify(id)):
-		"core:shell_pellet":
-			return DemoDefs.shell_pellet()
-		"core:shell_bouncer":
-			return DemoDefs.shell_bouncer()
-		"core:emp_round":
-			return DemoDefs.emp_bullet()
-		"core:test_slug":
-			return DemoDefs.test_slug()
 	return null
 
 

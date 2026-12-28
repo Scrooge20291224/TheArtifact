@@ -798,3 +798,44 @@ func _t_entries() -> void:
 	_check(load("res://engine/net/lobby/lobby.tscn") != null, "lobby.tscn 存在")
 	_check(load("res://engine/net/view/net_overlay.gd") != null, "联机状态条可加载")
 	_check(ContentManifest.build(&"dock_demo")["missing"].is_empty(), "联机内容清单无缺文件")
+	_t_weapon_data()
+
+
+## 武器弹药数据解耦（2026-12-29）：直射 weapon / 曲射 howitzer / 激光 laser
+## 三类**逻辑**在代码里（abilities.gd），全部**参数**在 modules.json——
+## 新武器只写数据不写代码。锁三类各一件 + 关键参数与弹种引用落位。
+func _t_weapon_data() -> void:
+	var defs = preload("res://game/prefabs/module_defs.gd")
+	# 直射：机炮——弹种、射速、初速、散布全部来自数据
+	var w = defs.get_module(&"core:w1_cannon")
+	var gun = ModuleAbility.first_of(w, Abilities.Weapon) if w != null else null
+	_check(gun != null and gun.bullet_def != null
+		and String(gun.bullet_def.id) == "core:bullet"
+		and absf(gun.cooldown - 0.14) < 0.001 and absf(gun.bullet_speed - 950.0) < 0.01,
+		"直射机炮：逻辑落 weapon 类，弹种/冷却/初速来自 JSON")
+	# 对空机炮：对空弹种引用经数据解析到位
+	var aa = ModuleAbility.first_of(defs.get_module(&"core:w1_cannon_aa"), Abilities.Weapon)
+	_check(aa != null and aa.bullet_def_aa != null
+		and String(aa.bullet_def_aa.id) == "core:bullet_air",
+		"对空机炮：bullet_aa 弹种引用从 JSON 解析到位")
+	# 霰弹：弹丸数是数据不是代码
+	var sg = ModuleAbility.first_of(defs.get_module(&"core:w2_shotgun"), Abilities.Weapon)
+	_check(sg != null and int(sg.pellets) == 6 and absf(sg.spread_deg - 16.0) < 0.01,
+		"霰弹炮：pellets/spread 从 JSON 落位")
+	# 曲射：榴弹炮——高抛弹种与退化直射弹种两条引用都来自数据
+	var hz = ModuleAbility.first_of(defs.get_module(&"core:w10_howitzer"), Abilities.Howitzer)
+	_check(hz != null and hz.bullet_def != null and hz.bullet_def_direct != null
+		and String(hz.bullet_def.id) == "core:grenade"
+		and String(hz.bullet_def_direct.id) == "core:shell_grenade_flat"
+		and absf(hz.gravity - 800.0) < 0.01,
+		"曲射榴弹炮：高抛/直射双弹种引用与重力来自 JSON")
+	# 激光：穿墙开关是数据
+	var lb = ModuleAbility.first_of(defs.get_module(&"core:w5_laser_block"), Abilities.Laser)
+	var lp = ModuleAbility.first_of(defs.get_module(&"core:w5_laser_pierce"), Abilities.Laser)
+	_check(lb != null and lb.blocked_by_walls and lp != null and not lp.blocked_by_walls
+		and absf(lb.dps - 140.0) < 0.01,
+		"激光：blocked_by_walls 开关与 dps 从 JSON 落位")
+	# 弹种本体也在 JSON（def_registry 兜底已删，两端解析只剩一个入口）
+	for mid in [&"core:shell_pellet", &"core:shell_bouncer", &"core:test_slug", &"core:emp_round"]:
+		_check(defs.is_ballistic(mid) and defs.get_module(mid) != null,
+			"弹种 %s 已在内容表" % String(mid))
