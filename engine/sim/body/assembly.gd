@@ -3102,11 +3102,30 @@ func _refresh_terrain_touch() -> void:
 	var center = nature.region_at(global_position)
 	var max_tier := ModuleDef.chassis_max_tier(chassis)
 	var blocked := {}
+	# 驶离方向基准（2026-12-29 用户报"跳崖被拍回"实修）：有速度用速度
+	# （含倒车驶离），近静止用车头朝向（刹车停在边缘时车尾仍放行、
+	# 车头对着墙仍挡）。纯侧向探针不豁免——沿崖平行行驶侧面仍要挡。
+	var exit_dir := linear_velocity
+	if exit_dir.length_squared() > 1.0:
+		exit_dir = exit_dir.normalized()
+	else:
+		exit_dir = get_control_forward()
+		if exit_dir.length_squared() < 0.000001:
+			exit_dir = Vector2.ZERO
 	for i in TOUCH_SAMPLE_N:
 		var ang := TAU * float(i) / float(TOUCH_SAMPLE_N)
 		var probe := global_position + Vector2(cos(ang), sin(ang)) * ring_r
 		var reg = nature.region_at(probe)
 		if reg == null or reg == center or reg.no_climb:
+			continue
+		# 向下跨界放行（§"向下永远放行，跳崖自由"）：探针在运动方向背后
+		# 看到的高区域 = 车刚离开/正驶离的那块——环形探针半径大于车体
+		# 半宽，车心出界后尾探针仍罩着它若干帧，例外若此刻恢复，砖块/
+		# 地形本体就当墙把车拍回台内（弹回重跨还会被坠落冷却吞掉第二次
+		# 结算）。车尾侧永远放行；正对区域的车头探针照常门控，倒车撞崖
+		# 与迎面爬墙不受影响。
+		if exit_dir != Vector2.ZERO \
+				and exit_dir.dot(probe - global_position) < 0.0:
 			continue
 		var gate: float
 		if center != null and center.band >= 0 and reg.band >= 0 \
