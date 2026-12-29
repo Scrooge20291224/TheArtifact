@@ -67,6 +67,8 @@
 | Future Perfect | 船锚小队玩家角色的代号 | [口述] |
 | Nelinha Ka | 被处决的叛击士；游戏里被 Future Perfect 用 VBIED 炸死豪宅，时为朝圣者事件 8 个月后 | [口述] |
 | VBIED | 车载简易爆炸装置（Vehicle-Borne IED），处决 Nelinha Ka 的手法 | [口述] |
+| Zed Prime | Ultra 级 Spacer 反重力浮空平台：「星际稻草人」，用虚空恐惧震慑吃土者；**漂浮巨脸设计官方实锤致敬电影《Zardoz》**——双眼各嵌一门 Otomo 聚焦激光，喇叭台词 "KNEEL BEFORE ZED"（跪伏于泽德面前） | [公开·Wiki] |
+| 《Zardoz》(1974) | Spacer 文化的原型参照（用户指出）：电影中的永恒族（Immortals/Eternals）=Spacers 的腐化精英原型；Zardoz 悬浮石雕=Zed Prime 原型 | [口述+公开佐证] |
 | （待补） | | [口述] |
 
 ### 6.1 走私补给线【口述·推断 · 2026-12-30】
@@ -118,6 +120,8 @@
 | **三：Vocc 清算** | **Ana 死后（《朝圣者》结束）**，太空族 **Vocc 氏族**前来清算所有给朝圣者小队提供过帮助的人和势力——动机大致是 Vocc 的公主 **Aline Vocc 作为叛击士被朝圣者处决**（第 21 章《The Princess》；〔公开佐证〕Aline 是 Tuno Vocc 之女、Vocc 家族继承者，Wiki 词条确认其为接了攻打 Solo Nobre 合同的 Spacer 飞行员）。主角要跟**强大无比的太空族敌人**周旋，同时时不时支援其他游击队一起对抗乌鸦和企业佣兵 |
 
 **结局任务（主线收官）【口述 · 2026-12-30】**：本同人游戏**主线的最后一次任务=把船锚队用的三个载具运去 Mar Nosso**——三个载具已确认（2026-12-30）：**Mongoose 猫鼬动力甲、Fork/Vorwerkhuhn 轻型机甲、Betushka BT33 轻型坦克**，全为 Loyalist/NEP 制式（Novo Solo 军械库存货），动力甲/机甲/坦克三个类别各一件。走私线从「送零部件」升级为「送整车」，游戏在「船锚行动开始」的临界点收束；玩家打完最后一单，紧接着就是《Brigador Killers》EA 的开场（其中 Future Perfect 用 VBIED 处决 Nelinha Ka 是朝圣者事件 8 个月后，已在我们结局之后）。
+
+**结局：被 Zhe 重伤，活着=侮辱【口述 · 2026-12-30】**：主角在最后一次任务中被 **Zhe 重伤**，Zhe 以为他死了——但他没有死。按太空族的标准，**杀殖民者就像踩死蚂蚁**（Spacers 词条佐证：Spacer 把地上人叫 dirt eaters / cattle-races / ground dwellers，视为牲口，以使用恐怖武器为乐）；所以**主角能够活下去，本身就是对 Zhe 的一种侮辱**——蚂蚁咬了鞋底还活着。这个「活着的侮辱」是主角在 Vocc 清算阶段周旋太空族的叙事底色。〔待补：Zhe 为何在收官任务现场——清算前哨？截击走私船队？〕
 
 **时间线总览**（自长夜起算）：
 1. **本同人前史**：诱饵伏击→Blake 灭营收编（§9）；
