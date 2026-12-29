@@ -254,6 +254,12 @@ func _t_netplay_view() -> void:
 	var np := NetplayViewScript.new()
 	np.setup(arena)
 	NetSession.mode = NetSession.HOST
+	# 本段联机流程的公共出生标记（放到远离地图主体的空旷区）：新口径下
+	# 「关卡没有标记」= 直接拒收进件，不给标记前面的 join 全会死。
+	# ⑦¾ 出生点专项会先拆掉它再自建场景。
+	var join_marker := preload("res://game/prefabs/player_spawn_nature.gd").new()
+	join_marker.setup(Rect2(9500, 9500, 600, 600))
+	arena.sim.add_child(join_marker)
 
 	# ① 没有进件的 join：只算心跳，绝不白给车
 	var joined: Dictionary = np.join("unit-c0")
@@ -507,24 +513,60 @@ func _t_netplay_view() -> void:
 		Command.T_MODULE_ENABLE, 424242, "", -1, "off")) == Command.NO_TARGET,
 		"开关别家树的模块被拒")
 
-	# ⑦¾ 出生点选择：放一个 player 出生标记，新车应落到标记中心（空位检测）。
-	# 层级必须仿真机：level_loader 的 host = **sim**，标记挂在 sim 下
-	# （2026-12-29 教训——旧测试挂在 arena 下，恰好迁就了"只扫直接子节点"的
-	# bug，测试全过真机全挂）。
-	var marker := preload("res://game/prefabs/player_spawn_nature.gd").new()
-	marker.setup(Rect2(5000, 5000, 120, 120))
-	arena.sim.add_child(marker)
-	var marker_nested := preload("res://game/prefabs/player_spawn_nature.gd").new()
-	marker_nested.setup(Rect2(-6000, -6000, 120, 120))
+	# ⑦¾ 出生点选择（2026-12-29 用户口径）：标记矩形内**随机取点放框**，
+	# 框与载具/墙/地形重叠就再取一次（每标记最多 30 次），全放不下返回
+	# 拒绝原因（调用方拒收并提示客户端）。层级必须仿真机：level_loader 的
+	# host = **sim**，标记挂在 sim 下（旧测试挂在 arena 下，恰好迁就了
+	# "只扫直接子节点"的 bug，测试全过真机全挂）。
+	join_marker.queue_free()
+	var SpawnMarker := preload("res://game/prefabs/player_spawn_nature.gd")
+	# ① 空标记：落点必须在某个标记的全局矩形内（不再保证正中心）
+	var mk1 := SpawnMarker.new()
+	mk1.setup(Rect2(9000, 9000, 600, 600))
+	var mk2 := SpawnMarker.new()
+	mk2.setup(Rect2(9000, -9000, 600, 600))
 	var wrapper := Node2D.new()
-	wrapper.add_child(marker_nested)
+	wrapper.add_child(mk2)
 	arena.sim.add_child(wrapper)
-	np._place_at_spawn(asm)
-	_check(asm.global_position.distance_to(marker.global_position) < 1.0
-		or asm.global_position.distance_to(marker_nested.global_position) < 1.0,
-		"新车落在空出生点标记中心（sim 层 + 嵌套层都找得到）")
-	marker.queue_free()
+	arena.sim.add_child(mk1)
+	var why := String(np._place_at_spawn(asm))
+	var inside := why.is_empty() and (
+		Rect2(mk1.global_position - Vector2(300, 300), Vector2(600, 600)).has_point(asm.global_position)
+		or Rect2(mk2.global_position - Vector2(300, 300), Vector2(600, 600)).has_point(asm.global_position))
+	_check(inside, "新车落在空标记矩形内的随机点（sim 层 + 嵌套层都找得到）")
+	# remove_child 立即生效；queue_free 要等帧末——场景间会互相污染
+	arena.sim.remove_child(mk1)
+	mk1.queue_free()
+	arena.sim.remove_child(wrapper)
 	wrapper.queue_free()
+	# ② 标记全被墙盖死：30 次随机点必然全部重叠 → 拒收原因（结果与随机
+	# 种子无关，确定性的）。墙以**标记中心**为心（标记节点站在矩形中心）
+	var mkA := SpawnMarker.new()
+	mkA.setup(Rect2(8000, 8000, 600, 600))
+	var mkB := SpawnMarker.new()
+	mkB.setup(Rect2(8000, -8000, 600, 600))
+	arena.sim.add_child(mkA)
+	arena.sim.add_child(mkB)
+	var wallA = arena.sim._add_wall(mkA.global_position, Vector2(900, 900), 20.0, 0.0)
+	var wallB = arena.sim._add_wall(mkB.global_position, Vector2(900, 900), 20.0, 0.0)
+	# 刚加进树的物理体要等一次物理步进才进 space 状态——不等的话
+	# intersect_shape 根本看不见这面墙（真机里墙是关卡加载时就有的，无此问题）
+	for _i in 2:
+		await get_tree().physics_frame
+	_check(String(np._place_at_spawn(asm)) == "你选用的载具太大了，出生点无法容纳",
+		"出生点全部被墙占据：重试 30 次后拒收（原因直达客户端）")
+	# ③ 一占一空：占满的标记整个跳过，落进空的那个（标记级轮换）
+	var mkC := SpawnMarker.new()
+	mkC.setup(Rect2(7000, 7000, 600, 600))
+	arena.sim.add_child(mkC)
+	var why3 := String(np._place_at_spawn(asm))
+	var inside3 := why3.is_empty() and Rect2(mkC.global_position - Vector2(300, 300),
+		Vector2(600, 600)).has_point(asm.global_position)
+	_check(inside3, "占满标记被跳过，新车落进唯一空标记")
+	for n in [mkA, mkB, mkC, wallA, wallB]:
+		if is_instance_valid(n):
+			n.get_parent().remove_child(n)
+			n.queue_free()
 
 	# ⑦¾⁺ 标记的存亡契约（2026-12-29 真机实锤）：story=战役（从边界进场，
 	# 不碰标记）；但非战役会话加载 story 关卡时，房主出生按 consume.story=true
@@ -745,6 +787,11 @@ func _t_udp_loopback() -> void:
 		return
 	var np := NetplayViewScript.new()
 	np.setup(arena)
+	# 新口径：没有出生标记的关卡直接拒收进件——给回环场地放一块标记，
+	# 出厂车才有地方落（dock 真机的标记由关卡自带，这里等效补齐）
+	var loop_marker := preload("res://game/prefabs/player_spawn_nature.gd").new()
+	loop_marker.setup(Rect2(9000, 9000, 600, 600))
+	arena.sim.add_child(loop_marker)
 	var err := NetSession.start_host(27415)
 	if err != "":
 		_check(false, "回环测试绑定端口（%s）" % err)

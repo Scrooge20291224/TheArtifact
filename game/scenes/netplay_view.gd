@@ -229,6 +229,9 @@ func diag_line() -> String:
 		if not (c.source is InputSources.Network) or (c.assemblies as Array).is_empty():
 			continue
 		var asm = c.assemblies[0]
+		# 掉线回收/拒收析构后的控制器会短暂残留：读已释放对象直接报错
+		if not is_instance_valid(asm):
+			continue
 		var core = asm.controller_module
 		if core == null:
 			core = asm.control_core()
@@ -751,7 +754,15 @@ func _spawn_for(key: String) -> Dictionary:
 	if hi < 0 or hi >= asm.modules.size():
 		hi = 0
 	asm.controller_module = asm.modules[hi]
-	_place_at_spawn(asm)
+	# 出生点放不下（关卡没标记 / 30 次随机点全部重叠）→ 按原因拒收并提示
+	# 客户端。车还没给身份（hub 未开、hello 未发），就地析构烘好的装配体，
+	# 不留半截状态。
+	var deny_why := _place_at_spawn(asm)
+	if not deny_why.is_empty():
+		print("[net] %s：%s，已拒绝" % [key, deny_why])
+		NetSession.send_join_deny(key, deny_why)
+		asm.queue_free()
+		return {"slot": -1}
 	if host.sim.player_assembly == null:
 		host.sim.player_assembly = asm
 	# 0.0.6 `_net_join` 口径：走 `_open_hub` 给身份——领槽位、建控制器、
@@ -810,11 +821,14 @@ func _open_hub(asm, source, display_name: String):
 var _hubs: Array = []
 
 
-## 房主：新车放去玩家出生点——在场上全部 player 出生标记里**随机挑一个
-## 「车心落在那里时不与任何载具/墙/地形重叠」的**（2026-12-29 用户口径）；
-## 全不干净就退第一个候选——宁可挤在出生点，也不回世界原点。
-## 半径按模块最远安装位 + 余量估（圆形近似，够用：出生点本来就是留好的空位）。
-func _place_at_spawn(asm) -> void:
+## 房主：新车放去玩家出生点（2026-12-29 用户口径）：
+## 取标记矩形内的**随机一点**，把载具的框放进去；框与其它载具/墙/斜坡等
+## 重叠就再取一次随机点，**同一标记最多试 30 次**；全部标记都试完仍放不下
+## → 返回拒绝原因，调用方拒收进件并提示客户端「你选用的载具太大了」。
+## 关卡压根没有标记 → 同样拒绝（原因不同）：静默乱放正是出生点 bug 的根源。
+## 采样区按标记矩形内缩车的半宽/半高——保证整车框落在标记里。
+## 返回 "" = 已落位；非空 = 给客户端看的拒绝原因。
+func _place_at_spawn(asm) -> String:
 	# 出生标记挂在 sim 下（level_loader 的 host = sim），**不在** arena_view 的
 	# 直接子节点里——必须递归扫整棵子树，否则 spots 恒为空、车永远留原地
 	# （2026-12-29 真机日志实锤：dock_demo 有 player_spawn 区块，但从未打出
@@ -823,32 +837,50 @@ func _place_at_spawn(asm) -> void:
 	_collect_spawns(host, spots)
 	if spots.is_empty():
 		push_warning("[net] 关卡里没有 player 出生标记，载具留在烘焙原位")
-		return
+		return "当前关卡没有玩家出生标记，无法进场"
 	spots.shuffle()
-	var r := 24.0
+	# 载具框：矩形近似（模块最远安装位 + 余量），比圆更贴真车
+	var ext := Vector2(24.0, 24.0)
 	for m in asm.modules:
 		if is_instance_valid(m):
-			r = maxf(r, (m.local_xform.origin as Vector2).length() + 24.0)
+			var o: Vector2 = m.local_xform.origin
+			ext = Vector2(maxf(ext.x, absf(o.x) + 24.0),
+				maxf(ext.y, absf(o.y) + 24.0))
 	var space: PhysicsDirectSpaceState2D = host.get_world_2d().direct_space_state
-	var circle := CircleShape2D.new()
-	circle.radius = r
+	var box := RectangleShape2D.new()
+	box.size = ext * 2.0
 	var q := PhysicsShapeQueryParameters2D.new()
-	q.shape = circle
+	q.shape = box
 	q.collision_mask = Types.LAYER_NATURE | Types.LAYER_ARTIFACT | Types.LAYER_TERRAIN
 	q.exclude = [asm.get_rid()]
-	var pos: Vector2 = spots[0]
-	for s in spots:
-		q.transform = Transform2D(0.0, s)
-		if space.intersect_shape(q, 8).is_empty():
-			pos = s
-			break
-	asm.global_position = pos
-	print("[net] 新玩家出生点 (%.0f, %.0f) · 候选 %d · 半径 %.0f" % [
-		pos.x, pos.y, spots.size(), r])
+	var tries := 0
+	for marker in spots:
+		if not is_instance_valid(marker):
+			continue
+		# 标记节点站在矩形中心，可视矩形以其为中心铺开 → 全局矩形由此推出
+		var rect: Rect2 = (marker.rect as Rect2)
+		var inner: Rect2 = Rect2(marker.global_position - rect.size * 0.5,
+			rect.size).grow(-maxf(ext.x, ext.y))
+		# 内缩后没有正面积 = 这台车比标记还大，这个标记必放不下
+		if inner.size.x <= 0.0 or inner.size.y <= 0.0:
+			continue
+		for i in 30:
+			tries += 1
+			var p: Vector2 = inner.position + Vector2(
+				randf() * inner.size.x, randf() * inner.size.y)
+			q.transform = Transform2D(0.0, p)
+			if space.intersect_shape(q, 8).is_empty():
+				asm.global_position = p
+				print("[net] 新玩家出生点 (%.0f, %.0f) · 标记 %d · 第 %d 次尝试落定 · 框 %.0fx%.0f"
+					% [p.x, p.y, spots.size(), i + 1, ext.x * 2.0, ext.y * 2.0])
+				return ""
+	print("[net] 出生点放不下：框 %.0fx%.0f · %d 个标记各试 30 次全部重叠"
+		% [ext.x * 2.0, ext.y * 2.0, spots.size()])
+	return "你选用的载具太大了，出生点无法容纳"
 
 
-## 递归收集子树里全部 player 出生标记的世界坐标（标记在 sim 下，层级不定，
-## 只认 `spawn_tag` 属性——PlayerSpawnNature 的约定）。
+## 递归收集子树里全部 player 出生标记**节点**（要拿 rect 采样，坐标不够——
+## 标记在 sim 下，层级不定，只认 `spawn_tag` 属性——PlayerSpawnNature 的约定）。
 func _collect_spawns(node: Node, out: Array) -> void:
 	for n in node.get_children():
 		if not is_instance_valid(n):
@@ -856,7 +888,7 @@ func _collect_spawns(node: Node, out: Array) -> void:
 		if n is Node2D:
 			var t = n.get("spawn_tag")
 			if t is String and t == "player":
-				out.append(n.global_position)
+				out.append(n)
 		_collect_spawns(n, out)
 
 
