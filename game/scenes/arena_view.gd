@@ -601,6 +601,8 @@ func abort_deploy_placement() -> void:
 func _exit_tree() -> void:
 	if _netplay != null:
 		_netplay.stop()
+	if _vision != null:
+		_vision.shutdown()  # rings 后台任务必须等完，防回调打在已释放对象上
 	if sim == null:
 		return
 	# 联机观看端不写：它看到的是服务器快照，本地文件不该被它改。

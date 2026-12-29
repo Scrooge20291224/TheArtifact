@@ -113,6 +113,13 @@ func _v2_arena_loop() -> void:
 	Input.action_release("up")
 	var moved: float = player.global_position.distance_to(start_pos)
 	_ok(moved > 5.0, "按住 W 玩家载具产生位移（%.1f px）" % moved)
+	# 异步 rings（2026-12-29 帧率批）：位移验证期间眼位一直在变，提交→后台
+	# 解算→收割应已闭环。轮询等待任务回收干净（不许悬挂到场景释放）。
+	var settle := 0
+	while bool(vision.get("_task_pending")) and settle < 120:
+		await get_tree().process_frame
+		settle += 1
+	_ok(not bool(vision.get("_task_pending")), "后台 rings 任务已收割干净（等 %d 帧）" % settle)
 	for i in 30:
 		await get_tree().physics_frame
 	var alive := 0
