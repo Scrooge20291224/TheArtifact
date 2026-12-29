@@ -242,7 +242,17 @@ func _ready() -> void:
 		_spawn_strike_view()
 		return
 	_spawn_player()
-	var out: Dictionary = sim.load_level(GameSession.level_id)
+	# 联机房主必须以 freeplay 加载。语义澄清（2026-12-29 用户定）：
+	# story=战役，从地图边界进出口进场，根本不碰 PlayerSpawnNature；
+	# 但联机直接开局不是战役（CampaignEntry 未激活），loader 仍走标记路径，
+	# 而关卡声明的 mode=story 时房主出生会按 consume.story=true 把标记拆掉
+	# （真机日志实锤：「关卡里没有 player 出生标记」，载具全落烘焙原位）。
+	# 联机的出生方式是 PlayerSpawnNature（campaign_entry.gd 的分工注明），
+	# 材质表里 freeplay 显式不拆标记（consume.freeplay=false）——按它加载。
+	var load_mode := ""
+	if NetSessionScript.mode == NetSessionScript.HOST:
+		load_mode = "freeplay"
+	var out: Dictionary = sim.load_level(GameSession.level_id, load_mode)
 	# 加载记录挂两份（同一份字典）：`sim` 上那份给 `LevelState.dump` 用，
 	# 本节点这份给关前导演 `bounds()` 与 `_register_loose` 用。
 	set_meta(&"level_load", out)

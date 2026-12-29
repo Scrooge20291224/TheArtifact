@@ -151,12 +151,19 @@ func _rewire_signal_panel() -> void:
 	var sig = host.get("_signal")
 	if sig == null:
 		return
-	sig.on_signal_apply = func(uid: int, port: String, src_uid: int, semantic: String) -> void:
+	# 回调挂在 SignalView 的 **panel** 上（signal_view.setup 的同款挂点）。
+	# 直接赋给 sig 本体是静默失败：SignalView 是 RefCounted，没有这两个
+	# 属性，SCRIPT ERROR 之后本地 _apply_override 照旧生效——改线/⏻
+	# 全落在冻结尸体上，上行命令一次都发不出去（2026-12-29 测试报错实锤）。
+	var panel = sig.get("panel")
+	if panel == null:
+		return
+	panel.on_signal_apply = func(uid: int, port: String, src_uid: int, semantic: String) -> void:
 		var seq := NetSession.send_command(Command.make(
 			Command.T_SIGNAL_OVERRIDE, uid, port, src_uid, semantic))
 		host._set_hint("还没连上服务器，改线没生效" if seq < 0
 			else "接线已发出 #%d，等服务器回执" % seq)
-	sig.on_module_enable = func(uid: int, on: bool) -> void:
+	panel.on_module_enable = func(uid: int, on: bool) -> void:
 		var seq := NetSession.send_command(Command.make(
 			Command.T_MODULE_ENABLE, uid, "", -1, "on" if on else "off"))
 		host._set_hint("还没连上服务器，开关没生效" if seq < 0

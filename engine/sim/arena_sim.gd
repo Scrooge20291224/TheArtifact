@@ -98,10 +98,10 @@ func _init() -> void:
 
 ## 从内容 JSON 加载一关（关卡表 data/levels.json 或单关文件 data/levels/<id>.json）。
 ## 返回 loader 的清单（regions/npcs/spawn 等），物理帧由场景树自己推进。
-func load_level(id: StringName) -> Dictionary:
+func load_level(id: StringName, mode := "") -> Dictionary:
 	_wall_centers.clear()
 	nature.wall_regions.clear()
-	return LevelLoaderScript.load_level(self, id)
+	return LevelLoaderScript.load_level(self, id, mode)
 
 
 ## ---- 宿主契约：墙 ----

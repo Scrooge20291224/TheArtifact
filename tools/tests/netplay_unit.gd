@@ -210,6 +210,16 @@ func _t_watch_ids() -> void:
 	for a in arena.sim.assemblies:
 		all_negative = all_negative and is_instance_valid(a) and int(a.net_id) < 0
 	_check(all_negative, "进观看模式：本地尸体全部改挂负数 net_id")
+	# 面板写回调必须真挂上（2026-12-29 实锤：赋给 SignalView 本体是静默
+	# 失败——SCRIPT ERROR 后本地 _apply_override 照旧，上行一次发不出）。
+	# 断言：panel 的回调已不是 SignalView 的本地方法（被接管成上行 lambda）。
+	var sig = arena.get("_signal")
+	var panel = sig.get("panel") if sig != null else null
+	var rewired := false
+	if panel != null:
+		var cb = panel.get("on_signal_apply")
+		rewired = cb is Callable and cb != sig._apply_override
+	_check(rewired, "观看模式：信号面板写回调被接管为上行（不再落本地）")
 	# 撞号场景：快照带一个 id 恰好等于尸体旧号（≥1）的实体——绝不能套到尸体上。
 	# 模块表带真实 def id，影子体才烘得出来。
 	var old_id := 1
@@ -515,6 +525,16 @@ func _t_netplay_view() -> void:
 		"新车落在空出生点标记中心（sim 层 + 嵌套层都找得到）")
 	marker.queue_free()
 	wrapper.queue_free()
+
+	# ⑦¾⁺ 标记的存亡契约（2026-12-29 真机实锤）：story=战役（从边界进场，
+	# 不碰标记）；但非战役会话加载 story 关卡时，房主出生按 consume.story=true
+	# 拆标记——联机直接开局正是这种情况，房主用 freeplay 加载（不拆），
+	# 客户端进场才有标记可用。
+	var SpawnMat := preload("res://game/prefabs/nature_materials.gd")
+	_check(SpawnMat.consumes_spawn(&"player_spawn", "story"),
+		"story 关卡非战役出生会拆标记（材质表声明）")
+	_check(not SpawnMat.consumes_spawn(&"player_spawn", "freeplay"),
+		"freeplay 不拆标记（联机加载的依据）")
 
 	# ⑧ 摘要与面板冒烟
 	var has_net := false
