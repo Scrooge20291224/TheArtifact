@@ -51,24 +51,49 @@ func rings(from: Vector2, radius: float, facing := Vector2.ZERO,
 	if nature != null:
 		# 地形顶点也投射线：阴影边界必须精确切在崖角/墙角上。
 		# 只靠扇面时阴影边缘的角误差可达百像素级（7.5°/条太粗）。
-		for layer in nature.height_layers():
-			for v in layer.area:
+		# 顶点/折痕表在 NatureStack 烘焙（层增删置脏，其余时刻只读）——
+		# 没有该接口的自定义 nature（测试桩）回退到逐层枚举。
+		var lim := (radius + 8.0) * (radius + 8.0)
+		if nature.has_method("vision_bake"):
+			var bake: Dictionary = nature.vision_bake()
+			for v in bake["verts"]:
 				var dv: Vector2 = v - from
-				if dv.length_squared() <= (radius + 8.0) * (radius + 8.0):
+				if dv.length_squared() <= lim:
 					var ta := atan2(dv.y, dv.x)
 					angles.append(ta - VERTEX_EPS)
 					angles.append(ta)
 					angles.append(ta + VERTEX_EPS)
 			# 坡体内部折痕（路堤肩线/交叠脊线）端点：凸高度棱投出的阴影
 			# 同样需要补射线锚定，否则坡侧面的影子只能靠扇面插值。
-			for cp in TerrainRulesScript.ramp_crease_points(layer):
+			for cp in bake["creases"]:
 				var dv2: Vector2 = cp - from
-				if dv2.length_squared() <= (radius + 8.0) * (radius + 8.0):
+				if dv2.length_squared() <= lim:
 					var ta2 := atan2(dv2.y, dv2.x)
 					angles.append(ta2 - VERTEX_EPS)
 					angles.append(ta2)
 					angles.append(ta2 + VERTEX_EPS)
+		else:
+			for layer in nature.height_layers():
+				for v in layer.area:
+					var dv3: Vector2 = v - from
+					if dv3.length_squared() <= lim:
+						var ta3 := atan2(dv3.y, dv3.x)
+						angles.append(ta3 - VERTEX_EPS)
+						angles.append(ta3)
+						angles.append(ta3 + VERTEX_EPS)
+				for cp in TerrainRulesScript.ramp_crease_points(layer):
+					var dv4: Vector2 = cp - from
+					if dv4.length_squared() <= lim:
+						var ta4 := atan2(dv4.y, dv4.x)
+						angles.append(ta4 - VERTEX_EPS)
+						angles.append(ta4)
+						angles.append(ta4 + VERTEX_EPS)
 	angles.sort()
+	# 环级宽相位（2026-12-29 性能批）：先算每层相对眼的角度弧（AABB 四角，
+	# 严格保守外扩）。不落进任何弧的方向 = 射线段必然错过所有高度层多边形
+	# （凸 AABB 内任意点的方位角都在其四角弧内），ground_spans 答案解析可知
+	# [0, r]——整个 profile/弦斜率解算跳过，这正是探针里的大头。
+	var layer_arcs: Variant = _layer_arcs(from)
 	var prev := -INF
 	for ang in angles:
 		# 去重：同一角度（共享顶点的两条边、端点与扇面重合）只留一条。
@@ -82,8 +107,53 @@ func rings(from: Vector2, radius: float, facing := Vector2.ZERO,
 			r = radius * (back_ratio + (1.0 - back_ratio) * pow((1.0 + cos_t) * 0.5, curve))
 		dirs.append(d)
 		reachs.append(r)
-		spans.append(VisibilityScript.ground_spans(nature, from, d, r, eye_h))
+		if layer_arcs != null and not _angle_in_arcs(ang, layer_arcs):
+			# 平地方向：无层可碰，全程可见到 r（与 ground_spans 扁平剖面同解）。
+			spans.append(PackedFloat32Array([0.0, r]))
+		else:
+			spans.append(VisibilityScript.ground_spans(nature, from, d, r, eye_h))
 	return {"dirs": dirs, "reach": reachs, "spans": spans}
+
+
+## 各高度层相对 `from` 的角度弧表：[[a0, a0+span], …]，span ≤ 2π。
+## 眼落在某层 AABB（外扩 1px，与层边界带同量级——车停在层上是常态）上/内时
+## 返回 null：全方向都可能穿过层，逐条真算（与旧行为一致，不剔除）。
+## 没有任何高度层 → 空表：全环都是平地方向。
+func _layer_arcs(from: Vector2):
+	if nature == null:
+		return []
+	var out: Array = []
+	for layer in nature.height_layers():
+		var ab: Rect2 = layer.aabb()
+		if ab.grow(1.0).has_point(from):
+			return null
+		# 四角方位角排序后找最大间隙：覆盖弧从间隙终点逆时针绕回间隙起点。
+		# AABB 是凸的且不含眼 → 所有点的方位角都在这条弧内（保守成立）。
+		var angs := PackedFloat32Array([
+			atan2(ab.position.y - from.y, ab.position.x - from.x),
+			atan2(ab.position.y - from.y, ab.end.x - from.x),
+			atan2(ab.end.y - from.y, ab.end.x - from.x),
+			atan2(ab.end.y - from.y, ab.position.x - from.x),
+		])
+		angs.sort()
+		var gap := -1.0
+		var a0 := 0.0
+		for i in angs.size():
+			var nxt: float = angs[(i + 1) % angs.size()] + (TAU if i == angs.size() - 1 else 0.0)
+			var g := nxt - angs[i]
+			if g > gap:
+				gap = g
+				a0 = angs[(i + 1) % angs.size()]
+		out.append([a0, a0 + (TAU - gap)])
+	return out
+
+
+## 角 θ 是否落进任一弧（边界按覆盖处理，只保守不多剔）。
+static func _angle_in_arcs(ang: float, arcs: Array) -> bool:
+	for arc in arcs:
+		if wrapf(ang - arc[0], 0.0, TAU) <= arc[1] - arc[0]:
+			return true
+	return false
 
 
 ## 单射线：从 `a` 到 `b` 之间看不看得见。判据只有一个（`Visibility.los_ok`）。

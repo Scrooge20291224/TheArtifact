@@ -96,6 +96,7 @@ func add_layer(layer: Layer) -> void:
 	_layers.sort_custom(func(a, b): return a.priority > b.priority)
 	_height_layers_dirty = true
 	_layer_grid_dirty = true
+	_vert_bake_dirty = true
 
 
 ## 摘掉一层（可破坏墙塌了：它的阻挡层必须一起消失，否则会留下一堵看不见的墙）。
@@ -103,6 +104,7 @@ func remove_layer(layer: Layer) -> void:
 	_layers.erase(layer)
 	_height_layers_dirty = true
 	_layer_grid_dirty = true
+	_vert_bake_dirty = true
 
 
 ## 该点最上层的"有这一属性的层"；返回 null 表示没有任何层表达它。
@@ -198,6 +200,38 @@ func height_layers() -> Array:
 	_height_layers_cache = out
 	_height_layers_dirty = false
 	return out
+
+
+## ---- 视线补射线烘焙表（2026-12-29 性能批）----
+## Perception.rings 每次重算都逐层枚举顶点与坡折痕投补射线——层集合加载期
+## 定型，逐帧重扫是纯浪费（探针实测：地形密集关这段 7-85µs，且随层数涨）。
+## 塌砖只改高度不改几何（墙整层摘除才走 remove_layer），故失效纪律与
+## height_layers 相同：add_layer / remove_layer 置脏，其余时刻只读。
+var _vert_bake := PackedVector2Array()
+var _crease_bake := PackedVector2Array()
+var _vert_bake_dirty := true
+
+
+## 顶点/折痕烘焙表：{"verts", "creases"}。按位置去重——共享顶点重复投的
+## 补射线角度相同，Perception 端本就会被角度去重吸收，提前去重只省射线数。
+func vision_bake() -> Dictionary:
+	if _vert_bake_dirty:
+		var seen := {}
+		var vs := PackedVector2Array()
+		var cs := PackedVector2Array()
+		for layer in height_layers():
+			for v in layer.area:
+				if not seen.has(v):
+					seen[v] = true
+					vs.append(v)
+			for cp in TerrainRulesScript.ramp_crease_points(layer):
+				if not seen.has(cp):
+					seen[cp] = true
+					cs.append(cp)
+		_vert_bake = vs
+		_crease_bake = cs
+		_vert_bake_dirty = false
+	return {"verts": _vert_bake, "creases": _crease_bake}
 
 
 ## ---- 通行子区域（静态邻差模型，2026-12-22 用户定）----
