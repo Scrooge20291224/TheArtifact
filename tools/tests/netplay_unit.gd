@@ -786,6 +786,56 @@ func _t_udp_loopback() -> void:
 	_check(aim_body != null and aim_body.mouse_world.is_finite()
 			and (aim_body.mouse_world as Vector2).distance_to(want) < 1.0,
 		"真 UDP：瞄准点写入服务端车（鼠标驾驶的数据链贯通）")
+	# 模块开关命令经真 UDP 全链（面板 ⏻ 同款）：命令上行 → 服务端应用 →
+	# ack 回执 → halted 落引擎 → 快照广播真值 → 重放幂等（补回执不重执行）
+	var target_uid := -1
+	if aim_body != null:
+		for m in aim_body.modules:
+			if is_instance_valid(m):
+				target_uid = int(m.uid)
+				break
+	_check(target_uid >= 0, "真 UDP：服务端车有可开关的模块")
+	if target_uid >= 0:
+		var c := Command.make(Command.T_MODULE_ENABLE, target_uid, "", -1, "off")
+		c["seq"] = 1
+		sock.put_packet(Command.encode(c))
+		var ack_code := -1
+		for _i in 8:
+			await get_tree().physics_frame
+			np.host_step(1.0 / 60.0)
+			while sock.get_available_packet_count() > 0:
+				var ab := sock.get_packet()
+				if ab.size() >= Command.ACK_SIZE and ab[0] == Command.MAGIC_A \
+						and ab[1] == Command.MAGIC_K:
+					var a := Command.decode_ack(ab)
+					if bool(a["ok"]):
+						ack_code = int(a["code"])
+		_check(ack_code == Command.OK, "真 UDP：模块开关命令被执行并回执 OK")
+		_check(aim_body != null and aim_body.module_halted(target_uid),
+			"真 UDP：开关落到服务端车引擎（halted）")
+		var found_h := false
+		var snap: Dictionary = PuppetWorld.capture(arena)
+		for e in snap["bodies"]:
+			if int(e["id"]) == int(aim_body.net_id):
+				for sm in e["modules"]:
+					if int(sm["uid"]) == target_uid:
+						found_h = bool(sm["h"])
+		_check(found_h, "真 UDP：快照带回模块 halted 真值（客户端面板据此显示）")
+		# 重放同一条（丢包重发的常态）：只补回执，绝不翻转第二次
+		sock.put_packet(Command.encode(c))
+		var replay_ack := -1
+		for _i in 8:
+			await get_tree().physics_frame
+			np.host_step(1.0 / 60.0)
+			while sock.get_available_packet_count() > 0:
+				var rb := sock.get_packet()
+				if rb.size() >= Command.ACK_SIZE and rb[0] == Command.MAGIC_A \
+						and rb[1] == Command.MAGIC_K:
+					var ra := Command.decode_ack(rb)
+					if bool(ra["ok"]):
+						replay_ack = int(ra["code"])
+		_check(replay_ack == Command.OK and aim_body.module_halted(target_uid),
+			"真 UDP：重放命令幂等——补回执且状态不翻转")
 	sock.close()
 	NetSession.stop()
 	np.stop()
