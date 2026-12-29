@@ -26,6 +26,7 @@ const BuildFile = preload("res://game/prefabs/build_file.gd")
 const ModuleDefs = preload("res://game/prefabs/module_defs.gd")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const Types = preload("res://engine/core/types.gd")
+const NetLog = preload("res://engine/net/net_log.gd")
 const ServerPanelScript = preload("res://engine/view/hud/server_panel.gd")
 
 var host = null
@@ -194,7 +195,7 @@ func watch_step(delta: float) -> void:
 		if _local_source != null:
 			aim_txt = ("无aim" if frame == null or not frame.has_aim()
 				else str(frame.mouse_world))
-		print("[net] 客户端：快照 %d · 刚体 %d · 影子 %d · 未识别 %d · 发帧 %d · 上行aim=%s" % [
+		NetLog.v("[net] 客户端：快照 %d · 刚体 %d · 影子 %d · 未识别 %d · 发帧 %d · 上行aim=%s" % [
 			NetSession.snapshots, NetSession.snapshot.get("bodies", []).size(),
 			PuppetWorld.spawned, PuppetWorld.unknown,
 			NetSession.tx_inputs, aim_txt])
@@ -871,7 +872,7 @@ func _place_at_spawn(asm) -> String:
 			q.transform = Transform2D(0.0, p)
 			if space.intersect_shape(q, 8).is_empty():
 				asm.global_position = p
-				print("[net] 新玩家出生点 (%.0f, %.0f) · 标记 %d · 第 %d 次尝试落定 · 框 %.0fx%.0f"
+				NetLog.v("[net] 新玩家出生点 (%.0f, %.0f) · 标记 %d · 第 %d 次尝试落定 · 框 %.0fx%.0f"
 					% [p.x, p.y, spots.size(), i + 1, ext.x * 2.0, ext.y * 2.0])
 				return ""
 	print("[net] 出生点放不下：框 %.0fx%.0f · %d 个标记各试 30 次全部重叠"

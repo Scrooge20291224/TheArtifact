@@ -12,6 +12,7 @@ extends Node2D
 ## HUD / 胜负 / 战役流程 / 黑幕是 M2+ 的活，这里只有一行操作提示 + 一行状态。
 
 const TypesScript = preload("res://engine/core/types.gd")
+const NetLog = preload("res://engine/net/net_log.gd")
 const ArenaSimScript = preload("res://engine/sim/arena_sim.gd")
 const ArenaSpaceScript = preload("res://engine/sim/world/arena_space.gd")
 const ControllerScript = preload("res://engine/sim/input/controller.gd")
@@ -725,10 +726,10 @@ func _apply_prefab_wiring(prefab: Dictionary, asm) -> void:
 				src, StringName(w.get("output", "")))
 			applied += 1
 		else:
-			print("[wiring] 丢弃接线 %s ← %s·%s（角色解析不到，hull_index=%d）" % [
+			NetLog.v("[wiring] 丢弃接线 %s ← %s·%s（角色解析不到，hull_index=%d）" % [
 				String(w.get("input", "")), String(w.get("source", "")),
 				String(w.get("output", "")), hull_index])
-	print("[wiring] %d/%d 条落到载具 #%d（hull_index=%d）" % [
+	NetLog.v("[wiring] %d/%d 条落到载具 #%d（hull_index=%d）" % [
 		applied, wiring.size(), asm.net_id, hull_index])
 
 
