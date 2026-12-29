@@ -69,6 +69,7 @@
 | VBIED | 车载简易爆炸装置（Vehicle-Borne IED），处决 Nelinha Ka 的手法 | [口述] |
 | Zed Prime | Ultra 级 Spacer 反重力浮空平台：「星际稻草人」，用虚空恐惧震慑吃土者；**漂浮巨脸设计官方实锤致敬电影《Zardoz》**——双眼各嵌一门 Otomo 聚焦激光，喇叭台词 "KNEEL BEFORE ZED"（跪伏于泽德面前） | [公开·Wiki] |
 | 《Zardoz》(1974) | Spacer 文化的原型参照（用户指出）：电影中的永恒族（Immortals/Eternals）=Spacers 的腐化精英原型；Zardoz 悬浮石雕=Zed Prime 原型 | [口述+公开佐证] |
+| 曾爱菲/Efigénia Tseng（Efi） | Loyalist 科学家/叛击士：NEP 设计局出身、解析 Spacer 技术补 NEP 短板；SNC 用实验室收买她；Acquisitions 武器条目执笔人；官方中文译名「曾愛菲」；同人设定=主角前女友/同事（§9.1） | [公开·Wiki+口述] |
 | （待补） | | [口述] |
 
 ### 6.1 走私补给线【口述·推断 · 2026-12-30】
@@ -103,7 +104,20 @@
 6. **收编**：Blake 的手下打扫战场时救起主角。之后主角开始**替 Blake 经营装备走私任务**——即 §6.1 那条「Novo Solo → Mar Nosso」走私补给线的上游。
 7. **搭档下落**：（待补——搭档死在营地袭击里，还是另有故事？）
 
-7. **搭档下落**：（待补——搭档死在营地袭击里，还是另有故事？）
+### 9.1 曾爱菲（Efigénia Tseng）——主角的前女友/同事【口述+公开 · 2026-12-30 · 同人关系线】
+
+**原作身份 [公开·Wiki 实锤]**：
+- **Efigénia "Efi" Tseng**，Loyalist 科学家、叛击士飞行员之一。**「曾愛菲」是游戏官方中文本地化译名**（Steam 官方本地化博客：译者特意起了中文名，「愛菲」同时照顾昵称 Efi）——「曾爱菲/曾莹菲」里前者为官方写法。
+- **NEP Design Bureau（设计局）出身**：专攻武器技术，是游戏 Acquisitions 里大部分武器条目信息的来源（三位设定执笔人之一，署名 "-Efi"；另两位 Marvin Beck、Cephei Chatfield）。
+- Acquisitions 原文（Beynder，SNC 信息部鉴定）：*"Anal-retentive, overly loquacious weapon scientist working for the NEP Design Bureau. An intuitive grasp of technology enables her to parse some Spacer tech, help compensate for the NEP's shortfalls. Valuable to her superiors but **has little personal ambition**. Tseng's interests are purely intellectual—**she would be at home in a Corporation lab**."*
+- SNC 招揽手段=投其所好：**公司实验室里现成的尖端武器技术**（Design Bureau 词条）。TV Tropes：Asian and Nerdy、话多较真；加入动机主要冲着 SNC 研究实验室，非政治。
+- **长夜前已是 SNC 的情报来源**：她是「受 SNC 雇佣、在行动前提供 Solo Nobre 情报的三位专家之一」——身处设计局内部，卖的情报很可能包括装备设计。
+- 游戏数据：Freelance 飞行员，起始难度 1→4（低起点可成长），解雇成就 "Written to Spec"。
+
+**同人关系线 [口述 · 2026-12-30]**：
+- 主角的**前任女友/同事**（同为设计局——「同事」与原作设定严丝合缝）；技术狂热者，**长夜时被 SNC 收买成了叛击士**。
+- 主角虽然理智上一直跟 SNC 对抗，**心里却有嫉妒之情——「SNC 为什么不找我？」**。这份嫉妒是主角对 SNC 心结的暗面：他清楚那份「实验室报价」对技术人的诱惑有多大。
+- **设定钩子（推断，待用户确认）**：她在设计局内部待过——主角走私火箭用的 NEP 技术，SNC 手里可能有她当年提供的档案；主角送出去的每件装备，都可能是她亲手评估过的东西。两人若在剧情里重逢，各自站在这条走私链的两端。
 
 **叙事要点**：主角与 Blake 的关系是「灭营仇人 + 救命收编者」的复杂绑定；主角的走私跑腿直接喂养 Mar Nosso 的锄奸士（Pilgrim 小队→船锚小队的重火力来源），把本土游击线和海外锄奸线焊在同一根因果链上。剧情主线走向见 §10。
 
