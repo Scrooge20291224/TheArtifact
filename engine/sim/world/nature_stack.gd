@@ -257,13 +257,18 @@ class PassRegion:
 	var band := -1             # 横向带序号（常数层 -1）；带间横向跨界走绝对门控
 	var aabb := Rect2()
 	var body: StaticBody2D = null  # 本区域的阻挡体（build 时建，装配体切例外）
-	## 墙砖子类标记（墙=地形子类 2026-12-22 用户定）：true = 车辆通行档位逻辑
-	## 跳过本区域（车不能"爬墙"，车的阻挡由砖块 NatureBlocker 本体承担；
-	## 塌砖留洞 = 洞里没阻挡体 = 车能开过去）。弹体的射线判挡照常消费本区域。
+	## 门控跳过标记（2026-12-29 收窄语义）：true = 车的档位门控跳过本区域，
+	## 车辆阻挡走纯物理接触。现在只剩一种使用者——**无敌砖**（hp≤0，含场地
+	## 边界）：不可破坏、无"打矮/打洞"概念，且母舰出界豁免（对边界砖的成对
+	## 例外）不能被门控翻转动掉。可破坏砖不再标 no_climb（见 build_pass_regions）。
 	var no_climb := false
-	## no_climb 区域的自有判定矩形（砖块 rect）——contains 不走 layer.covers
-	##（层面积是整面墙，砖只占一格）。
+	## 砖块区域的自有判定矩形：contains 不走 layer.covers（层面积是整面墙，
+	## 砖只占一格）。非砖区域为空 Rect2（面积 0）。
 	var own_rect := Rect2()
+	## 可破坏砖回指（邻差模型局部更新锚点，2026-12-29 用户定）：非 null 时
+	## 本区域代表高度跟随砖块现高（受损信号 → reg.height），塌砖时区域整体
+	## 摘除——门控档位随伤害实时降档（打矮到一档内直接可爬），洞位即时放行。
+	var brick = null
 	# 斜坡条带专用（常数层不用）：
 	var o := Vector2.ZERO      # 坡原点
 	var d := Vector2.RIGHT     # 坡轴单位向量
@@ -278,7 +283,8 @@ class PassRegion:
 	func contains(p: Vector2) -> bool:
 		if not aabb.has_point(p):
 			return false
-		if no_climb:
+		# 砖块区域走自有矩形（精确一格）；普通层区域走层覆盖 + 边界带。
+		if own_rect.get_area() > 0.0:
 			return own_rect.has_point(p)
 		if band < 0:
 			return layer.covers(p)
@@ -302,6 +308,7 @@ var wall_regions: Array = []
 
 func build_pass_regions(host: Node = null) -> void:
 	pass_regions.clear()
+	_brick_regions.clear()
 	for layer in height_layers():
 		# 墙层跳过常数/斜坡路径：墙的高度在 wall_regions 里按砖块展开（下同）。
 		# 墙不是车能爬的地形（no_climb），砖块区域的 body 直接指 NatureBlocker，
@@ -318,22 +325,78 @@ func build_pass_regions(host: Node = null) -> void:
 			pass_regions.append(reg)
 		elif h is Dictionary:
 			pass_regions.append_array(_ramp_pass_regions(layer))
-	# 墙砖 → no_climb 通行区域（2026-12-22 墙=地形子类统一）：
-	# 弹体与车用同一张 pass_regions 表，靠 no_climb 分流——弹体射线判挡
-	# 照常消费（墙高进高度模型），车辆档位逻辑跳过（砖块本体挡车）。
+	# 墙砖 → 通行区域（墙=地形子类 2026-12-22；2026-12-29 可爬统一）：
+	# 弹体与车用同一张 pass_regions 表、同一颗砖块本体当区域体——Godot 碰撞
+	# 例外是**成对**的，车与弹各自管理自己与砖块的那一对，互不干扰：
+	#   * 可破坏砖（destructible）：与地形同一套邻差门控（斜坡登顶；打矮到
+	#     一档内直接可爬——代表高度随受损信号局部更新）；塌砖局部摘除区域
+	#     （洞 = 车弹都放行）。
+	#   * 无敌砖（hp≤0，含场地边界）：保持 no_climb 纯物理阻挡——不可破坏
+	#     无"打矮/打洞"概念，且母舰出界豁免（对边界砖的成对例外）不能被
+	#     门控翻转动掉。
 	for wr in wall_regions:
 		for b in wr.bricks:
 			var br: Rect2 = b["rect"]
+			var blk = b["blocker"]
 			var reg2 := PassRegion.new()
 			reg2.layer = wr.layer
-			reg2.no_climb = true
 			reg2.own_rect = br
 			reg2.aabb = br
 			reg2.poly = TerrainRulesScript.rect_poly(br)
-			reg2.body = b["blocker"]
+			reg2.body = blk
+			if blk != null and is_instance_valid(blk) and blk.destructible():
+				reg2.height = blk.current_height()
+				reg2.brick = blk
+				_brick_regions[blk] = reg2
+				blk.height_changed.connect(_on_brick_height_changed.bind(blk))
+				blk.destroyed.connect(_on_brick_destroyed)
+			else:
+				reg2.no_climb = true
 			pass_regions.append(reg2)
 	_build_region_bodies(host)
 	_rebuild_region_grid()
+
+
+## 砖块区域登记（blocker → PassRegion）：受损/坍塌局部更新的查找表。
+## build_pass_regions 建表时填充，砖块信号回调据此定位区域。
+var _brick_regions := {}
+
+
+## 邻差模型局部更新·受损（2026-12-29 用户定）：砖被打矮 → 该砖区域代表高度
+## 跟随现高，门控档位随之下降——打矮到一档内直接可爬，无需重建任何表。
+## 连接在 build_pass_regions（可破坏砖），信号由 NatureBlocker.take_damage 发。
+func _on_brick_height_changed(new_height: float, blk) -> void:
+	var reg = _brick_regions.get(blk)
+	if reg != null:
+		reg.height = new_height
+
+
+## 邻差模型局部更新·坍塌：砖塌 = 洞（该点高度 0、阻挡体消失）→ 区域整体
+## 摘除（pass_regions + 区域网格），车弹从此处放行。车辆/弹体侧以区域对象
+## 为键的例外与门控记录，摘除后不再被遍历（两者都迭代 pass_regions 现表），
+## 无需逐台清理；砖块本体释放即断接触。
+func _on_brick_destroyed(blk) -> void:
+	var reg = _brick_regions.get(blk)
+	if reg == null:
+		return
+	_brick_regions.erase(blk)
+	pass_regions.erase(reg)
+	_remove_region_from_grid(reg)
+
+
+## 从区域网格里摘掉一个区域（与 _rebuild_region_grid 同一套 cell 算法，
+## 反向擦除）；空 cell 列表留着无害（region_at 空列表循环零次返回 null）。
+func _remove_region_from_grid(reg) -> void:
+	var ab: Rect2 = (reg as PassRegion).aabb.grow(1.0)
+	var c0 := Vector2i(floori(ab.position.x / REGION_GRID_CELL),
+		floori(ab.position.y / REGION_GRID_CELL))
+	var c1 := Vector2i(floori(ab.end.x / REGION_GRID_CELL),
+		floori(ab.end.y / REGION_GRID_CELL))
+	for cx in range(c0.x, c1.x + 1):
+		for cy in range(c0.y, c1.y + 1):
+			var arr = _region_grid.get(Vector2i(cx, cy))
+			if arr != null:
+				arr.erase(reg)
 
 
 ## 斜坡 → 纵向段 × 横向带 的静态条带。横向带按侧向过渡结构切

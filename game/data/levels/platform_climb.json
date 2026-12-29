@@ -1,0 +1,19 @@
+{
+ "comment": "可破坏平台登顶测试关（随 destructible_platform_unit 一起属于脚手架，删测试时可一并删）：西侧 400px 斜坡（ground + height ramp，0→100）东接一面 200 厚的可破坏高台（wall 材质 height=100、brick=200 → 4 块 200×200 大砖）。2026-12-29 墙=地形子类统一：可破坏砖与地形同一套邻差门控——车沿斜坡开上台顶；平台东侧正面直爬被 2 档门控挡住；打矮砖后区域代表高度局部降档；塌砖区域局部摘除（洞放行）。北面远处立一面无敌高墙（wall_boundary height=100）守住 no_climb 纯物理语义。",
+ "id": "platform_climb",
+ "mode": "freeplay",
+ "regions": [
+  {"material": "ground", "rect": [-1600,-1200,3200,2400]},
+  {"material": "wall_boundary", "rect": [-1600,-1200,3200,40]},
+  {"material": "wall_boundary", "rect": [-1600,1160,3200,40]},
+  {"material": "wall_boundary", "rect": [-1600,-1160,40,2320]},
+  {"material": "wall_boundary", "rect": [1560,-1160,40,2320]},
+  {"material": "player_spawn", "rect": [60,-40,40,80]},
+  {"material": "ground", "rect": [200,-400,400,800],
+   "height": {"kind": "ramp", "a": [200,0], "dir": [1,0], "L": 400.0, "H": 100.0}},
+  {"material": "wall", "rect": [600,-400,200,800], "height": 100, "brick": 200},
+  {"material": "wall_boundary", "rect": [1100,-1000,60,500], "height": 100}
+ ],
+ "npcs": [],
+ "label": "平台登顶 · 可破坏墙统一"
+}

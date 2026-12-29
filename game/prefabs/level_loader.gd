@@ -620,6 +620,11 @@ static func _restore_wall_hp(out: Dictionary, lv: Dictionary) -> void:
 				if is_instance_valid(b) and b.destructible() and h > 0.0:
 					b.hp = clampf(h, 1.0, b.max_hp)
 					b.queue_redraw()
+					# 通行区域在 _build_map 已经建好（砖块区域代表高度 = 满高）：
+					# 直接写 hp 不走 take_damage、不发高度信号，这里补发一发，
+					# 让区域代表高度与恢复后的现高对齐（邻差门控不虚高）。
+					if b.max_height > 0.0:
+						b.height_changed.emit(b.current_height())
 		else:
 			if not is_instance_valid(rec) or not rec.destructible():
 				continue
