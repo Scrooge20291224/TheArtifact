@@ -522,7 +522,10 @@ static func _build_map(host, map_id: String, inline_regions = null) -> Dictionar
 				# 与地形同源；塌砖留洞（高度 0）= 弹和车都能过。
 				var wall_max_h := float(r.get("height", 0.0)) if r.has("height") else 0.0
 				var wall_armor := NatureMaterialsScript.armor(mat)
-				var wall_hp := NatureMaterialsScript.hp(mat)
+				# region 级 hp 覆盖（PNG 转换地图 2026-12-29）：G 通道=每砖血量，
+				# 转换脚本把它写进 region 的 "hp" 字段；不写则沿用材质默认
+				# （wall=160）。写 0 = 无敌（整块不网格化、no_climb 纯物理）。
+				var wall_hp := float(r.get("hp", NatureMaterialsScript.hp(mat)))
 				# 墙砖网格化（用户 2026-12-20 定）：可破坏墙切成等大砖块——
 				# 打中一块只扣那块砖的血，塌一块留一个洞，整墙不消失。
 				# region 的 brick 字段 = 砖块边长（不写默认 40px，0 = 关闭网格化）。

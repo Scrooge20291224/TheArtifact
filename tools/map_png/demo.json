@@ -1,0 +1,111 @@
+{
+ "comment": "由 demo.png 转换（tools/map_png_to_json.py，20px/像素，R=高度，G=砖血量，B=描边已并入区域）。",
+ "id": "png_demo",
+ "mode": "freeplay",
+ "regions": [
+  {
+   "material": "ground",
+   "rect": [
+    0,
+    0,
+    1600,
+    960
+   ]
+  },
+  {
+   "material": "ground",
+   "rect": [
+    220,
+    400,
+    160,
+    200
+   ],
+   "height": {
+    "kind": "ramp",
+    "a": [
+     220,
+     500
+    ],
+    "dir": [
+     1,
+     0
+    ],
+    "L": 160.0,
+    "H": 200.0
+   }
+  },
+  {
+   "material": "ground",
+   "rect": [
+    380,
+    380,
+    240,
+    240
+   ],
+   "height": 200
+  },
+  {
+   "material": "wall",
+   "rect": [
+    780,
+    180,
+    240,
+    340
+   ],
+   "height": 100,
+   "brick": 200.0,
+   "hp": 160
+  },
+  {
+   "material": "ground",
+   "rect": [
+    1100,
+    200,
+    60,
+    320
+   ],
+   "height": 30
+  },
+  {
+   "material": "ground",
+   "rect": [
+    1040,
+    460,
+    60,
+    60
+   ],
+   "height": 30
+  },
+  {
+   "material": "ground",
+   "rect": [
+    1160,
+    460,
+    140,
+    60
+   ],
+   "height": 30
+  },
+  {
+   "material": "ground",
+   "rect": [
+    1080,
+    680,
+    240,
+    160
+   ],
+   "height": 50
+  },
+  {
+   "material": "player_spawn",
+   "rect": [
+    80,
+    400,
+    60,
+    60
+   ]
+  }
+ ],
+ "npcs": [],
+ "label": "PNG转换 · 规则演示"
+}
