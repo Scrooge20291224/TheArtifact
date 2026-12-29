@@ -93,6 +93,13 @@ var _on_support := {}
 var _support_grip := 0.0
 ## 场上所有装配体。支撑判定必须问"还有谁"，否则遍历场景树会更贵且不稳定。
 static var _all_bodies: Array = []
+## 帧级性能埋点（2026-12-29 排查工装）：设 ARTIFACT_NET_DEBUG=1 时按段累计
+## µs 到 _prof（key → 累计），perf_frame_probe 结束时读出分布；关闭时全程零开销。
+static var _prof: Dictionary = {}
+static var _prof_on: bool = OS.get_environment("ARTIFACT_NET_DEBUG") == "1"
+
+func _prof_seg(key: String, t0: int) -> void:
+	_prof[key] = float(_prof.get(key, 0.0)) + float(Time.get_ticks_usec() - t0)
 ## 入侵链路：攻方装配体（由攻方的无线模块对上本体的无线模块建立）。
 ## 它**不转移控制权**，只给"强夺/入侵读条"提供物理依据——有链路才推得动进度，
 ## 链路一断（超距 / 任一无线模块被打瘫 / 本体核心没了）就当帧断开。
@@ -2092,8 +2099,9 @@ func _resolve_input(raw: InputFrame) -> InputFrame:
 			# 点信号由 point_value() 按需查询；generic 槽只负责把值送过链路。
 			if p.shape == &"point" or p.shape == &"generic":
 				continue
-			seen[port_semantic(m, p)] = true
-			acc[port_semantic(m, p)] = float(acc.get(port_semantic(m, p), 0.0)) + _port_value(m, p, raw)
+			var sem := port_semantic(m, p)
+			seen[sem] = true
+			acc[sem] = float(acc.get(sem, 0.0)) + _port_value(m, p, raw)
 	var out := InputFrame.new()
 	out.handbrake = raw.handbrake
 	out.throttle = _pick(acc, seen, &"throttle", raw.throttle)
@@ -3204,6 +3212,27 @@ func _touching_low_obstacle() -> bool:
 	q.collision_mask = Types.LAYER_LOW_OBSTACLE
 	q.collide_with_areas = false
 	var xf := global_transform
+	# 整车 AABB 预筛（2026-12-29 帧率批）：矮障碍在场上是稀疏物，绝大多数帧
+	# 整车根本不在任何矮障碍附近——先用一个整车包围盒查一次，miss 直接判否，
+	# 免掉逐模块十几连查（悬浮/履带车此前每帧每模块一次 intersect_shape）。
+	# 命中才进逐模块精查：AABB 比模块并集大，精度不损失，语义不变。
+	var lo := Vector2.INF
+	var hi := -Vector2.INF
+	for m0 in modules:
+		if not m0.is_active():
+			continue
+		var mxf: Transform2D = xf * m0.local_xform
+		for pt in m0.def.polygon:
+			var wp: Vector2 = mxf * pt
+			lo = lo.min(wp)
+			hi = hi.max(wp)
+	if lo.x > hi.x:
+		return false
+	_low_query_shape.points = PackedVector2Array([
+		lo, Vector2(hi.x, lo.y), hi, Vector2(lo.x, hi.y)])
+	q.transform = Transform2D.IDENTITY
+	if space.intersect_shape(q, 1).is_empty():
+		return false
 	for m in modules:
 		if not m.is_active():
 			continue
@@ -3484,20 +3513,26 @@ func _update_drift() -> void:
 func step_physics(delta: float) -> void:
 	if modules.is_empty():
 		return
+	var _pt := Time.get_ticks_usec()
 	_tick_birth_exceptions()
 	# 干扰条回落：只有真被打过的模块才走这段，正常模块零开销
 	for m in modules:
 		m.tick_jam(delta)
 	# 配对自动解除：根一死链路就永远不可能再成立，先把 peer 清掉再算控制源
 	_prune_dead_peers()
+	if _prof_on: _prof_seg("01_misc_pre", _pt); _pt = Time.get_ticks_usec()
 	# 入侵链路同一套哲学：条件不成立就当场断开，进度按速率回落
 	_tick_intrusion(delta)
+	if _prof_on: _prof_seg("02_intrusion", _pt); _pt = Time.get_ticks_usec()
 	# 链路超距/端点失效要当帧就生效：失控立刻停出力，不等谁发事件
 	_refresh_control()
+	if _prof_on: _prof_seg("03_control", _pt); _pt = Time.get_ticks_usec()
 	# 链路读数写入（§28.3 + 冻结版）：quality/latency 只写不读，消费方已就位
 	# （Human 延迟队列、黑客拔河攻方乘子），这里不写它们就永远吃到 0。
 	_refresh_wireless_links(delta)
+	if _prof_on: _prof_seg("04_wireless", _pt); _pt = Time.get_ticks_usec()
 	_resolve_impacts()
+	if _prof_on: _prof_seg("05_impacts", _pt); _pt = Time.get_ticks_usec()
 	# 无害析构（2026-12-22 用户定音）：直射弹的消亡不看时钟，看物理能力。
 	# ImpactRules.MIN_SPEED 是伤害公式的零伤线——低于它的命中恒为 0 伤害。
 	# 空气阻力把速度衰减到这条线以下的当帧，引擎析构弹体：此后它不存在，
@@ -3540,6 +3575,7 @@ func step_physics(delta: float) -> void:
 		if _tick_interceptions(delta):
 			return
 		_refresh_shell_overheads()
+	if _prof_on: _prof_seg("06_ballistic", _pt); _pt = Time.get_ticks_usec()
 	_prev_velocity = linear_velocity
 	# 先按输入槽解析这一帧的实际控制量，再推进能力：
 	# 武器/激光读的是 body.input_frame，必须在它们 tick 之前就换成解析后的结果。
@@ -3554,6 +3590,7 @@ func step_physics(delta: float) -> void:
 	else:
 		# 失控时输入归零：不能留下上一帧的油门/舵量被外部读到（断链当场"没信号"）。
 		input_frame = InputFrame.new()
+	if _prof_on: _prof_seg("07_input", _pt); _pt = Time.get_ticks_usec()
 	# 能力按帧推进（冷却等），并刷新能力带来的抓地乘数。
 	# 干扰条打满的模块整条能力链停摆——不需要给每种能力单独写"被打瘫"的特例，
 	# 因为能力唯一的入口就是这里（外加推力/触发/点击三个派发口）。
@@ -3570,12 +3607,17 @@ func step_physics(delta: float) -> void:
 		if not structural_live(e["module"]):
 			continue
 		e["ability"].tick(self, e["module"], delta)
+	if _prof_on: _prof_seg("08_abilities", _pt); _pt = Time.get_ticks_usec()
 	_apply_ability_friction()
 	_refresh_low_obstacle()
+	if _prof_on: _prof_seg("09a_low_obs", _pt); _pt = Time.get_ticks_usec()
 	_refresh_slope_scale(delta)
+	if _prof_on: _prof_seg("09b_slope", _pt); _pt = Time.get_ticks_usec()
 	_refresh_terrain_touch()
+	if _prof_on: _prof_seg("10_terrain_touch", _pt); _pt = Time.get_ticks_usec()
 	# 支撑关系必须在推力与摩擦之前刷新：这一帧的蹬地反作用和摩擦参考系都读它
 	_refresh_support()
+	if _prof_on: _prof_seg("11_support", _pt); _pt = Time.get_ticks_usec()
 	var throttle := 0.0
 	var steer := 0.0
 	var strafe := 0.0
@@ -3604,6 +3646,7 @@ func step_physics(delta: float) -> void:
 	_apply_friction(delta, terrain, steer)
 	_limit_reverse_speed(delta)
 	_flush_impulses(delta)
+	if _prof_on: _prof_seg("12_thrust_friction", _pt)
 
 
 ## 本帧收到的最大一记冲量的来源标记与它带来的 Δv（J/m），只用于排查"突然被甩飞"。

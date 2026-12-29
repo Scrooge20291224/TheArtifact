@@ -187,6 +187,8 @@ var _weapon_panel: VBoxContainer = null
 var _weapon_rows: Array = []  # [{btn: Button, ab, module}]，与玩家装配体 abilities 对齐
 var _bounds := Rect2()
 var _ground_cells: Array = []
+## 静态背景子画布（GroundLayer）：只在关卡加载与地形变化时重画一次。
+var _ground_layer = null
 var _low_rects: Array = []
 ## 榴弹炮瞄准预览缓存（移植 v0.0.6 的障碍拦截线）：
 ## muzzle / aim / end / theta / dist。每物理帧重算，_draw 只管画。
@@ -258,8 +260,16 @@ func _ready() -> void:
 	# 本节点这份给关前导演 `bounds()` 与 `_register_loose` 用。
 	set_meta(&"level_load", out)
 	_bounds = _arena_bounds(out)
+	# 静态背景层（2026-12-29 帧率批）：z=-1 排在所有 z=0 内容（本画布的
+	# 动态线框、sim 里的车与弹、黑幕）之下，绘制顺序与原先画在本 _draw
+	# 里时一致；缓存完成后立即画一次，此后只随地形变化重画。
+	_ground_layer = GroundLayer.new()
+	_ground_layer.game = self
+	_ground_layer.z_index = -1
+	add_child(_ground_layer)
 	_cache_ground()
 	_collect_low_obstacles()
+	_ground_layer.queue_redraw()
 	# 联机客户端：摆场完成后、建 HUD 之前冻结本地模拟，第一帧读数就是空的。
 	if NetSessionScript.mode == NetSessionScript.CLIENT:
 		_netplay.enter_watch()
@@ -277,7 +287,9 @@ func _ready() -> void:
 	_terrain_view = TerrainViewScript.new()
 	for c in sim.get_children():
 		if c is NatureBlocker:
-			(c as NatureBlocker).height_changed.connect(_terrain_view.invalidate)
+			# 地形视觉在静态层里重放：invalidate 重烘焙之外，还要让静态层
+			# 下一帧重画一次（烘焙缓存更新后不重画就看不见新崖线）。
+			(c as NatureBlocker).height_changed.connect(_on_height_changed)
 	# 地形数值探针（0.0.6 terrain_probe）：鼠标指向任意点 → 实时读
 	# height_at/friction + 玩家到该点的黑幕地表视线与 los_ok。默认开启，F9 切换。
 	_terrain_probe = TerrainProbeScript.new()
@@ -363,6 +375,12 @@ func _spawn_strike_view() -> void:
 	var out: Dictionary = sim.load_level(GameSession.level_id)
 	set_meta(&"level_load", out)
 	_bounds = _arena_bounds(out)
+	# 打击视角同样要静态背景（网格/边界框；地面格与矮障碍该视角本来就不缓存）
+	_ground_layer = GroundLayer.new()
+	_ground_layer.game = self
+	_ground_layer.z_index = -1
+	add_child(_ground_layer)
+	_ground_layer.queue_redraw()
 	# 爆炸圈 / 激光束靠 Fx 全局表 + FxLayer 才画得出来：导弹炸开的画面就是它。
 	FxScript.clear()
 	add_child(FxLayerScript.new())
@@ -1664,32 +1682,58 @@ func _collect_low_obstacles() -> void:
 				_low_rects.append(Rect2(body.position - shape.size * 0.5, shape.size))
 
 
+## 可损墙高度变化（nature_blocker.height_changed）：地形视觉重烘焙 + 静态层重画。
+func _on_height_changed() -> void:
+	_terrain_view.invalidate()
+	if _ground_layer != null:
+		_ground_layer.queue_redraw()
+
+
+## 静态背景层（2026-12-29 帧率批）：地面格 / 地形视觉（色带·等高线·崖线）/
+## 网格 / 矮障碍 / 边界框。这些内容只在关卡加载与地形变化时变——原先画在
+## 主画布 _draw 里，随每 0.1s 的全量重绘重发（3000×3000 地图 3600 条
+## draw_rect + 色带等高线，每秒十遍），是真机渲染侧的结构性开销。
+## z=-1：画在所有 z=0 内容（主画布动态线框、sim 的车与弹）之下，顺序不变。
+class GroundLayer extends Node2D:
+	var game = null
+
+	func _draw() -> void:
+		if game == null or game.sim == null:
+			return
+		for cell in game._ground_cells:
+			draw_rect(cell["r"], cell["col"], true)
+		# 地形高度视觉：贴在地面之上、网格之下。平地关卡一行都不画；
+		# 重烘焙（_dirty）由 height_changed → invalidate 触发，这里只重放。
+		if game._terrain_view != null and game.sim.nature != null \
+				and OS.get_environment("TERRAIN_OFF") != "1":
+			game._terrain_view.draw_into(self, game.sim.nature)
+		# 淡网格：300px 一格，跟战略图"一格 = 一个战术关"的尺度对齐
+		var b: Rect2 = game._bounds
+		var gx := b.position.x
+		while gx <= b.end.x:
+			draw_line(Vector2(gx, b.position.y), Vector2(gx, b.end.y),
+				game.C_GRID, 1.0)
+			gx += 300.0
+		var gy := b.position.y
+		while gy <= b.end.y:
+			draw_line(Vector2(b.position.x, gy), Vector2(b.end.x, gy),
+				game.C_GRID, 1.0)
+			gy += 300.0
+		for r in game._low_rects:
+			draw_rect(r, game.C_LOW, true)
+			draw_rect(r, Color(1.0, 1.0, 1.0, 0.10), false, 1.5)
+		draw_rect(b, game.C_BOUNDS, false, 2.0)
+
+
 func _draw() -> void:
 	# 资源缺失时 _ready 早退、sim 未建：弹窗还在，但这一帧及后续绘制都不能碰 sim
 	if sim == null:
 		return
-	for cell in _ground_cells:
-		draw_rect(cell["r"], cell["col"], true)
-	# 地形高度视觉（0.0.6 `_draw` 同序）：贴在地面之上、网格之下。
-	# 只读 height_at，平地关卡一行都不画；采样缓存首次绘制时建立，
-	# 地形变动（可损墙被打矮）由 height_changed 信号 invalidate()。
-	if _terrain_view != null and sim.nature != null and OS.get_environment("TERRAIN_OFF") != "1":
-		_terrain_view.draw_into(self, sim.nature)
-	# 淡网格：300px 一格，跟战略图"一格 = 一个战术关"的尺度对齐
-	var gx := _bounds.position.x
-	while gx <= _bounds.end.x:
-		draw_line(Vector2(gx, _bounds.position.y), Vector2(gx, _bounds.end.y),
-			C_GRID, 1.0)
-		gx += 300.0
-	var gy := _bounds.position.y
-	while gy <= _bounds.end.y:
-		draw_line(Vector2(_bounds.position.x, gy), Vector2(_bounds.end.x, gy),
-			C_GRID, 1.0)
-		gy += 300.0
-	for r in _low_rects:
-		draw_rect(r, C_LOW, true)
-		draw_rect(r, Color(1.0, 1.0, 1.0, 0.10), false, 1.5)
-	draw_rect(_bounds, C_BOUNDS, false, 2.0)
+	# 静态背景（地面格 / 地形视觉 / 网格 / 矮障碍 / 边界框）已移入
+	# GroundLayer 子画布（z=-1）：这些内容只在关卡加载与地形变化时变，
+	# 原先混在本 _draw 里随每 0.1s 的全量重绘重发（3000×3000 地图
+	# 3600 条 draw_rect + 色带等高线），是真机渲染侧的结构性开销。
+	# 本 _draw 只画随时间动的：对抗条 / 链路箭头 / 瞄准线 / 选中框。
 	# 电子战对抗条（0.0.6 `_draw` 2311-2313）：一条挂在**被争夺的那一块**上。
 	# 中点是平手，右橙 = 我这一侧在赢，左红 = 在输。
 	if not sim.duels.is_empty() and not _ew_blocked():
