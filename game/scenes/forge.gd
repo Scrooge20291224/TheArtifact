@@ -75,7 +75,6 @@ var _half := PackedVector2Array()
 var _sym_check: CheckButton
 var _core_check: CheckButton
 var _axis_pick: OptionButton
-var _ability_pick: OptionButton
 
 var _material: StringName = &"armor"
 var _mat_pick: OptionButton
@@ -180,26 +179,8 @@ func _build_ui() -> void:
 	_core_check.tooltip_text = "勾上 = 这件是核心件（is_core）：装配间可以从它起步建新载具。核心建议带底盘功能，装上才有移动能力"
 	col.add_child(_core_check)
 
-	# 武器能力（2026-12-30 用户需求）：放「炮塔/直射炮」圆时携带哪组武器数据。
-	# 预设来自主表（六件确认武器+化学炮塔+Carlos+通用机炮），产物整组复制
-	# 预设的 abilities/inputs——形状还是玩家画的，数值跟着主表走。
-	var ability_title := Label.new()
-	ability_title.text = "武器能力（炮塔/直射炮用）"
-	col.add_child(ability_title)
-	_ability_pick = OptionButton.new()
-	_ability_pick.add_item("通用数值（默认）")
-	_ability_pick.set_item_metadata(0, "")
-	for i in ForgeRules.WEAPON_PRESETS.size():
-		var pid: String = ForgeRules.WEAPON_PRESETS[i]
-		var disp := ModuleDefs.label(StringName(pid))
-		if disp == pid:
-			disp = pid.get_slice(":", 1)
-		_ability_pick.add_item(disp)
-		_ability_pick.set_item_metadata(i + 1, pid)
-	_ability_pick.tooltip_text = "选中的武器数据会整组带进锻造成品（弹种/射速/射程与主表同源）；形状和枪口位置自己调"
-	col.add_child(_ability_pick)
-
-	# 功能：一个功能一个圆，半径固定（§24.3）
+	# 功能：一个功能一个圆，半径固定（§24.3）。叛击士武器直接列在清单里
+	# （2026-12-30 用户定案）：点哪件放哪件的圆，不再单独挂「武器能力」下拉框。
 	var func_title := Label.new()
 	func_title.text = "功能（点一下出一个圆）"
 	col.add_child(func_title)
@@ -210,6 +191,22 @@ func _build_ui() -> void:
 		b.tooltip_text = "整圆要落在形状里，且不能与别的圆相交"
 		b.pressed.connect(_add_function.bind(t))
 		col.add_child(b)
+	# 武器清单：每件自带整组武器数据（弹种/射速/射程与主表 modules.json 同源，
+	# 主表改了锻造件跟着走）。化学迫击炮塔放炮塔圆，其余放直射炮圆。
+	var weapon_title := Label.new()
+	weapon_title.text = "武器（自带整组数据）"
+	weapon_title.modulate = Color(0.85, 0.8, 0.6)
+	col.add_child(weapon_title)
+	for pid in ForgeRules.WEAPON_PRESETS:
+		var wtype: StringName = &"turret" if pid == "core:chem_turret" else &"weapon"
+		var disp := ModuleDefs.label(StringName(pid))
+		if disp == pid:
+			disp = pid.get_slice(":", 1)
+		var wb := Button.new()
+		wb.text = "%s · 半径 %.0f" % [disp, ForgeRules.radius_of(wtype)]
+		wb.tooltip_text = "锻造成品自带这件武器的整组数据（与主表同源）"
+		wb.pressed.connect(_add_function.bind(wtype, pid))
+		col.add_child(wb)
 
 	_count_label = Label.new()
 	_count_label.modulate = Color(0.75, 0.8, 0.85)
@@ -756,7 +753,9 @@ func _hit_forward(pos: Vector2) -> bool:
 # ---------------------------------------------------------------- 功能圆
 
 ## 点功能按钮：不直接落正中，而是进入摆放状态，鼠标带着圆预览。
-func _add_function(t: StringName) -> void:
+## 武器清单按钮会带 `preset`（主表模块 id）：这个圆锻造成型时整组复制
+## 该武器的 abilities/inputs，形状仍由玩家画。
+func _add_function(t: StringName, preset: String = "") -> void:
 	if not _closed:
 		# 镜像环看着已经是闭合多边形：直接顺手定稿，别再报「先闭合」
 		if not String(_sym_axis).is_empty() and _half.size() >= 2:
@@ -766,19 +765,14 @@ func _add_function(t: StringName) -> void:
 		else:
 			_set_hint("先把形状闭合（点回起点或回车），再放功能", true)
 			return
-	_placing = {"type": t, "preset": _selected_preset()}
+	_placing = {"type": t, "preset": preset}
 	_drag = {}
-	var with_ability := (t == &"turret" or t == &"weapon") and not String(_placing["preset"]).is_empty()
+	var with_ability := (t == &"turret" or t == &"weapon") and not preset.is_empty()
 	_set_hint("移动鼠标摆放%s%s（绿=放得下，红=放不下）：左键放置，右键或 Esc 取消" % [
 		ForgeRules.label_of(t),
-		"（带能力：%s）" % ModuleDefs.label(StringName(String(_placing["preset"]))) if with_ability else "",
+		"（带能力：%s）" % ModuleDefs.label(StringName(preset)) if with_ability else "",
 	], false)
 	queue_redraw()
-
-
-## 能力下拉框当前选的预设 id（"" = 通用数值）。
-func _selected_preset() -> String:
-	return String(_ability_pick.get_selected_metadata())
 
 
 ## 预览圆能不能落在 `at`（功能圆只判可容纳性，轴对称件也不要求成对）
@@ -846,9 +840,17 @@ func _add_port(pos: Vector2) -> void:
 		if absf(snappedf(mang, 0.01) - snappedf(ang, 0.01)) > 0.02:
 			_port_seq += 1
 			_ports.append({"id": "p%d" % _port_seq, "angle": snappedf(mang, 0.01)})
+	# 近轴镜像端口**当场**合并（2026-12-30 用户定案）：所见即所得，
+	# 不等「锻造成型」。锻造时还会再兜一遍（顶点拖动会改端口位置）。
+	var mres := ForgeSymmetry.merge_near_axis_ports(
+		_ports, _points, _sym_axis, PORT_MERGE_DIST)
+	var did_merge := int(mres["merged"]) > 0
+	if did_merge:
+		_ports = mres["ports"]
 	_refresh_counts()
-	_set_hint("加了一个端口（%.0f°）%s：位置由质心射线现算，右键可删" % [
-		ang, "及镜像端口" if not String(_sym_axis).is_empty() else ""], false)
+	_set_hint("加了一个端口（%.0f°）%s：位置由质心射线现算，右键可删%s" % [
+		ang, "及镜像端口" if not String(_sym_axis).is_empty() else "",
+		"；镜像对贴近轴线 → 已合并为轴上正中一个" if did_merge else ""], false)
 	queue_redraw()
 
 
