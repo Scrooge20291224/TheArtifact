@@ -82,8 +82,8 @@ def decompose_rects(cells, warns):
 
 
 def split_profile(vals, warns, where):
-    """剖面拆分：常数剖面 → None；线性渐变(+可选同值常数尾) →
-    (ramp_len, const_len, asc)。asc=True 表示沿轴 R 递增（爬升方向为轴正向）。
+    """剖面拆分：常数剖面 → None；否则按轴正向切段，返回 [("ramp", asc, n) |
+    ("const", n), ...]——支持「坡-台-坡」（山崖南北两端各一斜坡，序章地图标准画法）。
     线性段从低到高渐变；底端 R=0 的带画出来就是黑色（与平地同色），
     所以可见剖面最低端 >0 时按"渐变到黑"解释：坡脚在暗端相邻的黑带里，
     斜坡 rect 只包住可见渐变带（h 在暗端边缘为 0，接缝连续）。"""
@@ -94,36 +94,53 @@ def split_profile(vals, warns, where):
         warns.append(
             f"{where} 剖面最低端 R={lo}（R=0 的坡脚带画出来是黑色，已并入"
             f"平地）：按渐变到黑处理，坡脚取暗端边缘。")
-    if vals[0] == 0 or vals[0] == lo:  # 渐变段在轴起点，向末端爬升
-        asc = True
-        ramp = vals[:]
-    else:             # 渐变段在轴末端（反向）
-        asc = False
-        ramp = vals[::-1]
-    n = len(ramp)
-    # 找到第一次到达 hi 的位置，其后必须全是 hi（常数尾）
-    top = None
-    for i, v in enumerate(ramp):
-        if v == hi:
-            top = i
-            break
-    if top is None:
-        raise ConvertError("渐变剖面没有到达最大值，画法异常。")
-    for v in ramp[top:]:
-        if v != hi:
+    # 按轴正向切段：hi 连续段 = 台面，其余 = 爬升带
+    n = len(vals)
+    runs = []  # (kind, start, length)
+    i = 0
+    while i < n:
+        if vals[i] == hi:
+            j = i
+            while j < n and vals[j] == hi:
+                j += 1
+            runs.append(("const", i, j - i))
+            i = j
+        else:
+            j = i
+            while j < n and vals[j] != hi:
+                j += 1
+            runs.append(("ramp", i, j - i))
+            i = j
+    ramps = [r for r in runs if r[0] == "ramp"]
+    if len(ramps) > 2:
+        raise ConvertError(
+            f"{where} 剖面出现 {len(ramps)} 段爬升带——最多支持两段斜坡"
+            f"（山崖两端各一）。")
+    for (_, start, ln) in ramps:
+        if start != 0 and start + ln != n:
             raise ConvertError(
-                "渐变剖面爬到顶后又出现非峰值带——斜坡只能接同高的常数块，"
-                "不支持顶上再变高度。")
-    m = top + 1
-    # 线性校验：像素是连续斜坡的量化采样，容差随 H/带数放大（半格量化）
-    tol = max(1.5, 0.9 * hi / m)
-    for i in range(1, m):
-        expect = hi * i / (m - 1) if m > 1 else hi
-        if abs(ramp[i] - expect) > tol:
-            raise ConvertError(
-                f"渐变剖面第 {i}/{m} 采样 R={ramp[i]} 偏离线性值 {expect:.1f}，"
-                f"斜坡必须线性渐变。")
-    return (m, len(vals) - m, asc)
+                f"{where} 剖面中部出现爬升带（坡-坡-台-坡之类），画法异常——"
+                f"斜坡只能接在常数段两端。")
+    # 每段爬升带线性校验（像素是连续斜坡的量化采样，容差随带数放大）
+    out = []
+    for (kind, start, ln) in runs:
+        seg = vals[start:start + ln]
+        if kind == "ramp":
+            asc = seg[0] < seg[-1]
+            m = ln
+            s_lo, s_hi = min(seg), max(seg)
+            tol = max(1.5, 0.9 * (s_hi - s_lo) / max(m - 1, 1))
+            seq = seg if asc else seg[::-1]  # 归一成沿爬升方向的递增序列再校验
+            for k in range(1, m):
+                expect = s_lo + (s_hi - s_lo) * k / (m - 1)
+                if abs(seq[k] - expect) > tol:
+                    raise ConvertError(
+                        f"{where} 渐变剖面第 {start + k} 采样 R={seg[k]} "
+                        f"偏离线性值 {expect:.1f}，斜坡必须线性渐变。")
+            out.append(("ramp", asc, ln))
+        else:
+            out.append(("const", True, ln))
+    return out
 
 
 def convert_image(path, args):
@@ -171,6 +188,25 @@ def convert_image(path, args):
             break
     for (x, y) in outline_px - absorbed:
         warns.append(f"描边像素 ({x},{y}) 周围没有地形，已忽略。")
+
+    # --- 出生点继承地形高度 ---
+    # 纯白像素默认归出生点、不参与地形；若出生点画在地形（如高台）上，
+    # 会留下一个平地坑。这里让出生点像素按 4-邻居多数票继承地形色，
+    # 既保持 player_spawn 输出，又让它并入周围地形。邻居全是黑（平地
+    # 出生）时什么都不做——垫底平地本来就是 0 高，行为与旧版一致。
+    for (x, y) in sorted(spawn_px):
+        ns = [(x + dx, y + dy) for dx, dy in
+              ((1, 0), (-1, 0), (0, 1), (0, -1))]
+        terr = [terr_px[p] for p in ns if p in terr_px]
+        if terr:
+            counts = {}
+            for c in terr:
+                counts[c] = counts.get(c, 0) + 1
+            best = max(counts, key=counts.get)
+            terr_px[(x, y)] = best
+            if len(counts) > 1:
+                warns.append(f"出生点像素 ({x},{y}) 贴着多种地形色 "
+                             f"{sorted(counts)}，取多数 {best}。")
 
     s = args.scale
     off_x, off_y = args.offset
@@ -235,51 +271,48 @@ def convert_image(path, args):
                 f"（存在列内/行内多值），斜坡必须是单向渐变条带。")
         ks = sorted(bmap)
         vals = [next(iter(bmap[k])) for k in ks]
-        split = split_profile(vals, warns,
-                              f"块 ({x0},{y0})-({x1},{y1})")
-        if split is None:  # 理论不可达（rs 已判常数），保险
+        segs = split_profile(vals, warns,
+                             f"块 ({x0},{y0})-({x1},{y1})")
+        if segs is None:  # 理论不可达（rs 已判常数），保险
             raise ConvertError("内部错误：渐变块剖面为常数。")
-        ramp_n, const_n, asc = split
         hi = max(vals)
-        ramp_ks = ks[:ramp_n] if asc else ks[len(ks) - ramp_n:]
-        const_ks = ks[ramp_n:] if asc else ks[:const_n]
-
-        # 斜坡 region：bbox 只包住线性段
-        cells = {p for p in comp if (p[0] if axis == "x" else p[1]) in set(ramp_ks)}
-        for (rx0, ry0, rx1, ry1) in decompose_rects(cells, warns):
-            rect = world_rect(rx0, ry0, rx1, ry1)
-            if axis == "x":
-                a = ([rx0 * s + off_x, (ry0 + ry1 + 1) * s // 2 + off_y] if asc
-                     else [(rx1 + 1) * s + off_x, (ry0 + ry1 + 1) * s // 2 + off_y])
-                d = [1, 0] if asc else [-1, 0]
-                L = float((rx1 - rx0 + 1) * s)
-            else:
-                a = ([(rx0 + rx1 + 1) * s // 2 + off_x, ry0 * s + off_y] if asc
-                     else [(rx0 + rx1 + 1) * s // 2 + off_x, (ry1 + 1) * s + off_y])
-                d = [0, 1] if asc else [0, -1]
-                L = float((ry1 - ry0 + 1) * s)
-            if hp_g > 0:
-                warns.append(
-                    f"斜坡 ({rx0},{ry0})-({rx1},{ry1}) 带血量 G={hp_g}：斜坡按"
-                    f"无敌地形输出（现有 ramp 只挂 ground），G 已忽略。")
-            regions.append({
-                "material": "ground", "rect": rect,
-                "height": {"kind": "ramp", "a": list(a), "dir": d,
-                           "L": L, "H": float(hi)},
-            })
-
-        # 常数尾 region（如：斜坡直接接着的同高台面/墙）
-        if const_n > 0:
-            cells = {p for p in comp if (p[0] if axis == "x" else p[1]) in set(const_ks)}
+        kpos = 0
+        for (kind, asc, ln) in segs:
+            seg_ks = set(ks[kpos:kpos + ln])
+            kpos += ln
+            cells = {p for p in comp if (p[0] if axis == "x" else p[1]) in seg_ks}
             for (rx0, ry0, rx1, ry1) in decompose_rects(cells, warns):
                 rect = world_rect(rx0, ry0, rx1, ry1)
-                if hp_g > 0:
-                    regions.append({"material": "wall", "rect": rect,
-                                    "height": hi, "brick": float(args.brick),
-                                    "hp": hp_g})
+                if kind == "ramp":
+                    # 斜坡 region：a 在暗端边缘，dir 指向亮端（爬升方向）
+                    if axis == "x":
+                        a = ([rx0 * s + off_x, (ry0 + ry1 + 1) * s // 2 + off_y] if asc
+                             else [(rx1 + 1) * s + off_x, (ry0 + ry1 + 1) * s // 2 + off_y])
+                        d = [1, 0] if asc else [-1, 0]
+                        L = float((rx1 - rx0 + 1) * s)
+                    else:
+                        a = ([(rx0 + rx1 + 1) * s // 2 + off_x, ry0 * s + off_y] if asc
+                             else [(rx0 + rx1 + 1) * s // 2 + off_x, (ry1 + 1) * s + off_y])
+                        d = [0, 1] if asc else [0, -1]
+                        L = float((ry1 - ry0 + 1) * s)
+                    if hp_g > 0:
+                        warns.append(
+                            f"斜坡 ({rx0},{ry0})-({rx1},{ry1}) 带血量 G={hp_g}：斜坡按"
+                            f"无敌地形输出（现有 ramp 只挂 ground），G 已忽略。")
+                    regions.append({
+                        "material": "ground", "rect": rect,
+                        "height": {"kind": "ramp", "a": list(a), "dir": d,
+                                   "L": L, "H": float(hi)},
+                    })
                 else:
-                    regions.append({"material": "ground", "rect": rect,
-                                    "height": hi})
+                    # 台面/墙 region（斜坡两侧接的同高常数段）
+                    if hp_g > 0:
+                        regions.append({"material": "wall", "rect": rect,
+                                        "height": hi, "brick": float(args.brick),
+                                        "hp": hp_g})
+                    else:
+                        regions.append({"material": "ground", "rect": rect,
+                                        "height": hi})
 
     # --- 出生点 ---
     for (rx0, ry0, rx1, ry1) in decompose_rects(spawn_px, warns) if spawn_px else []:
