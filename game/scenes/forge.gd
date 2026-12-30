@@ -78,6 +78,8 @@ var _axis_pick: OptionButton
 
 var _material: StringName = &"armor"
 var _mat_pick: OptionButton
+## 左侧面板（限高 + 内部滚动，见 _build_ui 与 _update_side_height）
+var _side_panel: PanelContainer
 ## 已有零件列表（每行一个「名字 + 删除」）
 var _forged_list: VBoxContainer
 var _name_edit: LineEdit
@@ -97,10 +99,20 @@ func _ready() -> void:
 func _on_resized() -> void:
 	# 画布稍微右移：左侧面板是浮在上面的，形状别钻到按钮底下
 	_center = Vector2(size.x * 0.5 + 130.0, size.y * 0.5)
+	_update_side_height()
 	if _hint != null:
-		_hint.position = Vector2(16.0, size.y - 52.0)
-		_hint.custom_minimum_size = Vector2(size.x - 32.0, 0.0)
+		# 提示放面板右侧（面板几乎占满左边整列，放屏幕底部会被面板盖住）
+		var hx := 276.0
+		_hint.position = Vector2(hx, size.y - 52.0)
+		_hint.custom_minimum_size = Vector2(maxf(size.x - hx - 16.0, 200.0), 0.0)
 	queue_redraw()
+
+
+## 左面板锁视口高度（上下各留 12px）；内容高度交给内部滚动条消化。
+func _update_side_height() -> void:
+	if _side_panel != null:
+		var vh := get_viewport_rect().size.y
+		_side_panel.custom_minimum_size = Vector2(250.0, maxf(vh - 24.0, 320.0))
 
 
 func _to_local(screen: Vector2) -> Vector2:
@@ -121,13 +133,20 @@ func _in_author_half(p: Vector2) -> bool:
 # ---------------------------------------------------------------- 左侧面板
 
 func _build_ui() -> void:
-	var side := PanelContainer.new()
-	side.position = Vector2(12.0, 12.0)
-	side.custom_minimum_size = Vector2(250.0, 0.0)
-	add_child(side)
+	# 左面板限高 + 内部滚动（2026-12-30）：功能+武器清单加长后，内容超出
+	# 屏幕把「锻造成型 / 已有零件 / 返回入口」顶出可视区。面板锁到视口
+	# 高度（上下各留 12px），装不下的部分出竖向滚动条。
+	_side_panel = PanelContainer.new()
+	_side_panel.position = Vector2(12.0, 12.0)
+	_side_panel.custom_minimum_size = Vector2(250.0, maxf(size.y - 24.0, 320.0))
+	add_child(_side_panel)
+	var side_scroll := ScrollContainer.new()
+	side_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_side_panel.add_child(side_scroll)
 	var col := VBoxContainer.new()
+	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	col.add_theme_constant_override("separation", 6)
-	side.add_child(col)
+	side_scroll.add_child(col)
 
 	var title := Label.new()
 	title.text = "锻造间（试验）"
