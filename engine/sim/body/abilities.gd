@@ -752,15 +752,19 @@ class Weapon extends ModuleAbility:
 	## 缓冲系统：1 = 无缓冲，按动量守恒把弹丸动量全额反推给载具；数值越大后座越小。
 	## 预留给以后的缓冲模块调节，暂时固定为 1。
 	var recoil_buffer := 1.0
-	## 对空能力：只有声明了 can_aa 的武器才响应切换键，这是武器能力而不是通用功能。
-	## aa 是"当前模式"，不是换弹：冷却、散布全部沿用。2026-12-22 二定音后
-	## 两种模式的差别在**瞄准高度剖面**——对空瞄向 (瞄准点, H_SKY)、对地瞄向
-	## 瞄准点的地表高度；拦截看弹体间的高度容差，不再看物理层。
-	## bullet_def_aa 仍可换弹种（外观/参数差异化），为空则只切模式。
+	## 对空/对地档位（2026-12-30 用户定音：can_aa 字段退役，资格由仰角上限
+	## 推导——elev_max_deg > 0° 才响应 X）。aa 是"当前模式"，不是换弹：冷却、
+	## 散布全部沿用。两种模式的差别在**瞄准高度剖面**——对空瞄向
+	## (瞄准点, H_SKY)、对地瞄向瞄准点的地表高度；拦截看弹体间的高度容差，
+	## 不看物理层。bullet_def_aa 仍可换弹种（外观/参数差异化），为空则只切模式。
 	## 运行档位在模块状态 `aa_mode` 里（X 是逐模块按的，def 共享的两挺枪
-	## 不该被一个开关一起翻）；本字段只是内容层可预置的默认档位。
-	var can_aa := false
+	## 不该被一个开关一起翻）。
 	var aa := false
+	## 俯仰限界（2026-12-30 用户定音）：实际瞄准点受仰角区间钳制——解出的
+	## 隐含仰角出界就贴边打，不报错不偏移。上限 > 0° 能对空、下限 < 0° 能对地。
+	## 缺省标准值直射 [-5, +10]（榴弹炮子类给 [10, 85]）。
+	var elev_min_deg := -5.0
+	var elev_max_deg := 10.0
 	## 对空模式下使用的弹种。为空时切换只改状态、弹种不变（等于没接对空弹）。
 	var bullet_def_aa: ModuleDef
 
@@ -769,14 +773,31 @@ class Weapon extends ModuleAbility:
 		cooldown = p_cooldown
 		bullet_speed = p_speed
 
-	## X 切换对空/对地。没有 can_aa 的武器按了不响应，返回 false 让提示行说明原因。
-	## 单模式武器（只有榴弹模式的炮、没接对空弹的枪）就是"只有一种模式不能切换"
-	## 的那一类：can_aa 不开，X 对它没有意义。默认键 X，玩家可改（按模块 id）。
+	## 对空资格：仰角上限推导（can_aa 字段退役）。榴弹炮子类覆写为 false
+	## ——它只有曲射一种模式，X 对它没有意义。
+	func aa_allowed() -> bool:
+		return elev_max_deg > 0.0
+
+	## 瞄准高度剖面的仰角钳制（贴边）。隐含仰角 = atan2(z1 − z0, 平面距离)；
+	## 出界就把 z1 拉回界上——够不着的仰角自动贴边，不报错不偏移。
+	## 纯函数，武器与炮塔共用，单测直接打。
+	static func clamp_elev_z1(z0: float, planar: float, z1: float,
+			min_deg: float, max_deg: float) -> float:
+		if planar <= 1.0:
+			return z1
+		var implied := rad_to_deg(atan2(z1 - z0, planar))
+		if implied >= min_deg and implied <= max_deg:
+			return z1
+		return z0 + planar * tan(deg_to_rad(clampf(implied, min_deg, max_deg)))
+
+	## X 切换对空/对地。对空资格不成立的武器按了不响应，返回 false 让提示行
+	## 说明原因。单模式武器（只有榴弹模式的炮）就是"只有一种模式不能切换"
+	## 的那一类。默认键 X，玩家可改（按模块 id）。
 	func listens_key(_module = null) -> int:
-		return KEY_X if can_aa else 0
+		return KEY_X if aa_allowed() else 0
 
 	func trigger(_body, module, key: int) -> bool:
-		if key != KeybindsScript.key_of(module.def.id, KEY_X) or not can_aa:
+		if key != KeybindsScript.key_of(module.def.id, KEY_X) or not aa_allowed():
 			return false
 		module.set_state(&"aa_mode", not mode_aa(module))
 		return true
@@ -859,6 +880,9 @@ class Weapon extends ModuleAbility:
 			var aim_point := muzzle + forward * aim_dist
 			z1 = Types.H_SKY if mode_aa(module) \
 				else TerrainRulesScript.height_at(body.nature, aim_point)
+			# 俯仰限界（2026-12-30 用户定音）：隐含仰角出界就贴边——
+			# 对空够不着天顶的炮打到上限仰角，对地够不着的（太近）贴下限。
+			z1 = clamp_elev_z1(z0, aim_dist, z1, elev_min_deg, elev_max_deg)
 			v_h = shot_vh(bullet_speed, z0, z1, aim_dist)
 		for i in pellets:
 			var offset := 0.0
@@ -901,34 +925,43 @@ class Weapon extends ModuleAbility:
 ## 仰角不由玩家拧，按瞄准距离取高抛解 θ = 90° − ½·asin(g·d/v0²)：
 ## 打近处时 θ 接近 90°（几乎垂直抛上去，等得久，但一定能越过墙），
 ## 打远处时 θ 向 45° 收敛，够到 R_max = v0²/g 就再也没有解。
-## d > v0²/g（够不着）或 θ 低于 min_elevation_deg 时，这一炮退化为加农炮式直射：
+## d > v0²/g（够不着）或高抛解 θ 出俯仰区间 [elev_min_deg, elev_max_deg]（缺省
+## [10, 85]）时，这一炮退化为加农炮式直射：
 ## 地面平面、没有高度——这就是"鼠标拉太远，榴弹自动退化成对地直射"。
 class Howitzer extends Weapon:
 	## 抛射重力：只参与弹体高度积分，不影响 2D 物理
 	var gravity := Types.GRAVITY
-	## 低于这个仰角就退化为直射。高抛解本身不会低于 45°，这条留给以后的低初速炮。
-	var min_elevation_deg := 10.0
 	## 退化直射时用的弹种：普通地面弹，没有高度
 	var bullet_def_direct: ModuleDef
 
 	func _init(p_def: ModuleDef = null, p_cooldown := 0.8, p_speed := 1000.0) -> void:
 		super(p_def, p_cooldown, p_speed)
+		# 俯仰区间（2026-12-30 用户定音）：榴弹炮标准 [10, 85]——高抛解 θ 落在
+		# 区间内才有效，出界（够不着 / 打太近）退化为直射。
+		elev_min_deg = 10.0
+		elev_max_deg = 85.0
+
+	## 只有榴弹模式：不响应 X（覆盖基类由仰角上限推导的资格）。
+	func aa_allowed() -> bool:
+		return false
 
 	## 解高抛仰角（弧度）。h0 = 发射点高于落点地面的高度（2026-12-22 用户定：
 	## 原始设计只有不可通行的墙和平地，解算是平地解；现在发射点高度
 	## = 车心地表 + 底盘身高（与 combat_service 出膛 altitude 同源）参与
 	## 高度模型，高打低的**增程**必须进解——否则瞄准点与实际落点对不上）。
-	## 无解（够不着 / 低于最小仰角）返回 -1。
+	## 无解（够不着 / 仰角出区间）返回 -1。
 	## 纯函数，瞄准预览与真正开火共用同一份解，预览才不会骗人。
 	func solve_elevation(dist: float, h0 := 0.0) -> float:
-		return Howitzer.solve_lob(bullet_speed, gravity, dist, h0, min_elevation_deg)
+		return Howitzer.solve_lob(bullet_speed, gravity, dist, h0,
+			elev_min_deg, elev_max_deg)
 
 	## 高抛解算唯一入口（Howitzer 与 TurretAI.lob 共用）。数学：
 	##   R(θ) = (v0·cosθ/g)·(v0·sinθ + sqrt(v0²·sin²θ + 2g·h0))
 	## h0 = 0 退化为平地解 R = v0²·sin2θ/g（闭式解，历史行为零回归）。
 	## h0 ≠ 0 无简洁闭式解：取高抛分支（θ > θ*，R 单调递减到 90° 的 0）二分求根。
+	## 仰角出区间 [min_elevation_deg, max_elevation_deg] 一律无解（→退化直射）。
 	static func solve_lob(v0: float, g: float, dist: float, h0 := 0.0,
-			min_elevation_deg := 10.0) -> float:
+			min_elevation_deg := 10.0, max_elevation_deg := 90.0) -> float:
 		if v0 <= 0.0 or g <= 0.0 or dist <= 0.0:
 			return -1.0
 		if absf(h0) < 0.001:
@@ -937,7 +970,8 @@ class Howitzer extends Weapon:
 			if ratio > 1.0:
 				return -1.0
 			var flat: float = PI * 0.5 - 0.5 * asin(ratio)
-			if rad_to_deg(flat) < min_elevation_deg:
+			if rad_to_deg(flat) < min_elevation_deg \
+					or rad_to_deg(flat) > max_elevation_deg:
 				return -1.0
 			return flat
 		# 高打低（h0 > 0）增程 / 低打高（h0 < 0）减程。
@@ -958,7 +992,8 @@ class Howitzer extends Weapon:
 			else:
 				hi = mid
 		var theta: float = (lo + hi) * 0.5
-		if rad_to_deg(theta) < min_elevation_deg:
+		if rad_to_deg(theta) < min_elevation_deg \
+				or rad_to_deg(theta) > max_elevation_deg:
 			return -1.0
 		return theta
 
@@ -2099,6 +2134,13 @@ class TurretAI extends ModuleAbility:
 	var lob := false
 	var lob_gravity: float = Types.GRAVITY
 	var lob_min_elevation_deg := 20.0
+	## 抛射仰角上限（2026-12-30 用户定音：区间化）：高抛解 θ 出区间 → 退化直射。
+	var lob_max_elevation_deg := 85.0
+	## 直射俯仰限界（2026-12-30 用户定音）：瞄准高度剖面按区间钳制（贴边）。
+	## 缺省宽区间 = 不钳制（现状炮塔零回归）；内容逐件给标准值。
+	## 上限 ≤ 0° 不拦空中目标，下限 ≥ 0° 不锁地面目标（见 tick 过滤）。
+	var elev_min_deg := -85.0
+	var elev_max_deg := 85.0
 	## 近防模式：不扫雷达（不看阵营、不看视野），只抓飞行中的 grenade 弹体。
 	## 和 lob 是两种完全不同的用法：lob 打人，projectile_only 打弹。
 	var projectile_only := false
@@ -2277,6 +2319,20 @@ class TurretAI extends ModuleAbility:
 				best = asm
 		return best
 
+	## 拦截目标的层判定：true = 对空。与开火决策遍同一口径——按对空弹参数
+	## 估飞行时间（更快 → 保守），相遇高度在自身出膛眼高之上 = 天顶目标。
+	## 曲射来袭弹补 ½g·t²。这是 CIWS 判层写 aa_mode flag 的那份判据。
+	func _threat_layer(body, asm) -> bool:
+		var me: Vector2 = body.global_transform * body.center_of_mass
+		var p: Vector2 = asm.global_transform * asm.center_of_mass
+		var v3 := _obs_velocity(asm)
+		var drag: float = bullet_def_air.air_drag if bullet_def_air != null else 0.0
+		var t_est := fly_time(p.distance_to(me), bullet_speed, drag)
+		var z_est: float = asm.altitude + v3.z * t_est
+		if asm.is_lob:
+			z_est -= 0.5 * asm.gravity * t_est * t_est
+		return z_est > muzzle_eye_z(body)
+
 	func _locked_point(body, module) -> Vector2:
 		if not is_locked(module):
 			return Vector2.INF
@@ -2308,6 +2364,16 @@ class TurretAI extends ModuleAbility:
 			if scan_left <= 0.0:
 				module.set_state(&"turret_scan_cd", scan_interval)
 				var found = _find_incoming(body, body.own_iff(), scan_radius)
+				# CIWS 判层写 flag（2026-12-30 用户定音）：检测到拦截目标 →
+				# 判定对空/对地 → 写**本模块**的 aa_mode flag；开火只读 flag
+				# 选弹种。俯仰限界过滤同一处：上限 ≤ 0° 不拦空中目标、
+				# 下限 ≥ 0° 不拦落向地面的目标——锁了也够不着，白占炮口。
+				if found != null:
+					var air := _threat_layer(body, found)
+					if (air and elev_max_deg <= 0.0) or (not air and elev_min_deg >= 0.0):
+						found = null
+					if found != null:
+						module.set_state(&"aa_mode", air)
 				if found != null:
 					module.set_state(&"turret_proj", found)
 				elif not is_instance_valid(module.get_state(&"turret_proj", null)):
@@ -2330,6 +2396,16 @@ class TurretAI extends ModuleAbility:
 				module.set_state(&"turret_lock", Radar.scan_for(
 					body, module, scan_radius, noise_window, scan_half_angle_deg
 				))
+				# 俯仰限界过滤（2026-12-30 用户定音）：选目标先按区间过——
+				# 上限 ≤ 0° 的炮够不着天上飞的目标（AIR 层装配体），
+				# 下限 ≥ 0° 的炮够不着地面目标（瞄准点恒低于炮眼）。
+				# 锁了也打不出去的层，干脆不占炮口。
+				var locked = module.get_state(&"turret_lock", null)
+				if locked != null and is_instance_valid(locked):
+					var flying: bool = locked.assembly.collision_layer == Types.LAYER_AIR
+					if (flying and elev_max_deg <= 0.0) \
+							or (not flying and elev_min_deg >= 0.0):
+						module.set_state(&"turret_lock", null)
 			aim = _locked_point(body, module)
 		else:
 			# ② 外部直塞目标（VisionAI 逐模块写）：看见谁塞谁，看不见塞 null。
@@ -2407,13 +2483,13 @@ class TurretAI extends ModuleAbility:
 		var proj_v3 := Vector3.ZERO
 		if has_proj:
 			proj_v3 = _obs_velocity(proj)
+			# 层判定走 aa_mode flag（2026-12-30 用户定音）：检测方写、武器侧读。
+			# 出膛前这一遍是判据的最高频刷新（同一份公式），随后读 flag 选弹种
+			# ——0.35s 扫描间隔内的快速落弹不至于用错弹。
 			if bullet_def_air != null:
-				var t_est := fly_time(aim_dist, bullet_speed, bullet_def_air.air_drag)
-				var z_est: float = proj.altitude + proj_v3.z * t_est
-				if proj.is_lob:
-					z_est -= 0.5 * proj.gravity * t_est * t_est
-				if z_est > z0:
-					shot_def = bullet_def_air
+				module.set_state(&"aa_mode", _threat_layer(body, proj))
+			if bool(module.get_state(&"aa_mode", false)) and bullet_def_air != null:
+				shot_def = bullet_def_air
 		# 抛射：按水平距离解高低角，竖直初速交给弹体自己积分高度。
 		# 高差进解算（2026-12-22 用户定）：发射点高度 = 车心地表 + 底盘身高，
 		# 与 Howitzer 同一份 solve_lob——炮台隔墙炮击也吃增程/减程。
@@ -2424,7 +2500,7 @@ class TurretAI extends ModuleAbility:
 				+ TerrainRulesScript.chassis_eye(body.chassis)
 			var h0: float = launch_z - TerrainRulesScript.height_at(nature, aim)
 			var theta := Howitzer.solve_lob(bullet_speed, lob_gravity,
-				(aim - muzzle).length(), h0, lob_min_elevation_deg)
+				(aim - muzzle).length(), h0, lob_min_elevation_deg, lob_max_elevation_deg)
 			if theta > 0.0:
 				var v_h: float = bullet_speed * cos(theta)
 				var v_z: float = bullet_speed * sin(theta)
@@ -2459,6 +2535,8 @@ class TurretAI extends ModuleAbility:
 			z1 = maxf(z_meet, TerrainRulesScript.height_at(body.nature, aim))
 		else:
 			z1 = TerrainRulesScript.height_at(body.nature, aim)
+		# 俯仰限界（2026-12-30 用户定音）：直射/拦截剖面的隐含仰角出界就贴边。
+		z1 = Weapon.clamp_elev_z1(z0, aim_dist, z1, elev_min_deg, elev_max_deg)
 		var v_h: float = shot_vh(bullet_speed, z0, z1, aim_dist)
 		body.bus.bullet_requested.emit(
 			muzzle, dir, v_h, shot_def, bullet_faction, body.fire_ignore(module),

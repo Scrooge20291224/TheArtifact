@@ -122,10 +122,11 @@ func _t_hover() -> void:
 
 
 func _t_weapon() -> void:
+	# 对空资格由仰角上限推导（2026-12-30 用户定音：can_aa 字段退役）
 	var aa := AbilitiesScript.Weapon.new()
-	aa.can_aa = true
+	aa.elev_max_deg = 85.0
 	var a := _car("test:gun", aa)
-	_check(aa.listens_key(a.modules[0]) == KEY_X, "can_aa 武器出厂键 X")
+	_check(aa.listens_key(a.modules[0]) == KEY_X, "对空武器（上限>0）出厂键 X")
 	_check(a.try_abilities(KEY_X) == 1, "武器默认键 X 切档")
 	KeybindsScript.set_key("test:gun", KEY_C)
 	_check(a.try_abilities(KEY_C) == 1, "改到 C 后 C 切档")
@@ -133,8 +134,8 @@ func _t_weapon() -> void:
 	KeybindsScript.set_key("test:gun", 0)
 
 	var plain := AbilitiesScript.Weapon.new()
-	plain.can_aa = false
-	_check(plain.listens_key(null) == 0, "单模式武器不监听键盘")
+	plain.elev_max_deg = 0.0
+	_check(plain.listens_key(null) == 0, "上限≤0 的武器不监听键盘（无对空档）")
 
 
 func _t_enumerate() -> void:

@@ -191,15 +191,22 @@ func _t_forge() -> void:
 # ------------------------------------------------------------- F 俯仰基线
 
 func _t_elevation_baseline() -> void:
-	print("[smoke] -- F 俯仰基线 --")
+	print("[smoke] -- F 俯仰限界 --")
 	var faker := ModuleDefs.get_module(&"core:faker")
 	if faker != null and not faker.abilities.is_empty():
 		var h = faker.abilities[0]
-		_ok(h.get("min_elevation_deg") != null,
-			"F1 Howitzer 现状单边下限读数 %.0f（S1 换区间后此处加断言）"
-				% float(h.get("min_elevation_deg")))
+		_ok(h is AbilitiesScript.Howitzer and h.elev_min_deg == 10.0
+			and h.elev_max_deg == 85.0, "F1 faker 榴弹炮俯仰区间 [10, 85]")
+		_ok(not h.aa_allowed(), "F2 榴弹炮不响应 X（只有曲射）")
+		_ok(absf(AbilitiesScript.Weapon.clamp_elev_z1(30.0, 100.0, 0.0, -5.0, 10.0)
+			- (30.0 + 100.0 * tan(deg_to_rad(-5.0)))) < 0.1,
+			"F3 钳制贴边锚点（下限 -5°）")
+		var abbot := ModuleDefs.get_module(&"core:abbot")
+		if abbot != null and not abbot.abilities.is_empty():
+			var w = abbot.abilities[0]
+			_ok(w.aa_allowed(), "F4 直射缺省区间 [−5,10] → X 对空资格成立")
 	else:
-		_ok(false, "F1 faker 缺失，俯仰基线建不起来")
+		_ok(false, "F1 faker 缺失，俯仰断言建不起来")
 
 
 # ------------------------------------------------------------- 工装

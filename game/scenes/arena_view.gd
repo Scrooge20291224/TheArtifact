@@ -829,14 +829,14 @@ func _build_weapon_panel(layer: CanvasLayer) -> void:
 	_weapon_panel.add_child(title)
 
 
-## 武器行的显示口径：手控直射炮看 can_aa（对空/对地），榴弹炮只有曲射，
-## 近防塔是自动拦截，抓钩（Fulton 是 Weapon 子类）不算武器不进面板。
+## 武器行的显示口径：手控直射炮看仰角上限推导的对空资格（对空/对地），
+## 榴弹炮只有曲射，近防塔是自动拦截，抓钩（Fulton 是 Weapon 子类）不算武器不进面板。
 ## 对空/对地档位按模块状态读（aa_mode，与 X 切换同一份）。
 func _weapon_mode_text(ab, module = null) -> String:
 	if ab is AbilitiesScript.Weapon:
 		if ab is AbilitiesScript.Howitzer:
 			return "曲射"
-		return ("对空" if ab.mode_aa(module) else "对地") if ab.can_aa else "直射"
+		return ("对空" if ab.mode_aa(module) else "对地") if ab.aa_allowed() else "直射"
 	if ab is AbilitiesScript.TurretAI:
 		return "自动拦截"
 	return ""
@@ -876,7 +876,7 @@ func _refresh_weapon_panel() -> void:
 			var body = p
 			btn.pressed.connect(func() -> void:
 				# 点击切换射击模式：与 X 键同一个入口（trigger 收 KEY_X）。
-				# can_aa 不开的武器 trigger 直接返回 false，点了没效果。
+				# 对空资格不成立的武器 trigger 直接返回 false，点了没效果。
 				if is_instance_valid(body):
 					ab.trigger(body, module, KEY_X)
 				)
@@ -888,7 +888,7 @@ func _refresh_weapon_panel() -> void:
 		var ab = row["ab"]
 		var label: String = ModuleDefsScript.label(weapons[i]["module"].def.id)
 		var mode: String = _weapon_mode_text(ab, row["module"])
-		var switchable: bool = (ab is AbilitiesScript.Weapon) and ab.can_aa
+		var switchable: bool = (ab is AbilitiesScript.Weapon) and ab.aa_allowed()
 		row["btn"].disabled = not switchable
 		row["btn"].text = "%s　%s%s" % [label, mode, "（点击/X 切换）" if switchable else ""]
 

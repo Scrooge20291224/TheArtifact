@@ -1159,7 +1159,7 @@
        26,
        0
       ],
-      "can_aa": true,
+      "elev_max_deg": 85.0,
       "bullet_aa": "core:shell_semiauto_air"
      }
     ]
@@ -1697,7 +1697,7 @@
        26,
        0
       ],
-      "can_aa": true,
+      "elev_max_deg": 85.0,
       "bullet_aa": "core:bullet_air"
      }
     ]
@@ -3191,7 +3191,7 @@
        22,
        0
       ],
-      "can_aa": true,
+      "elev_max_deg": 85.0,
       "bullet_aa": "core:ciws_bullet_air"
      }
     ]
