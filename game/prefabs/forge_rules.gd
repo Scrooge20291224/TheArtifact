@@ -276,8 +276,12 @@ static func circle_fits(poly: PackedVector2Array, placed: Array, center: Vector2
 ## 造一条可存盘的模块定义（与 `modules.json` 的条目同 schema）。
 ## `poly` / `ports` 必须是**已经归一化**的那份（`normalize_forward()` 的输出）；
 ## `functions` = `[{"type": &"turret", "at": Vector2}, …]`（at 只作记录，§24.3）。
+## `is_core` = 核心零件开关（2026-12-30 用户需求）：勾上后条目带 `"is_core": true`，
+## 与内置核心件走同一条字段化解析（`ModuleDefs._apply_field` 键名即字段名）——
+## 装配间「每侧至少一核」、舰队 `create_vehicle` 从核心起步这些下游判据一行不改。
 static func build_entry(name: String, poly: PackedVector2Array, material: StringName,
-		ports: Array, functions: Array, symmetric_axis: StringName = &"") -> Dictionary:
+		ports: Array, functions: Array, symmetric_axis: StringName = &"",
+		is_core := false) -> Dictionary:
 	var count := {}
 	for f in functions:
 		var t := StringName(String(f.get("type", "")))
@@ -394,6 +398,9 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 	# 轴对称件（45 卡）：落盘记轴，装配台 H 镜像据此不改变自身
 	if not String(symmetric_axis).is_empty():
 		entry["symmetric_axis"] = String(symmetric_axis)
+	# 核心零件：与内置核心件同一个布尔位，缺省不写键（条目保持干净）
+	if is_core:
+		entry["is_core"] = true
 	return entry
 
 

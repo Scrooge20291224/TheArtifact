@@ -69,6 +69,7 @@ var _placing: Dictionary = {}
 var _sym_axis: StringName = &""
 var _half := PackedVector2Array()
 var _sym_check: CheckButton
+var _core_check: CheckButton
 var _axis_pick: OptionButton
 
 var _material: StringName = &"armor"
@@ -166,6 +167,13 @@ func _build_ui() -> void:
 	_axis_pick.set_item_metadata(1, "y")
 	_axis_pick.item_selected.connect(_on_axis_selected)
 	sym_row.add_child(_axis_pick)
+
+	# 核心零件（2026-12-30）：勾上后产物带 is_core——装配间里能从它起步建新载具、
+	# 满足「每侧至少一核」。与内置核心件同一个布尔位，下游判据一行不改。
+	_core_check = CheckButton.new()
+	_core_check.text = "核心零件"
+	_core_check.tooltip_text = "勾上 = 这件是核心件（is_core）：装配间可以从它起步建新载具。核心建议带底盘功能，装上才有移动能力"
+	col.add_child(_core_check)
 
 	# 功能：一个功能一个圆，半径固定（§24.3）
 	var func_title := Label.new()
@@ -830,7 +838,8 @@ func _on_forge() -> void:
 		_show("轮廓不是轴对称的，不能按轴对称件锻造", true)
 		return
 	var entry: Dictionary = ForgeRules.build_entry(
-		ForgeFile.file_name(name), norm["polygon"], _material, norm["ports"], fns, sym)
+		ForgeFile.file_name(name), norm["polygon"], _material, norm["ports"], fns, sym,
+		_core_check != null and _core_check.button_pressed)
 	var err := ForgeFile.save(name, entry)
 	if not err.is_empty():
 		_show("锻造失败：%s" % err, true)
