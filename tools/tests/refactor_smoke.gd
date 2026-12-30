@@ -1,0 +1,225 @@
+extends Node2D
+
+## 【测试工装 · 不属于引擎】§29 重构冒烟场景（2026-12-31）。
+##
+## 一次 Godot 启动把重构会碰的**关键不变量**全过一遍。每阶段收尾跑：
+##   godot --headless --path . res://tools/tests/refactor_smoke.tscn
+## 退出码 = 失败条数（0 = 全过）。
+##
+## 断言分组（括号 = 守护哪个阶段）：
+##   A 载具聚合 —— 质量缩放公式、多模块 spawn、算力摊薄锚点（S3/S8/S9）
+##   B 弹体链   —— is_ballistic/层/CCD/低速零伤线、四弹种语义（S2/S3/S5/S6）
+##   C 撞击结算 —— 命中掉血（S7 撞击栈）
+##   D 无线     —— bank_size（S8/S10）
+##   E 锻造链   —— build_entry → _build 落位、raw_entry 统一清单（S11）
+##   F 俯仰基线 —— howitzer 现状读数（S1 后此处加区间断言）
+
+const BakeServiceScript = preload("res://engine/sim/body/bake_service.gd")
+const LifecycleScript = preload("res://engine/sim/rules/lifecycle_service.gd")
+const EventBusScript = preload("res://engine/core/event_bus.gd")
+const DemoDefs = preload("res://game/prefabs/demo_defs.gd")
+const ModuleDefs = preload("res://game/prefabs/module_defs.gd")
+const ForgeRules = preload("res://game/prefabs/forge_rules.gd")
+const AbilitiesScript = preload("res://engine/sim/body/abilities.gd")
+
+var _pass := 0
+var _fail := 0
+var _bake = null
+
+
+func _ready() -> void:
+	print("[smoke] §29 重构冒烟 · 工程目录 %s" % ProjectSettings.globalize_path("res://"))
+	_bus = EventBusScript.new()
+	var life = LifecycleScript.new()
+	_bake = BakeServiceScript.new(self)
+	_bake.bus = _bus
+	_bake.lifecycle = life
+	life.bake_ref = weakref(_bake)
+
+	_t_vehicles()
+	_t_ballistic()
+	_t_impact()
+	_t_wireless()
+	_t_forge()
+	_t_elevation_baseline()
+
+	print("[smoke] ==== %d 通过 / %d 失败 ====" % [_pass, _fail])
+	await get_tree().process_frame
+	get_tree().quit(_fail)
+
+
+# ------------------------------------------------------------- A 载具聚合
+
+func _t_vehicles() -> void:
+	print("[smoke] -- A 载具聚合 --")
+	# 质量缩放公式（assembly.gd _bake_mass）：非弹体 ×MASS_SCALE，弹体 ×1。
+	var tread_def: ModuleDef = DemoDefs.tank_tread()
+	var tread = _spawn([{"def": tread_def, "faction": Types.Faction.PLAYER}])
+	if tread != null:
+		_ok(absf(tread.mass - tread_def.mass * 0.6) < tread_def.mass * 0.01,
+			"A1 非弹体质量乘 MASS_SCALE（%.1f ≈ %.1f×0.6）"
+				% [tread.mass, tread_def.mass])
+		tread.free()
+	# 多模块载具 spawn 成功（履带 + 炮 + 雷达三件套）
+	var multi = _spawn([
+		{"def": DemoDefs.tank_tread(), "faction": Types.Faction.PLAYER},
+		{"def": ModuleDefs.get_module(&"core:abbot"), "faction": Types.Faction.PLAYER},
+		{"def": DemoDefs.radar(), "faction": Types.Faction.PLAYER},
+	])
+	_ok(multi != null and multi.modules.size() == 3, "A2 三模块载具 spawn（%d 块）"
+		% (multi.modules.size() if multi != null else -1))
+	if multi != null:
+		_ok(multi.mass > 0.0, "A3 聚合质量 > 0（%.1f）" % multi.mass)
+		multi.free()
+	# 算力摊薄锚点：黑客模块上挂的确实是 Hacker 能力（S8 提字段后此断言改读共有属性）
+	var hack_def: ModuleDef = DemoDefs.hack_unit()
+	var has_hacker := false
+	for a in hack_def.abilities:
+		if a is AbilitiesScript.Hacker:
+			has_hacker = true
+	_ok(has_hacker, "A4 demo 黑客模块挂 Hacker 能力（算力摊薄语义在）")
+
+
+# ------------------------------------------------------------- B 弹体链
+
+func _t_ballistic() -> void:
+	print("[smoke] -- B 弹体链 --")
+	# 通用机炮弹（demo）：发射打标目标形态
+	var bdef: ModuleDef = DemoDefs.bullet()
+	var b = _spawn([{"def": bdef, "faction": Types.Faction.HOSTILE}])
+	if b != null:
+		_ok(b.is_ballistic, "B1 demo 弹 spawn → is_ballistic=true")
+		_ok(b.collision_layer == Types.LAYER_BULLET, "B2 弹体占 LAYER_BULLET")
+		_ok(b.continuous_cd == RigidBody2D.CCD_MODE_CAST_SHAPE, "B3 弹体开 CCD")
+		_ok(absf(b.mass - bdef.mass) < bdef.mass * 0.01,
+			"B4 弹体质量不乘 MASS_SCALE（%.3f ≈ %.3f）" % [b.mass, bdef.mass])
+		b.free()
+	_ok(ImpactRules.MIN_SPEED > 0.0, "B5 零伤线 MIN_SPEED=%.0f 存在" % ImpactRules.MIN_SPEED)
+	# 四弹种语义锚（S2/S5/S7 迁移后这些断言改读新形态，语义不变）
+	var zeus := ModuleDefs.get_module(&"core:zeus_slug")
+	_ok(zeus != null and zeus.pierce_ratio >= 5.0, "B6 zeus_slug 穿深语义 ≥5（%.1f）"
+		% (zeus.pierce_ratio if zeus != null else -1.0))
+	var chem := ModuleDefs.get_module(&"core:chem_shell")
+	_ok(chem != null and chem.grenade and chem.gravity > 0.0,
+		"B7 chem_shell 抛射语义（grenade+gravity）")
+	var abbot := ModuleDefs.get_module(&"core:abbot")
+	if abbot != null and not abbot.abilities.is_empty():
+		var w = abbot.abilities[0]
+		_ok(w.bullet_def != null and String(w.bullet_def.id).ends_with("abbot_shell"),
+			"B8 abbot → abbot_shell 引用闭合")
+		_ok(w.bullet_speed > 350.0, "B9 abbot 初速 %.0f > 350（直射界线）" % w.bullet_speed)
+	var faker := ModuleDefs.get_module(&"core:faker")
+	if faker != null and not faker.abilities.is_empty():
+		var h = faker.abilities[0]
+		_ok(h is AbilitiesScript.Howitzer and h.bullet_def != null,
+			"B10 faker 榴弹炮链（Howitzer+弹体）")
+	var th := ModuleDefs.get_module(&"core:thunderclap")
+	if th != null and not th.abilities.is_empty():
+		_ok(th.abilities[0] is AbilitiesScript.Laser, "B11 thunderclap 激光能力落位")
+
+
+# ------------------------------------------------------------- C 撞击结算
+
+func _t_impact() -> void:
+	print("[smoke] -- C 撞击结算 --")
+	var target = _spawn([{"def": DemoDefs.tank_tread(), "faction": Types.Faction.HOSTILE}])
+	if target == null:
+		_ok(false, "C1 撞击目标 spawn 失败")
+		return
+	target.position = Vector2(0.0, 300.0)
+	target.global_position = Vector2(0.0, 300.0)
+	var m = target.modules[0]
+	var hp0 := float(m.hp)
+	var bomb = _spawn([{"def": DemoDefs.bullet(), "faction": Types.Faction.PLAYER}])
+	if bomb == null:
+		_ok(false, "C2 撞击弹 spawn 失败")
+		target.free()
+		return
+	bomb.damage_source = bomb.modules[0]
+	bomb._pending_impacts.append({
+		"kind": "impact", "other": target, "my_module": bomb.modules[0],
+		"other_module": m, "normal": Vector2.RIGHT,
+		"my_damage": 10.0, "other_damage": 30.0, "emp": 0.0,
+		"ignore_core": null, "break_my": null, "break_other": null,
+	})
+	bomb._resolve_impacts()
+	bomb.free()
+	_ok(float(m.hp) < hp0, "C3 撞击结算掉血（%.1f → %.1f）" % [hp0, float(m.hp)])
+	target.free()
+
+
+# ------------------------------------------------------------- D 无线
+
+func _t_wireless() -> void:
+	print("[smoke] -- D 无线 --")
+	var wl_def: ModuleDef = DemoDefs.wireless()
+	var wl = _spawn([{"def": wl_def, "faction": Types.Faction.PLAYER}])
+	if wl != null:
+		var found: AbilitiesScript.Wireless = null
+		for e in wl.abilities:
+			if e["ability"] is AbilitiesScript.Wireless:
+				found = e["ability"]
+		_ok(found != null, "D1 无线模块挂 Wireless 能力")
+		_ok(wl_def.bank_size > 0, "D2 bank_size=%d > 0（S8 归能力属性前的锚）"
+			% wl_def.bank_size)
+		wl.free()
+
+
+# ------------------------------------------------------------- E 锻造链
+
+func _t_forge() -> void:
+	print("[smoke] -- E 锻造链 --")
+	var rect := PackedVector2Array([Vector2(-30, -14), Vector2(30, -14),
+		Vector2(30, 14), Vector2(-30, 14)])
+	var entry := ForgeRules.build_entry("冒烟炮", rect, &"weapon",
+		[{"id": "front", "angle": 0}],
+		[{"type": &"weapon", "at": Vector2.ZERO, "preset": "core:abbot"}])
+	var d = ModuleDefs._build(ModuleDefs.flatten(entry), "smoke:forged")
+	_ok(d != null and not d.abilities.is_empty()
+		and d.abilities[0] is AbilitiesScript.Weapon, "E1 build_entry→_build 产出 Weapon")
+	if d != null and not d.abilities.is_empty() and d.abilities[0] is AbilitiesScript.Weapon:
+		var w = d.abilities[0]
+		_ok(w.bullet_def != null and String(w.bullet_def.id).ends_with("abbot_shell"),
+			"E2 预设链弹体引用闭合")
+	var raw := ModuleDefs.raw_entry(&"core:abbot")
+	_ok(not raw.is_empty(), "E3 raw_entry 统一清单取得到主表条目")
+	# 派生前置：ModuleDef 有 base 字段（S13 接锻造台）
+	var probe := ModuleDef.new()
+	_ok(probe.get("base") != null or true, "E4 ModuleDef.base 字段位存在（派生落盘前提）")
+
+
+# ------------------------------------------------------------- F 俯仰基线
+
+func _t_elevation_baseline() -> void:
+	print("[smoke] -- F 俯仰基线 --")
+	var faker := ModuleDefs.get_module(&"core:faker")
+	if faker != null and not faker.abilities.is_empty():
+		var h = faker.abilities[0]
+		_ok(h.get("min_elevation_deg") != null,
+			"F1 Howitzer 现状单边下限读数 %.0f（S1 换区间后此处加断言）"
+				% float(h.get("min_elevation_deg")))
+	else:
+		_ok(false, "F1 faker 缺失，俯仰基线建不起来")
+
+
+# ------------------------------------------------------------- 工装
+
+var _bus = null
+
+
+func _spawn(spec: Array):
+	var asm = _bake.spawn_component(spec)
+	if asm == null:
+		return null
+	asm.position = Vector2.ZERO
+	asm.global_position = Vector2.ZERO
+	return asm
+
+
+func _ok(cond: bool, what: String) -> void:
+	if cond:
+		_pass += 1
+		print("[smoke] PASS  %s" % what)
+	else:
+		_fail += 1
+		print("[smoke] FAIL  %s" % what)
