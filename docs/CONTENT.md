@@ -322,7 +322,8 @@ MV 桌面版跑在 NW.js 里，本质是 Node，可以直接 `require('child_pro
 
 - **Hugh Armbruster**：Zeus 磁轨炮（主）+ Bonesaw 机枪（小）+ 主动迷彩——成就原文「Buckmaster 是唯一能挂 Zeus 的侦察机甲底盘……就叫它本来的样子：猎手」。打法定位：远程狙杀，一枪定音；
 - **Marie Locke**：Thunderclap 14MW 三束激光（主）+ Faker 107mm 迫击炮（小）+ 主动迷彩——官方描述「用地形优势，迫击炮先软化，Thunderclap 补刀，迷彩脱离重占位」。打法定位：游击压制；
-- 四件武器词条：Zeus=25mm 穿甲单发磁轨（12 弹、穿透全楼、immobilizing 眩晕、声震耳）；Bonesaw=8mm 三连发机枪（1400 弹、微眩晕弹雨，MG-42 未来版）；Thunderclap=飞秒脉冲激光（100 弹、开火安静命中如雷、破盾熔甲强、拆楼弱、太空族主力武器）；Faker=107mm 杀伤迫击炮（30 弹、高抛弹道、超大 AoE 重眩晕、开火安静落点暴露——唯一需要弹道飞行机制的）。
+- 四件武器词条：Zeus=25mm 穿甲单发磁轨（12 弹、穿透全楼、immobilizing 眩晕、声震耳）；Bonesaw=8mm 三连发机枪（1400 弹、微眩晕弹雨，MG-42 未来版）；Thunderclap=飞秒脉冲激光（100 弹、开火安静命中如雷、破盾熔甲强、拆楼弱、太空族主力武器）；Faker=107mm 杀伤迫击炮（30 弹、高抛弹道、超大 AoE 重眩晕、开火安静落点暴露）。
+- **实现注（2026-12-30 用户确认）**：四件武器**全部映射现有机制，零新机制**——Zeus→穿甲弹 pierce 系、Bonesaw→bullet 弹雨系、Thunderclap→abilities.gd 激光（DamageNature.beam，0.0.5 分支已有）、Faker→grenade+gravity 曲射系。工作量=四条武器数据定义，不是机制开发。
 - **叙事彩蛋**：Buckmaster 的 Acquisitions 词条执笔人=-MB（Marvin Beck 还在 Marlowe 词条里明说「Buckmaster 围绕 Zeus 设计」）——序章的座机正是 MB 网友亲笔写过说明书的载具；Zeus/Thunderclap 词条执笔人=-Efi（曾爱菲）——张伟第一关用的武器说明书出自前女友之手。
 
 ### Buckmaster 机械特性【用户定案 · 2026-12-30】
