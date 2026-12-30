@@ -69,6 +69,7 @@
 | VBIED | 车载简易爆炸装置（Vehicle-Borne IED），处决 Nelinha Ka 的手法 | [口述] |
 | Zed Prime | Ultra 级 Spacer 反重力浮空平台：「星际稻草人」，用虚空恐惧震慑吃土者；**漂浮巨脸设计官方实锤致敬电影《Zardoz》**——双眼各嵌一门 Otomo 聚焦激光，喇叭台词 "KNEEL BEFORE ZED"（跪伏于泽德面前） | [公开·Wiki] |
 | 《Zardoz》(1974) | Spacer 文化的原型参照（用户指出）：电影中的永恒族（Immortals/Eternals）=Spacers 的腐化精英原型；Zardoz 悬浮石雕=Zed Prime 原型 | [口述+公开佐证] |
+| Marvin Beck（MB） | Corvid 叛击士：原 NEP 载具专家、SNC 专题专家、Acquisitions 车辆条目执笔人（-MB 署名）、War Nerd；忠诚不稳、为研究新技术可以跳槽；同人设定=张伟的匿名网友导师（结局揭示，见 CONTENT.md「结局揭示」） | [公开·Wiki+口述] |
 | 曾爱菲/Efigénia Tseng（Efi） | Loyalist 科学家/叛击士：NEP 设计局出身、解析 Spacer 技术补 NEP 短板；SNC 用实验室收买她；Acquisitions 武器条目执笔人；官方中文译名「曾愛菲」；同人设定=主角前女友/同事（§9.1） | [公开·Wiki+口述] |
 | （待补） | | [口述] |
 
