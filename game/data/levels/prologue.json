@@ -1,0 +1,135 @@
+{
+ "comment": "由 prologue.png 转换（tools/map_png_to_json.py，20px/像素，R=高度，G=砖血量，B=描边已并入区域）。",
+ "id": "prologue",
+ "mode": "freeplay",
+ "regions": [
+  {
+   "material": "ground",
+   "rect": [
+    -1500,
+    -1500,
+    3000,
+    3000
+   ]
+  },
+  {
+   "material": "ground",
+   "rect": [
+    -1260,
+    -1100,
+    960,
+    180
+   ],
+   "height": {
+    "kind": "ramp",
+    "a": [
+     -780,
+     -1100
+    ],
+    "dir": [
+     0,
+     1
+    ],
+    "L": 180.0,
+    "H": 100.0
+   }
+  },
+  {
+   "material": "ground",
+   "rect": [
+    -1260,
+    -920,
+    960,
+    1840
+   ],
+   "height": 100
+  },
+  {
+   "material": "ground",
+   "rect": [
+    -1260,
+    920,
+    960,
+    180
+   ],
+   "height": {
+    "kind": "ramp",
+    "a": [
+     -780,
+     1100
+    ],
+    "dir": [
+     0,
+     -1
+    ],
+    "L": 180.0,
+    "H": 100.0
+   }
+  },
+  {
+   "material": "ground",
+   "rect": [
+    300,
+    -1100,
+    960,
+    180
+   ],
+   "height": {
+    "kind": "ramp",
+    "a": [
+     780,
+     -1100
+    ],
+    "dir": [
+     0,
+     1
+    ],
+    "L": 180.0,
+    "H": 100.0
+   }
+  },
+  {
+   "material": "ground",
+   "rect": [
+    300,
+    -920,
+    960,
+    1840
+   ],
+   "height": 100
+  },
+  {
+   "material": "ground",
+   "rect": [
+    300,
+    920,
+    960,
+    180
+   ],
+   "height": {
+    "kind": "ramp",
+    "a": [
+     780,
+     1100
+    ],
+    "dir": [
+     0,
+     -1
+    ],
+    "L": 180.0,
+    "H": 100.0
+   }
+  },
+  {
+   "material": "player_spawn",
+   "rect": [
+    -1460,
+    -40,
+    60,
+    60
+   ]
+  }
+ ],
+ "npcs": [],
+ "label": "序章 · 伏击"
+}
