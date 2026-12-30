@@ -17,6 +17,8 @@ extends RefCounted
 ## 相对内容根（`content/`）的路径：外部同名文件优先，由 ContentResolver 决定从哪读。
 const MAP_PATH := "data/world/maps.json"
 const NPC_PATH := "data/units/npcs.json"
+## 测试靶位表（2026-12-30 分家）：可选合并，正式关卡不要引用这里的 id。
+const NPC_TEST_PATH := "data/test/npcs_test.json"
 const LEVEL_PATH := "data/levels.json"
 ## 单关文件目录：`data/levels/<id>.json`，整个文件就是一关（不套 levels 数组）。
 const LEVEL_DIR := "data/levels"
@@ -794,14 +796,18 @@ static func _ensure() -> void:
 	_loaded = true
 	_load_table(MAP_PATH, "maps", _maps, _validate_map)
 	_load_table(NPC_PATH, "npcs", _npcs, _validate_npc)
+	_load_table(NPC_TEST_PATH, "npcs", _npcs, _validate_npc, true)
 	_load_table(LEVEL_PATH, "levels", _levels, _validate_level)
 
 
 ## 三张表骨架一样：{ "<key>": [ {id, ...}, … ] }。逐条校验，坏条目只跳过自己。
-static func _load_table(path: String, key: String, into: Dictionary, validator: Callable) -> void:
+## `optional` = 文件缺失不算错（测试工装表，2026-12-30 分家）。
+static func _load_table(path: String, key: String, into: Dictionary, validator: Callable,
+		optional := false) -> void:
 	var text := ContentResolver.read_text(path)
 	if text.is_empty():
-		push_error("[level] 所有内容根里都没有 %s" % path)
+		if not optional:
+			push_error("[level] 所有内容根里都没有 %s" % path)
 		return
 	var parsed = JSON.parse_string(text)
 	if not (parsed is Dictionary):

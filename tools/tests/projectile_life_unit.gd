@@ -18,7 +18,7 @@ const VehiclesScript = preload("res://game/prefabs/vehicles.gd")
 const ImpactRules = preload("res://engine/sim/rules/impact_rules.gd")
 ## 纯物理生命周期测试用无 NPC、无地形的平地图：dock_demo 里开着一场
 ## NPC 实战，流弹与拦截会随机扫过测试航道（曾把测试榴弹半路打下来）。
-const LEVEL_FILE := "res://game/data/levels/a1_flat.json"
+const LEVEL_FILE := "res://tools/tests/levels/a1_flat.json"
 const LEVEL_ID := &"a1_flat"
 
 var _pass := 0

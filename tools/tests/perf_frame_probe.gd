@@ -37,7 +37,7 @@ func _ready() -> void:
 		elif arg.begins_with("cars="):
 			n_cars = int(arg.substr(5))
 
-	ContentResolverScript.set_level_file("res://game/data/levels/%s.json" % level)
+	ContentResolverScript.set_level_file("res://tools/tests/levels/%s.json" % level)
 	var sim = ArenaSimScript.new()
 	add_child(sim)
 	var t0 := Time.get_ticks_usec()

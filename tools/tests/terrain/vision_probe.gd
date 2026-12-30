@@ -8,7 +8,7 @@ const ContentResolverScript = preload("res://game/framework/content_resolver.gd"
 const VisibilityScript = preload("res://engine/sim/rules/visibility.gd")
 const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
 
-const LEVEL := "res://game/data/levels/c_sight.json"
+const LEVEL := "res://tools/tests/levels/c_sight.json"
 
 
 func _init() -> void:

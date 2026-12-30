@@ -20,7 +20,7 @@ const VehiclePrefabsScript = preload("res://game/prefabs/vehicles.gd")
 const TypesScript = preload("res://engine/core/types.gd")
 const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
 const ModuleDefScript = preload("res://engine/sim/body/module_def.gd")
-const LEVEL_FILE := "res://game/data/levels/fall_damage.json"
+const LEVEL_FILE := "res://tools/tests/levels/fall_damage.json"
 const LEVEL_ID := &"fall_damage"
 const DT := 1.0 / 60.0
 

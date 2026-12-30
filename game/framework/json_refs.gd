@@ -31,6 +31,10 @@ const F_ARTIFACT_MAT := "data/units/artifact_materials.json"
 const F_NATURE_MAT := "data/world/nature_materials.json"
 const FORGED_PREFIX := "forged:"
 const BUILD_DIR := "data/builds"
+## 测试工装表（2026-12-30 分家）：与主表并列为候选，正式内容不要引用里面的 id。
+const F_NPCS_TEST := "data/test/npcs_test.json"
+const F_VEHICLES_TEST := "data/test/vehicles_test.json"
+const BUILD_TEST_DIR := "data/test/builds"
 
 ## 纯说明文本里的键：里面的路径 / id 不是真引用，跳过，避免误报。
 ## 这些键的值一律当人看的文字，不参与引用扫描（其它键名里出现 `data/xxx.json`
@@ -58,12 +62,13 @@ const RULES := {
 	"bullet_aa": {"tables": [F_MODULES], "list_key": "modules", "forged": true},
 	"bullet_air": {"tables": [F_MODULES], "list_key": "modules", "forged": true},
 	"bullet_direct": {"tables": [F_MODULES], "list_key": "modules", "forged": true},
-	"npc": {"tables": [F_NPCS], "list_key": "npcs"},
-	"vehicle": {"tables": [F_VEHICLES], "list_key": "vehicles"},
+	"npc": {"tables": [F_NPCS], "fallback_tables": [F_NPCS_TEST], "list_key": "npcs"},
+	"vehicle": {"tables": [F_VEHICLES], "fallback_tables": [F_VEHICLES_TEST],
+		"list_key": "vehicles"},
 	"map": {"tables": [F_MAP], "list_key": "maps"},
 	"blueprint": {"tables": [F_MOTHERSHIP], "list_key": "hulls"},
 	"material": {"tables": [F_ARTIFACT_MAT, F_NATURE_MAT], "list_key": "materials"},
-	"build": {"dir": BUILD_DIR, "optional": true},
+	"build": {"dir": [BUILD_DIR, BUILD_TEST_DIR], "optional": true},
 }
 
 
@@ -191,15 +196,21 @@ static func _resolve(ctx: Dictionary, key: String, value: Variant,
 				hit = true
 				scan_node(ctx, fdoc, _child(chain, frel))
 			continue
-		# 目录型引用（build → data/builds/<名字>.json），整份递归扫
+		# 目录型引用（build → data/builds/<名字>.json，测试件回退 data/test/builds/），
+		# 整份递归扫。`dir` 允许数组：按序试，命中即止。
 		if rule.has("dir"):
-			var drel := String(rule["dir"]).path_join("%s.json" % id)
-			var ddoc = load_file(ctx, drel, chain, bool(rule.get("optional", false)))
-			if ddoc is Dictionary:
-				hit = true
-				scan_node(ctx, ddoc, _child(chain, drel))
+			var dirs: Array = rule["dir"] if rule["dir"] is Array else [rule["dir"]]
+			for d in dirs:
+				var drel := String(d).path_join("%s.json" % id)
+				var ddoc = load_file(ctx, drel, chain, bool(rule.get("optional", false)))
+				if ddoc is Dictionary:
+					hit = true
+					scan_node(ctx, ddoc, _child(chain, drel))
+					break
 			continue
-		# 表型引用：加载候选表，找到条目后只递归那一条（不把整张表没用到的条目拉进来）
+		# 表型引用：加载候选表，找到条目后只递归那一条（不把整张表没用到的条目拉进来）。
+		# 主表命中即止；全部落空才试 `fallback_tables`（测试工装表，2026-12-30 分家）——
+		# 正式链的清单覆盖不因测试表存在而变化。
 		var tables: Array = rule.get("tables", [])
 		var list_key := String(rule.get("list_key", ""))
 		for table in tables:
@@ -213,7 +224,21 @@ static func _resolve(ctx: Dictionary, key: String, value: Variant,
 				if not ctx.entries.has(ekey):
 					ctx.entries[ekey] = true
 					scan_node(ctx, entry, _child(chain, String(table)))
-		if not hit and not tables.is_empty():
+				break
+		if not hit:
+			for table in rule.get("fallback_tables", []):
+				var db2 = load_file(ctx, String(table), chain)
+				if not (db2 is Dictionary):
+					continue
+				var entry2 = find_entry(db2 as Dictionary, list_key, id)
+				if entry2 != null:
+					hit = true
+					var ekey2 := "%s#%s" % [String(table), id]
+					if not ctx.entries.has(ekey2):
+						ctx.entries[ekey2] = true
+						scan_node(ctx, entry2, _child(chain, String(table)))
+					break
+		if not hit and not (tables.is_empty() and rule.get("fallback_tables", []).is_empty()):
 			invalid_id(ctx, id, chain)
 
 

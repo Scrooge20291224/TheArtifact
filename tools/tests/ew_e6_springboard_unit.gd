@@ -16,7 +16,7 @@ const ArenaScene = preload("res://game/scenes/arena_view.tscn")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const TypesScript = preload("res://engine/core/types.gd")
 
-const FLAT := "res://game/data/levels/e6_springboard_manual.json"
+const FLAT := "res://tools/tests/levels/e6_springboard_manual.json"
 const DT := 1.0 / 60.0
 
 

@@ -3,7 +3,7 @@
  "note": "C6 曲射规则（DESIGN §898）：弹道弧 z(t) 与 terrain_height_at(p) 比较，撞面引爆、反斜面可打。每关从 JSON 加载，参数全在表里。",
  "levels": [
   {
-   "path": "res://game/data/levels/arc_wall.json",
+   "path": "res://tools/tests/levels/arc_wall.json",
    "id": "c_sight",
    "cases": [
     {
@@ -60,7 +60,7 @@
    ]
   },
   {
-   "path": "res://game/data/levels/a1_flat.json",
+   "path": "res://tools/tests/levels/a1_flat.json",
    "id": "a1_flat",
    "cases": [
     {

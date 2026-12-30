@@ -25,6 +25,8 @@ const ContentCache = preload("res://engine/net/content/content_cache.gd")
 
 ## 相对内容根的目录。与 `data/modules.json` 同级，所以它天然走内容同步通道。
 const DIR := "data/builds"
+## 测试蓝图目录（2026-12-30 分家）：读路径回退用，写永远落主目录。
+const TEST_DIR := "data/test/builds"
 ## 装配台默认存成这个名字：进场时读的就是它，玩家不用每次手输。
 const DEFAULT_NAME := "player"
 const SCHEMA := 1
@@ -39,12 +41,25 @@ static var selected := DEFAULT_NAME
 ## 名字 → 相对内容根的路径。名字里的路径分隔符与空白一律去掉：
 ## 这是玩家自己敲的字符串，不能让它把文件写到 `data/builds/` 外面去。
 static func rel_path(name: String) -> String:
+	return DIR.path_join("%s.json" % _sanitize(name))
+
+
+## 读路径：主目录没有再回退 `data/test/builds/`（测试蓝图，2026-12-30 分家）。
+## 写路径仍走 rel_path——玩家自己的 build 永远落主目录。
+static func read_rel_path(name: String) -> String:
+	var rel := rel_path(name)
+	if ContentResolver.exists(rel):
+		return rel
+	return TEST_DIR.path_join("%s.json" % _sanitize(name))
+
+
+static func _sanitize(name: String) -> String:
 	var n := name.strip_edges()
 	for bad in ["/", "\\", ":", "*", "?", "\"", "<", ">", "|", ".."]:
 		n = n.replace(bad, "_")
 	if n.is_empty():
 		n = DEFAULT_NAME
-	return DIR.path_join("%s.json" % n)
+	return n
 
 
 ## 名字 → 真实可写的绝对路径 / `user://` 路径（与内容落盘目录同一棵树）。
@@ -56,7 +71,7 @@ static func abs_path(name: String) -> String:
 static func exists(name: String) -> bool:
 	if name.strip_edges().is_empty():
 		return false
-	return ContentResolver.exists(rel_path(name))
+	return ContentResolver.exists(read_rel_path(name))
 
 
 ## 这份配置能不能用："" = 能用（或者根本没配过车，走出厂车），否则是**给人看的中文原因**。
@@ -64,7 +79,7 @@ static func exists(name: String) -> bool:
 static func check(name: String) -> String:
 	if name.strip_edges().is_empty():
 		return ""
-	var rel := rel_path(name)
+	var rel := read_rel_path(name)
 	if not ContentResolver.exists(rel):
 		return ""
 	var text := ContentResolver.read_text(rel)
@@ -147,9 +162,9 @@ static func load_build(name: String, faction: int = Types.Faction.PLAYER) -> Dic
 		return {}
 	var err := check(name)
 	if not err.is_empty():
-		push_error("[build] %s 不可用：%s" % [rel_path(name), err])
+		push_error("[build] %s 不可用：%s" % [read_rel_path(name), err])
 		return {}
-	var parsed = JSON.parse_string(ContentResolver.read_text(rel_path(name)))
+	var parsed = JSON.parse_string(ContentResolver.read_text(read_rel_path(name)))
 	return from_parsed(parsed, faction)
 
 

@@ -1,0 +1,94 @@
+{
+ "schema": 3,
+ "comment": "测试靶车（TESTPLAN 手测/回归测试工装）。VehiclePrefabs 可选合并本文件，正式内容不要引用这里的 id。",
+ "vehicles": [
+  {
+   "id": "drone_v1",
+   "label": "无人机 · 初型",
+   "comment": "养成型无人机的出厂形态（构想见 docs/IDEAS.md §4.8~§4.14）：一块带 learning_ai 的核心 + 一个楔形车首。车首**不是原生体**——它接在核心的 front 口上，所以第一次进化时它会被'换壳后按口重新吸附'接回新形态的车头（这正是 §4.9 要验证的那条路）。进化的形态表在 evolutions.json，形态 id 与本条同名（drone_v1）。",
+   "vision": 1200,
+   "modules": [
+    {
+     "module": "core:drone_hull",
+     "role": "hull"
+    },
+    {
+     "module": "core:demo_wedge",
+     "mate": {
+      "to": 0,
+      "self": "rear",
+      "other": "front"
+     }
+    }
+   ]
+  },
+  {
+   "id": "relay_drone",
+   "label": "中继子机（敌对靶）",
+   "comment": "电子战手测脚手架（TESTPLAN 57-F7）：drone_v1 的模块清单上把楔形车首换成 core:wl1_link——有核 + 无线，没有武器。关卡里用 missing:[0] 把它去核成单块无主天线（2026-12-25 用户定音：有核 = 有人在驾驶，无人机无核；正常配对只连无核游离体，对方有核只能走黑客强制连接），用 `pair_with` 跟锚点车（pull_target，有核有人敌车）正常配对，构成 0.0.6 B3 链的物理腿：玩家 U/K 夺下子机天线 → 跳板入侵锚点车。",
+   "vision": 900,
+   "modules": [
+    {
+     "module": "core:drone_hull",
+     "role": "hull"
+    },
+    {
+     "module": "core:wl1_link",
+     "mate": {
+      "to": 0,
+      "self": "rear",
+      "other": "front"
+     }
+    }
+   ]
+  },
+  {
+   "id": "e7_orphan_target",
+   "label": "EMP 靶车（链式三块）",
+   "comment": "EMP/对接手测靶（TESTPLAN 57-H）：demo_hull 核心 → hacker（链路中间块）→ wl1_link（叶），竖链。三条用途：EMP 打满 hacker（中间块）→ 下游 wl 自成无写入者的游离段 → 按 F 游离片段对接；EMP 打满 hull 核心 → 整车变无核散件 → 按 F 常规对接捡走；EMP 打满叶 wl → 它自己失写入者（下游为空的最小情形）。静止不还手。",
+   "vision": 900,
+   "modules": [
+    {
+     "module": "core:demo_hull",
+     "role": "hull"
+    },
+    {
+     "module": "core:hacker",
+     "mate": {
+      "to": 0,
+      "self": "bottom",
+      "other": "top"
+     }
+    },
+    {
+     "module": "core:wl1_link",
+     "mate": {
+      "to": 1,
+      "self": "bottom",
+      "other": "top"
+     }
+    }
+   ]
+  },
+  {
+   "id": "e9_struggle_target",
+   "label": "挣扎靶车",
+   "comment": "富尔顿手测靶（TESTPLAN 57-I）：demo_hull + 震荡器（core:osc_struggle，0.0.6 hostile_oscillator 同款数值）——被富尔顿弹头贴上后它带着整车上下晃，窗口内挣扎越凶结算越有利。静止不还手、不移动，只提供\"还在挣扎\"的物理。",
+   "vision": 900,
+   "modules": [
+    {
+     "module": "core:demo_hull",
+     "role": "hull"
+    },
+    {
+     "module": "core:osc_struggle",
+     "mate": {
+      "to": 0,
+      "self": "top",
+      "other": "bottom"
+     }
+    }
+   ]
+  }
+ ]
+}

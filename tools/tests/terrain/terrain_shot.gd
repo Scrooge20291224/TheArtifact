@@ -11,7 +11,7 @@ extends Node2D
 const ArenaScene = preload("res://game/scenes/arena_view.tscn")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 
-const LEVEL_FILE := "res://game/data/levels/a2_ramp.json"
+const LEVEL_FILE := "res://tools/tests/levels/a2_ramp.json"
 
 
 func _ready() -> void:

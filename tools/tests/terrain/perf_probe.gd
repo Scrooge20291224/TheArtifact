@@ -33,7 +33,7 @@ func _init() -> void:
 
 
 func _probe(lv: String) -> void:
-	ContentResolverScript.set_level_file("res://game/data/levels/%s.json" % lv)
+	ContentResolverScript.set_level_file("res://tools/tests/levels/%s.json" % lv)
 	var sim = ArenaSimScript.new()
 	root.add_child(sim)
 	sim.load_level(StringName(lv))

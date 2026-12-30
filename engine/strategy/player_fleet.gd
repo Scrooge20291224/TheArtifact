@@ -1741,16 +1741,18 @@ static func _row_xform(r: Dictionary) -> Transform2D:
 
 
 ## npc id → npcs.json 里那一条（迁移时用它找"这个 NPC 开的是什么载具"）。
+## 2026-12-30 分家：主表查不到再查 data/test/npcs_test.json（测试靶位）。
 static func _npc_entry(npc_id: String) -> Dictionary:
-	var text := ContentResolver.read_text(NPC_PATH)
-	if text.is_empty():
-		return {}
-	var parsed = JSON.parse_string(text)
-	if not (parsed is Dictionary):
-		return {}
-	for e in parsed.get("npcs", []):
-		if e is Dictionary and String(e.get("id", "")) == npc_id:
-			return e
+	for path in [NPC_PATH, "data/test/npcs_test.json"]:
+		var text := ContentResolver.read_text(path)
+		if text.is_empty():
+			continue
+		var parsed = JSON.parse_string(text)
+		if not (parsed is Dictionary):
+			continue
+		for e in parsed.get("npcs", []):
+			if e is Dictionary and String(e.get("id", "")) == npc_id:
+				return e
 	return {}
 
 

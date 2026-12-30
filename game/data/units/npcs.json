@@ -1,8 +1,16 @@
 {
  "schema": 1,
- "comment": "NPC 表：一个 NPC = 开什么载具（见 vehicles.json）+ 用哪套 AI（预制枚举，写在 content/prefabs/level_loader.gd 的 AI 注册表里）+ 跟玩家什么关系。位置与朝向不在这里，在 level.json。",
- "ai_kinds": ["hunter","static","idle"],
- "relations": ["hostile","friendly","neutral"],
+ "comment": "NPC 表：一个 NPC = 开什么载具（见 vehicles.json）+ 用哪套 AI（预制枚举，写在 content/prefabs/level_loader.gd 的 AI 注册表里）+ 跟玩家什么关系。位置与朝向不在这里，在 level.json。【2026-12-30 分家】测试靶位移至 data/test/npcs_test.json（加载器可选合并）。【2026-12-30 分家】测试靶位移至 data/test/npcs_test.json（加载器可选合并）。",
+ "ai_kinds": [
+  "hunter",
+  "static",
+  "idle"
+ ],
+ "relations": [
+  "hostile",
+  "friendly",
+  "neutral"
+ ],
  "npcs": [
   {
    "id": "hunter_scout",

@@ -29,7 +29,7 @@ const TypesScript = preload("res://engine/core/types.gd")
 const NatureBlockerScript = preload("res://engine/sim/world/nature_blocker.gd")
 const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
 const ModuleDefScript = preload("res://engine/sim/body/module_def.gd")
-const LEVEL_FILE := "res://game/data/levels/platform_climb.json"
+const LEVEL_FILE := "res://tools/tests/levels/platform_climb.json"
 const LEVEL_ID := &"platform_climb"
 
 const EPS := 0.01

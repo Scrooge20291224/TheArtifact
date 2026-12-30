@@ -9,7 +9,7 @@ extends Node2D
 const ArenaScene = preload("res://game/scenes/arena_view.tscn")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 
-const LEVEL_FILE := "res://game/data/levels/a5c_brick_wall.json"
+const LEVEL_FILE := "res://tools/tests/levels/a5c_brick_wall.json"
 
 
 ## 世界坐标标记层（排查用）：z=200 压在黑幕之上。

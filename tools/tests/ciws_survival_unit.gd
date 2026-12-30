@@ -18,7 +18,7 @@ const TypesScript = preload("res://engine/core/types.gd")
 const VehiclesScript = preload("res://game/prefabs/vehicles.gd")
 const DamageNatureScript = preload("res://engine/sim/world/damage_nature.gd")
 ## 纯弹体测试用无 NPC、无地形的平地图（同 intercept 口径）
-const LEVEL_FILE := "res://game/data/levels/a1_flat.json"
+const LEVEL_FILE := "res://tools/tests/levels/a1_flat.json"
 const LEVEL_ID := &"a1_flat"
 
 ## 平地默认底盘身高（TerrainRules.EYE_H）——命中区间 = [0, 20]

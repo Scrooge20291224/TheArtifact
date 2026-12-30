@@ -170,7 +170,7 @@ func _v2_arena_loop() -> void:
 
 ## ---- V3 · 斜坡可爬：回归"跨带绝对门控误伤纵向爬升" ----
 func _v3_slope_climb() -> void:
-	var path := "res://game/data/levels/c_sight.json"
+	var path := "res://tools/tests/levels/c_sight.json"
 	ContentResolver.set_level_file(path)
 	GameSession.external_file = path
 	var view = ArenaViewScene.instantiate()

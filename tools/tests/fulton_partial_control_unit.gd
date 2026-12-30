@@ -28,7 +28,7 @@ func _ready() -> void:
 	_ledger_backup = _read_text(PlayerFleet.PATH)
 	PlayerFleet.clear()
 	ContentResolver.set_level_file(
-		"res://game/data/levels/e9_fulton_manual.json")
+		"res://tools/tests/levels/e9_fulton_manual.json")
 	GameSession.level_id = &"e9_fulton_manual"
 	var arena = ArenaViewScene.instantiate()
 	add_child(arena)

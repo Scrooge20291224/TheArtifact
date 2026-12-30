@@ -25,6 +25,8 @@ extends RefCounted
 
 ## 相对内容根（`content/`）的路径：外部同名文件优先，由 ContentResolver 决定从哪读。
 const DATA_PATH := "data/units/vehicles.json"
+## 测试靶车表（2026-12-30 分家）：可选合并，正式内容不要引用这里的 id。
+const TEST_PATH := "data/test/vehicles_test.json"
 
 ## 模块表（形状/材料/能力）。用 preload 而不是 class_name：headless 不扫全局类。
 const ModuleDefsScript = preload("res://game/prefabs/module_defs.gd")
@@ -83,21 +85,29 @@ static func turret_of(asm, turret_index: int):
 # ---------------------------------------------------------------- 加载与校验
 
 ## 读一次就缓存。单条不合法只跳过那一条并报错，不牵连整份文件。
+## 主表读完后可选合并 `data/test/vehicles_test.json`（测试靶车，文件缺失不报错）。
 static func _ensure() -> void:
 	if _loaded:
 		return
 	_loaded = true
-	var text := ContentResolver.read_text(DATA_PATH)
+	_absorb(DATA_PATH, true)
+	_absorb(TEST_PATH, false)
+
+
+## 读一份载具表并灌进 _db。`required` = 文件读不到要不要报错。
+static func _absorb(path: String, required: bool) -> void:
+	var text := ContentResolver.read_text(path)
 	if text.is_empty():
-		push_error("[prefab] 所有内容根里都没有 %s" % DATA_PATH)
+		if required:
+			push_error("[prefab] 所有内容根里都没有 %s" % path)
 		return
 	var parsed = JSON.parse_string(text)
 	if not (parsed is Dictionary):
-		push_error("[prefab] %s 不是合法 JSON 对象" % DATA_PATH)
+		push_error("[prefab] %s 不是合法 JSON 对象" % path)
 		return
 	var arr = parsed.get("vehicles", [])
 	if not (arr is Array):
-		push_error("[prefab] %s 缺 vehicles 数组" % DATA_PATH)
+		push_error("[prefab] %s 缺 vehicles 数组" % path)
 		return
 	for i in arr.size():
 		var e = arr[i]
@@ -116,8 +126,8 @@ static func _ensure() -> void:
 			push_error("[prefab] %s 不合法：%s（已跳过）" % [id, err])
 			continue
 		_db[id] = e
-	if _db.is_empty():
-		push_error("[prefab] %s 里一条合法载具都没有" % DATA_PATH)
+	if required and _db.is_empty():
+		push_error("[prefab] %s 里一条合法载具都没有" % path)
 
 
 static func _validate(e: Dictionary) -> String:
