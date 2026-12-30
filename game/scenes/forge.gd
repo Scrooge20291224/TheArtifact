@@ -257,18 +257,16 @@ func _build_ui() -> void:
 	reset.pressed.connect(_reset)
 	col.add_child(reset)
 
-	# 已有零件：能造就必须能删——玩家不该为了删一件去翻 AppData（那还是隐藏目录）
+	# 已有零件 → 模块清单（2026-12-30 用户定案）：与装配间托盘**同一条路径**
+	# （ModuleDefs：主表 modules.json + 玩家锻造 data/forged 一文件一条），
+	# 锻造间能看到的 = 托盘里有的，统一管理不再两本账。
 	var list_title := Label.new()
-	list_title.text = "已有零件（%s）" % ForgeFile.DIR
+	list_title.text = "模块清单（与托盘同源）"
 	col.add_child(list_title)
-	var scroll := ScrollContainer.new()
-	scroll.custom_minimum_size = Vector2(226.0, 92.0)
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	col.add_child(scroll)
 	_forged_list = VBoxContainer.new()
 	_forged_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_forged_list.add_theme_constant_override("separation", 2)
-	scroll.add_child(_forged_list)
+	col.add_child(_forged_list)
 	_refresh_forged()
 
 	var back := Button.new()
@@ -286,33 +284,69 @@ func _build_ui() -> void:
 
 ## 列出内容目录里现有的锻造件（`data/forged/*.json`），每行一个「名字 + 删除」。
 ## 从锻造间返回/重进都会重建这个场景，所以新造的件自动出现，不用手动刷新。
+## 统一来源（2026-12-30 用户定案）：与装配间托盘同走 `ModuleDefs` 一条路径——
+## 这里列出的 = 托盘里有的，分两组：玩家锻造（data/forged，一文件一条，可删）
+## 和主表模块（data/units/modules.json，只读——删游戏内容走版本管理，
+## 不给游戏内删除入口，防误删）。
 func _refresh_forged() -> void:
 	if _forged_list == null:
 		return
 	for c in _forged_list.get_children():
 		_forged_list.remove_child(c)
 		c.queue_free()
-	var files := ContentResolver.list_files(ForgeFile.DIR)
-	if files.is_empty():
+	var forged_ids: Array = []
+	var main_ids: Array = []
+	for id in ModuleDefs.ids():
+		if String(id).begins_with(ModuleDefs.FORGED_PREFIX):
+			forged_ids.append(id)
+		else:
+			main_ids.append(id)
+	# 第一组：玩家锻造（可删）。空组给一句指引，不再整个列表显得"空的"
+	var g1 := Label.new()
+	g1.text = "玩家锻造 · 可删（%s）" % ForgeFile.DIR
+	g1.modulate = Color(0.85, 0.8, 0.6)
+	_forged_list.add_child(g1)
+	if forged_ids.is_empty():
 		var none := Label.new()
-		none.text = "（还没有）"
+		none.text = "（还没锻过——锻好的件存这里，托盘里同时出现）"
 		none.modulate = Color(1.0, 1.0, 1.0, 0.5)
 		_forged_list.add_child(none)
-		return
-	for f in files:
-		var n := f.get_file().get_basename()
-		var row := HBoxContainer.new()
-		var lab := Label.new()
-		lab.text = n
-		lab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		lab.clip_text = true
-		lab.tooltip_text = ForgeFile.rel_path(n)
-		row.add_child(lab)
+	for id in forged_ids:
+		_forged_list.add_child(_module_row(id, true))
+	# 第二组：主表模块（只读，与托盘同一份）
+	var g2 := Label.new()
+	g2.text = "主表模块 · 只读（data/units/modules.json）"
+	g2.modulate = Color(0.85, 0.8, 0.6)
+	_forged_list.add_child(g2)
+	if main_ids.is_empty():
+		var none2 := Label.new()
+		none2.text = "（主表读不到模块？）"
+		none2.modulate = Color(1.0, 0.7, 0.7, 0.8)
+		_forged_list.add_child(none2)
+	for id in main_ids:
+		_forged_list.add_child(_module_row(id, false))
+
+
+## 一行模块：显示名［N口］，tooltip = 完整 id；deletable 时带删除按钮。
+func _module_row(id: StringName, deletable: bool) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	var lab := Label.new()
+	var ports := "?"
+	var d = ModuleDefs.get_module(id)
+	if d != null:
+		ports = str(d.ports.size())
+	lab.text = "%s［%s口］" % [ModuleDefs.label(id), ports]
+	lab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lab.clip_text = true
+	lab.tooltip_text = String(id)
+	row.add_child(lab)
+	if deletable:
 		var del := Button.new()
 		del.text = "删除"
-		del.pressed.connect(_ask_delete_forged.bind(n))
+		del.pressed.connect(_ask_delete_forged.bind(
+			String(id).trim_prefix(ModuleDefs.FORGED_PREFIX)))
 		row.add_child(del)
-		_forged_list.add_child(row)
+	return row
 
 
 ## 删零件必须先问一句：文件删掉就找不回来了（已经装在车上的那辆车也会读不到这件）。
