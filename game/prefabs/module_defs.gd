@@ -73,6 +73,14 @@ static func label(id: StringName) -> String:
 	return String(e.get("label", String(id)))
 
 
+## 摊平后的原始条目（锻造间「武器能力」预设用它复制 abilities/inputs）。
+## 返回的是**内部字典的引用**：只读，要改先 duplicate(true)。
+## 不存在/未加载 = 空字典。
+static func raw_entry(id: StringName) -> Dictionary:
+	_ensure()
+	return _db.get(String(qualify(id)), {})
+
+
 ## 这个模块是不是抛射体（弹种）。炮塔的弹药白名单按这条判定：
 ## 登记的模块只有真正写了 `ballistic` 的才能被当弹药用。
 static func is_ballistic(id: StringName) -> bool:

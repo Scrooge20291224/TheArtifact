@@ -13,6 +13,7 @@ extends Node
 ## 用法：godot --headless --path . res://tools/tests/prologue_weapons_unit.tscn
 
 const ModuleDefs = preload("res://game/prefabs/module_defs.gd")
+const ForgeRules = preload("res://game/prefabs/forge_rules.gd")
 
 var _fails := 0
 var _passes := 0
@@ -94,6 +95,42 @@ func _ready() -> void:
 		var f = fk.abilities[0]
 		_t(f.bullet_def != null, "faker 高抛弹存在")
 		_t(f.bullet_def_direct != null, "faker 退化直射弹存在")
+
+	# ---- 6) 锻造间武器能力预设链（2026-12-30 用户需求）----
+	# build_entry 带预设 → 产物条目复制预设 abilities/inputs → ModuleDefs 造得出。
+	var rect := PackedVector2Array([Vector2(-30, -14), Vector2(30, -14),
+		Vector2(30, 14), Vector2(-30, 14)])
+	var entry_w := ForgeRules.build_entry("试制炮", rect, &"weapon",
+		[{"id": "front", "angle": 0}],
+		[{"type": &"weapon", "at": Vector2.ZERO, "preset": "core:abbot"}])
+	var abs_w: Array = entry_w.get("sim", {}).get("abilities", [])
+	_t(not abs_w.is_empty(), "预设锻造：weapon 圆带 preset 产出了 abilities")
+	if not abs_w.is_empty():
+		var a0: Dictionary = abs_w[0]
+		_t(String(a0.get("bullet", "")) == "core:abbot_shell",
+			"预设锻造：产物发 abbot_shell（数据同源主表）")
+		_t(absf(float(a0.get("cooldown", 0)) - 1.3) < 0.01,
+			"预设锻造：冷却 1.3 与 Abbot 主表一致")
+	var d_w = ModuleDefs._build(ModuleDefs.flatten(entry_w), "test:forged_abbot")
+	_t(d_w != null and not d_w.abilities.is_empty() and d_w.abilities[0] is Abilities.Weapon,
+		"预设锻造：ModuleDefs 解析产物 → Weapon 能力")
+	var entry_t := ForgeRules.build_entry("试制炮塔", rect, &"weapon",
+		[{"id": "front", "angle": 0}],
+		[{"type": &"turret", "at": Vector2.ZERO, "preset": "core:chem_turret"}])
+	var d_t = ModuleDefs._build(ModuleDefs.flatten(entry_t), "test:forged_chem_turret")
+	_t(d_t != null and not d_t.abilities.is_empty() and d_t.abilities[0] is Abilities.TurretAI,
+		"预设锻造：chem_turret 预设 → TurretAI 能力")
+	if d_t != null and not d_t.abilities.is_empty():
+		var tai = d_t.abilities[0]
+		_t(tai.lob and tai.bullet_def != null and tai.bullet_def.grenade,
+			"预设锻造：化学炮塔 lob+grenade 链成立（玩家锻造也能隔墙抛毒云）")
+		_t(tai.use_radar, "预设锻造：use_radar=true（不接线也自己索敌）")
+	# 无预设回落：不写 preset 时还是通用硬编码数值
+	var entry_g := ForgeRules.build_entry("通用炮", rect, &"weapon",
+		[{"id": "front", "angle": 0}], [{"type": &"weapon", "at": Vector2.ZERO}])
+	var abs_g: Array = entry_g.get("sim", {}).get("abilities", [])
+	_t(not abs_g.is_empty() and String(abs_g[0].get("bullet", "")) == "core:bullet",
+		"预设锻造：无 preset 回落通用机炮（core:bullet）")
 
 	print("==== %d 通过 / %d 失败 ====" % [_passes, _fails])
 	get_tree().quit(1 if _fails > 0 else 0)

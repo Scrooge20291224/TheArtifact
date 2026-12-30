@@ -43,9 +43,27 @@ const FUNCTION_LABELS := {
 }
 
 const ArtifactMaterialsScript = preload("res://game/prefabs/artifact_materials.gd")
+const ModuleDefsScript = preload("res://game/prefabs/module_defs.gd")
 
 ## 锻造件的命名空间（与 `ModuleDefs.FORGED_PREFIX` 同一个字符串，那边扫目录时用）
 const ID_PREFIX := "forged:"
+
+## 武器能力预设（2026-12-30 用户需求：武器数据放到锻造界面的能力里）。
+## 锻造间放「炮塔/直射炮」功能圆时可以从这份清单挑一件——产物直接**复制
+## 该模块的 abilities + wiring 输入**（数据同源、随主表更新），形状/多边形
+## 还是玩家自己画的。空选择 = 老行为（通用硬编码数值）。
+## 清单 = 已定档的六件确认武器 + 树屋化学炮塔 + Carlos + 通用机炮。
+const WEAPON_PRESETS: Array[String] = [
+	"core:w1_cannon",        # 通用机炮（老默认的正式版）
+	"core:abbot",            # Abbot 105mm 高爆加农炮（玩家主炮）
+	"core:lockdown",         # Lockdown 15mm 电荷放射机枪（EMP）
+	"core:zeus",             # Zeus 穿甲炮
+	"core:bonesaw",          # Bonesaw 骨锯机枪（Arlo 双持同款）
+	"core:thunderclap",      # Thunderclap 电震激光
+	"core:faker",            # Faker 小臼炮（Howitzer 抛射）
+	"core:carlos",           # Carlos 84mm 无后坐力炮（派对客车）
+	"core:chem_turret",      # 化学迫击炮塔（树屋，TurretAI lob 毒云）
+]
 
 
 static func label_of(t: StringName) -> String:
@@ -273,6 +291,32 @@ static func circle_fits(poly: PackedVector2Array, placed: Array, center: Vector2
 
 # ---------------------------------------------------------------- 4. 产物条目
 
+## 功能圆里记的武器能力预设：同类型第一个圆的 preset（"" = 用通用数值）。
+static func _fn_preset(functions: Array, t: StringName) -> String:
+	for f in functions:
+		if f is Dictionary and StringName(String(f.get("type", ""))) == t:
+			return String(f.get("preset", ""))
+	return ""
+
+
+## 复制预设模块的 abilities + wiring 输入（数据同源于主表，锻造件不自带数值副本）。
+## 返回 {} = 预设为空/不存在/没有能力——调用方回落到通用硬编码数值。
+static func _preset_copy(preset: String) -> Dictionary:
+	if preset.is_empty():
+		return {}
+	var raw := ModuleDefsScript.raw_entry(preset)
+	if raw.is_empty():
+		return {}
+	var abilities = raw.get("abilities", [])
+	if not (abilities is Array) or (abilities as Array).is_empty():
+		return {}
+	var inputs = raw.get("inputs", [])
+	return {
+		"abilities": (abilities as Array).duplicate(true),
+		"inputs": ((inputs as Array).duplicate(true) if inputs is Array else []),
+	}
+
+
 ## 造一条可存盘的模块定义（与 `modules.json` 的条目同 schema）。
 ## `poly` / `ports` 必须是**已经归一化**的那份（`normalize_forward()` 的输出）；
 ## `functions` = `[{"type": &"turret", "at": Vector2}, …]`（at 只作记录，§24.3）。
@@ -295,43 +339,58 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 	var inputs: Array = []
 
 	if int(count.get(&"turret", 0)) > 0:
-		# 炮塔自带中控 AI：不接线也能自己打，这是"一个功能一个圆"最省事的那种。
-		# **`use_radar` 必须是 true**：写 false 时 `TurretAI.tick()` 只在"外部塞了 target"
-		# 时才动（那是 AI 车的 `vision_ai` 干的活），玩家车上没人塞 target，表现就是
-		# "炮塔不转也不开火"（2026-12-13 修）。自己扫雷达 = 有敌人靠近就转过去打。
-		# `scan_radius` 跟 `range_max` 对齐：看得见的距离就是打得着的距离，不会"看着不打"。
-		abilities.append({
-			"type": "turret_ai",
-			"turret_mount": true,
-			"turret_rate_deg": 360.0,
-			"use_radar": true,
-			"scan_radius": 620.0,
-			"scan_interval": 0.35,
-			"bullet": "core:bullet",
-			"bullet_speed": 900.0,
-			"fire_interval": 0.5,
-			"range_max": 620.0,
-			"aim_tolerance_deg": 3.0,
-			"spread_deg": 1.2,
-		})
-		# 两条线分开：**瞄**走 `aim_point`（默认来源 = 玩家 hub 的鼠标世界坐标，
-		# 所以玩家车上是"鼠标指哪打哪"；AI 车拿不到鼠标，自动落到雷达），
-		# **打**走 `fire`（和直射炮同一条扳机语义）。不接线时两条都按默认来源走，
-		# 所以玩家装上去就能用；以后要改成雷达接管，只改接线，不改这条数据。
-		inputs.append({"id": "aim", "semantic": "aim_point"})
-		inputs.append({"id": "trigger", "semantic": "fire"})
+		# 炮塔分支：选了武器能力预设 → 整组复制预设数据（原汁原味）；
+		# 没选 → 落回通用硬编码数值。
+		var pc := _preset_copy(_fn_preset(functions, &"turret"))
+		if not pc.is_empty():
+			abilities += pc["abilities"]
+			for inp in pc["inputs"]:
+				inputs.append(inp)
+		else:
+			# 炮塔自带中控 AI：不接线也能自己打，这是"一个功能一个圆"最省事的那种。
+			# **`use_radar` 必须是 true**：写 false 时 `TurretAI.tick()` 只在"外部塞了 target"
+			# 时才动（那是 AI 车的 `vision_ai` 干的活），玩家车上没人塞 target，表现就是
+			# "炮塔不转也不开火"（2026-12-13 修）。自己扫雷达 = 有敌人靠近就转过去打。
+			# `scan_radius` 跟 `range_max` 对齐：看得见的距离就是打得着的距离，不会"看着不打"。
+			abilities.append({
+				"type": "turret_ai",
+				"turret_mount": true,
+				"turret_rate_deg": 360.0,
+				"use_radar": true,
+				"scan_radius": 620.0,
+				"scan_interval": 0.35,
+				"bullet": "core:bullet",
+				"bullet_speed": 900.0,
+				"fire_interval": 0.5,
+				"range_max": 620.0,
+				"aim_tolerance_deg": 3.0,
+				"spread_deg": 1.2,
+			})
+			# 两条线分开：**瞄**走 `aim_point`（默认来源 = 玩家 hub 的鼠标世界坐标，
+			# 所以玩家车上是"鼠标指哪打哪"；AI 车拿不到鼠标，自动落到雷达），
+			# **打**走 `fire`（和直射炮同一条扳机语义）。不接线时两条都按默认来源走，
+			# 所以玩家装上去就能用；以后要改成雷达接管，只改接线，不改这条数据。
+			inputs.append({"id": "aim", "semantic": "aim_point"})
+			inputs.append({"id": "trigger", "semantic": "fire"})
 		draw["barrel_len"] = 22.0
 		draw["barrel_width"] = 7.0
 	if int(count.get(&"weapon", 0)) > 0:
-		# 直射炮：扳机口按语义默认接 `player.fire`，所以装上去就能开火
-		abilities.append({
-			"type": "weapon",
-			"bullet": "core:bullet",
-			"bullet_speed": 950.0,
-			"cooldown": 0.22,
-			"spread_deg": 1.0,
-		})
-		inputs.append({"id": "trigger", "semantic": "fire"})
+		# 直射炮分支：同炮塔——预设优先，通用数值兜底。
+		var pcw := _preset_copy(_fn_preset(functions, &"weapon"))
+		if not pcw.is_empty():
+			abilities += pcw["abilities"]
+			for inp in pcw["inputs"]:
+				inputs.append(inp)
+		else:
+			# 直射炮：扳机口按语义默认接 `player.fire`，所以装上去就能开火
+			abilities.append({
+				"type": "weapon",
+				"bullet": "core:bullet",
+				"bullet_speed": 950.0,
+				"cooldown": 0.22,
+				"spread_deg": 1.0,
+			})
+			inputs.append({"id": "trigger", "semantic": "fire"})
 		if not draw.has("barrel_len"):
 			draw["barrel_len"] = 26.0
 			draw["barrel_width"] = 6.0

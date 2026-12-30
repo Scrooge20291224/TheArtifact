@@ -4996,7 +4996,7 @@
       "type": "turret_ai",
       "turret_mount": true,
       "turret_rate_deg": 120.0,
-      "use_radar": false,
+      "use_radar": true,
       "bullet": "core:chem_shell",
       "bullet_speed": 720.0,
       "fire_interval": 3.2,
@@ -5004,7 +5004,9 @@
       "aim_tolerance_deg": 3.0,
       "spread_deg": 1.5,
       "lob": true,
-      "lob_gravity": 800.0
+      "lob_gravity": 800.0,
+      "scan_radius": 700.0,
+      "scan_interval": 0.35
      }
     ]
    },

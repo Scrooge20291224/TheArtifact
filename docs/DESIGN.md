@@ -3987,6 +3987,13 @@ v0.0.5 的主菜单只有关卡清单，装配台导出的车没有任何入口�
   （`_apply_field` 键名即字段名），装配间「每侧至少一核」、舰队 `create_vehicle`
   从核心起步这些下游判据一行不改——**拉通的是数据位，不是新机制**。缺省不写键，
   条目保持干净；核心件建议带底盘功能，装上才有移动能力。
+- **武器能力预设**（2026-12-30）：左侧面板一个 OptionButton「武器能力」——放
+  「炮塔/直射炮」功能圆时从 `ForgeRules.WEAPON_PRESETS`（六件确认武器 + 化学
+  炮塔 + Carlos + 通用机炮）里挑一件，`build_entry` 整组**复制预设模块的
+  abilities + wiring 输入**（`ModuleDefs.raw_entry()`，数据同源主表，锻造件
+  不自带数值副本）。形状/多边形/材质仍由玩家画；枪口位置沿用预设值。
+  空选择 = 通用硬编码数值（老行为）。验收：`prologue_weapons_unit` 预设链
+  断言（产物发 abbot_shell / chem_turret → TurretAI lob+雷达）。
 - **已有零件列表 + 删除**（2026-12-13 加）：左侧面板底部列出 `data/forged/*.json`，每行一个
   「名字 + 删除」→ 二次确认（写出文件名）→ `ForgeFile.discard()` → `ModuleDefs.reload()`。
   和入口那边的载具删除是同一条原则：**能造出来就必须能在界面里删掉**，

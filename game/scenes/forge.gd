@@ -71,6 +71,7 @@ var _half := PackedVector2Array()
 var _sym_check: CheckButton
 var _core_check: CheckButton
 var _axis_pick: OptionButton
+var _ability_pick: OptionButton
 
 var _material: StringName = &"armor"
 var _mat_pick: OptionButton
@@ -174,6 +175,25 @@ func _build_ui() -> void:
 	_core_check.text = "核心零件"
 	_core_check.tooltip_text = "勾上 = 这件是核心件（is_core）：装配间可以从它起步建新载具。核心建议带底盘功能，装上才有移动能力"
 	col.add_child(_core_check)
+
+	# 武器能力（2026-12-30 用户需求）：放「炮塔/直射炮」圆时携带哪组武器数据。
+	# 预设来自主表（六件确认武器+化学炮塔+Carlos+通用机炮），产物整组复制
+	# 预设的 abilities/inputs——形状还是玩家画的，数值跟着主表走。
+	var ability_title := Label.new()
+	ability_title.text = "武器能力（炮塔/直射炮用）"
+	col.add_child(ability_title)
+	_ability_pick = OptionButton.new()
+	_ability_pick.add_item("通用数值（默认）")
+	_ability_pick.set_item_metadata(0, "")
+	for i in ForgeRules.WEAPON_PRESETS.size():
+		var pid: String = ForgeRules.WEAPON_PRESETS[i]
+		var disp := ModuleDefs.label(StringName(pid))
+		if disp == pid:
+			disp = pid.get_slice(":", 1)
+		_ability_pick.add_item(disp)
+		_ability_pick.set_item_metadata(i + 1, pid)
+	_ability_pick.tooltip_text = "选中的武器数据会整组带进锻造成品（弹种/射速/射程与主表同源）；形状和枪口位置自己调"
+	col.add_child(_ability_pick)
 
 	# 功能：一个功能一个圆，半径固定（§24.3）
 	var func_title := Label.new()
@@ -309,12 +329,21 @@ func _refresh_counts() -> void:
 		_count_label.text = "还没开始画"
 		return
 	var state := "已闭合" if _closed else "绘制中"
+	# 带了武器能力预设的功能圆，把能力名亮出来（玩家一眼看出这件是什么枪）
+	var preset_names: Array = []
+	for f in _functions:
+		var p := String(f.get("preset", "")) if f is Dictionary else ""
+		if not p.is_empty():
+			var disp := ModuleDefs.label(StringName(p))
+			if disp != p and not preset_names.has(disp):
+				preset_names.append(disp)
+	var ability_note := (" · 能力: " + ", ".join(preset_names)) if not preset_names.is_empty() else ""
 	if not String(_sym_axis).is_empty():
-		_count_label.text = "%s · 半边 %d 点 · 完整 %d 顶点 · %d 个功能 · %d 个端口" % [
-			state, _half.size(), _points.size(), _functions.size(), _ports.size()]
+		_count_label.text = "%s · 半边 %d 点 · 完整 %d 顶点 · %d 个功能 · %d 个端口%s" % [
+			state, _half.size(), _points.size(), _functions.size(), _ports.size(), ability_note]
 	else:
-		_count_label.text = "%s · %d 个顶点 · %d 个功能 · %d 个端口" % [
-			state, _points.size(), _functions.size(), _ports.size()]
+		_count_label.text = "%s · %d 个顶点 · %d 个功能 · %d 个端口%s" % [
+			state, _points.size(), _functions.size(), _ports.size(), ability_note]
 
 
 func _on_material(index: int) -> void:
@@ -733,11 +762,19 @@ func _add_function(t: StringName) -> void:
 		else:
 			_set_hint("先把形状闭合（点回起点或回车），再放功能", true)
 			return
-	_placing = {"type": t}
+	_placing = {"type": t, "preset": _selected_preset()}
 	_drag = {}
-	_set_hint("移动鼠标摆放%s（绿=放得下，红=放不下）：左键放置，右键或 Esc 取消" % [
-		ForgeRules.label_of(t)], false)
+	var with_ability := (t == &"turret" or t == &"weapon") and not String(_placing["preset"]).is_empty()
+	_set_hint("移动鼠标摆放%s%s（绿=放得下，红=放不下）：左键放置，右键或 Esc 取消" % [
+		ForgeRules.label_of(t),
+		"（带能力：%s）" % ModuleDefs.label(StringName(String(_placing["preset"]))) if with_ability else "",
+	], false)
 	queue_redraw()
+
+
+## 能力下拉框当前选的预设 id（"" = 通用数值）。
+func _selected_preset() -> String:
+	return String(_ability_pick.get_selected_metadata())
 
 
 ## 预览圆能不能落在 `at`（功能圆只判可容纳性，轴对称件也不要求成对）
@@ -758,11 +795,17 @@ func _commit_placement(pos: Vector2) -> void:
 		_set_hint("%s 放不下：绿圈才落得下（整圆在内、不与别的圆相交）" % [
 			ForgeRules.label_of(t)], true)
 		return
-	_functions.append({"type": t, "at": at})
+	var placed := {"type": t, "at": at}
+	var preset := String(_placing.get("preset", ""))
+	if not preset.is_empty():
+		placed["preset"] = preset
+	_functions.append(placed)
 	_placing = {}
 	_refresh_counts()
-	_set_hint("放了一个%s（拖动改位置，右键删；功能圆只判可容纳性，轴对称件也不必成对）" % [
-		ForgeRules.label_of(t)], false)
+	_set_hint("放了一个%s%s（拖动改位置，右键删；功能圆只判可容纳性，轴对称件也不必成对）" % [
+		ForgeRules.label_of(t),
+		"，能力=%s" % ModuleDefs.label(StringName(preset)) if not preset.is_empty() else "",
+	], false)
 	queue_redraw()
 
 
@@ -832,7 +875,11 @@ func _on_forge() -> void:
 	var fns: Array = []
 	for f in _functions:
 		var at: Vector2 = f["at"]
-		fns.append({"type": f["type"], "at": at.rotated(rot)})
+		var fn := {"type": f["type"], "at": at.rotated(rot)}
+		# 武器能力预设跟着功能圆走（2026-12-30）：build_entry 按它整组复制预设数据
+		if f is Dictionary and not String(f.get("preset", "")).is_empty():
+			fn["preset"] = String(f["preset"])
+		fns.append(fn)
 	var sym: StringName = _sym_axis
 	if not String(sym).is_empty() and not ForgeSymmetry.is_symmetric(_points, sym, 0.6):
 		_show("轮廓不是轴对称的，不能按轴对称件锻造", true)
