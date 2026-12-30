@@ -324,11 +324,11 @@ MV 桌面版跑在 NW.js 里，本质是 Node，可以直接 `require('child_pro
 - **Marie Locke**：Thunderclap 14MW 三束激光（主）+ Faker 107mm 迫击炮（小）+ 主动迷彩——官方描述「用地形优势，迫击炮先软化，Thunderclap 补刀，迷彩脱离重占位」。打法定位：游击压制；
 - 四件武器词条：Zeus=25mm 穿甲单发磁轨（12 弹、穿透全楼、immobilizing 眩晕、声震耳）；Bonesaw=8mm 三连发机枪（1400 弹、微眩晕弹雨，MG-42 未来版）；Thunderclap=飞秒脉冲激光（100 弹、开火安静命中如雷、破盾熔甲强、拆楼弱、太空族主力武器）；Faker=107mm 杀伤迫击炮（30 弹、高抛弹道、超大 AoE 重眩晕、开火安静落点暴露）。
 - **主角张伟配装【用户定案 · 2026-12-30】**：**Abbot 105mm 加农炮（主，高爆弹）+ Lockdown 封绝 15mm 电荷放射机枪（小）**——与队友的 Zeus 穿甲弹明确区分开。
-  - **Abbot**【Wiki 实锤】：105mm 高爆加农炮，主挂点，18 弹，单发，超大 AoE + 重眩晕，开火与命中都「雷鸣」级响。词条执笔人 **-MB**：「百年未改的 pre-colony 老伙计，与 Mãe Dois、König 并列的工程杰作，打一万发弹着点几乎不动，任何殖民地世界都能见到它架在某台载具上」——张伟用全城最普及的老炮，正合「真只是试飞员」的设定定位。原型考据：英国 FV433 Abbot SPG / L7 坦克炮。
-  - **Lockdown（封绝）**【Wiki 实锤】：15mm **ESD**（Electrostatic Discharge，静电放电）机枪，小挂点，4 连发×3 次弹丸（1200 弹），开火**安静**、破盾极强（盾 5 满格）但破甲很弱，眩晕 = **immobilizing**（命中即搅乱目标系统：减速+炮塔回转变慢，连发可冻结目标——但武器仍会开火）。词条执笔人 **-MB**，且是把 Lockdown 列进 Spacer 死亡小队标配（迷彩+Lockdown+Black Hand）的那条原文——「安静、安静、然后目标也安静了，如果有什么让我夜不能寐，就是它」。
+  - **Abbot**【Wiki 实锤】：105mm 高爆加农炮，主挂点，18 弹，单发，超大 AoE + 重眩晕，开火与命中都「雷鸣」级响。词条原文（-MB）：「百年未改的 pre-colony 老伙计，与 Mãe Dois、König 并列的工程杰作，打一万发弹着点几乎不动，任何殖民地世界都能见到它架在某台载具上」——张伟用全城最普及的老炮，正合「真只是试飞员」的设定定位。原型考据：英国 FV433 Abbot SPG / L7 坦克炮。
+  - **Lockdown（封绝）**【Wiki 实锤】：15mm **ESD**（Electrostatic Discharge，静电放电）机枪，小挂点，4 连发×3 次弹丸（1200 弹），开火**安静**、破盾极强（盾 5 满格）但破甲很弱，眩晕 = **immobilizing**（命中即搅乱目标系统：减速+炮塔回转变慢，连发可冻结目标——但武器仍会开火）。MB 词条原文把 Lockdown 列进 Spacer 死亡小队标配（迷彩+Lockdown+Black Hand）——「安静、安静、然后目标也安静了，如果有什么让我夜不能寐，就是它」。
   - **实现注（引擎已支持，零新机制）**：Abbot 高爆弹=`core:shell_heavy` 去掉 pierce、拉大 `explode_radius/dps/impulse` 的数据变体；Lockdown=`core:emp_gun`/`core:emp_round`（emp_charge 干扰条机制现成：命中加干扰条→灌满停机→「去父」游离）加高射速弹雨参数的变体。EMP 语义天然吻合 ESD 词条：干扰条灌满=immobilizing。
 - **实现注（2026-12-30 用户确认）**：四件武器**全部映射现有机制，零新机制**——Zeus→穿甲弹 pierce 系、Bonesaw→bullet 弹雨系、Thunderclap→abilities.gd 激光（DamageNature.beam，0.0.5 分支已有）、Faker→grenade+gravity 曲射系。主角两件同理（见上条）。工作量=武器数据定义，不是机制开发。
-- **叙事彩蛋**：Buckmaster 的 Acquisitions 词条执笔人=-MB（Marvin Beck 还在 Marlowe 词条里明说「Buckmaster 围绕 Zeus 设计」）——序章的座机正是 MB 网友亲笔写过说明书的载具；Zeus/Thunderclap 词条执笔人=-Efi（曾爱菲）——张伟第一关用的武器说明书出自前女友之手。
+- **注**：Acquisitions 载具/武器词条默认执笔人就是 -MB（Marvin Beck），署名 MB 是常态不是彩蛋，不再当巧合记录。真正的例外署名：Zeus/Thunderclap = -Efi（曾爱菲）——她负责的条目以能量/精密武器为主。
 
 ### Buckmaster 机械特性【用户定案 · 2026-12-30】
 
