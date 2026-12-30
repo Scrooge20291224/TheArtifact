@@ -19,9 +19,11 @@
 | 玩家（张伟） | Buckmaster | Abbot 105mm 高爆加农（主）+ Lockdown 封绝 15mm ESD 机枪（小） |
 | **队友A**【本关死亡】 | Buckmaster | Zeus 磁轨炮（主）+ Bonesaw 机枪（小）+ 主动迷彩（配置名：Hugh） |
 | **队友B**【本关东撤撤离】 | Buckmaster | Thunderclap 激光（主）+ Faker 迫击炮（小）+ 主动迷彩（配置名：Marie） |
-| 乌鸦领头重坦 ×3 | **Treehouse**【Wiki 实锤】 | Corvid Ultra 重坦：双重型挂点、极慢高耸、Ultra 自带 25% 减伤+高践踏；敌版双 Pitbull 火箭+Broiler 激光（数值按教学关难度酌减） |
-| 乌鸦车队其余 | 混编 escort | 状态机同领头组 |
-| 太空族悬浮车 ×N | **Arlo**【Wiki 实锤】 | 削弱版：**只装机枪（Small 挂点），砍掉 Aux 主武器**——原版 Jericho/Preacher 主炮对教学关太难 |
+| 乌鸦领头重坦 ×3 | **Treehouse**【Wiki 实锤】 | Corvid Ultra 重坦：双重型挂点、极慢高耸、Ultra 自带 25% 减伤+高践踏；主炮 **曲射化学弹**（`core:chem_turret` 炮塔，TurretAI lob 隔墙抛射毒云） |
+| 乌鸦车队其余 | 混编 escort | 状态机同领头组；**派对客车（Party Van）装 Carlos**（`core:carlos` 84mm 无后坐力炮，栓动单发） |
+| 太空族悬浮车 ×N | **Arlo**【Wiki 实锤】 | 削弱版：**双持骨锯**（`core:bonesaw` ×2 挂点）——只有机枪没有主武器 |
+
+**武器数据【已定档 2026-12-30】**：12 条定义入 `game/data/units/modules.json`（4 弹种 + 8 武器），验收测试 `prologue_weapons_unit` 37/37——Abbot（shell 变体 HE）、Lockdown（emp_round 机枪）、Zeus（pierce 6.0 穿甲杆）、Bonesaw（bullet 弹雨，Arlo 双持同款）、Thunderclap（laser）、Faker（howitzer，NPC 用 TurretAI lob 变体）、Carlos（sabot 栓动 2.5s/发，词条署名 -Efi）、chem_turret（lob 抛射毒云，爆炸 dps 场 lifetime 2.0s=滞留化学云，零新机制）。结构模块由用户亲自锻造。
 
 **队友命运【用户定案】**：队友A 死于 P3 巡航导弹；队友B 按路径点东撤撤离——**剧情上他最后会死在营地**。两人都是叛击士。
 

@@ -308,10 +308,12 @@ static func _ability_type(ab) -> StringName:
 	# 富尔顿也是武器（`Fulton extends Weapon`），所以必须排在 Weapon 前面
 	if ab is Abilities.Fulton:
 		return &"fulton"
-	if ab is Abilities.Weapon:
-		return &"weapon"
+	# Howitzer 同样是 Weapon 子类，必须先于 Weapon 判——
+	# 否则 {"type":"howitzer"} 的 ability 覆盖永远匹配不上（2026-12-30 修）
 	if ab is Abilities.Howitzer:
 		return &"howitzer"
+	if ab is Abilities.Weapon:
+		return &"weapon"
 	if ab is Abilities.Laser:
 		return &"laser"
 	if ab is Abilities.Radar:
