@@ -80,9 +80,13 @@ func _ready() -> void:
 	_ok(absf(h_cross1) < 0.01 and absf(h_cross2) < 0.01,
 		"坡位对应的中路 y (0,±1010) 高均为 0（斜坡只属于山崖）")
 
-	# ---- 7) 出生点落在台面上：无平地坑 ----
-	var h_spawn: float = TerrainRulesScript.height_at(nature, Vector2(-1330, 10))
-	_ok(absf(h_spawn - 100.0) < 0.01, "出生点中心 (-1330,10) 高 %.0f == 100（台面上，继承高度无坑）" % h_spawn)
+	# ---- 7) 出生点贴东崖沿、落在台面上：无平地坑 + 俯瞰中路视野优势 ----
+	# 几何约束：眼高=台面+20，看到路面需距离 ≥ 6×(离崖沿距离)；贴崖 60px
+	# 时 360px 外的中路全程可见（出生在台面中央会全图皆盲——屋顶效应）。
+	var h_spawn: float = TerrainRulesScript.height_at(nature, Vector2(-790, 10))
+	_ok(absf(h_spawn - 100.0) < 0.01, "出生点中心 (-790,10) 高 %.0f == 100（东崖沿台面上）" % h_spawn)
+	var h_below: float = TerrainRulesScript.height_at(nature, Vector2(-700, 10))
+	_ok(absf(h_below) < 0.01, "崖下中路 (-700,10) 高 %.1f == 0（出生点正前方俯瞰目标）" % h_below)
 
 	print("[prologue] ==== %d 通过 / %d 失败 ====" % [_pass, _fail])
 	ContentResolverScript.set_level_file("")
