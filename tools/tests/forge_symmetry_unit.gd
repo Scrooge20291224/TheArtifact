@@ -9,6 +9,7 @@ extends "res://tools/tests/test_kit.gd"
 ##   S4 build_entry 落盘 symmetric_axis（仅轴对称模式写）；
 ##   S5 ModuleDefs.get_module 对轴对称件按 H 镜像（"y"/"x"/true）不改变自身：
 ##      mirrored=false、多边形原样、推进器不翻；非对称件仍照旧镜像。
+##   S6 近轴镜像端口合并：互为镜像且距离小于阈值的端口对 → 轴线正中一个。
 
 const ForgeSymmetry = preload("res://game/prefabs/forge_symmetry.gd")
 const ForgeRules = preload("res://game/prefabs/forge_rules.gd")
@@ -23,6 +24,7 @@ func _ready() -> void:
 	_t_fix_shape()
 	_t_entry()
 	_t_mirror_noop()
+	_t_merge_ports()
 	print("[test] 通过 %d · 失败 %d" % [_pass, _fail])
 	await get_tree().process_frame
 	get_tree().quit(_fail)
@@ -217,3 +219,48 @@ func _t_mirror_noop() -> void:
 	_check(am.polygon != an.polygon, "非对称件镜像后多边形改变")
 	ModuleDefs._db.erase("forged:sym_test")
 	ModuleDefs._db.erase("forged:asym_test")
+
+
+# ---------------------------------------------------------------- S6 · 近轴镜像端口合并
+# 2026-12-30 用户定案：轴对称件上互为镜像且距离小于阈值的端口对，
+# 替换为轴线上正中的一个端口（轴与轮廓的交点）。
+
+func _t_merge_ports() -> void:
+	# 菱形（两轴都对称），质心 (0,0)：端口位置 = 质心射线与轮廓的交点
+	var poly := PackedVector2Array([Vector2(-20, 0), Vector2(0, -12),
+		Vector2(20, 0), Vector2(0, 12)])
+	var pair := [{"id": "p1", "angle": 5.0}, {"id": "p2", "angle": 355.0}]
+	var r := ForgeSymmetry.merge_near_axis_ports(pair, poly, &"x", 10.0)
+	_check(int(r["merged"]) == 1 and (r["ports"] as Array).size() == 1,
+		"±5° 近轴镜像对 → 合并为 1 个端口")
+	var rp: Dictionary = r["ports"][0]
+	_check(absf(float(rp["angle"])) < 0.001,
+		"合并口角度 = 0（指向 +X，轴上正中方向）")
+	_check(ForgeRules.port_pos(poly, float(rp["angle"])).distance_to(Vector2(20, 0)) < 0.001,
+		"合并口位置 = 轴与轮廓的交点 (20,0)")
+	# 远离轴的镜像对不合并（±60°，两口相距约 17.8）
+	var far := [{"id": "p1", "angle": 60.0}, {"id": "p2", "angle": 300.0}]
+	var rf := ForgeSymmetry.merge_near_axis_ports(far, poly, &"x", 10.0)
+	_check(int(rf["merged"]) == 0 and (rf["ports"] as Array).size() == 2,
+		"±60° 镜像对距离超阈值 → 不合并（双喷口保得住）")
+	# 同侧两个近轴端口：不是互为镜像 → 不合并
+	var same := [{"id": "p1", "angle": 5.0}, {"id": "p2", "angle": 8.0}]
+	var rs := ForgeSymmetry.merge_near_axis_ports(same, poly, &"x", 10.0)
+	_check(int(rs["merged"]) == 0 and (rs["ports"] as Array).size() == 2,
+		"同侧近轴端口（非镜像）不合并")
+	# Y 轴对称：85°/95° 互为镜像（关于 Y 轴）→ 合并为 90°（轴上正中 (0,12)）
+	var ypair := [{"id": "p1", "angle": 85.0}, {"id": "p2", "angle": 95.0}]
+	var ry := ForgeSymmetry.merge_near_axis_ports(ypair, poly, &"y", 10.0)
+	_check(int(ry["merged"]) == 1 and absf(float(ry["ports"][0]["angle"]) - 90.0) < 0.001
+		and ForgeRules.port_pos(poly, 90.0).distance_to(Vector2(0, 12)) < 0.001,
+		"Y 轴对称 ±5° 镜像对 → 合并为 90°（轴上正中 (0,12)）")
+	# 轴上重合口（两个 0°）：合并成一个（i 不前进的继续合并分支）
+	var dup := [{"id": "p1", "angle": 0.0}, {"id": "p2", "angle": 0.0}]
+	var rd := ForgeSymmetry.merge_near_axis_ports(dup, poly, &"x", 10.0)
+	_check(int(rd["merged"]) == 1 and (rd["ports"] as Array).size() == 1,
+		"轴上两个重合口 → 合并为 1 个")
+	# 非轴对称调用原样返回
+	var free := [{"id": "p1", "angle": 5.0}, {"id": "p2", "angle": 355.0}]
+	var rfree := ForgeSymmetry.merge_near_axis_ports(free, poly, &"", 10.0)
+	_check(int(rfree["merged"]) == 0 and (rfree["ports"] as Array).size() == 2,
+		"无对称轴 → 原样返回不合并")

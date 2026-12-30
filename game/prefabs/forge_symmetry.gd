@@ -143,3 +143,57 @@ static func is_symmetric(poly: PackedVector2Array, axis: StringName,
 		if not found and not is_on_axis(p, axis, eps):
 			return false
 	return true
+
+
+## 【锻造台 · 近轴镜像端口合并】（2026-12-30 用户定案）
+## 轴对称件上两个互为镜像的端口（角度互为镜像、位置由质心射线现算），
+## 若二者距离小于 max_dist，合并为**轴线上正中**的一个端口——即轴与
+## 轮廓的交点（质心沿 ±轴方向的射线与轮廓的交点，天然落在轴上）。
+##
+## 只合并**互为镜像**的对：同侧两个近轴端口不合并；离轴较远的镜像对
+## （如双喷口）不合并。合并后的端口在轴上（自镜像），不会再被配对。
+##
+## 返回 {ports, merged}：ports 为合并后的端口数组（元素仍是 {id, angle}），
+## merged 为合并掉的对数。非轴对称或端口不足两个时原样返回。
+static func merge_near_axis_ports(ports: Array, poly: PackedVector2Array,
+		axis: StringName, max_dist: float) -> Dictionary:
+	if String(axis).is_empty() or ports.size() < 2:
+		return {"ports": ports, "merged": 0}
+	var c := ForgeRules.centroid(poly)
+	var out := ports.duplicate(true)
+	var merged := 0
+	var i := 0
+	while i < out.size():
+		var ai := float(out[i]["angle"])
+		var pi := ForgeRules.port_pos(poly, ai)
+		# i 的镜像方向角（与 forge.gd _add_port 的镜像判定同源）
+		var mdir := mirror_point(
+			Vector2(cos(deg_to_rad(ai)), sin(deg_to_rad(ai))), axis)
+		var mang := fposmod(rad_to_deg(mdir.angle()), 360.0)
+		# 找 i 的镜像孪生（角度容差 0.05 度：两侧都 snappedf(0.01) 的余量）
+		var j := -1
+		for k in out.size():
+			if k == i:
+				continue
+			if absf(fposmod(float(out[k]["angle"]) - mang + 540.0, 360.0) - 180.0) <= 0.05:
+				j = k
+				break
+		if j < 0:
+			i += 1
+			continue
+		var pj := ForgeRules.port_pos(poly, float(out[j]["angle"]))
+		if pi.distance_to(pj) >= max_dist:
+			i += 1
+			continue
+		# 合并：i 转为轴上正中方向（±轴，取 pi 所在一侧），j 删除
+		var on_dir := Vector2.RIGHT if String(axis) == "x" else Vector2.DOWN
+		if String(axis) == "x":
+			if pi.x < c.x:
+				on_dir = Vector2.LEFT
+		elif pi.y < c.y:
+			on_dir = Vector2.UP
+		out[i]["angle"] = snappedf(fposmod(rad_to_deg(on_dir.angle()), 360.0), 0.01)
+		out.remove_at(j)
+		merged += 1
+		# i 不前进：i 现在落在轴上（自镜像），若还有同向重合口会继续合并
+	return {"ports": out, "merged": merged}

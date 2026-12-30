@@ -40,6 +40,10 @@ const ZOOM_STEP := 1.15
 const ZOOM_DEFAULT := 3.0
 const ZOOM_MIN := 1.0
 const ZOOM_MAX := 10.0
+## 轴对称件：镜像端口对距离小于此值（世界单位）→ 锻造时合并为轴线正中
+## 的一个端口（2026-12-30 用户定案）。车体全长 60~80，10 约等于端口
+## 视觉上"贴在一起"的尺度；想放宽/收紧改这一个数。
+const PORT_MERGE_DIST := 10.0
 
 var _center := Vector2.ZERO
 var _zoom := ZOOM_DEFAULT
@@ -861,6 +865,15 @@ func _on_forge() -> void:
 			else "轮廓自交"), true)
 		return
 	_points = res["polygon"]
+	# 近轴镜像端口合并（轴对称件专属）：互相镜像且贴得很近的一对端口，
+	# 换成轴线正中的一个。锻造时落定并直接改 UI 状态——所见即所得。
+	if not String(_sym_axis).is_empty():
+		var mres := ForgeSymmetry.merge_near_axis_ports(
+			_ports, _points, _sym_axis, PORT_MERGE_DIST)
+		if int(mres["merged"]) > 0:
+			_ports = mres["ports"]
+			_refresh_counts()
+			queue_redraw()
 	var bad := _bad_function()
 	if bad >= 0:
 		_show("第 %d 个功能圆放不下（露边或与别的圆相交）" % (bad + 1), true)
