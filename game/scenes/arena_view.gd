@@ -1520,7 +1520,7 @@ func _refresh_howitzer_aim() -> void:
 		else:
 			z_of = func(s: float) -> float: return origin_z + h.height_at(s, theta)
 		var max_d := dist if theta < 0.0 else minf(dist, h.max_range(h0))
-		end = _first_stop(muzzle, dir, max_d, z_of)
+		end = _first_stop(muzzle, dir, max_d, z_of, p)
 	_howitzer_aim = {"muzzle": muzzle, "aim": aim_point, "end": end,
 		"theta": theta, "dist": dist}
 	queue_redraw()
@@ -1552,7 +1552,7 @@ func _refresh_direct_aim(p) -> void:
 		else TerrainRulesScript.height_at(sim.nature, aim_point)
 	var slope: float = (z1 - z0) / dist
 	var end := _first_stop(muzzle, dir, dist,
-		func(s: float) -> float: return z0 + slope * s)
+		func(s: float) -> float: return z0 + slope * s, p)
 	_direct_aim = {"muzzle": muzzle, "aim": aim_point, "end": end, "aa": aa_mode}
 	# 俯仰盲区（2026-12-31 用户定音）：紫色段 = 瞄准点落进去就打不中的近距区间，
 	# 与开火钳制（clamp_elev_z1）同一套数学——隐含仰角 = atan2(z1−z0, d) 出
@@ -1598,17 +1598,65 @@ func _find_direct_weapon(p):
 	return {}
 
 
-## 沿投影线找弹道实际终点。两道拦截按先后取近者：
-## 先解"第一道挡路的墙"（射线 + 排除表，v0.0.6 语义），再沿弹道采样地形
-## 高度场找撞面点（C6 撞面即炸），谁先到红线就停在谁。
+## 沿投影线找弹道实际终点。三道拦截按先后取近者：
+## 载具（其它装配体，含敌我——弹对己方之外的车真的会撞）→ 墙（射线 +
+## 排除表，v0.0.6 语义）→ 地形高度场撞面（C6 撞面即炸）。
 ## `z_of(s)` = 弹道在水平距离 s 处的绝对高度（榴弹传弧线、直射传剖面直线）。
+## 载具判据与弹体命中区间同源（assembly._refresh_shell_overheads）：
+## 2D 足迹相交 且 弹高 ∈ TerrainRules.hit_band（普通底盘=[地表,地表+身高]，
+## 悬浮=[车顶−20,车顶]，空中单位=±INTERCEPT_TOL）——侧视剖面的下降斜边
+## 扫进命中区间就是打中，玩家看红线停在谁身上就知道，不用猜。
 func _first_stop(from: Vector2, dir: Vector2, max_dist: float,
-		z_of: Callable) -> Vector2:
-	var wall_dist := max_dist
+		z_of: Callable, shooter = null) -> Vector2:
+	# ① 载具拦截：沿射线找第一个「2D 足迹相交且弹道高度扫进命中区间」的车
+	var veh_dist := -1.0
+	for b in sim.assemblies:
+		if b == shooter or not is_instance_valid(b) or b.is_ballistic:
+			continue
+		if b.collision_layer & (TypesScript.LAYER_ARTIFACT | TypesScript.LAYER_AIR) == 0:
+			continue
+		var to_b: Vector2 = b.global_position - from
+		var s_mid: float = to_b.dot(dir)
+		if s_mid < 0.0 or s_mid > max_dist:
+			continue
+		var r: float = b.clearance_radius()
+		var perp: float = absf(to_b.cross(dir))
+		if perp > r:
+			continue
+		# 足迹弦区间 [s_in, s_out]：弹道高度在这段里扫进命中区间的第一个点
+		var half: float = sqrt(maxf(r * r - perp * perp, 0.0))
+		var s_in: float = maxf(s_mid - half, 0.0)
+		var s_out: float = minf(s_mid + half, max_dist)
+		var band: Vector2
+		if b.collision_layer == TypesScript.LAYER_AIR and b.altitude > 0.0:
+			band = Vector2(b.altitude - TypesScript.INTERCEPT_TOL,
+				b.altitude + TypesScript.INTERCEPT_TOL)
+		else:
+			band = TerrainRulesScript.hit_band(b.chassis,
+				TerrainRulesScript.height_at(sim.nature, b.global_position))
+		# 12 步扫弦（直射线性 / 榴弹抛物线都够密），扫进区间的第一个点即命中
+		var prev_z: float = z_of.call(s_in)
+		var prev_s := s_in
+		if prev_z >= band.x and prev_z <= band.y:
+			veh_dist = s_in
+		else:
+			for i in range(1, 13):
+				var si: float = lerpf(s_in, s_out, float(i) / 12.0)
+				var zi: float = z_of.call(si)
+				if zi >= band.x and zi <= band.y:
+					veh_dist = prev_s
+					break
+				prev_z = zi
+				prev_s = si
+		if veh_dist >= 0.0:
+			break
+	var reach := max_dist if veh_dist < 0.0 else minf(veh_dist, max_dist)
+	# ② 墙拦截（只在载具命中点之前找——被车挡住的弹碰不到后面的墙）
+	var wall_dist := reach
 	var space := get_world_2d().direct_space_state
 	if space != null:
 		var pos := from
-		var remain := max_dist
+		var remain := reach
 		var done := 0.0
 		var skip: Array[RID] = []
 		for i in 8:
@@ -1633,16 +1681,17 @@ func _first_stop(from: Vector2, dir: Vector2, max_dist: float,
 			pos = point + dir * 2.0
 			remain -= step
 			done += step
-	# 地形高度场步进采样：撞面即炸。8px 步长对 75px 宽的通行区/崖沿足够密。
-	var reach := minf(max_dist, wall_dist)
+	# ③ 地形高度场步进采样：撞面即炸。8px 步长对 75px 宽的通行区/崖沿足够密。
 	var s := 8.0
 	while s < reach:
 		var pnt: Vector2 = from + dir * s
 		if z_of.call(s) <= TerrainRulesScript.height_at(sim.nature, pnt):
 			return pnt
 		s += 8.0
-	if wall_dist < max_dist:
+	if wall_dist < reach:
 		return from + dir * wall_dist
+	if veh_dist >= 0.0 and veh_dist <= reach:
+		return from + dir * veh_dist
 	return from + dir * max_dist
 
 
