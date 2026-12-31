@@ -721,7 +721,7 @@ func _half_index_for_full_point(index: int) -> int:
 	return best
 
 
-## 拖顶点：**每次移动都重新削角**，凹角当场被绷直；削不下去（自交/面积不够）就不动。
+## 拖顶点：**每次移动都重新削角**，凹角当场被绷直；削不下去（自交）就不动。
 ## 轴对称模式下改的是半边点列（镜像侧自动跟），轴上首尾只沿轴滑。
 func _move_vertex(index: int, p: Vector2) -> void:
 	if index < 0 or index >= _points.size():

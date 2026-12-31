@@ -11,8 +11,9 @@ extends RefCounted
 ##
 ## **这里不碰文件**：写盘在 `forge_file.gd`，本文件只回答"这形状合不合法 / 这条目长什么样"。
 
-## 面积下限：比这更小的件在战场上是"看不见的碎块"，没有装的意义。
-const MIN_AREA := 300.0
+## 面积下限已删（2026-12-31 用户定案）：导弹/小弹药件本来就该很小，
+## 「看不见的碎块」的担忧由**功能圆占位**天然把关——圆有半径，形状太小
+## 就放不下任何功能；不放功能的裸小片也只是块轻 debris，无害。
 ## 顶点合并距离：屏幕上手抖这两个点就是同一个点。
 const MERGE_EPS := 2.5
 ## 共线判定（夹角小于这个度数 = 三点一线，中间那个点删掉）
@@ -225,8 +226,6 @@ static func fix_shape(poly: PackedVector2Array) -> Dictionary:
 		err = "至少点出 3 个点"
 	elif not bad.is_empty():
 		err = "轮廓自交（%d 处交叉），这条线用不了" % bad.size()
-	elif a < MIN_AREA:
-		err = "面积太小（%.0f < %.0f）" % [a, MIN_AREA]
 	return {"polygon": p, "carved": carved, "crossings": bad, "area": a, "error": err}
 
 

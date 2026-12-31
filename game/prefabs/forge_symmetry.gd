@@ -97,8 +97,8 @@ static func fix_shape(poly: PackedVector2Array,
 		err = "至少点出 3 个点"
 	elif not bad.is_empty():
 		err = "轮廓自交（%d 处交叉），这条线用不了" % bad.size()
-	elif a < ForgeRules.MIN_AREA:
-		err = "面积太小（%.0f < %.0f）" % [a, ForgeRules.MIN_AREA]
+	# 面积下限已删（2026-12-31 用户定案，与 ForgeRules.check 同步）：
+	# 导弹/小弹药件本来就该很小，占位把关交给功能圆半径。
 	elif not is_symmetric(p, axis, 0.6):
 		err = "轮廓不是轴对称的"
 	return {"polygon": p, "carved": carved, "crossings": bad, "area": a, "error": err}
