@@ -78,13 +78,15 @@ func _ready() -> void:
 		_finish()
 		return
 	_ok(carrier.launched_def != null, "M2 载体引用飞行态弹种（launched_def）")
-	_ok(carrier.launch_speed >= 40.0,
-		"M3 出膛装药 ≥ 零伤线（%.0f，无害析构不吃出生弹）" % carrier.launch_speed)
-	# 射程定案（2026-12-31 用户实测"射程太短"）：自毁引信 4s → 12s，
-	# 极限射程 ≈ 极速 900 × 12 ≈ 万级像素
+	_ok(carrier.launch_speed >= 300.0,
+		"M3 抛射初速 ≥ 300（2026-12-31 定案加大，实测 %.0f）" % carrier.launch_speed)
+	_ok(carrier.ignition_delay >= 0.5,
+		"M9 发动机点火延迟 ≥ 0.5s（抛射段惯性直飞，实测 %.2fs）" % carrier.ignition_delay)
+	# 射程定案（2026-12-31 用户"进一步延长射程"方便测试）：自毁引信 4s→12s→20s，
+	# 极限射程 ≈ 抛射 400×0.8s + 加速到 900 ≈ 1.7 万像素
 	var fly_def = ModuleDefs.get_module(&"core:m1_missile_fly")
 	var fuse_life: float = fly_def.projectile_lifetime if fly_def != null else 0.0
-	_ok(fuse_life >= 12.0, "M8 自毁引信寿命 ≥ 12s（射程定案，实测 %.0fs）" % fuse_life)
+	_ok(fuse_life >= 20.0, "M8 自毁引信寿命 ≥ 20s（射程定案，实测 %.0fs）" % fuse_life)
 
 	var world_xf: Transform2D = player.module_world_xform(missile_module)
 	var forward: Vector2 = world_xf.x.normalized()
@@ -108,6 +110,8 @@ func _ready() -> void:
 	shot_module.set_state(&"homing_accel", carrier.accel)
 	shot_module.set_state(&"homing_vmax", carrier.max_speed)
 	shot_module.set_state(&"homing_turn", carrier.turn_rate)
+	# 与视图 _launch_missiles 同一套：抛射段点火倒计时
+	shot_module.set_state(&"homing_ignition", carrier.ignition_delay)
 
 	# ---- tick 最多 3 秒物理帧：命中目标就提前收工 ----
 	var spawn_pos: Vector2 = shot.global_position
@@ -116,6 +120,7 @@ func _ready() -> void:
 	var enemy_hp0: float = enemy_body.hp
 	var alive_frames := 0
 	var max_speed := v0
+	var coast_v := -1.0
 	var died_near := false
 	for i in 180:
 		await get_tree().physics_frame
@@ -123,6 +128,9 @@ func _ready() -> void:
 		if s_ok:
 			shot.step_physics(1.0 / 60.0)
 			max_speed = maxf(max_speed, shot.linear_velocity.length())
+			# 第 24 帧（0.4s）还在抛射段（点火延迟 0.8s）：惯性 = 速度不变
+			if i == 24:
+				coast_v = shot.linear_velocity.length()
 			alive_frames = i
 		# 全员防 freed：任何一台车都可能被爆炸打瘫析构（那正是命中证据）
 		if is_instance_valid(player) and player.is_inside_tree():
@@ -147,7 +155,9 @@ func _ready() -> void:
 		% [v0, max_speed, enemy_hp0,
 		(enemy.modules[0].hp if is_instance_valid(enemy) and not enemy.modules.is_empty() else -1.0),
 		str(dist1)])
-	_ok(max_speed > v0 + 100.0, "M6 Homing 在加速（%.0f → %.0f）" % [v0, max_speed])
+	_ok(max_speed > v0 + 100.0, "M6 点火后 Homing 在加速（%.0f → 峰值 %.0f）" % [v0, max_speed])
+	_ok(coast_v > 0.0 and absf(coast_v - v0) < v0 * 0.1,
+		"M10 抛射段纯惯性（0.4s 时速度 %.0f ≈ 出膛 %.0f，未提前点火）" % [coast_v, v0])
 	_ok(enemy_hurt or (dist1 != INF and dist1 < 100.0),
 		"M7 命中目标或抵近（敌车受伤=%s 末距=%.0f）" % [str(enemy_hurt), dist1])
 	_finish()

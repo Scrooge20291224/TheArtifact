@@ -1708,7 +1708,13 @@ class Missile extends ModuleAbility:
 	## 出膛装药初速（2026-12-31 用户实测踩坑）：必须 ≥ ImpactRules.MIN_SPEED。
 	## 无害析构看物理能力——0 速出生的弹体第一帧就被当无害弹销毁（"按 G 直接
 	## 消失"）；弹射装药给一脚越过零伤线，随后 accel 接管加速，不会再掉回去。
-	var launch_speed := 120.0
+	## 2026-12-31 用户定案加大（原 120）：抛射段本身是弹道的一部分，
+	## 初速大才像"发射出去"，也为点火延迟的惯性段攒射程。
+	var launch_speed := 400.0
+	## 发动机点火延迟（2026-12-31 用户定案）：抛射段纯惯性——不加速不转向，
+	## 靠出膛装药直飞；倒计时走弹体模块私有状态（homing_ignition），
+	## 两发同弹种各点各的火。0 = 立即点火（旧行为）。
+	var ignition_delay := 0.8
 	## 弹体从 0 速起步、恒定加速
 	var accel := 1600.0
 	var max_speed := 900.0
@@ -1741,6 +1747,15 @@ class Homing extends ModuleAbility:
 		var v: Vector2 = body.linear_velocity
 		var speed := v.length()
 		var dir: Vector2 = v.normalized() if speed > 1.0 else body.get_control_forward()
+		# 抛射段（2026-12-31 用户定案"延迟发动机点火"）：倒计时没走完之前
+		# 完全惯性——不加速不转向，弹头靠出膛装药的初速直飞。倒计时写在
+		# 弹体模块私有状态（发射瞬间由载体 Missile.ignition_delay 写入），
+		# 两发同弹种各点各的火；状态缺省 0 = 立即点火（旧行为不变）。
+		var ignite: float = float(module.get_state(&"homing_ignition", 0.0))
+		if ignite > 0.0:
+			module.set_state(&"homing_ignition", ignite - delta)
+			body.rotation = dir.angle()
+			return
 		var tp := target_point(module)
 		if tp.is_finite():
 			var want: Vector2 = (tp - body.global_position).normalized()

@@ -3247,6 +3247,9 @@ func _launch_missiles(group_body, targets: Dictionary, launcher) -> int:
 			shot_module.set_state(&"homing_accel", carrier.accel)
 			shot_module.set_state(&"homing_vmax", carrier.max_speed)
 			shot_module.set_state(&"homing_turn", carrier.turn_rate)
+			# 抛射段（2026-12-31 用户定案）：载体装定的点火延迟写进弹体，
+			# 倒计时走完才开机加速转向；0 = 立即点火。
+			shot_module.set_state(&"homing_ignition", carrier.ignition_delay)
 			sim.assemblies.append(shot)
 			fired += 1
 		group_body.remove_module(m)

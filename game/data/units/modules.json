@@ -5053,7 +5053,9 @@
     "abilities": [
      {
       "type": "missile",
-      "launched_def": "core:m1_missile_fly"
+      "launched_def": "core:m1_missile_fly",
+      "launch_speed": 400.0,
+      "ignition_delay": 0.8
      }
     ]
    },
@@ -5071,7 +5073,7 @@
   {
    "id": "core:m1_missile_fly",
    "label": "导弹",
-   "comment": "飞行态导弹：一颗特殊子弹。从 0 速起步、Homing 每帧加速并把方向拧向锁定目标；伤害走 ImpactRules + 落点爆炸（装药），不跳弹不穿墙，撞墙即碎。寿命 12s 是自毁引信（2026-12-31 用户实测射程太短，4s→12s，极限射程约 9500）。跟踪参数（加速/极速/转向）在发射瞬间由载体 Missile 能力写入弹体模块状态，两发同弹种各追各的。",
+   "comment": "飞行态导弹：一颗特殊子弹。抛射段（点火延迟 0.8s，载体 Missile.ignition_delay 装定）纯惯性直飞，发动机点火后 Homing 每帧加速并把方向拧向锁定目标；伤害走 ImpactRules + 落点爆炸（装药），不跳弹不穿墙，撞墙即碎。寿命 20s 是自毁引信（2026-12-31 用户为方便测试再延长：4s→12s→20s，配合抛射初速 400 极限射程约 1.7 万像素）。跟踪参数（加速/极速/转向/点火延迟）在发射瞬间由载体 Missile 能力写入弹体模块状态，两发同弹种各追各的。",
    "draw": {
     "polygon": [
      [
@@ -5103,7 +5105,7 @@
     "hp": 6.0,
     "grip_scale": 0.0,
     "ballistic": true,
-    "projectile_lifetime": 12.0,
+    "projectile_lifetime": 20.0,
     "ricochet_limit_deg": 0.0,
     "ricochet_speed_keep": 0.0,
     "ricochet_damage_scale": 0.0,
