@@ -309,6 +309,41 @@ func _ready() -> void:
 	_keybind_panel.assembly_provider = func() -> Variant:
 		var car = sim.player_assembly
 		return car if car != null and is_instance_valid(car) else null
+	# 通用操作行（2026-12-31 用户定案：键位面板是唯一的按键说明书）：
+	# **按车况生成**——装了手控武器才列左键开火、武器能对空才列 X、
+	# 装了推进器才列驾驶键。车上没有的键不出现，面板永远不会"说谎"。
+	_keybind_panel.general_rows_provider = func() -> Array:
+		var rows: Array = []
+		var car = sim.player_assembly
+		if car == null or not is_instance_valid(car):
+			return rows
+		var manual := false      # 车上有手控武器（Fulton 抓钩不算）
+		var can_aa := false      # 有武器能对空（X 有意义）
+		var can_drive := false   # 有推进器（驾驶键有意义）
+		for e in car.abilities:
+			var ab = e["ability"]
+			if ab is AbilitiesScript.Fulton:
+				continue
+			if ab is AbilitiesScript.Weapon:
+				manual = true
+				if ab.aa_allowed():
+					can_aa = true
+			if not (e["module"].def.thrusters.is_empty()):
+				can_drive = true
+		if manual:
+			rows.append({"key": "左键", "desc": "开火（按住连射）"})
+			if can_aa:
+				rows.append({"key": "X", "desc": "对空 / 对地 切换"})
+		rows.append({"key": "右键", "desc": "点敌人锁定雷达 · 点空白解锁 · 入侵选中 / 指挥点"})
+		rows.append({"key": "滚轮", "desc": "缩放视角"})
+		if can_drive:
+			rows.append({"key": "W / S", "desc": "前进 / 后退"})
+			rows.append({"key": "A / D", "desc": "转向（出厂鼠标转向，信号面板可切回键盘）"})
+			rows.append({"key": "Q / E", "desc": "横移"})
+			rows.append({"key": "空格", "desc": "手刹"})
+		return rows
+	# 进关一次性指路：按键表在 B 面板里，接线在右下角信号面板（左上角不再常驻文字）
+	_set_hint("按 B 查看键位与改键 · 右下角「信号」改接线", 6.0)
 	# 黄框/红角标只读这里的选中集合：视图层不另存一份状态
 	# 悬浮归属提示 + 全场配对箭头（0.0.6 HoverLayer，顶层 z=100）
 	_hover_layer = HoverLayer.new()
@@ -786,12 +821,8 @@ func _build_hud() -> void:
 	_hud_layer = CanvasLayer.new()
 	_hud_layer.layer = 10
 	add_child(_hud_layer)
-	var hint := Label.new()
-	hint.text = "W/S 前进后退    A/D 转向（出厂为鼠标转向）    Q/E 横移    左键开火    X 对空/对地\n空格手刹    滚轮缩放    F3 开关黑幕    右下角「信号」改接线    Esc 返回菜单"
-	hint.add_theme_font_size_override("font_size", 15)
-	hint.add_theme_color_override("font_color", C_DIM)
-	hint.position = Vector2(18, 14)
-	_hud_layer.add_child(hint)
+	# 左上角写死的按键表已删（2026-12-31 用户定案）：挡视线、跟别的东西抢位置、
+	# 还会跟车况脱节（没装的模块也写在那）。键位说明的唯一出处 = B 键位面板。
 	_hud = Label.new()
 	_hud.add_theme_font_size_override("font_size", 15)
 	_hud.add_theme_color_override("font_color", C_TEXT)

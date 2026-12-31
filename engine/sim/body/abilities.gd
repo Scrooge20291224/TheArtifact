@@ -634,6 +634,10 @@ class Boost extends ModuleAbility:
 	func listens_key(_module = null) -> int:
 		return KEY_R
 
+
+	func key_desc() -> String:
+		return "加速冲刺（冲拳）"
+
 	func trigger(body, module, key: int) -> bool:
 		if key != KeybindsScript.key_of(module.def.id, KEY_R) \
 				or float(module.get_state(&"boost_cd", 0.0)) > 0.0:
@@ -651,6 +655,10 @@ class Hover extends ModuleAbility:
 	func listens_key(_module = null) -> int:
 		return KEY_T
 
+
+	func key_desc() -> String:
+		return "强制悬浮 开/关"
+
 	func trigger(_body, module, key: int) -> bool:
 		if key != KeybindsScript.key_of(module.def.id, KEY_T):
 			return false
@@ -667,6 +675,10 @@ class Hover extends ModuleAbility:
 class JamToggle extends ModuleAbility:
 	func listens_key(_module = null) -> int:
 		return KEY_J
+
+
+	func key_desc() -> String:
+		return "干扰机 开/关"
 
 	func trigger(_body, module, key: int) -> bool:
 		if key != KeybindsScript.key_of(module.def.id, KEY_J):
@@ -804,6 +816,9 @@ class Weapon extends ModuleAbility:
 	## 的那一类。默认键 X，玩家可改（按模块 id）。
 	func listens_key(_module = null) -> int:
 		return KEY_X if aa_allowed() else 0
+
+	func key_desc() -> String:
+		return "对空 / 对地 切换"
 
 	func trigger(_body, module, key: int) -> bool:
 		if key != KeybindsScript.key_of(module.def.id, KEY_X) or not aa_allowed():
@@ -2091,6 +2106,10 @@ class ShieldRail extends ModuleAbility:
 	## 开/合盾切换。默认键 V，玩家可改（按模块 id）。
 	func listens_key(_module = null) -> int:
 		return KEY_V
+
+
+	func key_desc() -> String:
+		return "力场盾 开/合"
 
 	func trigger(_body, module, key: int) -> bool:
 		if key != KeybindsScript.key_of(module.def.id, KEY_V):

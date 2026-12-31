@@ -1,12 +1,17 @@
 extends CanvasLayer
 
-## 模块键位面板（B 键开关）：列出玩家车上所有监听键盘的能力，
+## 模块键位面板（B 键开关）：**唯一的按键说明书**（2026-12-31 用户定案）。
+## 装了什么模块、有什么动作，这里就列什么条目、写什么说明——
+## 不再维护写死在 HUD 左上角的按键表（会漏、挡视线、跟别的东西抢位置）。
 ## 点击「改键」进入监听态，下一个按键写进 `user://keybinds.json`（按模块 id）。
 ##
-## 口径（2026-12-27 自定义键位落地）：
-##   - 出厂默认键在能力里（Boost=R / Hover=T / 对空切换=X），面板只读显示；
+## 口径（2026-12-27 自定义键位落地 + 2026-12-31 面板扩容）：
+##   - 通用操作（左键开火 / X 对空 / 驾驶键…）由 arena_view 按**车况**动态给行：
+##     车上没武器就不列开火、没横移推进器就不列 Q/E——"装了哪些就有哪些"；
+##   - 出厂默认键在能力里（Boost=R / Hover=T / 对空切换=X），面板只读显示 + 说明列；
 ##   - 玩家覆盖按**模块 id**全局生效——同一张图纸造出的车手感一致；
-##   - 清除覆盖（按钮「默认」）= 回出厂键。
+##   - 清除覆盖（按钮「默认」）= 回出厂键；
+##   - 元级按键（Esc/B/F3/F9）刻意不可改（改丢就没救了），只读列出。
 ##
 ## 只读玩家车：`assembly_provider.call()` 返回玩家装配体（可能为 null）。
 
@@ -19,6 +24,8 @@ const C_ACCENT := Color(0.55, 0.85, 1.0)
 
 ## 外部注入：返回玩家装配体（arena_view 提供）。
 var assembly_provider = null
+## 外部注入：返回通用操作行 [{"key": "左键", "desc": "开火"}, …]（按车况动态）。
+var general_rows_provider = null
 
 var _panel: PanelContainer
 var _rows: VBoxContainer
@@ -104,14 +111,24 @@ func _input(event: InputEvent) -> void:
 func _refresh() -> void:
 	for c in _rows.get_children():
 		c.queue_free()
-	# 段一：游戏动作（Keybinds.action_list()，arena 启动时登记）
+	# 段一：通用操作（arena_view 按**车况**给行：装了什么才列什么，只读）
+	var general: Array = []
+	if general_rows_provider != null:
+		general = general_rows_provider.call()
+	if not general.is_empty():
+		_section("通用操作（按车上的模块生成）")
+		for r in general:
+			_rows.add_child(_make_info_row(String(r.get("key", "")),
+				String(r.get("desc", ""))))
+	# 段二：游戏动作（Keybinds.action_list()，arena 启动时登记，可改键）
 	var actions: Array = KeybindsScript.action_list()
 	if not actions.is_empty():
 		_section("游戏动作")
 		for a in actions:
 			_rows.add_child(_make_row(String(a["label"]), String(a["id"]),
 				int(a["current_key"]), int(a["default_key"])))
-	# 段二：模块能力（主动能力 listens_key != 0 自动进来，无需逐个配置）
+	# 段三：模块能力（主动能力 listens_key != 0 自动进来，无需逐个配置；
+	# 说明列来自 ability.key_desc()——键位面板是唯一的按键说明书）
 	var items: Array = []
 	if assembly_provider != null:
 		var a2 = assembly_provider.call()
@@ -120,11 +137,21 @@ func _refresh() -> void:
 	if not items.is_empty():
 		_section("模块能力")
 		for e in items:
+			var desc: String = e["ability"].key_desc()
+			var name_text := String(e["module"].def.id).trim_prefix("core:")
+			if not desc.is_empty():
+				name_text += " · %s" % desc
 			_rows.add_child(_make_row(
-				String(e["module"].def.id).trim_prefix("core:"),
+				name_text,
 				String(e["module"].def.id),
 				int(e["current_key"]), int(e["default_key"])))
-	if actions.is_empty() and items.is_empty():
+	# 段四：元级按键（刻意不可改：改丢就没救了），只读列出
+	_section("元级按键（不可改）")
+	_rows.add_child(_make_info_row("Esc", "返回菜单"))
+	_rows.add_child(_make_info_row("B", "本键位面板 开/关"))
+	_rows.add_child(_make_info_row("F3", "黑幕 开/关（调试）"))
+	_rows.add_child(_make_info_row("F9", "地形探针 开/关（调试）"))
+	if general.is_empty() and actions.is_empty() and items.is_empty():
 		var lbl := Label.new()
 		lbl.text = "这台车没有任何监听键盘的能力（推进/射击走鼠标与油门）"
 		lbl.add_theme_font_size_override("font_size", 13)
@@ -140,6 +167,25 @@ func _section(title: String) -> void:
 	l.add_theme_font_size_override("font_size", 12)
 	l.add_theme_color_override("font_color", C_DIM)
 	_rows.add_child(l)
+
+
+## 只读行（通用操作 / 元级按键）：键位 + 干什么。没有改键按钮——
+## 这些键要么走输入通道（驾驶），要么是刻意硬编码的元级键。
+func _make_info_row(key_text: String, desc: String) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	var key_l := Label.new()
+	key_l.text = key_text
+	key_l.custom_minimum_size = Vector2(130.0, 0.0)
+	key_l.add_theme_font_size_override("font_size", 13)
+	key_l.add_theme_color_override("font_color", C_ACCENT)
+	row.add_child(key_l)
+	var desc_l := Label.new()
+	desc_l.text = desc
+	desc_l.add_theme_font_size_override("font_size", 13)
+	desc_l.add_theme_color_override("font_color", C_TEXT)
+	row.add_child(desc_l)
+	return row
 
 
 ## 统一行构造：name_text 显示名、bind_id 改键写覆盖表用的 id、

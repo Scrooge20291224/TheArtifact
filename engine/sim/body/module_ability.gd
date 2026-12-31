@@ -113,6 +113,13 @@ func listens_key(_module = null) -> int:
 	return 0
 
 
+## 这个键按下去**干什么**（键位面板的说明列，2026-12-31 用户定案）：
+## 面板是唯一的按键说明书，装了什么模块就列什么条目、写什么说明——
+## 不再维护一份写死在 HUD 上的按键表（会漏、会挡视线）。
+func key_desc() -> String:
+	return ""
+
+
 ## 按模块当前出力系数拉长一个基础冷却：出力越低 → 冷却越长（= 射速下降）。
 ## 性能随损的武器统一走这一条，免得每把武器各写一遍除法与钳位。
 ## 系数下限 0.05：曲线把出力压到 0 时冷却变成 20 倍，而不是除零。
@@ -156,7 +163,6 @@ func output_point(_body, _module, _port_id: StringName) -> Vector2:
 ## hit 是点击命中的模块，点空白时为 null。返回 true 表示这次点击被消费了。
 func on_click(_body, _module, _hit) -> bool:
 	return false
-
 
 ## 世界点击被派发到"下命令"的能力上（指挥点这类"去那儿"的动作）。
 ## world_point 是点击处的世界坐标。返回 true 表示这条命令被消费了。
