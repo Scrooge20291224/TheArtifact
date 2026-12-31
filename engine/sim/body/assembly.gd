@@ -2389,6 +2389,13 @@ func lock_target(m, port_id: StringName) -> Variant:
 	return null
 
 
+## 这一槽**有没有接线**（覆盖表里有这条绑定就算，源死活/锁没锁另说）。
+## 给发射拒绝提示分诊用：没接线（去面板连线）和接了线但源没锁（右键点敌人）
+## 是两个不同动作，混成一句"没锁定"玩家就无从下手（2026-12-31 用户实测）。
+func slot_wired(m, port_id: StringName) -> bool:
+	return signal_overrides.has(_override_key(m, port_id))
+
+
 func _raw_channel(raw: InputFrame, semantic: StringName) -> float:
 	match semantic:
 		&"throttle":

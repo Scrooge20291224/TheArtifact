@@ -1185,10 +1185,14 @@ func _try_right_click(world_pos: Vector2) -> void:
 	if not _ew_blocked() and _try_hijack_select(world_pos):
 		return
 	var hit = _module_at(world_pos)
-	sim.player_assembly.handle_click(hit)
+	var used: bool = sim.player_assembly.handle_click(hit)
 	if hit == null:
 		if sim.player_assembly.handle_command_click(world_pos):
 			_hint = "指挥点 → (%.0f, %.0f)" % [world_pos.x, world_pos.y]
+		elif used:
+			# 点空白 = 解锁（2026-12-31 用户实测：解锁也得看得见，不然玩家
+			# 不知道自己现在是锁着还是没锁，按 G 被拒时无从判断差在哪步）。
+			_hint = _radar_hint()
 	else:
 		_hint = _radar_hint()
 
@@ -1479,7 +1483,12 @@ func _try_undock() -> void:
 			continue
 		var t = sim.player_assembly.lock_target(m, &"lock")
 		if t == null:
-			_hint = "导弹没有锁定目标：在面板把导弹的 lock 接到雷达的 target 输出（aim_point 语义）"
+			# 分诊（2026-12-31 用户实测）：没接线去面板连线；接了线没锁就去右键点敌人。
+			# 混成一句"没锁定"，玩家不知道差在哪一步。
+			if not sim.player_assembly.slot_wired(m, &"lock"):
+				_hint = "导弹没有接线：在信号面板把导弹的 lock 接到雷达的 target 输出（aim_point 语义）"
+			else:
+				_hint = "雷达没有锁定：右键点敌人锁定后再按 G"
 			return
 		targets[m] = t
 	var nb = sim.bake.undock_last(sim.player_assembly)
@@ -1849,6 +1858,9 @@ func _draw() -> void:
 		_draw_duel_bars()
 	_draw_link_arrows()
 	_draw_jam()
+	# 雷达锁定框（火控标记，不属于电子战：内容层屏蔽 EW 时照样画——
+	# 屏蔽的是入侵/链路那套，不是雷达锁定本身）。
+	_draw_radar_lock()
 	# 0.0.6 dock_demo `_draw()`：电子战被内容层屏蔽时，归属旗 / 入侵链路 / 选中框一律不画；
 	# EMP 干扰条不属于电子战，照画。
 	if not _ew_blocked():
@@ -3251,7 +3263,10 @@ func _launch_assembled_missiles() -> void:
 			continue
 		var t = body.lock_target(m, &"lock")
 		if t == null:
-			_hint = "导弹没有锁定目标：在信号面板把导弹的 lock 接到雷达的 target 输出"
+			if not body.slot_wired(m, &"lock"):
+				_hint = "导弹没有接线：在信号面板把导弹的 lock 接到雷达的 target 输出"
+			else:
+				_hint = "雷达没有锁定：右键点敌人锁定后再按 G"
 			return
 		targets[m] = t
 	if targets.is_empty():
@@ -3503,6 +3518,34 @@ func _draw_hijack() -> void:
 				draw_line(tp + corner, tp + corner - Vector2(signf(corner.x) * 12.0, 0.0), c, 3.0)
 				draw_line(tp + corner, tp + corner - Vector2(0.0, signf(corner.y) * 12.0), c, 3.0)
 	# 拔河条由 0.0.6 arena.gd 的 `_draw_duel_bars()` 在 `_draw()` 里统一绘制，不重复画。
+
+
+## 雷达锁定框（2026-12-31 用户实测：右键锁定没有任何可见反馈，玩家不知道锁没锁上）。
+## 每台带雷达的装配体、每个当前锁着的模块画一副**四角括号**：
+##   * 括号 = "瞄准了"的记号（与敌方入侵目标的角标同一语言），实心框留给归属/夺取；
+##   * 亮红 + 脉动 = 火控正在跟踪，点空白解锁后当场消失；
+##   * 锁在模块私有状态（radar_lock）里，画哪台锁了就标哪台，不掺任何猜测。
+func _draw_radar_lock() -> void:
+	for a in sim.assemblies:
+		if not is_instance_valid(a):
+			continue
+		for m in a.modules:
+			if not m.is_active():
+				continue
+			var radar = ModuleAbility.first_of(m.def, AbilitiesScript.Radar)
+			if radar == null:
+				continue
+			var lock = radar.locked_of(m)
+			if lock == null or not is_instance_valid(lock) \
+					or not is_instance_valid(lock.assembly):
+				continue
+			var p: Vector2 = lock.assembly.module_world_position(lock)
+			var r := 24.0 + 2.5 * sin(_pulse * 6.0)
+			var c := Color(1.0, 0.22, 0.16, 0.95)
+			for corner in [Vector2(-r, -r), Vector2(r, -r), Vector2(-r, r), Vector2(r, r)]:
+				var arm := 9.0
+				draw_line(p + corner, p + corner - Vector2(signf(corner.x) * arm, 0.0), c, 2.5)
+				draw_line(p + corner, p + corner - Vector2(0.0, signf(corner.y) * arm), c, 2.5)
 
 
 ## 这一块是不是**已经被我方夺取**：归属指向我方的核心（不要求那颗核心还活着——
