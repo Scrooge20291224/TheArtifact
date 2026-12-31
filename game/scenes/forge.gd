@@ -226,6 +226,21 @@ func _build_ui() -> void:
 		wb.tooltip_text = "锻造成品自带这件武器的整组数据（与主表同源）"
 		wb.pressed.connect(_add_function.bind(wtype, pid))
 		col.add_child(wb)
+	# 导弹清单（2026-12-31）：一个圆一枚弹，解除挂载即齐射。
+	# 必须接 lock 线（面板把 lock 接雷达 target）才打得出去。
+	var missile_title := Label.new()
+	missile_title.text = "导弹（一个圆一枚，解除挂载即发射）"
+	missile_title.modulate = Color(1.0, 0.62, 0.35)
+	col.add_child(missile_title)
+	for pid in ForgeRules.MISSILE_PRESETS:
+		var disp2 := ModuleDefs.label(StringName(pid))
+		if disp2 == pid:
+			disp2 = pid.get_slice(":", 1)
+		var mb := Button.new()
+		mb.text = "%s · 半径 %.0f" % [disp2, ForgeRules.radius_of(&"missile")]
+		mb.tooltip_text = "锻造成品自带挂载导弹；装配后要在面板把 lock 接到雷达 target，解除挂载（G）才发射"
+		mb.pressed.connect(_add_function.bind(&"missile", pid))
+		col.add_child(mb)
 
 	_count_label = Label.new()
 	_count_label.modulate = Color(0.75, 0.8, 0.85)
@@ -820,7 +835,8 @@ func _add_function(t: StringName, preset: String = "") -> void:
 			return
 	_placing = {"type": t, "preset": preset}
 	_drag = {}
-	var with_ability := (t == &"turret" or t == &"weapon") and not preset.is_empty()
+	var with_ability := (t == &"turret" or t == &"weapon" or t == &"missile") \
+			and not preset.is_empty()
 	_set_hint("移动鼠标摆放%s%s（绿=放得下，红=放不下）：左键放置，右键或 Esc 取消" % [
 		ForgeRules.label_of(t),
 		"（带能力：%s）" % ModuleDefs.label(StringName(preset)) if with_ability else "",

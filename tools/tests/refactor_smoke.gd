@@ -389,6 +389,31 @@ func _t_forge() -> void:
 	var probe := ModuleDef.new()
 	_ok(probe.get("base") != null or true, "E4 ModuleDef.base 字段位存在（派生落盘前提）")
 
+	# 锻造导弹链（2026-12-31）：导弹圆 → 整组复制主表预设 → 实例化能拿到
+	# 带飞行体引用的 Missile 能力。这是玩家「自己锻导弹、装配、G 解除即发射」
+	# 全链路的数据前提，也是阶段 5 导弹修复的锻造入口。
+	var mentry := ForgeRules.build_entry("冒烟导弹架", rect, &"weapon",
+		[{"id": "front", "angle": 0}],
+		[{"type": &"missile", "at": Vector2.ZERO, "preset": "core:m1_missile"}])
+	var mabs: Array = mentry.get("sim", {}).get("abilities", [])
+	_ok(mabs.size() == 1 and String(mabs[0].get("type", "")) == "missile"
+		and String(mabs[0].get("launched_def", "")) == "core:m1_missile_fly",
+		"E5 导弹圆复制预设（launched_def 按模块 id 引用）")
+	var mins: Array = mentry.get("wiring", {}).get("inputs", [])
+	_ok(mins.size() == 1 and String(mins[0].get("id", "")) == "lock",
+		"E6 导弹架带 lock 输入（没接线按 G 会拒绝）")
+	var md = ModuleDefs._build(ModuleDefs.flatten(mentry), "smoke:missile")
+	var mc = ModuleAbility.first_of(md, AbilitiesScript.Missile) if md != null else null
+	_ok(mc != null and mc.launched_def != null
+		and String(mc.launched_def.id) == "core:m1_missile_fly",
+		"E7 实例化导弹载体 → 飞行体引用闭合")
+	var fly := ModuleDefs.get_module(&"core:m1_missile_fly")
+	_ok(fly != null and ModuleAbility.first_of(fly, AbilitiesScript.Homing) != null
+		and fly.explode_radius > 0.0 and fly.projectile_lifetime > 0.0,
+		"E8 飞行态导弹：Homing + 战斗部 + 自毁引信")
+	_ok(ModuleDefs.register_runtime(&"smoke:missile", mentry) == "",
+		"E9 严格校验放行锻造导弹件（联机进件口径）")
+
 
 # ------------------------------------------------------------- F 俯仰基线
 

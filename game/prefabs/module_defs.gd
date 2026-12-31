@@ -445,6 +445,15 @@ static func _apply_ability_params(a, p: Dictionary) -> void:
 				continue
 			a.set("bullet_def", get_module(mid))
 			continue
+		if key == "launched_def":
+			# 导弹载体（Missile）的飞行体引用：与 bullet 同一套「模块 id → 定义」翻译。
+			# 也要求是抛射体：离体弹要走 spawn_component 的 launch 打标链路。
+			var lmid := StringName(String(v))
+			if not is_ballistic(lmid):
+				push_error("[module] 导弹飞行体 %s 没登记或不是抛射体（已忽略）" % String(lmid))
+				continue
+			a.set("launched_def", get_module(lmid))
+			continue
 		if key == "faction":
 			a.set("bullet_faction", _faction(v))
 			continue

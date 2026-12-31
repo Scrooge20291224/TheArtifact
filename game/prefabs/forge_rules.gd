@@ -24,6 +24,7 @@ const CARVE_GUARD := 64
 const FUNCTION_RADII := {
 	&"turret": 8.0,
 	&"weapon": 4.0,
+	&"missile": 6.0,
 	&"radar": 4.0,
 	&"fuel": 3.0,
 	&"thruster": 2.0,
@@ -31,11 +32,12 @@ const FUNCTION_RADII := {
 }
 
 ## 界面上功能按钮的顺序（从"最占地方"到"最省地方"）
-const FUNCTION_ORDER: Array = [&"turret", &"weapon", &"chassis", &"radar", &"fuel", &"thruster"]
+const FUNCTION_ORDER: Array = [&"turret", &"weapon", &"missile", &"chassis", &"radar", &"fuel", &"thruster"]
 
 const FUNCTION_LABELS := {
 	&"turret": "炮塔",
 	&"weapon": "直射炮",
+	&"missile": "导弹",
 	&"radar": "雷达",
 	&"fuel": "油箱",
 	&"thruster": "推进器",
@@ -63,6 +65,13 @@ const WEAPON_PRESETS: Array[String] = [
 	"core:faker",            # Faker 小臼炮（Howitzer 抛射）
 	"core:carlos",           # Carlos 84mm 无后坐力炮（派对客车）
 	"core:chem_turret",      # 化学迫击炮塔（树屋，TurretAI lob 毒云）
+]
+
+## 导弹预设（2026-12-31 用户需求：锻造间出导弹圆，玩家能自己装导弹测试）。
+## 放「导弹」圆 = 整组复制该模块的 abilities + wiring 输入（同源主表）。
+## 一个导弹圆 = 一枚导弹：同一件模块上放几个圆就带几枚，解除挂载（G）齐射。
+const MISSILE_PRESETS: Array[String] = [
+	"core:m1_missile",       # 导弹（挂载）——Homing 追踪 + 落点爆炸
 ]
 
 
@@ -394,6 +403,24 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 		if not draw.has("barrel_len"):
 			draw["barrel_len"] = 26.0
 			draw["barrel_width"] = 6.0
+	if int(count.get(&"missile", 0)) > 0:
+		# 导弹分支（2026-12-31）：一个导弹圆 = 一枚导弹。整组复制预设的
+		# abilities + lock 输入（数据同源主表 core:m1_missile）；没选预设时
+		# 兜底落默认弹（core:m1_missile_fly）。多个圆 = 多条 Missile 能力 =
+		# 解除挂载时齐射多发（发射路径按能力逐发出弹，见 arena_view）。
+		for _i in int(count[&"missile"]):
+			var pcm := _preset_copy(_fn_preset(functions, &"missile"))
+			if not pcm.is_empty():
+				abilities += pcm["abilities"]
+				if _i == 0:
+					for inp in pcm["inputs"]:
+						inputs.append(inp)
+			else:
+				abilities.append({"type": "missile", "launched_def": "core:m1_missile_fly"})
+				if _i == 0:
+					inputs.append({"id": "lock", "semantic": "aim_point",
+						"shape": "point", "default": "none"})
+		# 导弹挂在车上不改变整车弹道判据：它自己不是武器，不出炮管
 	if int(count.get(&"radar", 0)) > 0:
 		abilities.append({"type": "radar"})
 	if int(count.get(&"fuel", 0)) > 0:

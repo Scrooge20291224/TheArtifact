@@ -1445,7 +1445,7 @@ func _try_undock() -> void:
 			continue
 		var t = sim.player_assembly.lock_target(m, &"lock")
 		if t == null:
-			_hint = "导弹没有锁定目标：在面板把 m1_missile·lock 接到 r1_radar·aim_point"
+			_hint = "导弹没有锁定目标：在面板把导弹的 lock 接到雷达的 target 输出（aim_point 语义）"
 			return
 		targets[m] = t
 	var nb = sim.bake.undock_last(sim.player_assembly)
@@ -3144,40 +3144,55 @@ func _live_hacker_module(asm):
 func _launch_missiles(group_body, targets: Dictionary, launcher) -> int:
 	var fired := 0
 	for m in group_body.modules.duplicate():
-		var carrier = _missile_carrier(m)
-		if carrier == null or carrier.launched_def == null:
+		# 一件模块上可以有多条 Missile 能力（锻造间一个导弹圆一枚）：
+		# 逐条出弹，全部发完才把挂载模块整个摘掉。锁定按模块记（同一件的
+		# 几枚弹共享这一路的锁定目标），发射参数各自取各自的载体能力。
+		var carriers: Array = []
+		for a in m.def.abilities:
+			if a is AbilitiesScript.Missile:
+				carriers.append(a)
+		if carriers.is_empty():
 			continue
 		var world_xf: Transform2D = group_body.module_world_xform(m)
-		var shot: AssemblyBody = sim.bake.spawn_component([{
-			"def": carrier.launched_def,
-			"xform": Transform2D.IDENTITY,
-			"faction": m.faction,
-			# 发射打标（§29.12）：离体的导弹就是被发射出来的弹体
-			"launch": true,
-		}])
-		shot.global_transform = world_xf
-		shot.linear_velocity = Vector2.ZERO
-		shot.angular_velocity = 0.0
-		# 发射点在母车外壳边上：只豁免发射器逻辑树上的那些模块代理，
-		# 否则第一帧就自撞；同体不属于我的模块照常能被打中。
-		var core = group_body.signal_source(m)
-		if is_instance_valid(launcher):
-			shot.add_proxy_exceptions(launcher, core)
-		if is_instance_valid(group_body):
-			shot.add_proxy_exceptions(group_body, core)
-		# 锁定与发射参数在发射瞬间写进**这发弹自己的模块状态**：之后雷达解锁
-		# 或改锁都不影响已经飞出去的弹；也绝不能写 def 共享的能力实例——
-		# 两发同 def 导弹各追各的，谁也不能抢走谁的目标。
-		var shot_module = shot.modules[0]
-		shot_module.set_state(&"homing_target", targets.get(m, null))
-		shot_module.set_state(&"homing_accel", carrier.accel)
-		shot_module.set_state(&"homing_vmax", carrier.max_speed)
-		shot_module.set_state(&"homing_turn", carrier.turn_rate)
-		# 引信装定（§29.4 阶段 5）：发射器的装定复制进弹体（缺省空 = 全部立即）。
-		shot.bullet_schedule = carrier.bullet_schedule.duplicate()
-		sim.assemblies.append(shot)
+		# 同一件上的多发横向展开出弹（弹体宽 14，间距 20 够）：全部从同一
+		# 世界位姿出膛会第一帧互相撞上。沿模块横向排开，齐射呈一字队形。
+		var lateral: Vector2 = world_xf.y.normalized()
+		var n := carriers.size()
+		for ci in n:
+			var carrier = carriers[ci]
+			if carrier.launched_def == null:
+				continue
+			var shot: AssemblyBody = sim.bake.spawn_component([{
+				"def": carrier.launched_def,
+				"xform": Transform2D.IDENTITY,
+				"faction": m.faction,
+				# 发射打标（§29.12）：离体的导弹就是被发射出来的弹体
+				"launch": true,
+			}])
+			shot.global_transform = world_xf \
+					.translated_local(lateral * (float(ci) - float(n - 1) * 0.5) * 20.0)
+			shot.linear_velocity = Vector2.ZERO
+			shot.angular_velocity = 0.0
+			# 发射点在母车外壳边上：只豁免发射器逻辑树上的那些模块代理，
+			# 否则第一帧就自撞；同体不属于我的模块照常能被打中。
+			var core = group_body.signal_source(m)
+			if is_instance_valid(launcher):
+				shot.add_proxy_exceptions(launcher, core)
+			if is_instance_valid(group_body):
+				shot.add_proxy_exceptions(group_body, core)
+			# 锁定与发射参数在发射瞬间写进**这发弹自己的模块状态**：之后雷达解锁
+			# 或改锁都不影响已经飞出去的弹；也绝不能写 def 共享的能力实例——
+			# 两发同 def 导弹各追各的，谁也不能抢走谁的目标。
+			var shot_module = shot.modules[0]
+			shot_module.set_state(&"homing_target", targets.get(m, null))
+			shot_module.set_state(&"homing_accel", carrier.accel)
+			shot_module.set_state(&"homing_vmax", carrier.max_speed)
+			shot_module.set_state(&"homing_turn", carrier.turn_rate)
+			# 引信装定（§29.4 阶段 5）：发射器的装定复制进弹体（缺省空 = 全部立即）。
+			shot.bullet_schedule = carrier.bullet_schedule.duplicate()
+			sim.assemblies.append(shot)
+			fired += 1
 		group_body.remove_module(m)
-		fired += 1
 	if fired > 0 and group_body.modules.is_empty():
 		sim.lifecycle.destroy(group_body)
 	return fired

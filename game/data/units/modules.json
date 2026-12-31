@@ -5015,6 +5015,109 @@
      }
     ]
    }
+  },
+  {
+   "id": "core:m1_missile",
+   "label": "导弹（挂载）",
+   "comment": "挂载态导弹载体：无核、无推进、无信号口的挂载弹药。解除挂载（G）即发射——但必须先在面板把本件的 lock 输入接到雷达的 target 输出（aim_point 语义），没接线的导弹按 G 只会拒绝，不会瞎飞。飞行体定义在 core:m1_missile_fly（launched_def 按模块 id 引用，与武器 bullet 同一套翻译）。锻造间「导弹」圆从这里整组复制。",
+   "draw": {
+    "polygon": [
+     [
+      -20,
+      -11
+     ],
+     [
+      20,
+      -11
+     ],
+     [
+      20,
+      11
+     ],
+     [
+      -20,
+      11
+     ]
+    ],
+    "color": [
+     0.95,
+     0.55,
+     0.25
+    ]
+   },
+   "sim": {
+    "mass": 2.4,
+    "grip": 60.0,
+    "hp": 18.0,
+    "armor": 6.0,
+    "abilities": [
+     {
+      "type": "missile",
+      "launched_def": "core:m1_missile_fly"
+     }
+    ]
+   },
+   "wiring": {
+    "inputs": [
+     {
+      "id": "lock",
+      "semantic": "aim_point",
+      "shape": "point",
+      "default": "none"
+     }
+    ]
+   }
+  },
+  {
+   "id": "core:m1_missile_fly",
+   "label": "导弹",
+   "comment": "飞行态导弹：一颗特殊子弹。从 0 速起步、Homing 每帧加速并把方向拧向锁定目标；伤害走 ImpactRules + 落点爆炸（装药），不跳弹不穿墙，撞墙即碎。寿命 4s 是自毁引信。跟踪参数（加速/极速/转向）在发射瞬间由载体 Missile 能力写入弹体模块状态，两发同弹种各追各的。",
+   "draw": {
+    "polygon": [
+     [
+      -7,
+      -4
+     ],
+     [
+      7,
+      -4
+     ],
+     [
+      7,
+      4
+     ],
+     [
+      -7,
+      4
+     ]
+    ],
+    "color": [
+     1.0,
+     0.55,
+     0.20
+    ]
+   },
+   "sim": {
+    "mass": 2.4,
+    "armor": 6.0,
+    "hp": 6.0,
+    "grip_scale": 0.0,
+    "ballistic": true,
+    "projectile_lifetime": 4.0,
+    "ricochet_limit_deg": 0.0,
+    "ricochet_speed_keep": 0.0,
+    "ricochet_damage_scale": 0.0,
+    "pierce_ratio": 0.0,
+    "explode_radius": 80.0,
+    "explode_dps": 420.0,
+    "explode_lifetime": 0.1,
+    "explode_impulse": 280.0,
+    "abilities": [
+     {
+      "type": "homing"
+     }
+    ]
+   }
   }
  ]
 }
