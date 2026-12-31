@@ -1554,6 +1554,30 @@ func _refresh_direct_aim(p) -> void:
 	var end := _first_stop(muzzle, dir, dist,
 		func(s: float) -> float: return z0 + slope * s)
 	_direct_aim = {"muzzle": muzzle, "aim": aim_point, "end": end, "aa": aa_mode}
+	# 俯仰盲区（2026-12-31 用户定音）：紫色段 = 瞄准点落进去就打不中的近距区间，
+	# 与开火钳制（clamp_elev_z1）同一套数学——隐含仰角 = atan2(z1−z0, d) 出
+	# [elev_min, elev_max] 界时弹道贴边飞：地面档贴下限的弹飞过瞄准点、在
+	# 「仰角恰好等于下限」的距离处撞地消失（俯视角下即紫线末端）；对空档贴
+	# 上限的弹从目标头顶掠过。上下限不对称（缺省 [-5, +10]），X 切档紫线
+	# 长度随之变化。紫线是常驻指示，不只在当前瞄准被钳制时才画。
+	var purple_len := 0.0
+	if aa_mode:
+		if w.elev_max_deg > 0.0 and TypesScript.H_SKY > z0:
+			purple_len = (TypesScript.H_SKY - z0) / tan(deg_to_rad(w.elev_max_deg))
+	else:
+		var z_g: float = TerrainRulesScript.height_at(sim.nature, aim_point)
+		if z_g < z0 - 0.5 and w.elev_min_deg < 0.0:
+			# 地面档贴下限：落点距离定点迭代贴合地形（边界点自身的地面高参与解）
+			var lim: float = tan(deg_to_rad(w.elev_min_deg))
+			for i in 3:
+				z_g = TerrainRulesScript.height_at(
+					sim.nature, muzzle + dir * purple_len)
+				purple_len = (z_g - z0) / lim
+		elif z_g > z0 + 0.5 and w.elev_max_deg > 0.0:
+			# 地面档贴上限：打近处的高地，仰角超上限被压平
+			purple_len = (z_g - z0) / tan(deg_to_rad(w.elev_max_deg))
+	if purple_len > 0.0:
+		_direct_aim["purple"] = muzzle + dir * minf(purple_len, 5000.0)
 	queue_redraw()
 
 
@@ -1747,7 +1771,8 @@ func _draw() -> void:
 	if not _ew_blocked():
 		_draw_hijack()
 	_draw_fulton()
-	# 瞄准预览：白线 = 意图（炮口 → 鼠标投影），红线 = 弹道实际终点（障碍拦截线）
+	# 瞄准预览：白线 = 意图（炮口 → 鼠标投影），红线 = 弹道实际终点（障碍拦截线），
+	# 紫线 = 俯仰盲区（瞄准点落进去打不中：地面档贴下限的弹在紫线末端撞地消失）
 	var preview := _howitzer_aim if not _howitzer_aim.is_empty() else _direct_aim
 	if not preview.is_empty():
 		var muzzle: Vector2 = preview["muzzle"]
@@ -1755,6 +1780,9 @@ func _draw() -> void:
 		var end_pt: Vector2 = preview["end"]
 		draw_line(muzzle, aim_pt, Color(1.0, 1.0, 1.0, 0.35), 2.0)
 		draw_line(muzzle, end_pt, Color(1.0, 0.32, 0.28, 0.9), 2.0)
+		if preview.has("purple"):
+			draw_line(muzzle, preview["purple"],
+				Color(0.62, 0.35, 0.95, 0.85), 3.0)
 		draw_circle(end_pt, 7.0, Color(1.0, 0.32, 0.28, 0.22))
 		draw_arc(end_pt, 7.0, 0.0, TAU, 20, Color(1.0, 0.32, 0.28, 0.95), 2.0)
 
