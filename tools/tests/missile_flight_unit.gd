@@ -1,0 +1,163 @@
+extends Node2D
+
+## 导弹飞行回归（2026-12-31 用户实测"按 G 直接消失"）。
+##
+## 背景：无害析构看物理能力——弹体出生速度 0 < 零伤线 40，第一帧就被当
+## 无害弹销毁，玩家看到的是"导弹消失而不是飞出去"。修复 = 载体 Missile
+## 能力自带出膛装药初速（launch_speed ≥ MIN_SPEED），发射路径读它写初速。
+##
+## 本场景 headless 复刻发射全链：玩家车（核心 + 挂载导弹）+ 敌车，
+## 按视图 `_launch_missiles` 的同一套步骤出弹，tick 3 秒物理帧，
+## 断言弹体活着、越飞越快、确实在逼近目标。
+## 用法：godot --headless --path . res://tools/tests/missile_flight_unit.tscn
+## 退出码 = 失败条数（0 = 全过）。
+
+const BakeServiceScript = preload("res://engine/sim/body/bake_service.gd")
+const LifecycleScript = preload("res://engine/sim/rules/lifecycle_service.gd")
+const EventBusScript = preload("res://engine/core/event_bus.gd")
+const CombatServiceScript = preload("res://engine/sim/rules/combat_service.gd")
+const DemoDefs = preload("res://game/prefabs/demo_defs.gd")
+const ModuleDefs = preload("res://game/prefabs/module_defs.gd")
+const AbilitiesScript = preload("res://engine/sim/body/abilities.gd")
+const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
+
+var _pass := 0
+var _fail := 0
+var _bake = null
+var combat = null
+
+
+func _ready() -> void:
+	print("[missile] 导弹飞行回归 · 工程目录 %s" % ProjectSettings.globalize_path("res://"))
+	var bus = EventBusScript.new()
+	var life = LifecycleScript.new()
+	_bake = BakeServiceScript.new(self)
+	_bake.bus = bus
+	_bake.lifecycle = life
+	# 没有真地形：挂空 NatureStack（pass_regions = 空表），出膛判挡才有东西可读
+	_bake.nature = NatureStack.new()
+	life.bake_ref = weakref(_bake)
+	# 出膛协议入口（与游戏同一套：出生宽限 / 发射高度 / 直射剖面 / prime_motion）
+	combat = CombatServiceScript.new()
+	combat.host = self
+	combat.bus = bus
+	combat.bake = _bake
+	combat.lifecycle = life
+
+	var carrier_def = ModuleDefs.get_module(&"core:m1_missile")
+	_ok(carrier_def != null, "M0 挂载导弹模块 core:m1_missile 存在")
+	if carrier_def == null:
+		_finish()
+		return
+
+	# 玩家车：核心 + 挂载导弹；敌车放 400px 外
+	var player = _bake.spawn_component([
+		{"def": DemoDefs.boarder_core(), "faction": Types.Faction.PLAYER},
+		{"def": carrier_def, "faction": Types.Faction.PLAYER},
+	])
+	var enemy = _bake.spawn_component([
+		{"def": DemoDefs.boarder_core(), "faction": Types.Faction.HOSTILE},
+	])
+	if player == null or enemy == null:
+		_ok(false, "M0a 玩家车/敌车 spawn 失败")
+		_finish()
+		return
+	player.global_position = Vector2(-200, 0)
+	enemy.global_position = Vector2(200, 0)
+
+	# ---- 复刻视图 _launch_missiles 的发射步骤 ----
+	var carrier = null
+	var missile_module = null
+	for m in player.modules:
+		for a in m.def.abilities:
+			if a is AbilitiesScript.Missile:
+				carrier = a
+				missile_module = m
+	_ok(carrier != null and missile_module != null, "M1 玩家车上有 Missile 载体能力")
+	if carrier == null:
+		_finish()
+		return
+	_ok(carrier.launched_def != null, "M2 载体引用飞行态弹种（launched_def）")
+	_ok(carrier.launch_speed >= 40.0,
+		"M3 出膛装药 ≥ 零伤线（%.0f，无害析构不吃出生弹）" % carrier.launch_speed)
+
+	var world_xf: Transform2D = player.module_world_xform(missile_module)
+	var forward: Vector2 = world_xf.x.normalized()
+	# 与视图 _launch_missiles 同一套：正规出膛协议（spawn_bullet）+ 直射剖面
+	# 剖面 z1 取目标地表高——导弹末端降回命中区间，从车顶掠过不算打中
+	var z0: float = ModuleAbility.muzzle_eye_z(player)
+	var aim_dist: float = maxf(world_xf.origin.distance_to(enemy.global_position), 60.0)
+	var z1: float = z0
+	if _bake.nature != null:
+		z1 = TerrainRulesScript.height_at(_bake.nature, enemy.global_position)
+	var v_h: float = ModuleAbility.shot_vh(carrier.launch_speed, z0, z1, aim_dist)
+	var shot = combat.spawn_bullet(world_xf.origin, forward, v_h,
+		carrier.launched_def, missile_module.faction, player, 0.0,
+		z0, z1, aim_dist, carrier.bullet_schedule)
+	_ok(shot != null and shot.is_ballistic, "M4 飞行态弹体 spawn（launch 打标 → is_ballistic）")
+	if shot == null:
+		_finish()
+		return
+	var shot_module = shot.modules[0]
+	shot_module.set_state(&"homing_target", enemy.modules[0])
+	shot_module.set_state(&"homing_accel", carrier.accel)
+	shot_module.set_state(&"homing_vmax", carrier.max_speed)
+	shot_module.set_state(&"homing_turn", carrier.turn_rate)
+
+	# ---- tick 最多 3 秒物理帧：命中目标就提前收工 ----
+	var spawn_pos: Vector2 = shot.global_position
+	var v0: float = shot.linear_velocity.length()
+	var enemy_body = enemy.modules[0]
+	var enemy_hp0: float = enemy_body.hp
+	var alive_frames := 0
+	var max_speed := v0
+	var died_near := false
+	for i in 180:
+		await get_tree().physics_frame
+		var s_ok: bool = is_instance_valid(shot) and shot.is_inside_tree()
+		if s_ok:
+			shot.step_physics(1.0 / 60.0)
+			max_speed = maxf(max_speed, shot.linear_velocity.length())
+			alive_frames = i
+		# 全员防 freed：任何一台车都可能被爆炸打瘫析构（那正是命中证据）
+		if is_instance_valid(player) and player.is_inside_tree():
+			player.step_physics(1.0 / 60.0)
+		if is_instance_valid(enemy) and enemy.is_inside_tree():
+			enemy.step_physics(1.0 / 60.0)
+		if not s_ok:
+			# 弹体没了：看它是不是死在目标附近（命中爆炸）
+			died_near = is_instance_valid(enemy) \
+				and spawn_pos.distance_to(enemy.global_position) < 500.0
+			break
+		if not is_instance_valid(enemy):
+			break  # 目标被打没：命中无疑
+	_ok(alive_frames >= 10, "M5 弹体起飞（活过前 10 帧，无害析构不吃出生弹，实际 %d 帧）"
+		% alive_frames)
+	var enemy_hurt: bool = (not is_instance_valid(enemy)) \
+		or (not enemy.modules.is_empty() and enemy.modules[0].hp < enemy_hp0 - 0.5)
+	var dist1 := INF
+	if is_instance_valid(shot) and is_instance_valid(enemy):
+		dist1 = shot.global_position.distance_to(enemy.global_position)
+	print("[missile] 速度 %.0f → 峰值 %.0f · 敌车 HP %.1f → %.1f · 末距 %s"
+		% [v0, max_speed, enemy_hp0,
+		(enemy.modules[0].hp if is_instance_valid(enemy) and not enemy.modules.is_empty() else -1.0),
+		str(dist1)])
+	_ok(max_speed > v0 + 100.0, "M6 Homing 在加速（%.0f → %.0f）" % [v0, max_speed])
+	_ok(enemy_hurt or (dist1 != INF and dist1 < 100.0),
+		"M7 命中目标或抵近（敌车受伤=%s 末距=%.0f）" % [str(enemy_hurt), dist1])
+	_finish()
+
+
+func _finish() -> void:
+	print("[missile] ==== %d 通过 / %d 失败 ====" % [_pass, _fail])
+	await get_tree().process_frame
+	get_tree().quit(_fail)
+
+
+func _ok(cond: bool, what: String) -> void:
+	if cond:
+		_pass += 1
+		print("[missile] PASS  %s" % what)
+	else:
+		_fail += 1
+		print("[missile] FAIL  %s" % what)

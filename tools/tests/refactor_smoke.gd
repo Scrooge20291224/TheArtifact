@@ -451,6 +451,17 @@ func _t_forge() -> void:
 		if String(o.get("id", "")) == "target":
 			n_target += 1
 	_ok(n_target == 1, "E12 迁移幂等（重复装载不重复补口）")
+	# E13 出膛装药锚（2026-12-31 用户实测"按 G 直接消失"）：导弹 0 速出生会
+	# 在第一帧被无害析构销毁（速度 < MIN_SPEED）——载体能力必须自带 ≥ 零伤线
+	# 的弹射初速，发射路径读它写出膛速度。这条不变量破一次，导弹就一发都飞不出去。
+	var carrier_probe = ForgeRules.build_entry("冒烟导弹架", rect, &"weapon",
+		[{"id": "front", "angle": 0}],
+		[{"type": &"missile", "at": Vector2.ZERO, "preset": "core:m1_missile"}])
+	var cmd = ModuleDefs._build(ModuleDefs.flatten(carrier_probe), "smoke:missile_kick")
+	var mc2 = ModuleAbility.first_of(cmd, AbilitiesScript.Missile) if cmd != null else null
+	_ok(mc2 != null and mc2.launch_speed >= ImpactRules.MIN_SPEED,
+		"E13 导弹出膛装药 ≥ 零伤线（%.0f ≥ %.0f，无害析构不吃出生弹）"
+			% [(mc2.launch_speed if mc2 != null else -1.0), ImpactRules.MIN_SPEED])
 
 
 # ------------------------------------------------------------- F 俯仰基线

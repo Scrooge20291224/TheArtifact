@@ -24,9 +24,9 @@ func spawn_bullet(
 	aim_z1 := -1.0,
 	aim_dist := -1.0,
 	schedule := {}
-) -> void:
+) -> Variant:
 	if bake == null:
-		return
+		return null
 	# 一颗子弹 = 一个单模块分量。质量/装甲/血量/跳弹/穿透/寿命都在这个模块定义里
 	# 发射打标（§29.12，2026-12-31 用户定音）：被武器 spawn 出来的东西自动是
 	# 弹体——is_ballistic 不再从模块数据聚合，由这条 launch 提示在 bake 前落位。
@@ -37,7 +37,7 @@ func spawn_bullet(
 		"launch": true,
 	}])
 	if asm == null:
-		return
+		return null
 	# 引信装定（§29.4）：发射器的装定表复制进弹体——同一弹头从不同炮打出
 	# 可有不同引信。弹体上 bullet_ 能力按它武装（缺键 0，-1 永不执行）。
 	asm.bullet_schedule = schedule.duplicate()
@@ -102,6 +102,9 @@ func spawn_bullet(
 		asm.v_altitude = v_altitude
 	if bus != null:
 		bus.assembly_spawned.emit(asm)
+	# 返回弹体引用：特殊弹种（制导导弹）发射后还要往弹体模块状态里写
+	# 追踪参数/锁定目标——没有引用就没法装定（2026-12-31 导弹发射链）。
+	return asm
 
 
 ## 武器能力的广播入口：总线上收到"要开火"就生成子弹。

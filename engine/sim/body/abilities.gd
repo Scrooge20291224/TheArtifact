@@ -1689,6 +1689,10 @@ class PoseReport extends ModuleAbility:
 class Missile extends ModuleAbility:
 	## 发射后生成的弹体定义
 	var launched_def: ModuleDef
+	## 出膛装药初速（2026-12-31 用户实测踩坑）：必须 ≥ ImpactRules.MIN_SPEED。
+	## 无害析构看物理能力——0 速出生的弹体第一帧就被当无害弹销毁（"按 G 直接
+	## 消失"）；弹射装药给一脚越过零伤线，随后 accel 接管加速，不会再掉回去。
+	var launch_speed := 120.0
 	## 弹体从 0 速起步、恒定加速
 	var accel := 1600.0
 	var max_speed := 900.0
