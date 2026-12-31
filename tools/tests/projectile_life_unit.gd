@@ -207,6 +207,35 @@ func _ready() -> void:
 	_ok(kd[1] <= 1.0 and absf(kd[0].x - 100.0) < 40.0,
 		"析构点落在剖面终点地表（x=%.0f alt=%.1f，理论 x=100）" % [kd[0].x, kd[1]])
 
+	# 9) 装配体级形状阻力（2027-01-01 用户实测纠偏）：聚合口径是**整装配体**
+	#    投影宽 ÷ √总面积，不是逐模块取最大——同样的 6 块首上装甲
+	#    （core:glacis，多边形 [(-6,-13),(4,-8),(4,8),(-6,13)]，面积 210），
+	#    沿速度码成长条（y 向投影 26）阻力小，摊成宽排（y 向投影 156）阻力大。
+	#    旧实现按单块形状比取最大（26/√210≈1.79 恒定），摆放怎么排都不变——
+	#    正是用户报的"两者都在 0.3 左右"。
+	var glacis = ModuleDefsScript.get_module(&"core:glacis")
+	_ok(glacis != null, "首上装甲 core:glacis 取得到")
+	if glacis != null:
+		var row_specs: Array = []
+		var stack_specs: Array = []
+		for i in 6:
+			row_specs.append({"def": glacis, "xform": Transform2D(0.0, Vector2(float(i) * 10.0, 0.0))})
+			stack_specs.append({"def": glacis, "xform": Transform2D(0.0, Vector2(0.0, float(i) * 26.0))})
+		var row_body = sim.combat.bake.spawn_component(row_specs)
+		var stack_body = sim.combat.bake.spawn_component(stack_specs)
+		var TEST_SPEED := 300.0
+		var damp_row: float = row_body.shape_drag(Vector2.RIGHT, TEST_SPEED)
+		var damp_stack: float = stack_body.shape_drag(Vector2.RIGHT, TEST_SPEED)
+		# 闭式期望：长条 y 投影 26、宽排 y 投影 156，总面积 6×210=1260
+		var exp_row: float = ModuleDef.SHAPE_DRAG_COEF * (26.0 / sqrt(1260.0)) * TEST_SPEED
+		var exp_stack: float = ModuleDef.SHAPE_DRAG_COEF * (156.0 / sqrt(1260.0)) * TEST_SPEED
+		_ok(damp_stack > damp_row * 4.0,
+			"同料 6 块装甲：宽排阻力显著高于长条（%.2f/s vs %.2f/s）" % [damp_stack, damp_row])
+		_ok(absf(damp_row - exp_row) < exp_row * 0.02,
+			"长条阻力符合整装闭式期望（实测 %.3f vs 期望 %.3f）" % [damp_row, exp_row])
+		_ok(absf(damp_stack - exp_stack) < exp_stack * 0.02,
+			"宽排阻力符合整装闭式期望（实测 %.3f vs 期望 %.3f）" % [damp_stack, exp_stack])
+
 	print("[projectile_life] 通过 %d · 失败 %d" % [_pass, _fail])
 	ContentResolverScript.set_level_file("")
 	await get_tree().process_frame

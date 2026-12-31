@@ -2901,17 +2901,35 @@ func _rebuild_drift() -> void:
 ## damp × v = v² 阻力）。以 dir 为视线看多边形：长边朝前飞阻力小、翻滚横过来
 ## 阻力暴增——失稳减速是涌现行为，白赚。低速自保护（v² 在低速时几乎为零）
 ## 让弹（900 速）与车（300 速）共用一个系数天然可行。`air_drag` 字段退役
-## （数据不再读），本方法取而代之。聚合口径与旧字段一致：多模块装配体取活
-## 模块的最大形状比。曲射弹保持真空（返回 0）——闭式射程解依赖真空弹道。
+## （数据不再读），本方法取而代之。
+## 聚合口径（2027-01-01 用户实测纠偏：长串 vs 宽排读数一样，逐模块取最大
+## 根本不随摆放变）：**整装配体**投影宽 ÷ √总面积——所有活模块的多边形经
+## local_xform 摆进装配体坐标系，取整体在垂直于 dir 轴上的投影宽度；面积取
+## 活模块面积之和。同样的装甲，码成沿速度的长条阻力小、摊成宽排阻力大，
+## 排布本身参与物理。曲射弹保持真空（返回 0）——闭式射程解依赖真空弹道。
 func shape_drag(dir: Vector2, speed: float) -> float:
 	if is_lob or modules.is_empty():
 		return 0.0
-	var ratio := -1.0
+	var nd := dir.normalized() if dir.length_squared() > 0.0001 else Vector2.RIGHT
+	var n := nd.rotated(PI * 0.5)
+	var lo := INF
+	var hi := -INF
+	var area := 0.0
+	var any := false
 	for m in modules:
-		if m.state != Types.State.DESTROYED:
-			ratio = maxf(ratio, m.def.shape_ratio(dir))
-	if ratio < 0.0:
+		if m.state == Types.State.DESTROYED:
+			continue
+		any = true
+		area += absf(m.def.polygon_area())
+		var xf: Transform2D = m.local_xform
+		for p in m.def.polygon:
+			var d: float = (xf * (p as Vector2)).dot(n)
+			lo = minf(lo, d)
+			hi = maxf(hi, d)
+	if not any or area <= 0.0:
 		return 0.0
+	var width := hi - lo
+	var ratio := 1.0 if width <= 0.0 else width / sqrt(area)
 	return ModuleDef.SHAPE_DRAG_COEF * ratio * maxf(speed, 0.0)
 
 

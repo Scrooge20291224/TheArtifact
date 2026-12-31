@@ -162,8 +162,11 @@ func _ready() -> void:
 		(enemy.modules[0].hp if is_instance_valid(enemy) and not enemy.modules.is_empty() else -1.0),
 		str(dist1)])
 	_ok(max_speed > v0 + 100.0, "M6 点火后 Homing 在加速（%.0f → 峰值 %.0f）" % [v0, max_speed])
-	_ok(coast_v > 0.0 and absf(coast_v - v0) < v0 * 0.1,
-		"M10 抛射段纯惯性（0.4s 时速度 %.0f ≈ 出膛 %.0f，未提前点火）" % [coast_v, v0])
+	# M10 判的是"未提前点火"（速度没有被推着涨），不是真空惯性——阶段 6 后
+	# 弹体吃形状阻力 + 低速基底 0.5/s，500 速抛射 0.4s ≈ 500·e^(−0.2) ≈ 409，
+	# 掉 18% 是物理本相。带上限（不许加速）与下限（不许被异常拖垮）。
+	_ok(coast_v > 0.0 and coast_v < v0 * 1.02 and coast_v > v0 * 0.75,
+		"M10 抛射段未提前点火（0.4s 时速度 %.0f，出膛 %.0f，只许慢不许快）" % [coast_v, v0])
 	_ok(enemy_hurt or (dist1 != INF and dist1 < 100.0),
 		"M7 命中目标或抵近（敌车受伤=%s 末距=%.0f）" % [str(enemy_hurt), dist1])
 

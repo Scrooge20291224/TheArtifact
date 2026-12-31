@@ -951,8 +951,8 @@ func _update_status() -> void:
 	var fire_txt := "直射可达" if reach >= dist - 0.5 else "地形挡在 %.0f/%.0f" % [reach, dist]
 	# 武器射击模式（2026-12-22）：左下角武器面板逐把列出并支持点击切换（见下）。
 	_refresh_weapon_panel()
-	_hud.text = "速度 %4.0f px/s    地面高度 %5.1f    场上装配体 %d\n指针 (%.0f, %.0f)  地表高 %5.1f  %s  距离 %.0f  %s" % [
-		speed, h, sim.assemblies.size(),
+	_hud.text = "速度 %4.0f px/s    阻力 %.2f/s（减速 %.0f px/s²）    地面高度 %5.1f    场上装配体 %d\n指针 (%.0f, %.0f)  地表高 %5.1f  %s  距离 %.0f  %s" % [
+		speed, p.linear_damp, p.linear_damp * speed, h, sim.assemblies.size(),
 		mouse.x, mouse.y, TerrainRulesScript.height_at(sim.nature, mouse), reg_txt, dist, fire_txt]
 	# 拔河读条的文字版：条子还没画（那要一层带自己重绘节拍的画布），
 	# 但 U/K 必须有可读反馈，否则手动验收只能靠猜。
