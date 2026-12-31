@@ -567,6 +567,14 @@ var pierce_ratio := 0.0
 var emp_charge := 0.0
 ## 油漆弹（DESIGN EW 第 10 条）：引爆时在 explode_radius 圈内涂 stealth coating。
 var paint_charge := 0.0
+## 战斗部聚合（§29.3，2026-12-31 阶段 5）：爆炸参数从弹种聚合而来——
+## 能力优先（bullet_detonate），def 旧字段回落（兼容期双轨：旧弹种 JSON
+## 还写着 explode_*，未迁移）。引爆读点（_explodes/_spawn_explosion/
+## _detonate）只认这里的聚合值，能力/字段谁提供的不再关心。
+var explode_radius := 0.0
+var explode_dps := 0.0
+var explode_lifetime := 0.1
+var explode_impulse := 0.0
 var pierce_speed_keep := 0.97
 var _age := 0.0
 ## 发射车中心高度（车心地表 + chassis_eye），由 CombatService.spawn_bullet 注入。
@@ -2705,13 +2713,15 @@ func _record_impact(o: AssemblyBody, other_shape: int, local_shape: int,
 	# （跳弹与穿透不炸，只有真正"打在东西上"才炸）
 	if collision_damage_enabled and kind == "impact" and _explodes():
 		# 平面按引爆瞬间的实际高度：榴弹在地面高度炸开就只伤地面目标
-		_spawn_explosion(my_module.def, _airborne_altitude())
+		_spawn_explosion(_airborne_altitude())
 
 
 ## 在当前位置生成一片爆炸伤害区。它只表达 damage 属性，不改通行与摩擦。
 ## 接触回调发生在物理查询刷洗中，这时直接建 Area2D 会被引擎拒绝
 ## （"Can't change this state while flushing queries"），所以必须延后一帧再建。
-func _spawn_explosion(def: ModuleDef, air: bool) -> void:
+## 参数读**聚合值**（§29.3 阶段 5：能力优先聚合，见 _rebuild_projectile），
+## 不再直接读 def 字段。
+func _spawn_explosion(air: bool) -> void:
 	var parent := get_parent()
 	if parent == null:
 		return
@@ -2719,12 +2729,12 @@ func _spawn_explosion(def: ModuleDef, air: bool) -> void:
 	# 弹体可能在同一次接触里就被打没，挂在它身上的延后调用会静默丢失爆炸。
 	var e := DamageNature.make_explosion(
 		global_position,
-		def.explode_radius,
-		def.explode_dps,
-		def.explode_lifetime,
+		explode_radius,
+		explode_dps,
+		explode_lifetime,
 		lifecycle,
 		air,
-		def.explode_impulse
+		explode_impulse
 	)
 	e.owner_assembly = self
 	parent.call_deferred("add_child", e)
@@ -2759,7 +2769,9 @@ func _resolve_impacts() -> void:
 				# 带战斗部的弹撞墙不是"消失"，是撞在墙上炸开——贴墙开炮的惩罚就从这里来。
 				# 判据是"有没有爆炸半径"，不是"有没有高度"：退化直射的平射弹也应该炸。
 				# 用户 12-20 拍板：榴弹撞击伤害 + 引爆伤害叠加（墙掉血更快，是有意选择）。
-				if _explodes():
+				# 引信保险（§29.4 阶段 5）：装定 delay 未到 = 哑弹——撞墙照常碎，不炸。
+				# 解保的意义就是这一条：出膛 X 秒内撞到任何东西都不殉爆。
+				if _explodes() and fuse_armed(&"bullet_detonate"):
 					_detonate()
 				else:
 					_destroy_self()
@@ -2873,6 +2885,10 @@ func _rebuild_projectile() -> void:
 	pierce_speed_keep = 0.97
 	emp_charge = 0.0
 	paint_charge = 0.0
+	explode_radius = 0.0
+	explode_dps = 0.0
+	explode_lifetime = 0.1
+	explode_impulse = 0.0
 	is_lob = false
 	gravity = 0.0
 	for m in modules:
@@ -2893,8 +2909,26 @@ func _rebuild_projectile() -> void:
 		if d.pierce_ratio > pierce_ratio:
 			pierce_ratio = d.pierce_ratio
 			pierce_speed_keep = d.pierce_speed_keep
-		emp_charge = maxf(emp_charge, d.emp_charge)
-		paint_charge = maxf(paint_charge, d.paint_charge)
+		var emp_ab = ModuleAbility.first_of(d, Abilities.BulletEmp)
+		emp_charge = maxf(emp_charge,
+			emp_ab.charge if emp_ab != null else d.emp_charge)
+		var paint_ab = ModuleAbility.first_of(d, Abilities.BulletPaint)
+		paint_charge = maxf(paint_charge,
+			paint_ab.charge if paint_ab != null else d.paint_charge)
+		# 战斗部聚合（§29.3 阶段 5）：bullet_detonate 能力优先——弹体要素库
+		# 的爆炸参数写在能力上；旧弹种没写能力就回落 def 的 explode_* 字段
+		# （兼容期双轨，同一弹种不会两条都配，能力写了字段就该退役）。
+		var det = ModuleAbility.first_of(d, Abilities.BulletDetonate)
+		if det != null:
+			explode_radius = maxf(explode_radius, det.radius)
+			explode_dps = maxf(explode_dps, det.dps)
+			explode_lifetime = maxf(explode_lifetime, det.lifetime)
+			explode_impulse = maxf(explode_impulse, det.impulse)
+		else:
+			explode_radius = maxf(explode_radius, d.explode_radius)
+			explode_dps = maxf(explode_dps, d.explode_dps)
+			explode_lifetime = maxf(explode_lifetime, d.explode_lifetime)
+			explode_impulse = maxf(explode_impulse, d.explode_impulse)
 	# 撤标判据（§29.12）：没有一块活着的模块 = 全灭，翻回 false。
 	var live := false
 	for m in modules:
@@ -3334,7 +3368,11 @@ func _tick_altitude(delta: float) -> bool:
 		# （跳弹/解体/撞伤墙），这里抢跑会把墙伤害和跳弹一起吞掉。
 		var gated: bool = reg != null and bool(_pass_blocked.get(reg, false))
 		if not gated and altitude <= TerrainRulesScript.height_at(nature, global_position):
-			_detonate()
+			# 落地引爆（引信保险同撞墙：未解保的哑弹落地哑火销毁，不炸）
+			if fuse_armed(&"bullet_detonate"):
+				_detonate()
+			else:
+				_destroy_self()
 			return true
 	return false
 
@@ -3454,7 +3492,8 @@ func _refresh_shell_overheads() -> void:
 		_set_proxy_exception(proxy, "over", bool(near[proxy]))
 
 
-## 这枚弹有没有战斗部：判据是"定义的爆炸半径 > 0"，不是"有没有高度"。
+## 这枚弹有没有战斗部：判据是"聚合的爆炸半径 > 0"（§29.3 阶段 5 能力优先
+## 聚合，见 _rebuild_projectile），不是"有没有高度"。
 ## 退化直射的平射弹没有高度，但同样是会炸的炮弹。
 ## 战斗部还在不在：模块被打成残骸（WRECK）之后就不该再炸。
 ## 否则近防塔把它打没血了，它照样落地开花——"拦下来了"和"没拦住"看起来完全一样，
@@ -3463,7 +3502,7 @@ func _explodes() -> bool:
 	if modules.is_empty():
 		return false
 	var m = modules[0]
-	return m.def.explode_radius > 0.0 and m.state == Types.State.ACTIVE
+	return explode_radius > 0.0 and m.state == Types.State.ACTIVE
 
 
 ## 落地/撞墙/引信到点的统一引爆：爆炸平面取引爆瞬间的实际高度，不取弹种常量。
@@ -3474,16 +3513,15 @@ func _detonate() -> void:
 	if _explodes():
 		var parent := get_parent()
 		if parent != null and is_instance_valid(parent):
-			var def: ModuleDef = modules[0].def
 			var d = DamageNature.explosion(
 				parent,
 				global_position,
-				def.explode_radius,
-				def.explode_dps,
-				def.explode_lifetime,
+				explode_radius,
+				explode_dps,
+				explode_lifetime,
 				lifecycle,
 				_airborne_altitude(),
-				def.explode_impulse
+				explode_impulse
 			)
 			# 爆炸的伤害同样归开枪的那一块（弹体已经要没了，不归它）
 			if d != null:
@@ -3494,7 +3532,7 @@ func _detonate() -> void:
 					# 涂不上）、幂等、无倒计时、失效血量驱动；**不分敌我**：
 					# 油漆落在谁身上谁变色，与干扰同款裁决。
 					d.color = PAINT_COLOR
-					_apply_paint(global_position, def.explode_radius)
+					_apply_paint(global_position, explode_radius)
 	_destroy_self()
 
 
@@ -3608,7 +3646,8 @@ func step_physics(delta: float) -> void:
 	# 直射弹一律不配寿命，榴弹的兜底引信同样未配置。
 	if is_ballistic and projectile_lifetime > 0.0 and _age >= projectile_lifetime:
 		# 兜底引信到点：带高度的弹仍然是"炸开"，而不是凭空消失
-		if is_lob:
+		# （引信保险：未解保的哑弹兜底时哑火销毁）
+		if is_lob and fuse_armed(&"bullet_detonate"):
 			_detonate()
 		else:
 			_destroy_self()

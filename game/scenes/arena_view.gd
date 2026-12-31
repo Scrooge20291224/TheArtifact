@@ -3173,6 +3173,8 @@ func _launch_missiles(group_body, targets: Dictionary, launcher) -> int:
 		shot_module.set_state(&"homing_accel", carrier.accel)
 		shot_module.set_state(&"homing_vmax", carrier.max_speed)
 		shot_module.set_state(&"homing_turn", carrier.turn_rate)
+		# 引信装定（§29.4 阶段 5）：发射器的装定复制进弹体（缺省空 = 全部立即）。
+		shot.bullet_schedule = carrier.bullet_schedule.duplicate()
 		sim.assemblies.append(shot)
 		group_body.remove_module(m)
 		fired += 1

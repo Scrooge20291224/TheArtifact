@@ -1679,17 +1679,26 @@ class Missile extends ModuleAbility:
 	var max_speed := 900.0
 	## 转向速率（rad/s）。给太快会绕着目标打转
 	var turn_rate := 6.0
+	## 引信装定（§29.4）：离体时复制进弹体——追踪（bullet_homing）与解保
+	## （bullet_detonate）都可装定，缺省全部立即。
+	var bullet_schedule := {}
 
 
 ## 导弹（飞行态）：弹道体上的制导。
 ## 它就是一颗特殊子弹——从 0 速开始一直加速，每帧把速度方向往目标拧，
 ## 伤害完全走 ImpactRules，和普通子弹没有任何区别。
 ## 目标与发射参数都在**模块私有状态**里（发射瞬间写入）：def 共享，
-## 两发同 def 导弹各追各的，不共享实例字段。
+## 两发同 def 导弹各追各的，不共享实例绑定。
+## §29.3（2026-12-31 阶段 5）：白名单键 &"bullet_homing"——飞行态弹体靠它
+## 登记（base 类返回空会被弹体白名单闸挡掉，导弹就再也不会追了）；
+## 装定 delay 到点前完全惯性直飞（武装闸在 tick 循环，阶段 4 已落）。
 class Homing extends ModuleAbility:
 	var accel := 1600.0
 	var max_speed := 900.0
 	var turn_rate := 6.0
+
+	func bullet_key() -> StringName:
+		return &"bullet_homing"
 
 	func tick(body, module, delta: float) -> void:
 		if body == null:
@@ -1717,6 +1726,63 @@ class Homing extends ModuleAbility:
 		if not is_instance_valid(asm) or not asm.controlled:
 			return Vector2.INF
 		return asm.module_world_position(tm)
+
+
+## 火箭（§29.3，2026-12-31 阶段 5）：发射后加速的弹体能力（②类，Boost 的弹体版）。
+## 与 Homing 的差别只在"不转向"：沿当前速度方向持续加速到上限，到点前完全惯性
+## （装定 delay 由武装闸管）。字段的语义与 Homing 一致，参数却各归各——
+## 火箭只有动力段，没有制导段。
+class BulletRocket extends ModuleAbility:
+	var accel := 1600.0
+	var max_speed := 900.0
+
+	func bullet_key() -> StringName:
+		return &"bullet_rocket"
+
+	func tick(body, module, delta: float) -> void:
+		if body == null:
+			return
+		var v: Vector2 = body.linear_velocity
+		var speed: float = maxf(v.length(), 0.0)
+		# 从 0 速起步的火箭没有方向可加速：沿机身朝向起步（发射瞬间炮管指向）
+		var dir: Vector2 = v.normalized() if speed > 1.0 else body.get_control_forward()
+		speed = minf(speed + float(module.get_state(&"rocket_accel", accel)) * delta,
+			float(module.get_state(&"rocket_vmax", max_speed)))
+		body.linear_velocity = dir * speed
+		body.rotation = dir.angle()
+
+
+## 战斗部（§29.3，2026-12-31 阶段 5）：爆炸参数的能力形态（③类，delay 即引信保险）。
+## 触发仍由弹体的统一引爆路径负责（撞墙/落地/寿命兜底/被拦截）——本能力的
+## 装定 delay 是**解保时刻**：到点前弹是哑弹（撞了不炸，撞击伤害照旧），
+## 到点后引信武装。爆炸参数聚合进弹体字段见 `_rebuild_projectile`（能力优先，
+## def 旧字段回落，兼容期双轨）。
+class BulletDetonate extends ModuleAbility:
+	var radius := 0.0
+	var dps := 0.0
+	## 爆炸伤害区的存活时长（秒）：缺省对齐 def.explode_lifetime 的 0.1
+	var lifetime := 0.1
+	var impulse := 0.0
+
+	func bullet_key() -> StringName:
+		return &"bullet_detonate"
+
+
+## 干扰战斗部（§29.3）：命中累加干扰条的能力形态（③类）。聚合与回落同战斗部。
+class BulletEmp extends ModuleAbility:
+	var charge := 0.0
+
+	func bullet_key() -> StringName:
+		return &"bullet_emp"
+
+
+## 涂装战斗部（§29.3）：引爆时圈内涂 stealth coating 的能力形态（③类）。
+## 零伤害弹药把它当唯一弹头：dps/impulse 全 0，radius 表达涂装范围。
+class BulletPaint extends ModuleAbility:
+	var charge := 0.0
+
+	func bullet_key() -> StringName:
+		return &"bullet_paint"
 
 
 ## 无线链路：只负责建立 peer（逻辑链路树）。**没有信号槽**。

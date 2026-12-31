@@ -14,6 +14,8 @@ extends Node2D
 ##   E 锻造链   —— build_entry → _build 落位、raw_entry 统一清单（S11）
 ##   F 俯仰基线 —— howitzer 现状读数（S1 后此处加区间断言）
 ##   G 白名单引信 —— 弹体 bullet_ 白名单闸 + 武器 bullet_schedule 引信装定（S4）
+##   H 弹体能力 —— bullet_detonate/emp/paint 聚合（能力优先字段回落）、
+##                bullet_homing 白名单登记、Missile 装定传递（S5）
 
 const BakeServiceScript = preload("res://engine/sim/body/bake_service.gd")
 const LifecycleScript = preload("res://engine/sim/rules/lifecycle_service.gd")
@@ -44,6 +46,7 @@ func _ready() -> void:
 	_t_vehicles()
 	_t_ballistic()
 	_t_fuse()
+	_t_bullet_abilities()
 	_t_impact()
 	_t_wireless()
 	_t_forge()
@@ -217,6 +220,103 @@ func _t_fuse() -> void:
 		shot.free()
 	else:
 		_ok(false, "G6 spawn_bullet 未产出弹体")
+
+
+# ------------------------------------------------------------- H 弹体能力（S5）
+
+func _t_bullet_abilities() -> void:
+	print("[smoke] -- H 弹体能力 --")
+	# H1 bullet_homing 白名单登记（S4 回归修复锚）：飞行态导弹弹种的 Homing
+	# 能力此前 bullet_key 为空，被弹体白名单闸挡掉——导弹离体后不再追踪。
+	var fly_def: ModuleDef = DemoDefs.missile_launched()
+	var m = _spawn([{"def": fly_def, "faction": Types.Faction.HOSTILE, "launch": true}])
+	if m != null:
+		_ok(m.is_ballistic, "H1a 飞行态导弹 launch 打标")
+		var has_homing := false
+		for e in m.abilities:
+			if e["ability"] is AbilitiesScript.Homing:
+				has_homing = true
+		_ok(has_homing, "H1b bullet_homing 在弹体白名单内登记（导弹恢复追踪）")
+		# H2 战斗部聚合（字段回落）：导弹弹种没写能力，聚合回落 def.explode_*
+		_ok(absf(m.explode_radius - fly_def.explode_radius) < 0.01
+			and absf(m.explode_dps - fly_def.explode_dps) < 0.01,
+			"H2 战斗部聚合回落旧字段（%.0f/%.0f）" % [m.explode_radius, m.explode_dps])
+		m.free()
+	# H3 战斗部聚合（能力优先）：弹种写 bullet_detonate 能力，聚合读能力
+	var wd := ModuleDef.new()
+	wd.id = &"smoke:det_warhead"
+	wd.material = ModuleDef.MAT_FRAME
+	wd.polygon = ModuleDef.make_rect(8.0, 8.0)
+	wd.mass = 0.1
+	wd.hp = 1.0
+	wd.explode_radius = 999.0   # 旧字段故意写错值：能力优先时聚合不该读到它
+	var det := AbilitiesScript.BulletDetonate.new()
+	det.radius = 55.0
+	det.dps = 210.0
+	det.lifetime = 0.3
+	det.impulse = 90.0
+	wd.abilities.append(det)
+	var w = _spawn([{"def": wd, "faction": Types.Faction.HOSTILE, "launch": true}])
+	if w != null:
+		_ok(absf(w.explode_radius - 55.0) < 0.01 and absf(w.explode_dps - 210.0) < 0.01
+			and absf(w.explode_lifetime - 0.3) < 0.01
+			and absf(w.explode_impulse - 90.0) < 0.01,
+			"H3 bullet_detonate 能力优先聚合（55/210/0.3/90，旧字段 999 被无视）")
+		# H4 引信保险：装定 delay 未到 = 哑弹（fuse 判定链）
+		w.bullet_schedule = {"bullet_detonate": 999.0}
+		_ok(not w.fuse_armed(&"bullet_detonate"),
+			"H4a 引信保险未解保（delay 999）")
+		w.bullet_schedule = {}
+		_ok(w.fuse_armed(&"bullet_detonate"), "H4b 缺省装定 = 出膛即解保")
+		w.free()
+	# H5 emp/paint 能力优先聚合
+	var ed := ModuleDef.new()
+	ed.id = &"smoke:emp_paint"
+	ed.material = ModuleDef.MAT_FRAME
+	ed.polygon = ModuleDef.make_rect(8.0, 8.0)
+	ed.mass = 0.1
+	ed.hp = 1.0
+	ed.emp_charge = 0.9
+	ed.paint_charge = 0.7
+	var be := AbilitiesScript.BulletEmp.new()
+	be.charge = 0.45
+	ed.abilities.append(be)
+	var bp := AbilitiesScript.BulletPaint.new()
+	bp.charge = 0.25
+	ed.abilities.append(bp)
+	var ep = _spawn([{"def": ed, "faction": Types.Faction.HOSTILE, "launch": true}])
+	if ep != null:
+		_ok(absf(ep.emp_charge - 0.45) < 0.001 and absf(ep.paint_charge - 0.25) < 0.001,
+			"H5 bullet_emp/bullet_paint 能力优先聚合（0.45/0.25）")
+		ep.free()
+	# H6 bullet_rocket 注册 + 白名单登记
+	var rd := ModuleDef.new()
+	rd.id = &"smoke:rocket"
+	rd.material = ModuleDef.MAT_FRAME
+	rd.polygon = ModuleDef.make_rect(8.0, 8.0)
+	rd.mass = 0.1
+	rd.hp = 1.0
+	var rk := AbilitiesScript.BulletRocket.new()
+	rk.accel = 700.0
+	rk.max_speed = 500.0
+	rd.abilities.append(rk)
+	var r = _spawn([{"def": rd, "faction": Types.Faction.HOSTILE, "launch": true}])
+	if r != null:
+		var n_rocket := 0
+		for e in r.abilities:
+			if e["ability"] is AbilitiesScript.BulletRocket:
+				n_rocket += 1
+		_ok(n_rocket == 1, "H6 bullet_rocket 注册且在弹体白名单内登记")
+		r.free()
+	# H7 Missile 装定传递：挂载态导弹的装定表在离体时复制进弹体（语义链锚）
+	var missile_def: ModuleDef = DemoDefs.missile()
+	var carrier = null
+	if missile_def != null:
+		for a in missile_def.abilities:
+			if a is AbilitiesScript.Missile:
+				carrier = a
+	_ok(carrier != null and carrier.bullet_schedule is Dictionary,
+		"H7 Missile 载体带 bullet_schedule 装定表（离体时复制进弹体）")
 
 
 # ------------------------------------------------------------- C 撞击结算

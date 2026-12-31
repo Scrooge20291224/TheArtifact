@@ -381,6 +381,14 @@ static func _new_ability(t: StringName, quiet := false):
 			return Abilities.Missile.new()
 		&"homing":
 			return Abilities.Homing.new()
+		&"bullet_rocket":
+			return Abilities.BulletRocket.new()
+		&"bullet_detonate":
+			return Abilities.BulletDetonate.new()
+		&"bullet_emp":
+			return Abilities.BulletEmp.new()
+		&"bullet_paint":
+			return Abilities.BulletPaint.new()
 		&"wireless":
 			return Abilities.Wireless.new()
 		&"sensor":
