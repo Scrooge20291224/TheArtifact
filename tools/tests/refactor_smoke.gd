@@ -414,6 +414,18 @@ func _t_forge() -> void:
 	_ok(ModuleDefs.register_runtime(&"smoke:missile", mentry) == "",
 		"E9 严格校验放行锻造导弹件（联机进件口径）")
 
+	# 锻造雷达带出厂接线（2026-12-31 用户实测踩坑修复的锚）：雷达圆必须带
+	# target 输出口（aim_point 语义），否则导弹的 lock 没源可接、雷达成摆设。
+	var rentry := ForgeRules.build_entry("冒烟雷达", rect, &"weapon",
+		[{"id": "front", "angle": 0}],
+		[{"type": &"radar", "at": Vector2.ZERO}])
+	var routs: Array = rentry.get("wiring", {}).get("outputs", [])
+	var has_target := false
+	for o in routs:
+		if String(o.get("id", "")) == "target" and String(o.get("semantic", "")) == "aim_point":
+			has_target = true
+	_ok(has_target, "E10 锻造雷达自带 target 输出口（导弹 lock 可接）")
+
 
 # ------------------------------------------------------------- F 俯仰基线
 

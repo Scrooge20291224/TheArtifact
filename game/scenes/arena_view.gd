@@ -1452,7 +1452,10 @@ func _try_undock() -> void:
 	if not is_instance_valid(sim.player_assembly):
 		return
 	if sim.player_assembly.dock_groups.is_empty():
-		_hint = "没有可解除的模块"
+		# 装配台装好的导弹不走对接组（它们出厂就是车的一部分）：
+		# G = 就地齐射全车还在的挂载导弹（2026-12-31 用户口径：解除对接即发射）。
+		# 锁定同样从面板接线来——没接 lock 线的导弹照旧拒绝，不会瞎飞。
+		_launch_assembled_missiles()
 		return
 	# 对接是发起方的契约：被并进来的一方解不开（对手也一样，反之亦然）。
 	if not sim.player_assembly.dock_by.is_empty() \
@@ -3234,6 +3237,29 @@ func _missile_carrier(m):
 		if a is AbilitiesScript.Missile:
 			return a
 	return null
+
+## 装配台出厂就挂在车上的导弹：G 没有对接组可拆时，就地齐射全车挂载导弹。
+## 与场内对接发射（_launch_missiles）同一套语义：锁定按模块记（lock 接线），
+## 发射参数各自取各自的载体能力，发完把挂载模块从车上摘掉（弹药打出去就是没了）。
+func _launch_assembled_missiles() -> void:
+	var body = sim.player_assembly
+	if not is_instance_valid(body) or body.modules.is_empty():
+		return
+	var targets := {}
+	for m in body.modules:
+		if not is_instance_valid(m) or _missile_carrier(m) == null:
+			continue
+		var t = body.lock_target(m, &"lock")
+		if t == null:
+			_hint = "导弹没有锁定目标：在信号面板把导弹的 lock 接到雷达的 target 输出"
+			return
+		targets[m] = t
+	if targets.is_empty():
+		_hint = "没有可解除的模块"
+		return
+	var fired := _launch_missiles(body, targets, body)
+	if fired > 0:
+		_hint = "导弹已发射 ×%d" % fired
 
 ## 雷达当前是锁定还是跟随瞄准点。给提示行用（面板只显示"这一路听谁的"）。
 func _radar_hint() -> String:

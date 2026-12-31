@@ -16,6 +16,7 @@ const ArenaViewScene = preload("res://game/scenes/arena_view.tscn")
 const GameSession = preload("res://game/scenes/game_session.gd")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const StrikePlan = preload("res://engine/strategy/strike_plan.gd")
+const BuildFileScript = preload("res://game/prefabs/build_file.gd")
 
 var _pass := 0
 var _fail := 0
@@ -23,6 +24,11 @@ var _fail := 0
 
 func _ready() -> void:
 	print("[view_smoke] view 层冒烟 · 工程目录 %s" % ProjectSettings.globalize_path("res://"))
+	# 入口选车固定为空（2026-12-31）：玩家在自己的 user://content 里放
+	# data/builds/player.json（装配台导出的自定义车）会把出厂车顶掉，
+	# 本测试的火力断言是对着 player_demo 出厂清单写的——不钉死就会
+	# 随用户内容漂移（真事：用户挂了纯导弹架的 player.json，火力 3 例全灭）。
+	BuildFileScript.selected = ""
 	await _v1_menu_list()
 	await _v2_arena_loop()
 	await _v3_slope_climb()

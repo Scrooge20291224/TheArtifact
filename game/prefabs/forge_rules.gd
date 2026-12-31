@@ -345,6 +345,8 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 	var abilities: Array = []
 	var thrusters: Array = []
 	var inputs: Array = []
+	# 雷达圆带出的标准输出口（target/locked），落 wiring.outputs 时并进去
+	var radar_outputs: Array = []
 
 	if int(count.get(&"turret", 0)) > 0:
 		# 炮塔分支：选了武器能力预设 → 整组复制预设数据（原汁原味）；
@@ -422,6 +424,23 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 		# 导弹挂在车上不改变整车弹道判据：它自己不是武器，不出炮管
 	if int(count.get(&"radar", 0)) > 0:
 		abilities.append({"type": "radar"})
+		# 出厂接线同源 r1_radar（2026-12-31 用户实测踩坑）：光有雷达能力没有
+		# target 输出口，导弹的 lock 在信号面板里就没源可接——雷达成了摆设。
+		# inputs aim（默认鼠标）/ muzzle（默认无）；outputs target / locked
+		# 与主表 core:r1_radar 的 wiring 逐字段一致（数据同源，主表改了跟着走）。
+		inputs.append_array([
+			{"id": "aim", "semantic": "aim_point", "shape": "point"},
+			{"id": "muzzle", "semantic": "muzzle_speed", "shape": "point",
+				"default": "none"},
+		])
+		var rw := ModuleDefsScript.raw_entry("core:r1_radar")
+		radar_outputs = ((rw.get("wiring", {}).get("outputs", []).duplicate(true))
+			if not rw.is_empty() else [])
+		if radar_outputs.is_empty():
+			radar_outputs = [
+				{"id": "target", "semantic": "aim_point", "shape": "point"},
+				{"id": "locked", "semantic": "fire", "shape": "level"},
+			]
 	if int(count.get(&"fuel", 0)) > 0:
 		# 油箱不是能力，是这块模块自己的存量（满出力可持续秒数）
 		sim["fuel_seconds"] = 18.0 * float(count[&"fuel"])
@@ -454,10 +473,12 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 	if not inputs.is_empty():
 		wiring["inputs"] = inputs
 	if not wiring.is_empty() or not abilities.is_empty():
-		wiring["outputs"] = [
+		var outs: Array = [
 			{"id": "damaged", "semantic": "damaged"},
 			{"id": "destroyed", "semantic": "destroyed"},
 		]
+		outs.append_array(radar_outputs)
+		wiring["outputs"] = outs
 
 	var entry := {
 		"id": ID_PREFIX + name,
