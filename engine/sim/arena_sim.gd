@@ -28,6 +28,7 @@ const NatureStackScript = preload("res://engine/sim/world/nature_stack.gd")
 const NatureBlockerScript = preload("res://engine/sim/world/nature_blocker.gd")
 const WallRegionScript = preload("res://engine/sim/world/wall_region.gd")
 const TerrainRulesScript = preload("res://engine/sim/rules/terrain_rules.gd")
+const PerceptionScript = preload("res://engine/sim/rules/perception.gd")
 const BakeServiceScript = preload("res://engine/sim/body/bake_service.gd")
 const PlayersScript = preload("res://engine/sim/input/players.gd")
 const LevelLoaderScript = preload("res://game/prefabs/level_loader.gd")
@@ -59,6 +60,11 @@ var ew_pulses: Array = []
 ## 地图面积（EW 第 5 条失锁阈值用：误差圆面积 ≥ 半张地图 → 视同看不见）。
 ## 默认 = 设计参考地图 2400×1800；loader 按实际关卡尺寸覆盖（L4 内容件）。
 var map_area: float = 2400.0 * 1800.0
+## 视野环初值缓存（2026-12-31 用户定案「雷达=视野×2，复用视野初值，不各自扫」）。
+## view 层黑幕环收割后回灌（vision_view.update），sim 侧雷达回波查表优先、
+## 单射线修正回落。没有 view 喂环的场合（headless 测试）恒为空档 → 全部回落
+## 真算，行为与旧版一致。
+var vision_ring = PerceptionScript.RingCache.new()
 ## 墙中心（loader 记账，感知/部署校验消费）。
 var _wall_centers: Array = []
 

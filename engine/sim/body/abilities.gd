@@ -1656,10 +1656,26 @@ class Radar extends ModuleAbility:
 			var asm = hit.assembly
 			if is_instance_valid(asm) and asm != body \
 					and not _echo_lost(body, module, hit):
+				# 雷达射程 = 视野半径 × 2（2026-12-31 用户定案）：超出射程不锁，
+				# 免得"锁上又立刻被射程判据解锁"来回抽搐。没有喂环的场合
+				# （headless 测试）不设限，行为与旧版一致。
+				var ring = _vision_ring_of(body)
+				var origin: Vector2 = body.global_transform * body.center_of_mass
+				if ring != null and ring.usable(origin):
+					var tp: Vector2 = asm.module_world_position(hit)
+					if origin.distance_to(tp) > ring.radius * 2.0:
+						_set_lock(module, null)
+						return true
 				_set_lock(module, hit)
 				return true
 		_set_lock(module, null)
 		return true
+
+	## 视野环初值缓存（view 回灌；headless/无 view 时 null → 不设限）
+	static func _vision_ring_of(body):
+		if body == null or body.sim == null or not is_instance_valid(body.sim):
+			return null
+		return body.sim.get("vision_ring")
 
 
 ## 位姿上报（W3）：核心把自己的位置与朝向暴露成两个 point 口。

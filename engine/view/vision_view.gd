@@ -53,6 +53,8 @@ var _task_us := 0.0
 ## 不能拿最新意图冒充——否则旧阴影会标在新眼位上，视觉错位。
 var _task_eye := Vector2.ZERO
 var _task_facing := Vector2.ZERO
+## 任务对应的环半径：结果必须配提交时的半径回灌（雷达射程 = 它 ×2）
+var _task_radius := 0.0
 
 
 func setup(host: Node2D, sim) -> void:
@@ -99,6 +101,11 @@ func update(delta: float, zoom: float) -> void:
 		fog.dirs = _task_result["dirs"]
 		fog.reach = _task_result["reach"]
 		fog.spans = _task_result["spans"]
+		# 视野环初值回灌 sim（2026-12-31 用户定案）：雷达回波的遮挡判定复用
+		# 这份黑幕环结果，不各自重扫。收割点本来就在主线程，回灌零成本。
+		if _sim != null and is_instance_valid(_sim) and _sim.get("vision_ring") != null:
+			_sim.vision_ring.feed(_task_eye, _task_radius,
+				_task_result["dirs"], _task_result["spans"])
 		# 节拍量的是后台耗时：算得快恢复 30Hz、慢则降到 15Hz——黑幕本身
 		# 不需要超频，节拍只影响跟随延迟与刷新密度。
 		_fog_div = 2 if _task_us < 2500.0 else (3 if _task_us < 4000.0 else 4)
@@ -128,6 +135,7 @@ func update(delta: float, zoom: float) -> void:
 func _submit_rings(eye: Vector2, facing: Vector2, car) -> void:
 	_task_eye = eye
 	_task_facing = facing
+	_task_radius = radius
 	_task_pending = true
 	_task_id = WorkerThreadPool.add_task(_rings_job.bind(
 		eye, facing, TerrainRulesScript.chassis_eye(car.chassis)))

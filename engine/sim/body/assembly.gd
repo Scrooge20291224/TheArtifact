@@ -1240,11 +1240,30 @@ func link_quality_to(other) -> float:
 func echo_at(target, from: Vector2, jam_resist: float) -> Dictionary:
 	var tp: Vector2 = target.global_transform * target.center_of_mass
 	var d := maxf(from.distance_to(tp), 1.0)
-	# 遮挡两档（§28.3，与链路刷新同一视线判据；两端按各自车高）。
+	# 视野环初值缓存（2026-12-31 用户定案「雷达=视野×2，复用视野初值，不各自
+	# 扫」）：没有 view 喂环的场合（headless 测试）get() 返回 null，全部回落
+	# 真算，行为与旧版一致。
+	var ring = null
+	if sim != null and is_instance_valid(sim):
+		ring = sim.get("vision_ring")
+	# 雷达射程 = 视野半径 × 2：超出即视同看不见（第 5 条失锁口径），
+	# 也给雷达一个清晰的射程语义并封顶远距回波成本。
+	if ring != null and ring.usable(from) and d > ring.radius * 2.0:
+		return {"r": 0.0, "lost": true}
+	# 遮挡两档（§28.3，与链路刷新同一视线判据；两端按各自车高）：
+	# **先查视野环初值**（黑幕环已算过"这个方向能看多远"，雷达不重扫）；
+	# 初值不置信（-1：未回灌/过期/眼位漂移/贴着可见边界）才回落单射线真算
+	# ——这就是"复用初值 + 修正"的那层修正。
 	var occ := SignalFieldScript.OCCLUSION_CLEAR
-	if nature != null and not VisibilityScript.los_ok(nature, from, tp,
-			TerrainRulesScript.chassis_eye(chassis),
-			TerrainRulesScript.chassis_eye(target.chassis)):
+	var verdict := -1
+	if ring != null:
+		verdict = ring.occlusion(from, tp)
+	if verdict < 0:
+		if nature != null and not VisibilityScript.los_ok(nature, from, tp,
+				TerrainRulesScript.chassis_eye(chassis),
+				TerrainRulesScript.chassis_eye(target.chassis)):
+			occ = SignalFieldScript.OCCLUSION_BLOCKED
+	elif verdict == 0:
 		occ = SignalFieldScript.OCCLUSION_BLOCKED
 	var aspect: float = (tp - from).angle() - target.rotation
 	var e := SignalFieldScript.detect_effect(

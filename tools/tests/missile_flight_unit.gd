@@ -80,6 +80,11 @@ func _ready() -> void:
 	_ok(carrier.launched_def != null, "M2 载体引用飞行态弹种（launched_def）")
 	_ok(carrier.launch_speed >= 40.0,
 		"M3 出膛装药 ≥ 零伤线（%.0f，无害析构不吃出生弹）" % carrier.launch_speed)
+	# 射程定案（2026-12-31 用户实测"射程太短"）：自毁引信 4s → 12s，
+	# 极限射程 ≈ 极速 900 × 12 ≈ 万级像素
+	var fly_def = ModuleDefs.get_module(&"core:m1_missile_fly")
+	var fuse_life: float = fly_def.projectile_lifetime if fly_def != null else 0.0
+	_ok(fuse_life >= 12.0, "M8 自毁引信寿命 ≥ 12s（射程定案，实测 %.0fs）" % fuse_life)
 
 	var world_xf: Transform2D = player.module_world_xform(missile_module)
 	var forward: Vector2 = world_xf.x.normalized()

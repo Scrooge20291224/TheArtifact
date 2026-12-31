@@ -182,3 +182,86 @@ func sees_point(from: Vector2, facing: Vector2, point: Vector2,
 		if dist > reach:
 			return false
 	return not line_blocked(from, point, eye_a, eye_b)
+
+
+## ---- 视野环初值缓存（2026-12-31 用户定案）----
+## 「雷达=视野但最远距离×2：先用视野算出一个初值，雷达直接复用这个初值做
+## 修正，不要雷达和视野分别扫描。」view 层黑幕环（后台线程解算、主线程收割）
+## 收割后 `feed()` 回灌 sim；sim 侧雷达回波的遮挡判定先查表（~0.1ms），
+## 只有初值不置信（未回灌 / 过期 / 眼位漂移 / 目标贴着可见边界）才回落
+## 单射线真算（修正路径）。
+## 线程安全：feed 与查询都发生在主线程（收割点 / 物理帧）；任务体只写自己的
+## 结果字典，收割前不碰缓存。
+class RingCache extends RefCounted:
+	## 回灌时的眼位 / 环半径 / 射线方向角表 / 逐射线可见区间表 / 物理帧号
+	var eye := Vector2.ZERO
+	var radius := 0.0
+	var _angs := PackedFloat32Array()
+	var spans: Array = []
+	var frame := -1
+
+	## 新鲜度：超过 6 个物理帧（100ms @60Hz）的环答案回落真算
+	const MAX_AGE_FRAMES := 6
+	## 眼位漂移超过这个距离就回落真算（阴影跟着旧眼位画会错位）
+	const MAX_EYE_DRIFT := 24.0
+	## 目标距离贴着可见区间边界这个范围内，初值不置信 → 回落真算（修正）
+	const EDGE_MARGIN := 48.0
+
+	func feed(p_eye: Vector2, p_radius: float,
+			p_dirs: PackedVector2Array, p_spans: Array) -> void:
+		eye = p_eye
+		radius = p_radius
+		spans = p_spans
+		frame = Engine.get_physics_frames()
+		# 方向角一次性烘焙：查询路径零三角函数（二分查最近射线）
+		_angs = PackedFloat32Array()
+		_angs.resize(p_dirs.size())
+		for i in p_dirs.size():
+			_angs[i] = p_dirs[i].angle()
+
+	## 缓存对 `from` 处发起的判定是否可用
+	func usable(from: Vector2) -> bool:
+		if radius <= 0.0 or _angs.is_empty() or spans.size() != _angs.size():
+			return false
+		if Engine.get_physics_frames() - frame > MAX_AGE_FRAMES:
+			return false
+		return eye.distance_to(from) <= MAX_EYE_DRIFT
+
+	## 遮挡初值：1 = 畅通 / 0 = 被挡 / -1 = 初值不置信（调用方回落真算）。
+	## 判据与黑幕同源：目标距离落在该方向的可见区间内 = 玩家看得见 = 雷达照得到。
+	## 角向不确定性也计入修正带：离最近射线越远、目标越远，横向误差越大
+	## （dist·sin(半步角) 量级），贴近边界一律回落真算。
+	func occlusion(from: Vector2, target: Vector2) -> int:
+		if not usable(from):
+			return -1
+		var d := target - eye
+		var dist := d.length()
+		if dist < 0.001 or dist > radius:
+			return -1
+		var s: PackedFloat32Array = spans[_nearest_idx(d.angle())]
+		var verdict := 0
+		var near_edge := INF
+		for j in range(0, s.size() - 1, 2):
+			var a := float(s[j])
+			var b := float(s[j + 1])
+			if dist >= a and dist <= b:
+				verdict = 1
+			near_edge = minf(near_edge, minf(absf(dist - a), absf(dist - b)))
+		if near_edge < maxf(EDGE_MARGIN, dist * 0.07):
+			return -1
+		return verdict
+
+	## 角度的环形最近射线（_angs 升序且都在 [-π, π]，二分后比较相邻两个）
+	func _nearest_idx(ang: float) -> int:
+		var lo := 0
+		var hi := _angs.size() - 1
+		while lo < hi:
+			var mid := (lo + hi) >> 1
+			if float(_angs[mid]) < ang:
+				lo = mid + 1
+			else:
+				hi = mid
+		var best := lo
+		if lo > 0 and absf(ang - float(_angs[lo - 1])) < absf(ang - float(_angs[lo])):
+			best = lo - 1
+		return best
