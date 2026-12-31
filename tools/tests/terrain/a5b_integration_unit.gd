@@ -33,6 +33,8 @@ func _ready() -> void:
 	_bake = BakeServiceScript.new(self)
 	_bake.bus = _bus
 	_bake.lifecycle = _life
+	# 冒烟同款工装：没有真地形也挂一张空的通行区表，弹体出膛判挡才有东西可读。
+	_bake.nature = NatureStack.new()
 	_life.bake_ref = weakref(_bake)
 	_combat = CombatServiceScript.new()
 	_combat.host = self
@@ -56,9 +58,9 @@ func _spawn_bullet(speed: float, armor := 30.0, explode_radius := 0.0, explode_d
 	var d = _bullet_def(armor, explode_radius, explode_dps, explode_lifetime, explode_impulse)
 	var spawned: Array = []
 	var cb := func(a): spawned.append(a)
+	# CONNECT_ONE_SHOT：emit 即自断，不能再手动 disconnect（否则报连接不存在）
 	_bus.assembly_spawned.connect(cb, CONNECT_ONE_SHOT)
 	_combat.spawn_bullet(Vector2.ZERO, Vector2.RIGHT, speed, d, TypesScript.Faction.PLAYER, null)
-	_bus.assembly_spawned.disconnect(cb)
 	return spawned[0] if spawned.size() == 1 else null
 
 

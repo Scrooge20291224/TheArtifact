@@ -243,7 +243,7 @@ func _v4_weapon_fire() -> void:
 		Vector2(40.0, 240.0), 10.0, 100.0, 60.0)
 	var hp0: float = wall.hp
 	var req := [0]
-	sim.bus.bullet_requested.connect(func(_p, _d, _s, _def, _f, _ig, _v, _z0, _z1, _ad): req[0] += 1)
+	sim.bus.bullet_requested.connect(func(_p, _d, _s, _def, _f, _ig, _v, _z0, _z1, _ad, _sc): req[0] += 1)
 	InputSourcesScript.mouse_fire_held = true
 	# 榴弹炮按 mouse_world 解仰角：必须用注入点，否则 view 层每帧用
 	# headless 死鼠标覆盖它，瞄准点落在炮管后方 → 按设计拒射。
@@ -253,16 +253,16 @@ func _v4_weapon_fire() -> void:
 	for i in 170:
 		player.mouse_world = player.global_position + fwd * 400.0
 		await get_tree().physics_frame
+		# 探测按**弹体装配体**语义（§29.12 发射打标）：单模块 + is_ballistic。
+		# 2026-12-31"一门炮一种弹"后玩家主弹随存档走，不再猜具体弹种 id。
 		for a in sim.assemblies:
-			if a != player and a.modules.size() == 1 \
-					and (String(a.modules[0].def.id) == "core:grenade" \
-						or String(a.modules[0].def.id) == "core:shell_grenade_flat"):
+			if a != player and a.is_ballistic and a.modules.size() == 1:
 				saw_bullet = true
 				break
 	InputSourcesScript.mouse_fire_held = false
 	InputSourcesScript.mouse_world_override = Vector2.INF
 	_ok(req[0] >= 1, "左键开火发出 bullet_requested（%d 次）" % req[0])
-	_ok(saw_bullet, "CombatService 烘焙出弹体装配体（core:grenade / shell_grenade_flat）")
+	_ok(saw_bullet, "CombatService 烘焙出弹体装配体（单模块 is_ballistic，§29.12 打标语义）")
 	# 2026-12-22 半自动炮上车：直射弹与榴弹联合火力常把靶墙直接打爆（墙 freed）。
 	# 墙被摧毁是比"扣血"更强的命中证据，两者都算通过。
 	_ok(not is_instance_valid(wall) or wall.hp < hp0,

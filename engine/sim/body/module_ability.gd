@@ -89,6 +89,14 @@ static func spin(r: Vector2, w: float) -> Vector2:
 ## 只有这一类会放行——它还在按自己核心的意志挣扎，正是"没被制服"的样子。
 var self_driven := false
 
+## 弹体白名单键（§29.3/§29.4，2026-12-31 阶段 4）：
+## 弹体装配体上只自动执行 `bullet_` 前缀能力——判据就是本键以 `bullet_` 开头。
+## 基类返回空 = 普通（载具侧）能力，弹体上不登记；阶段 5 起的 bullet_xxx
+## 能力类各自返回自己的键（&"bullet_homing" 等），同一键也是武器
+## `bullet_schedule` 引信装定表的查找键。空键在装定表里永远查不到 → delay 视为 0。
+func bullet_key() -> StringName:
+	return &""
+
 ## 每帧调用（已按模块活跃状态过滤）。
 func tick(_body, _module, _delta: float) -> void:
 	pass

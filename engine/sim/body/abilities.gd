@@ -771,6 +771,11 @@ class Weapon extends ModuleAbility:
 	## 缺省标准值直射 [-5, +10]（榴弹炮子类给 [10, 85]）。
 	var elev_min_deg := -5.0
 	var elev_max_deg := 10.0
+	## 引信装定表（§29.4，2026-12-31 阶段 4）：能力键 → delay 秒。
+	## 发射时随 `bullet_requested` 传给弹体，弹体上同名 bullet_ 能力到点才武装；
+	## 缺键 = 0（立即），显式 -1 = 不执行。控制权全在发射器——同一弹头从不同
+	## 炮打出可有不同装定，弹体要素库不自带时序。JSON 键同名直通。
+	var bullet_schedule := {}
 
 	func _init(p_def: ModuleDef = null, p_cooldown := 0.14, p_speed := 950.0) -> void:
 		bullet_def = p_def
@@ -902,7 +907,8 @@ class Weapon extends ModuleAbility:
 				faction,
 				body.fire_ignore(module),
 				0.0,
-				z0, z1, aim_dist
+				z0, z1, aim_dist,
+				bullet_schedule
 			)
 			# 后坐力 = 弹丸带走动量的反作用。弹丸质量与出膛速度就是它的动量，
 			# 这里在发射瞬间按同一份动量反向推回载具，所以后座量 = 冲量 / 载具质量，
@@ -1049,7 +1055,8 @@ class Howitzer extends Weapon:
 			# 榴弹的爆炸战斗部在直射时同样生效。
 			body.bus.bullet_requested.emit(muzzle, forward, bullet_speed, bdef,
 				faction, body.fire_ignore(_module), 0.0,
-				launch_z, TerrainRulesScript.height_at(nature, aim_point), dist)
+				launch_z, TerrainRulesScript.height_at(nature, aim_point), dist,
+				bullet_schedule)
 			body.add_impulse(-forward * bdef.mass * bullet_speed / maxf(recoil_buffer, 0.001), muzzle, "recoil")
 			return true
 		var v_h: float = bullet_speed * cos(theta)
@@ -1058,7 +1065,7 @@ class Howitzer extends Weapon:
 		# 后坐只用水平动量那一份：竖直那一份被地面/车体承担，不该额外推车。
 		# 瞄准剖面参数传 -1：曲射不走直射剖面，高度由抛物线自己积分。
 		body.bus.bullet_requested.emit(muzzle, forward, v_h, bdef, faction,
-			body.fire_ignore(_module), v_z, -1.0, -1.0, -1.0)
+			body.fire_ignore(_module), v_z, -1.0, -1.0, -1.0, bullet_schedule)
 		body.add_impulse(-forward * bdef.mass * v_h / maxf(recoil_buffer, 0.001), muzzle, "recoil")
 		return true
 
@@ -2112,6 +2119,8 @@ class HingeArm extends ModuleAbility:
 ## def 共享，两座同 def 炮塔各管各的锁与冷却，VisionAI 也是逐模块塞目标。
 class TurretAI extends ModuleAbility:
 	var bullet_def: ModuleDef
+	## 引信装定表（§29.4）：与 Weapon.bullet_schedule 同语义，发射时随信号传给弹体。
+	var bullet_schedule := {}
 	var range_max := 900.0
 	var fire_interval := 0.9
 	var aim_tolerance_deg := 4.0
@@ -2507,7 +2516,7 @@ class TurretAI extends ModuleAbility:
 				#（信号 10 参必须齐——参数不齐 Godot 运行时报错，弹出不了膛）。
 				body.bus.bullet_requested.emit(
 					muzzle, dir, v_h, shot_def, bullet_faction, body.fire_ignore(module),
-					v_z, -1.0, -1.0, -1.0
+					v_z, -1.0, -1.0, -1.0, bullet_schedule
 				)
 				return
 		dir = dir.rotated(deg_to_rad(randf_range(-spread_deg, spread_deg)))
@@ -2539,7 +2548,7 @@ class TurretAI extends ModuleAbility:
 		var v_h: float = shot_vh(bullet_speed, z0, z1, aim_dist)
 		body.bus.bullet_requested.emit(
 			muzzle, dir, v_h, shot_def, bullet_faction, body.fire_ignore(module),
-			0.0, z0, z1, aim_dist
+			0.0, z0, z1, aim_dist, bullet_schedule
 		)
 
 

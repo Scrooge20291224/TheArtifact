@@ -2542,7 +2542,8 @@ func _captured_gun_step(delta: float) -> void:
 				var d2: Vector2 = dir.rotated(deg_to_rad(off))
 				# 豁免谁由**控制权**决定，不看固定写死的值（见 `_bullet_ignored`）
 				sim.bus.bullet_requested.emit(muzzle + d2 * (pellet_gap * float(i)), d2, w.bullet_speed,
-					bdef2, my_core.faction, _bullet_ignored(m, a, my_core), 0.0)
+					bdef2, my_core.faction, _bullet_ignored(m, a, my_core), 0.0,
+					-1.0, -1.0, -1.0, w.bullet_schedule)
 			m.set_state(&"captured_gun_cd", w.cooldown)
 			a.mark_noise()
 

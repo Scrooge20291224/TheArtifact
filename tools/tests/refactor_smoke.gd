@@ -13,6 +13,7 @@ extends Node2D
 ##   D 无线     —— bank_size（S8/S10）
 ##   E 锻造链   —— build_entry → _build 落位、raw_entry 统一清单（S11）
 ##   F 俯仰基线 —— howitzer 现状读数（S1 后此处加区间断言）
+##   G 白名单引信 —— 弹体 bullet_ 白名单闸 + 武器 bullet_schedule 引信装定（S4）
 
 const BakeServiceScript = preload("res://engine/sim/body/bake_service.gd")
 const LifecycleScript = preload("res://engine/sim/rules/lifecycle_service.gd")
@@ -21,6 +22,7 @@ const DemoDefs = preload("res://game/prefabs/demo_defs.gd")
 const ModuleDefs = preload("res://game/prefabs/module_defs.gd")
 const ForgeRules = preload("res://game/prefabs/forge_rules.gd")
 const AbilitiesScript = preload("res://engine/sim/body/abilities.gd")
+const CombatServiceScript = preload("res://engine/sim/rules/combat_service.gd")
 
 var _pass := 0
 var _fail := 0
@@ -34,10 +36,14 @@ func _ready() -> void:
 	_bake = BakeServiceScript.new(self)
 	_bake.bus = _bus
 	_bake.lifecycle = life
+	# 冒烟没有真地形：挂一个空的 NatureStack（pass_regions = 空表），
+	# spawn_bullet 出膛的弹体地形判挡才有东西可读。
+	_bake.nature = NatureStack.new()
 	life.bake_ref = weakref(_bake)
 
 	_t_vehicles()
 	_t_ballistic()
+	_t_fuse()
 	_t_impact()
 	_t_wireless()
 	_t_forge()
@@ -124,6 +130,93 @@ func _t_ballistic() -> void:
 	var th := ModuleDefs.get_module(&"core:thunderclap")
 	if th != null and not th.abilities.is_empty():
 		_ok(th.abilities[0] is AbilitiesScript.Laser, "B11 thunderclap 激光能力落位")
+
+
+# ------------------------------------------------------------- G 白名单与引信（S4）
+
+## 测试探针：bullet_ 前缀能力。被武装后每 tick 自增模块状态。
+class _ProbeBullet extends ModuleAbility:
+	func bullet_key() -> StringName:
+		return &"bullet_probe"
+	func tick(_body, module, _delta: float) -> void:
+		module.set_state(&"probe_ticks",
+			float(module.get_state(&"probe_ticks", 0.0)) + 1.0)
+
+
+func _probe_def() -> ModuleDef:
+	# 一个 def 同时带 bullet_ 能力（探针）与普通载具侧能力（Hacker）
+	var d := ModuleDef.new()
+	d.id = &"smoke:probe_bullet"
+	d.material = ModuleDef.MAT_FRAME
+	d.polygon = ModuleDef.make_rect(8.0, 8.0)
+	d.mass = 0.1
+	d.hp = 1.0
+	d.abilities.append(_ProbeBullet.new())
+	d.abilities.append(AbilitiesScript.Hacker.new())
+	return d
+
+
+func _t_fuse() -> void:
+	print("[smoke] -- G 弹体白名单与引信 --")
+	var d := _probe_def()
+	# G1/G2 白名单闸（§29.3）：弹体上只登记 bullet_ 前缀能力
+	var b = _spawn([{"def": d, "faction": Types.Faction.HOSTILE, "launch": true}])
+	if b != null:
+		_ok(b.is_ballistic, "G1 launch 打标 → is_ballistic")
+		var n_bullet := 0
+		var n_other := 0
+		for e in b.abilities:
+			if String(e["ability"].bullet_key()).begins_with("bullet_"):
+				n_bullet += 1
+			else:
+				n_other += 1
+		_ok(n_bullet == 1 and n_other == 0,
+			"G2 白名单闸：弹体只登记 bullet_ 能力（bullet=%d other=%d）" % [n_bullet, n_other])
+		# G3 装定缺省：无装定 = 全部立即武装（与旧行为一致）
+		_ok(b.fuse_armed(&"bullet_probe"),
+			"G3 缺省装定 → 立即武装（delay 0 缺省语义）")
+		b.free()
+	# 同一 def 不打 launch：普通模块语义，能力全登记（白名单不适用）
+	var stock = _spawn([{"def": d, "faction": Types.Faction.HOSTILE}])
+	if stock != null:
+		_ok(stock.abilities.size() == d.abilities.size(),
+			"G4 未发射同件 = 普通模块，能力全登记（%d/%d）"
+				% [stock.abilities.size(), d.abilities.size()])
+		stock.free()
+	# G5 引信三态（§29.4）：装定表语义的唯一出处 fuse_armed
+	var b2 = _spawn([{"def": d, "faction": Types.Faction.HOSTILE, "launch": true}])
+	if b2 != null:
+		b2.bullet_schedule = {"bullet_probe": 999.0, "bullet_never": -1.0}
+		_ok(not b2.fuse_armed(&"bullet_probe"),
+			"G5a delay 未到 → 惯性飞行（999s 装定，age=0 不武装）")
+		b2._age = 1000.0
+		_ok(b2.fuse_armed(&"bullet_probe"), "G5b 到点武装（age ≥ delay）")
+		b2.bullet_schedule = {"bullet_probe": -1.0}
+		_ok(not b2.fuse_armed(&"bullet_probe"), "G5c 显式 -1 → 永不执行")
+		b2.free()
+	# G6 装定随发射落位：spawn_bullet 把 schedule 复制进弹体
+	var combat = CombatServiceScript.new()
+	combat.host = self
+	combat.bake = _bake
+	combat.bus = _bus
+	var caught := [null]
+	var cb := func(asm): caught[0] = asm
+	_bus.assembly_spawned.connect(cb)
+	combat.spawn_bullet(Vector2.ZERO, Vector2.RIGHT, 500.0, DemoDefs.bullet(),
+		Types.Faction.HOSTILE, null, 0.0, -1.0, -1.0, -1.0,
+		{"bullet_probe": 0.5, "bullet_other": -1.0})
+	_bus.assembly_spawned.disconnect(cb)
+	var shot = caught[0]
+	if shot != null:
+		_ok(shot.is_ballistic
+			and shot.bullet_schedule.get("bullet_probe", -7.0) == 0.5
+			and shot.bullet_schedule.get("bullet_other", 7.0) == -1.0,
+			"G6 装定随发射落位（发射器表复制进弹体）")
+		_ok(shot.fuse_armed(&"bullet_probe") == false and shot._age < 0.5,
+			"G7 装定生效：age=0 < 0.5 → 未武装")
+		shot.free()
+	else:
+		_ok(false, "G6 spawn_bullet 未产出弹体")
 
 
 # ------------------------------------------------------------- C 撞击结算

@@ -22,7 +22,8 @@ func spawn_bullet(
 	v_altitude := 0.0,
 	aim_z0 := -1.0,
 	aim_z1 := -1.0,
-	aim_dist := -1.0
+	aim_dist := -1.0,
+	schedule := {}
 ) -> void:
 	if bake == null:
 		return
@@ -37,6 +38,9 @@ func spawn_bullet(
 	}])
 	if asm == null:
 		return
+	# 引信装定（§29.4）：发射器的装定表复制进弹体——同一弹头从不同炮打出
+	# 可有不同引信。弹体上 bullet_ 能力按它武装（缺键 0，-1 永不执行）。
+	asm.bullet_schedule = schedule.duplicate()
 	# ignored 可以是装配体（普通武器，己方 = 本车控制核心），
 	# 也可以是 {body, core}（被夺的炮：枪在敌车上，己方却是玩家的核心）。
 	var owner_body = null
@@ -102,6 +106,6 @@ func spawn_bullet(
 
 ## 武器能力的广播入口：总线上收到"要开火"就生成子弹。
 func on_bullet_request(pos, dir, speed, def, faction, ignored, v_altitude,
-		aim_z0 := -1.0, aim_z1 := -1.0, aim_dist := -1.0) -> void:
+		aim_z0 := -1.0, aim_z1 := -1.0, aim_dist := -1.0, schedule := {}) -> void:
 	spawn_bullet(pos, dir, speed, def, faction, ignored, v_altitude,
-		aim_z0, aim_z1, aim_dist)
+		aim_z0, aim_z1, aim_dist, schedule)

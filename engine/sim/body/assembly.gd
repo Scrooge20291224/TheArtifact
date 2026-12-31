@@ -533,6 +533,20 @@ var crush_cooldown := {}
 ## 抛射体：整块由"靠初速飞行的模块"构成（子弹、炮弹）。
 ## 它同样是 Artifact，只是不吃抓地摩擦，并多了跳弹/穿透/寿命这些飞行规则。
 var is_ballistic := false
+## 引信装定表（§29.4，2026-12-31 阶段 4）：能力键 → delay 秒，发射器在
+## spawn 时复制进来。弹体上 bullet_ 能力按它武装——缺键 0 = 立即，
+## 显式 -1 = 永不执行；到点前完全惯性飞行。普通装配体恒为空。
+var bullet_schedule := {}
+
+
+## 引信武装判定（§29.4）：能力键对应的那份装定到点了没有。tick 循环与
+## 测试共用这一个出处——普通装配体恒武装；弹体上缺键 = 0（立即），
+## 显式 -1 = 永不，delay 未满 = 完全惯性飞行。
+func fuse_armed(key: StringName) -> bool:
+	if not is_ballistic:
+		return true
+	var d: float = float(bullet_schedule.get(key, 0.0))
+	return d >= 0.0 and _age >= d
 ## 抛射体的"己方"判据：这一发子弹不伤**写入者是 ignore_core** 的模块。
 ## 不豁免整块刚体——强制对接后敌我同体，整块豁免会让焊上来的东西变成无敌。
 var ignore_core = null
@@ -708,24 +722,36 @@ func _rebuild_abilities(com: Vector2) -> void:
 		# 推进器与武器、被动一律不登记。放行的只有"自带动力源"的能力——
 		# 它还在按自己核心的意志挣扎，这正是"没被制服"和"已制服"的区别。
 		var mine: bool = owns_module(m)
+		# **弹体白名单闸**（§29.3，2026-12-31 阶段 4）：弹体装配体上只自动执行
+		# `bullet_` 前缀能力（bullet_key() 以 bullet_ 开头），非前缀一律不登记
+		# ——过去靠"弹体没核、没人接输入"的巧合，现在是机制。推进器同理：
+		# 弹体的动力要素将来由 bullet_rocket 表达，不认 thrusters 规格。
+		# 普通载具不受影响（is_ballistic 恒 false）。
+		var bullet_whitelist: bool = is_ballistic
 		# 推进器：模块带 specs 就登记一个 Thruster 能力（缓存在 def 上，避免每次重烘新建）
 		# **按写入者登记**，不按"本刚体自己的核心"：被夺到别人树上的模块照样出力，
 		# 力加在它所在的刚体上（物理），驱动量取写入者那一侧的帧（逻辑）。
 		# 没有写入者的游离件仍然不登记——没有主人就没有油门。
-		if not m.def.thrusters.is_empty() and (mine or signal_source(m) != null):
+		# 弹体不登记（白名单闸见上）。
+		if not m.def.thrusters.is_empty() and not bullet_whitelist \
+				and (mine or signal_source(m) != null):
 			if m.def._thruster_ability == null:
 				var ta := Abilities.Thruster.new()
 				ta.specs = m.def.thrusters
 				m.def._thruster_ability = ta
 			abilities.append({"ability": m.def._thruster_ability, "module": m})
 		for a in m.def.abilities:
+			# 弹体白名单（§29.3）：非 bullet_ 前缀能力在弹体上不登记。
+			if bullet_whitelist and not String(a.bullet_key()).begins_with("bullet_"):
+				continue
 			if not mine and not a.self_driven:
 				continue
 			abilities.append({"ability": a, "module": m})
 		# 船体墙的 Contain 代理（§25.11 ④）：登记的是**被装那件自己的能力**，
 		# 能力求值时拿到它自己（位姿已同步到宿主）。被装件不进 modules，
 		# 所以这里不登记它就等于"槽位装了炮却不响"。
-		if mine:
+		# 弹体同样不吃代理（白名单闸）。
+		if mine and not bullet_whitelist:
 			for e in m.proxy_abilities():
 				abilities.append(e)
 
@@ -3633,6 +3659,12 @@ func step_physics(delta: float) -> void:
 			continue
 		# 弹体在 structural_live 里直接放行（大炮逻辑），这里只管"游离体"。
 		if not structural_live(e["module"]):
+			continue
+		# 引信武装时刻（§29.4，2026-12-31 阶段 4）：弹体上的 bullet_ 能力按
+		# 发射器装定到点才 tick——语义全在 fuse_armed（缺键 0 = 立即、-1 =
+		# 永不执行、未到点 = 完全惯性飞行）。只挡自动执行（tick）；
+		# 触发/点击派发弹体上本就没有入口（白名单闸已挡非 bullet 能力）。
+		if not fuse_armed(e["ability"].bullet_key()):
 			continue
 		e["ability"].tick(self, e["module"], delta)
 	if _prof_on: _prof_seg("08_abilities", _pt); _pt = Time.get_ticks_usec()

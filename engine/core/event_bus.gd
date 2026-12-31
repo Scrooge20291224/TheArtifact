@@ -19,8 +19,11 @@ signal assembly_spawned(assembly)
 ## aim_z0 = 发射车中心高度、aim_z1 = 瞄准点高度（对地 = 瞄准点地表高，
 ## 对空 = Types.H_SKY）、aim_dist = 发射点 → 瞄准点的水平距离。
 ## 负值 = 未指定（测试直发弹体），弹体回落为"从出膛点平飞"。
+## schedule 是**引信装定表**（§29.4，2026-12-31 阶段 4）：能力键 → delay 秒，
+## 武器发射时把自己 bullet_schedule 的引用传过来，弹体上同名 bullet_ 能力
+## 到点才武装（缺键 0 = 立即，-1 = 不执行）。空字典 = 全部立即。
 signal bullet_requested(pos, dir, speed, def, faction, ignored, v_altitude,
-	aim_z0, aim_z1, aim_dist)
+	aim_z0, aim_z1, aim_dist, schedule)
 ## 富尔顿回收结算完成（`Abilities.Fulton`）：`result` 是 `FultonRules.resolve()` 的返回值。
 ## 广播而不是直接写账本，理由与 `bullet_requested` 相同——引擎不认识"舰队账本"，
 ## 归属/入库由接收方（`engine/strategy/fleet.gd`）走同一条路。
