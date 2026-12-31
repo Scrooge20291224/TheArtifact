@@ -25,6 +25,9 @@ var _pass := 0
 var _fail := 0
 var _bake = null
 var combat = null
+# CombatService.host 指向本节点；游戏里它是 ArenaSim（有 nature 字段），
+# 探针同构补一份（与 _bake.nature 同一实例），spawn_bullet 的剖面覆盖才生效。
+var nature = null
 
 
 func _ready() -> void:
@@ -36,6 +39,7 @@ func _ready() -> void:
 	_bake.lifecycle = life
 	# 没有真地形：挂空 NatureStack（pass_regions = 空表），出膛判挡才有东西可读
 	_bake.nature = NatureStack.new()
+	nature = _bake.nature
 	life.bake_ref = weakref(_bake)
 	# 出膛协议入口（与游戏同一套：出生宽限 / 发射高度 / 直射剖面 / prime_motion）
 	combat = CombatServiceScript.new()
@@ -160,6 +164,79 @@ func _ready() -> void:
 		"M10 抛射段纯惯性（0.4s 时速度 %.0f ≈ 出膛 %.0f，未提前点火）" % [coast_v, v0])
 	_ok(enemy_hurt or (dist1 != INF and dist1 < 100.0),
 		"M7 命中目标或抵近（敌车受伤=%s 末距=%.0f）" % [str(enemy_hurt), dist1])
+
+	# ---- 场景二：导弹炮（2026-12-31 用户需求：连发测试工具，不走解除对接）----
+	var gun_def = ModuleDefs.get_module(&"core:m2_missile_gun")
+	_ok(gun_def != null, "G0 导弹炮模块 core:m2_missile_gun 存在")
+	if gun_def == null:
+		_finish()
+		return
+	var gun_body = _bake.spawn_component([
+		{"def": DemoDefs.boarder_core(), "faction": Types.Faction.PLAYER},
+		{"def": gun_def, "faction": Types.Faction.PLAYER},
+		{"def": ModuleDefs.get_module(&"core:r1_radar"), "faction": Types.Faction.PLAYER},
+	])
+	if gun_body == null:
+		_ok(false, "G0a 导弹炮车 spawn 失败")
+		_finish()
+		return
+	gun_body.global_position = Vector2(-200, 0)
+	var gun_module = null
+	var radar_module = null
+	for m in gun_body.modules:
+		if ModuleAbility.first_of(m.def, AbilitiesScript.Weapon) != null:
+			gun_module = m
+		if ModuleAbility.first_of(m.def, AbilitiesScript.Radar) != null:
+			radar_module = m
+	_ok(gun_module != null and radar_module != null, "G1 炮车上有武器模块和雷达模块")
+	if gun_module == null or radar_module == null:
+		_finish()
+		return
+
+	# G2 没接线：照常开火，弹体不追踪（直飞哑弹）
+	var fly_def2 = ModuleDefs.get_module(&"core:m1_missile_fly")
+	var shot_dumb = combat.spawn_bullet(Vector2(-160, 0), Vector2.RIGHT, 400.0,
+		fly_def2, Types.Faction.PLAYER, gun_body, 0.0, 20.0, 20.0, 400.0, {}, gun_module)
+	_ok(shot_dumb != null and shot_dumb.modules[0].get_state(&"homing_target", null) == null,
+		"G2 没接线：导弹炮照常出膛，弹体不带追踪目标（直飞）")
+
+	# G3 接线 + 雷达锁定：出膛就装定目标，剖面改指向目标
+	var enemy2 = _bake.spawn_component([
+		{"def": DemoDefs.boarder_core(), "faction": Types.Faction.HOSTILE}])
+	if enemy2 == null:
+		_ok(false, "G3a 敌车 spawn 失败")
+		_finish()
+		return
+	enemy2.global_position = Vector2(200, 0)
+	radar_module.set_state(&"radar_lock", enemy2.modules[0])
+	gun_body.signal_overrides[gun_body._override_key(gun_module, &"lock")] = {"module": radar_module}
+	var shot_guided = combat.spawn_bullet(Vector2(-160, 0), Vector2.UP, 400.0,
+		fly_def2, Types.Faction.PLAYER, gun_body, 0.0, 20.0, 20.0, 400.0, {}, gun_module)
+	_ok(shot_guided != null
+		and shot_guided.modules[0].get_state(&"homing_target", null) == enemy2.modules[0],
+		"G3 接线+雷达锁：出膛装定锁定目标（朝上打也会拐向目标）")
+	var tasm = enemy2
+	var tpos: Vector2 = tasm.module_world_position(enemy2.modules[0])
+	_ok(absf(shot_guided.aim_dist - maxf(Vector2(-160, 0).distance_to(tpos), 60.0)) < 1.0,
+		"G4 剖面改指向锁定目标（aim_dist %.0f）" % shot_guided.aim_dist)
+
+	# G5 tick 3 秒：拐弯命中（发射方向朝上 = 纯拐弯考核）
+	var enemy_hp2: float = enemy2.modules[0].hp
+	var hit := false
+	for i in 180:
+		await get_tree().physics_frame
+		if is_instance_valid(shot_guided) and shot_guided.is_inside_tree():
+			shot_guided.step_physics(1.0 / 60.0)
+		if is_instance_valid(gun_body) and gun_body.is_inside_tree():
+			gun_body.step_physics(1.0 / 60.0)
+		if is_instance_valid(enemy2) and enemy2.is_inside_tree():
+			enemy2.step_physics(1.0 / 60.0)
+		if (not is_instance_valid(enemy2)) or enemy2.modules.is_empty() \
+				or enemy2.modules[0].hp < enemy_hp2 - 0.5:
+			hit = true
+			break
+	_ok(hit, "G5 朝上发射拐弯命中敌车（敌车 HP %.1f → %.1f）" % [enemy_hp2,
+		enemy2.modules[0].hp if is_instance_valid(enemy2) and not enemy2.modules.is_empty() else -1.0])
 	_finish()
 
 

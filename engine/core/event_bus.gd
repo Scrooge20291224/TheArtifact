@@ -22,8 +22,11 @@ signal assembly_spawned(assembly)
 ## schedule 是**引信装定表**（§29.4，2026-12-31 阶段 4）：能力键 → delay 秒，
 ## 武器发射时把自己 bullet_schedule 的引用传过来，弹体上同名 bullet_ 能力
 ## 到点才武装（缺键 0 = 立即，-1 = 不执行）。空字典 = 全部立即。
+## launcher 是**发射方模块**（导弹炮，2026-12-31）：出膛后读它的 lock 接线
+## 把锁定目标装定进制导弹弹体——没接线的导弹炮照样能开火，只是直飞不追踪。
+## 其余发射点传 null（无装定语义）。
 signal bullet_requested(pos, dir, speed, def, faction, ignored, v_altitude,
-	aim_z0, aim_z1, aim_dist, schedule)
+	aim_z0, aim_z1, aim_dist, schedule, launcher)
 ## 富尔顿回收结算完成（`Abilities.Fulton`）：`result` 是 `FultonRules.resolve()` 的返回值。
 ## 广播而不是直接写账本，理由与 `bullet_requested` 相同——引擎不认识"舰队账本"，
 ## 归属/入库由接收方（`engine/strategy/fleet.gd`）走同一条路。

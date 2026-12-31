@@ -66,6 +66,7 @@ const WEAPON_PRESETS: Array[String] = [
 	"core:faker",            # Faker 小臼炮（Howitzer 抛射）
 	"core:carlos",           # Carlos 84mm 无后坐力炮（派对客车）
 	"core:chem_turret",      # 化学迫击炮塔（树屋，TurretAI lob 毒云）
+	"core:m2_missile_gun",   # 导弹炮（连发导弹测试工具，lock 接雷达拐弯）
 ]
 
 ## 导弹预设（2026-12-31 用户需求：锻造间出导弹圆，玩家能自己装导弹测试）。

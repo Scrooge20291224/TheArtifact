@@ -5120,6 +5120,69 @@
      }
     ]
    }
+  },
+  {
+   "id": "core:m2_missile_gun",
+   "label": "导弹炮",
+   "material": "weapon",
+   "comment": "M-2 导弹炮（2026-12-31 用户需求：连发测试工具）：普通武器开火路径发射 core:m1_missile_fly 导弹弹体，不用解除对接就能连发。lock 输入接雷达 target 即出膛拐向锁定目标；没接线也能开火，只是直飞不追踪。用于试射程/试发射位（墙后抛射拐弯）——定案见 DESIGN 29.20：普通导弹走发射器，解除对接留给重型消耗弹。",
+   "draw": {
+    "polygon": [
+     [
+      -18,
+      -12
+     ],
+     [
+      18,
+      -12
+     ],
+     [
+      18,
+      12
+     ],
+     [
+      -18,
+      12
+     ]
+    ],
+    "color": [
+     1.0,
+     0.45,
+     0.2
+    ]
+   },
+   "sim": {
+    "mass": 2.0,
+    "armor": 10.0,
+    "hp": 30.0,
+    "abilities": [
+     {
+      "type": "weapon",
+      "bullet": "core:m1_missile_fly",
+      "cooldown": 1.0,
+      "bullet_speed": 400.0,
+      "spread_deg": 0.0,
+      "muzzle_offset": [
+       26,
+       0
+      ]
+     }
+    ]
+   },
+   "wiring": {
+    "inputs": [
+     {
+      "id": "trigger",
+      "semantic": "fire"
+     },
+     {
+      "id": "lock",
+      "semantic": "aim_point",
+      "shape": "point",
+      "default": "none"
+     }
+    ]
+   }
   }
  ]
 }

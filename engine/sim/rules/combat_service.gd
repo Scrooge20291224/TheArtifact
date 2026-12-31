@@ -23,7 +23,8 @@ func spawn_bullet(
 	aim_z0 := -1.0,
 	aim_z1 := -1.0,
 	aim_dist := -1.0,
-	schedule := {}
+	schedule := {},
+	launcher = null
 ) -> Variant:
 	if bake == null:
 		return null
@@ -100,6 +101,38 @@ func spawn_bullet(
 		# C6 曲射规则（DESIGN §898）：altitude 是**绝对高度**，出膛起点已在
 		# prime_motion 里统一取发射车中心高度（无发射车回落炮口地表）。
 		asm.v_altitude = v_altitude
+	# 制导弹装定（2026-12-31 导弹炮）：发射方模块的 lock 接线里有锁定目标，
+	# 就把它写进弹体模块状态——导弹炮（普通武器开火路径）与解除对接齐射
+	# 同一套语义：没接线照常开火（直飞不追踪），接了线出膛就拐向锁定目标。
+	# 追踪参数从弹种自己的 Homing 能力取（与解除对接路径"参数各归弹种"一致）。
+	if launcher != null and is_instance_valid(launcher):
+		var lbody = launcher.assembly \
+			if launcher.get("assembly") != null and is_instance_valid(launcher.get("assembly")) else null
+		if lbody != null and lbody.has_method("lock_target"):
+			var lt = lbody.lock_target(launcher, &"lock")
+			var hom = null
+			for ab in def.abilities:
+				if ab.has_method("bullet_key") and ab.bullet_key() == &"bullet_homing":
+					hom = ab
+					break
+			if hom != null:
+				var smod = asm.modules[0] if not asm.modules.is_empty() else null
+				if smod != null:
+					smod.set_state(&"homing_accel", hom.accel)
+					smod.set_state(&"homing_vmax", hom.max_speed)
+					smod.set_state(&"homing_turn", hom.turn_rate)
+					if lt != null and is_instance_valid(lt):
+						smod.set_state(&"homing_target", lt)
+						# 剖面改指向锁定目标（与解除对接同一套：z1 = 目标地表，
+						# aim_dist = 到目标距离）——弹拐向敌人的同时高度也降回
+						# 命中区间，不再沿炮管剖面从车顶掠过。
+						var nat = host.get("nature") if host != null else null
+						if nat != null:
+							var tasm = lt.get("assembly")
+							if tasm != null and is_instance_valid(tasm):
+								var tpos: Vector2 = tasm.module_world_position(lt)
+								asm.aim_z1 = TerrainRules.height_at(nat, tpos)
+								asm.aim_dist = maxf(pos.distance_to(tpos), 60.0)
 	if bus != null:
 		bus.assembly_spawned.emit(asm)
 	# 返回弹体引用：特殊弹种（制导导弹）发射后还要往弹体模块状态里写
@@ -109,6 +142,7 @@ func spawn_bullet(
 
 ## 武器能力的广播入口：总线上收到"要开火"就生成子弹。
 func on_bullet_request(pos, dir, speed, def, faction, ignored, v_altitude,
-		aim_z0 := -1.0, aim_z1 := -1.0, aim_dist := -1.0, schedule := {}) -> void:
+		aim_z0 := -1.0, aim_z1 := -1.0, aim_dist := -1.0, schedule := {},
+		launcher = null) -> void:
 	spawn_bullet(pos, dir, speed, def, faction, ignored, v_altitude,
-		aim_z0, aim_z1, aim_dist, schedule)
+		aim_z0, aim_z1, aim_dist, schedule, launcher)

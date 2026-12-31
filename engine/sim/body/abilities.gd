@@ -923,7 +923,8 @@ class Weapon extends ModuleAbility:
 				body.fire_ignore(module),
 				0.0,
 				z0, z1, aim_dist,
-				bullet_schedule
+				bullet_schedule,
+				module
 			)
 			# 后坐力 = 弹丸带走动量的反作用。弹丸质量与出膛速度就是它的动量，
 			# 这里在发射瞬间按同一份动量反向推回载具，所以后座量 = 冲量 / 载具质量，
@@ -1071,7 +1072,7 @@ class Howitzer extends Weapon:
 			body.bus.bullet_requested.emit(muzzle, forward, bullet_speed, bdef,
 				faction, body.fire_ignore(_module), 0.0,
 				launch_z, TerrainRulesScript.height_at(nature, aim_point), dist,
-				bullet_schedule)
+				bullet_schedule, _module)
 			body.add_impulse(-forward * bdef.mass * bullet_speed / maxf(recoil_buffer, 0.001), muzzle, "recoil")
 			return true
 		var v_h: float = bullet_speed * cos(theta)
@@ -1080,7 +1081,7 @@ class Howitzer extends Weapon:
 		# 后坐只用水平动量那一份：竖直那一份被地面/车体承担，不该额外推车。
 		# 瞄准剖面参数传 -1：曲射不走直射剖面，高度由抛物线自己积分。
 		body.bus.bullet_requested.emit(muzzle, forward, v_h, bdef, faction,
-			body.fire_ignore(_module), v_z, -1.0, -1.0, -1.0, bullet_schedule)
+			body.fire_ignore(_module), v_z, -1.0, -1.0, -1.0, bullet_schedule, _module)
 		body.add_impulse(-forward * bdef.mass * v_h / maxf(recoil_buffer, 0.001), muzzle, "recoil")
 		return true
 
@@ -1761,6 +1762,15 @@ class Homing extends ModuleAbility:
 			var want: Vector2 = (tp - body.global_position).normalized()
 			var max_turn := float(module.get_state(&"homing_turn", turn_rate)) * delta
 			dir = dir.rotated(clampf(angle_difference(dir.angle(), want.angle()), -max_turn, max_turn))
+			# 高度剖面跟锁定目标走（2026-12-31 导弹炮实测踩坑）：直射剖面是
+			# "斜率×速度"对时间积分，拐弯路径长度 ≠ 出膛时的直线距离——朝上
+			# 打再拐回来，剖面按老斜率提前触地自毁。每帧重定基：起点 = 当前
+			# 高度、终点 = 目标地表、距离 = 当前距离，高度始终向目标收敛，
+			# 到达时恰好落地命中。与解除对接/导弹炮同一套语义。
+			if body.nature != null and body.aim_z0 >= 0.0:
+				body.aim_z0 = body.altitude
+				body.aim_z1 = TerrainRulesScript.height_at(body.nature, tp)
+				body.aim_dist = maxf(body.global_position.distance_to(tp), 60.0)
 		speed = minf(speed + float(module.get_state(&"homing_accel", accel)) * delta,
 			float(module.get_state(&"homing_vmax", max_speed)))
 		body.linear_velocity = dir * speed
@@ -2636,7 +2646,7 @@ class TurretAI extends ModuleAbility:
 				#（信号 10 参必须齐——参数不齐 Godot 运行时报错，弹出不了膛）。
 				body.bus.bullet_requested.emit(
 					muzzle, dir, v_h, shot_def, bullet_faction, body.fire_ignore(module),
-					v_z, -1.0, -1.0, -1.0, bullet_schedule
+					v_z, -1.0, -1.0, -1.0, bullet_schedule, null
 				)
 				return
 		dir = dir.rotated(deg_to_rad(randf_range(-spread_deg, spread_deg)))
@@ -2668,7 +2678,7 @@ class TurretAI extends ModuleAbility:
 		var v_h: float = shot_vh(bullet_speed, z0, z1, aim_dist)
 		body.bus.bullet_requested.emit(
 			muzzle, dir, v_h, shot_def, bullet_faction, body.fire_ignore(module),
-			0.0, z0, z1, aim_dist, bullet_schedule
+			0.0, z0, z1, aim_dist, bullet_schedule, null
 		)
 
 
