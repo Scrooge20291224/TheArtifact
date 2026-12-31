@@ -45,11 +45,14 @@ func _ready() -> void:
 	# 曾返回异常大值，会让榴弹首帧 altitude 直接击穿地面引爆
 	var dt := 1.0 / 60.0
 
-	# 0) 数据口径：直射弹有阻力无寿命，榴弹真空
-	_ok(shell.air_drag > 0.0 and shell.projectile_lifetime == 0.0,
-		"直射弹：配了空气阻力、不再配寿命")
-	_ok(grenade.air_drag == 0.0,
-		"榴弹：真空抛体（无阻力），闭式射程解有效")
+	# 0) 数据口径：直射弹有阻力无寿命，榴弹真空（§29.9 阶段 6：阻力从形状
+	#    涌现——def 数值口径换 shape_ratio × 基础系数；榴弹真空靠 is_lob
+	#    引擎强制，不靠数值为 0，spawn 出来的弹体 damp 必须是 0）
+	_ok(ModuleDef.air_drag_of(shell, 1000.0) > 0.0 and shell.projectile_lifetime == 0.0,
+		"直射弹：形状阻力生效（820 速等效 damp %.2f/s）、不再配寿命"
+			% ModuleDef.air_drag_of(shell, 820.0))
+	_ok(grenade.grenade == true,
+		"榴弹：曲射弹种（真空性由 is_lob 在弹体上强制，见下；6s 为兜底引信非寿命语义）")
 
 	# 1) 阻力生效：0.5s 后速度应落在 v0·e^(−damp·t) 附近
 	sim.combat.spawn_bullet(Vector2(-500.0, 0.0), Vector2.RIGHT, 1000.0,
@@ -63,11 +66,21 @@ func _ready() -> void:
 	var v1: float = b.linear_velocity.length() if is_instance_valid(b) else 0.0
 	_ok(is_instance_valid(b) and v1 < v0 * 0.8,
 		"直射弹吃空气阻力（%.0f → %.0f px/s，0.5s）" % [v0, v1])
-	# 时间带断言：30 帧名义 0.5s，headless 步进有抖动，按 0.4~0.6s 容差带判
-	_ok(is_instance_valid(b)
-			and v1 > v0 * exp(-shell.air_drag * 0.6)
-			and v1 < v0 * exp(-shell.air_drag * 0.4),
-		"衰减速率与弹种 air_drag 一致（0.4~0.6s 带内，实测 %.0f）" % v1)
+	# v² 衰减模型（§29.9）：damp(速度) = max(COEF·形状比·v, 低速基底)——变速
+	# 过程，固定指数带不成立。期望值用**与引擎同一离散式**数值积分（每步 damp
+	# 按当前速度取），0.4~0.6s 容差带判（headless 步进有抖动）。
+	# COEF·形状比 由等效式反推：air_drag_of(1000) = max(COEF·w·1000, FLOOR)
+	# → COEF·w = air_drag_of(1000)/1000（1000 速下 v² 项远大于基底）。
+	var cw: float = ModuleDef.air_drag_of(shell, 1000.0) / 1000.0
+	var v_exp := v0
+	for i in 24:
+		v_exp *= maxf(0.0, 1.0 - maxf(cw * v_exp, ModuleDef.SHAPE_DRAG_FLOOR) * (1.0 / 60.0))
+	var v_exp_hi := v_exp
+	for i in 6:
+		v_exp_hi *= maxf(0.0, 1.0 - maxf(cw * v_exp_hi, ModuleDef.SHAPE_DRAG_FLOOR) * (1.0 / 60.0))
+	_ok(is_instance_valid(b) and v1 > v_exp_hi * 0.97 and v1 < v_exp * 1.03,
+		"衰减速率符合 v² 形状阻力（0.5s 期望 %.0f / 0.4s 期望 %.0f，实测 %.0f）"
+			% [v_exp_hi, v_exp, v1])
 
 	# 2) 榴弹真空：2D 平面速度全程恒定（y=450 航道在 dock_demo 全程无障碍，
 	#    别用 y=300——那里有墙 [−30,280,360×40]，榴弹会撞墙引爆）
@@ -82,6 +95,8 @@ func _ready() -> void:
 		grenade, TypesScript.Faction.PLAYER, null, 400.0)
 	var g = sim.assemblies.back()
 	var gv0: float = g.linear_velocity.length()
+	_ok(g.linear_damp == 0.0,
+		"榴弹真空抛体（弹体 damp=%.1f，闭式射程解有效）" % g.linear_damp)
 	for i in 30:
 		await get_tree().physics_frame
 		if is_instance_valid(g):
@@ -186,8 +201,8 @@ func _ready() -> void:
 		if is_instance_valid(kb):
 			kb.step_physics(dt)
 		kf += 1
-	# 阻力 0.8 下覆盖 600px 约 0.6~0.7s（36~42 帧），留余量判 60
-	_ok(not is_instance_valid(kb) and kf <= 60,
+	# 形状阻力 1.14/s 下覆盖 600px 约 0.9~1.1s（54~66 帧），留余量判 80
+	_ok(not is_instance_valid(kb) and kf <= 80,
 		"动能弹（无爆炸战斗部）撞地析构（%d 帧内）" % kf)
 	_ok(kd[1] <= 1.0 and absf(kd[0].x - 100.0) < 40.0,
 		"析构点落在剖面终点地表（x=%.0f alt=%.1f，理论 x=100）" % [kd[0].x, kd[1]])

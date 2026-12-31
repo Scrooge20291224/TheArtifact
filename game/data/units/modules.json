@@ -35,8 +35,7 @@
     "armor": 30.0,
     "hp": 0.6,
     "grip_scale": 0.0,
-    "ballistic": true,
-    "air_drag": 0.9
+    "ballistic": true
    }
   },
   {
@@ -72,8 +71,7 @@
     "armor": 30.0,
     "hp": 0.6,
     "grip_scale": 0.0,
-    "ballistic": true,
-    "air_drag": 0.9
+    "ballistic": true
    }
   },
   {
@@ -246,7 +244,6 @@
     "pierce_ratio": 3.0,
     "pierce_speed_keep": 0.99,
     "ballistic": true,
-    "air_drag": 0.8,
     "explode_radius": 90.0,
     "explode_dps": 500.0,
     "explode_lifetime": 0.1,
@@ -290,8 +287,7 @@
     "ricochet_speed_keep": 0.95,
     "pierce_ratio": 2.5,
     "pierce_speed_keep": 0.98,
-    "ballistic": true,
-    "air_drag": 0.8
+    "ballistic": true
    }
   },
   {
@@ -331,8 +327,7 @@
     "ricochet_speed_keep": 0.95,
     "pierce_ratio": 2.5,
     "pierce_speed_keep": 0.98,
-    "ballistic": true,
-    "air_drag": 0.8
+    "ballistic": true
    }
   },
   {
@@ -371,8 +366,7 @@
     "ricochet_limit_deg": 10.0,
     "pierce_ratio": 1.2,
     "pierce_speed_keep": 0.9,
-    "ballistic": true,
-    "air_drag": 1.2
+    "ballistic": true
    }
   },
   {
@@ -412,8 +406,7 @@
     "ricochet_limit_deg": 10.0,
     "pierce_ratio": 1.2,
     "pierce_speed_keep": 0.9,
-    "ballistic": true,
-    "air_drag": 1.2
+    "ballistic": true
    }
   },
   {
@@ -536,7 +529,6 @@
     "hp": 0.8,
     "grip_scale": 0.0,
     "ballistic": true,
-    "air_drag": 0.8,
     "ricochet_limit_deg": 0.0,
     "pierce_ratio": 0.0,
     "explode_radius": 110.0,
@@ -4145,7 +4137,6 @@
     "hp": 1.2,
     "grip_scale": 0.0,
     "ballistic": true,
-    "air_drag": 0.8,
     "ricochet_limit_deg": 20.0,
     "ricochet_speed_keep": 0.9,
     "pierce_ratio": 0.6,
@@ -4191,7 +4182,6 @@
     "hp": 1.0,
     "grip_scale": 0.0,
     "ballistic": true,
-    "air_drag": 0.95,
     "ricochet_limit_deg": 12.0,
     "ricochet_speed_keep": 0.9,
     "pierce_ratio": 6.0,
@@ -4237,7 +4227,6 @@
     "hp": 1.0,
     "grip_scale": 0.0,
     "ballistic": true,
-    "air_drag": 0.9,
     "ricochet_limit_deg": 15.0,
     "ricochet_speed_keep": 0.9,
     "pierce_ratio": 4.0,

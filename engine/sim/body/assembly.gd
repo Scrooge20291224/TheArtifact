@@ -555,9 +555,9 @@ var ignore_core = null
 ## 战果会记到一个已经消失的模块上。只在抛射体上有值，普通装配体为 null（= 算自己）。
 var damage_source = null
 var projectile_lifetime := 0.0
-## 空气阻力（1/s，来自弹种 air_drag）：直射弹唯一的飞行减速来源。
-## 榴弹为 0（真空抛体，射程解与预览线依赖闭式弹道）。
-var air_drag := 0.0
+## 聚合里有曲射弹种（§29.9）：退化直射（剖面指定的榴弹弹种）翻直射后仍保持
+## 真空抛体——闭式剖面解按恒速推进，吃阻力会在渐近线内永远走不完。
+var has_lob_def := false
 var ricochet_limit_deg := 0.0
 var ricochet_speed_keep := 0.98
 var ricochet_damage_scale := 0.5
@@ -2895,6 +2895,26 @@ func _rebuild_drift() -> void:
 
 ## 抛射体参数汇总：**is_ballistic 由发射路径打标**（§29.12，2026-12-31 用户定音
 ## ——被 spawn 出来的才是弹体，不在 bake 时从 d.ballistic 聚合），本函数只负责：
+## —— §29.9 drag 物理化（2027-01-01 阶段 6，DESIGN 29.9）——
+## 空气阻力从**形状**自然涌现：真实阻力 ∝ v²（F = COEF·形状比·v²），引擎用
+## 线性阻尼实现——返回**等效线性 damp** = COEF × 投影宽/√面积 × 速度（线性
+## damp × v = v² 阻力）。以 dir 为视线看多边形：长边朝前飞阻力小、翻滚横过来
+## 阻力暴增——失稳减速是涌现行为，白赚。低速自保护（v² 在低速时几乎为零）
+## 让弹（900 速）与车（300 速）共用一个系数天然可行。`air_drag` 字段退役
+## （数据不再读），本方法取而代之。聚合口径与旧字段一致：多模块装配体取活
+## 模块的最大形状比。曲射弹保持真空（返回 0）——闭式射程解依赖真空弹道。
+func shape_drag(dir: Vector2, speed: float) -> float:
+	if is_lob or modules.is_empty():
+		return 0.0
+	var ratio := -1.0
+	for m in modules:
+		if m.state != Types.State.DESTROYED:
+			ratio = maxf(ratio, m.def.shape_ratio(dir))
+	if ratio < 0.0:
+		return 0.0
+	return ModuleDef.SHAPE_DRAG_COEF * ratio * maxf(speed, 0.0)
+
+
 ## ① 从弹种定义聚合碎片的物理性质（寿命/阻力/跳弹/穿透/EMP/涂装/曲射）——
 ##    弹道属性是"这块碎片的物理性质"，跟它还能不能用无关：功能血量打空
 ##    （WRECK）之后它仍是一块会飞的碎片，寿命与低速自毁必须继续生效，
@@ -2903,7 +2923,6 @@ func _rebuild_drift() -> void:
 ##    不算灭——标志保持，行为不变。
 func _rebuild_projectile() -> void:
 	projectile_lifetime = 0.0
-	air_drag = 0.0
 	ricochet_limit_deg = 0.0
 	ricochet_speed_keep = 0.98
 	ricochet_damage_scale = 0.5
@@ -2917,6 +2936,7 @@ func _rebuild_projectile() -> void:
 	explode_impulse = 0.0
 	is_lob = false
 	gravity = 0.0
+	has_lob_def = false
 	for m in modules:
 		if m.state == Types.State.DESTROYED:
 			continue
@@ -2925,9 +2945,9 @@ func _rebuild_projectile() -> void:
 		# 重力按弹种取，武器不参与积分。
 		if d.grenade:
 			is_lob = true
+			has_lob_def = true
 			gravity = d.gravity
 		projectile_lifetime = maxf(projectile_lifetime, d.projectile_lifetime)
-		air_drag = maxf(air_drag, d.air_drag)
 		if d.ricochet_limit_deg > ricochet_limit_deg:
 			ricochet_limit_deg = d.ricochet_limit_deg
 			ricochet_speed_keep = d.ricochet_speed_keep
@@ -2963,12 +2983,14 @@ func _rebuild_projectile() -> void:
 			break
 	if not live:
 		is_ballistic = false
-	# 抛射体不吃引擎的全局线性阻尼：直射弹的减速**只来自弹种自己声明的
-	# 空气阻力**（air_drag），碰撞减速另算。曲射弹保持真空抛体——闭式射程解
-	# 与预览线依赖真空弹道，不进这一条。
+	# 抛射体的线性阻尼改由 **形状阻力** 每帧供给（§29.9 阶段 6，2027-01-01）：
+	# 不再读弹种 air_drag 字段（已退役），初值按正向飞行取一次，step_physics
+	# 每帧按当前速度方向重算。曲射弹保持真空抛体——闭式射程解与预览线依赖
+	# 真空弹道，不进这一条。
 	if is_ballistic:
 		linear_damp_mode = RigidBody2D.DAMP_MODE_REPLACE
-		linear_damp = 0.0 if is_lob else air_drag
+		linear_damp = 0.0 if (is_lob or has_lob_def) \
+			else shape_drag(Vector2.RIGHT, linear_velocity.length())
 		# 连续碰撞：拦截弹 1500 对炮弹 820，闭合速度 2300 px/s；
 		# 60Hz 物理帧走 38px，比两个形状半径之和还大，不开 CCD 会互相穿过去。
 		continuous_cd = RigidBody2D.CCD_MODE_CAST_SHAPE
@@ -3632,6 +3654,24 @@ func step_physics(delta: float) -> void:
 	if modules.is_empty():
 		return
 	var _pt := Time.get_ticks_usec()
+	# §29.9 drag 物理化：每帧按当前速度方向重算形状阻力写进 linear_damp——
+	# 长边朝前阻力小、翻滚横过来暴增（方向差是涌现的）。Godot 引擎路径与
+	# 手动积分路径（peek_next_frame 同式）都吃这同一个值。速度太低方向不稳
+	# 时保持上一帧值（速度≈0 衰减无效果，值是多少都不动弹）；曲射弹恒真空。
+	if is_lob or has_lob_def:
+		# 曲射弹/曲射弹种翻直射（退化直射）：真空抛体——闭式剖面解按恒速推进，
+		# 阻力会让剖面在渐近线内永远走不完（intercept 退化直射锚实证）。
+		linear_damp_mode = RigidBody2D.DAMP_MODE_REPLACE
+		linear_damp = 0.0
+	elif linear_velocity.length_squared() > 1.0:
+		linear_damp_mode = RigidBody2D.DAMP_MODE_REPLACE
+		var sd := shape_drag(linear_velocity.normalized(),
+			linear_velocity.length())
+		# 低速基底只归弹体：v² 低速自保护会让直射弹在零伤线附近"永远差一点"，
+		# 无害析构永不触发；载具本来就在低速区工作，不吃基底。
+		if is_ballistic:
+			sd = maxf(sd, ModuleDef.SHAPE_DRAG_FLOOR)
+		linear_damp = sd
 	_tick_birth_exceptions()
 	# 干扰条回落：只有真被打过的模块才走这段，正常模块零开销
 	for m in modules:

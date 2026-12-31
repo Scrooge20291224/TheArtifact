@@ -92,9 +92,11 @@ func spawn_bullet(
 		asm.altitude = aim_z0
 		if asm.is_lob:
 			asm.is_lob = false
-			# 直射弹的减速来自弹种空气阻力；曲射真空（damp=0）是按 lob 定的，
-			# 翻直射后按弹种重取。
-			asm.linear_damp = asm.air_drag
+			# 直射弹的减速来自形状阻力（§29.9，v² 口径的等效线性化）；曲射
+			# 真空（damp=0）是按 lob 定的，翻直射后按形状重取（初速方向）。
+			# 曲射弹种（榴弹等）翻直射仍保持真空——闭式剖面解按恒速推进。
+			asm.linear_damp = 0.0 if asm.has_lob_def else asm.shape_drag(
+				Vector2.RIGHT, asm.linear_velocity.length())
 		asm.v_altitude = 0.0
 	elif v_altitude != 0.0 and asm.is_lob:
 		# 曲射弹的竖直初速：高度不参与 2D 物理，只能从这里注入弹体，由它自己积分。

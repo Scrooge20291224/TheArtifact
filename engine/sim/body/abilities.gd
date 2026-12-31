@@ -2367,10 +2367,8 @@ class TurretAI extends ModuleAbility:
 		var p := base
 		# 末端瞄准坐标：拦截弹按自身阻力解飞行时间（fly_time），目标位置按
 		# 两帧差分速度外推——物理只算一遍（peek_next_frame），雷达不做积分。
-		var drag := 0.0
-		var def = bullet_def
-		if def != null:
-			drag = def.air_drag
+		# 阻力从形状涌现（§29.9，v² 口径）：按弹速取等效线性 damp 近似。
+		var drag: float = ModuleDef.air_drag_of(bullet_def, bullet_speed)
 		for i in 3:
 			var t: float = fly_time(p.distance_to(muzzle), bullet_speed, drag)
 			p = base + Vector2(v3.x, v3.y) * t
@@ -2485,7 +2483,7 @@ class TurretAI extends ModuleAbility:
 		var me: Vector2 = body.global_transform * body.center_of_mass
 		var p: Vector2 = asm.global_transform * asm.center_of_mass
 		var v3 := _obs_velocity(asm)
-		var drag: float = bullet_def.air_drag if bullet_def != null else 0.0
+		var drag: float = ModuleDef.air_drag_of(bullet_def, bullet_speed)
 		var t_est := fly_time(p.distance_to(me), bullet_speed, drag)
 		var z_est: float = asm.altitude + v3.z * t_est
 		if asm.is_lob:
@@ -2681,7 +2679,7 @@ class TurretAI extends ModuleAbility:
 		var z1: float = z0
 		if has_proj:
 			# 第二遍：用选定弹种参数精算相遇高度（决策遍的估值只用于选弹种）
-			var shot_drag: float = shot_def.air_drag if shot_def != null else 0.0
+			var shot_drag: float = ModuleDef.air_drag_of(shot_def, bullet_speed)
 			var t_fly := fly_time(aim_dist, bullet_speed, shot_drag)
 			var z_meet: float = proj.altitude + proj_v3.z * t_fly
 			if proj.is_lob:

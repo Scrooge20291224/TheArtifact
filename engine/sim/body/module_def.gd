@@ -256,10 +256,70 @@ var projectile_lifetime := 0.0
 ## 已废弃：析构阈值统一为 ImpactRules.MIN_SPEED，弹种自配的析构线不再生效。
 ## 字段保留只为兼容旧数据/旧代码（demo_defs），新内容不要再写。
 var min_speed := 0.0
-## 空气阻力（Godot 线性阻尼系数，1/s）：直射弹的减速只来自这里，
+## 空气阻力系数（1/s）：直射弹的减速只来自这里，
 ## Godot 按指数衰减 v(t) = v0·e^(−air_drag·t)。榴弹恒为 0——真空抛体
 ## 才有闭式射程解（Howitzer.solve_lob）与精确预览线。
+## ⚠️ §29.9 阶段 6（2027-01-01）已退役：字段不再从数据读，drag 从**形状**
+## 自然涌现（`shape_drag()` = 基础系数 × 投影宽/√面积）。字段保留只为兼容
+## 旧测试/旧数据平滑迁移，新内容不要再写。
 var air_drag := 0.0
+
+## —— §29.9 drag 物理化（2027-01-01 阶段 6）——
+## 基础阻力系数（v² 口径）：真实空气阻力 ∝ v²（F = k·形状比·v²）。引擎用线性
+## 阻尼实现，等效线性 damp = COEF × 形状比 × 速度（线性 damp × v = v² 阻力）。
+## 校准锚 = 弹种旧 air_drag 语义：8×8 方弹（形状比 1.0）820 速 → damp 0.90
+## （旧 bullet 0.9）；车 300 速 → damp 0.27，减速度 ~80 px/s²——低速自保护
+## 让弹（900 速）与车（300 速）共用一个系数天然可行，v² 是物理本相。
+const SHAPE_DRAG_COEF := 0.0011
+
+## 低速基底阻尼（1/s，线性项）：v² 在低速时几乎为零——直射弹衰减到零伤线
+## 附近会"永远差一点"，无害析构（速度 < MIN_SPEED 即析构）永不触发，弹要飞
+## 到场界 CULL 才消失。基底项代表低速残余（侧风/湍流/滚阻），高速段被 v² 项
+## 完全淹没（820 速时基底减速度 25 vs v² 项 630），只在低速段接管收尾。
+const SHAPE_DRAG_FLOOR := 0.5
+
+## 多边形面积（鞋带公式，取绝对值）。
+func polygon_area() -> float:
+	var pts := polygon
+	var a := 0.0
+	for i in pts.size():
+		var p := pts[i] as Vector2
+		var q := pts[(i + 1) % pts.size()] as Vector2
+		a += p.x * q.y - q.x * p.y
+	return a * 0.5
+
+
+## 形状比（无量纲）：以 dir 为视线看过去，多边形在垂直方向轴上的投影宽度
+## 除以特征长（√面积）。长边朝前飞比值小、翻滚横过来比值暴增——失稳减速
+## 是涌现行为。正方形全向 1.0；长条 12×4 朝长轴 0.58 / 横向 1.73。
+## 特征长用 √面积而不取绝对宽度：比值与绝对大小无关，弹（8px）和车（70px）
+## 共用一个系数天然成立，各自只要形状比相近就阻力相近。
+func shape_ratio(dir: Vector2) -> float:
+	var pts := polygon
+	if pts.size() < 3:
+		return 1.0
+	var n := dir.normalized().rotated(PI * 0.5) if dir.length_squared() > 0.0001 else Vector2.UP
+	var lo := INF
+	var hi := -INF
+	for p in pts:
+		var d: float = (p as Vector2).dot(n)
+		lo = minf(lo, d)
+		hi = maxf(hi, d)
+	var width := hi - lo
+	if width <= 0.0:
+		return 1.0
+	return width / sqrt(absf(polygon_area()))
+
+
+## 该模块作为弹种飞行（朝 +X，局部正向）时的**等效线性阻尼**（1/s）：
+## v² 阻力在 speed 处的线性化（damp·v = v² 阻力），叠加低速基底项。
+## fly_time 闭式解按这个近似取值（弹减速下真实值逐帧变低，预估偏保守）。
+## `def` 为 null 视为无阻力。
+static func air_drag_of(def: ModuleDef, speed: float) -> float:
+	if def == null:
+		return 0.0
+	return maxf(SHAPE_DRAG_COEF * def.shape_ratio(Vector2.RIGHT) * maxf(speed, 0.0),
+		SHAPE_DRAG_FLOOR)
 ## 榴弹：抛射体带一个连续高度 altitude，每帧按 gravity 积分。
 ## 高度只参与"越墙 / 进空中层 / 落地引爆"的判定，不进 2D 刚体物理。
 var grenade := false
