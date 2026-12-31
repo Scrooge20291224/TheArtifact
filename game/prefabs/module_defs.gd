@@ -618,6 +618,7 @@ static func _load_forged() -> void:
 			continue
 		var e := flatten(raw)
 		e["id"] = id
+		_migrate_legacy_radar(e)
 		# 没写 label 就用文件名：玩家在托盘里看到的是自己起的名字，不是一串 id
 		if String(e.get("label", "")).is_empty():
 			e["label"] = name
@@ -636,6 +637,30 @@ static func reload() -> void:
 	_ensure()
 
 
+## 旧锻造雷达修补（2026-12-31 用户实测踩坑）：接线修复之前锻出来的雷达件
+## `wiring.outputs` 只有 damaged/destroyed，没有 target/locked——信号面板里
+## 导弹的 lock 无源可接，雷达成了摆设。缺的口是我们那边漏发行的，不该让玩家
+## 重锻：装载/进件时在**内存里**幂等补上标准口（与 forge_rules 出厂接线同源，
+## 数值对齐 core:r1_radar）。玩家落盘文件不动，每次装载都会补。
+static func _migrate_legacy_radar(e: Dictionary) -> void:
+	var has_radar := false
+	for a in e.get("abilities", []):
+		if a is Dictionary and String(a.get("type", "")) == "radar":
+			has_radar = true
+			break
+	if not has_radar:
+		return
+	var outs: Array = e.get("outputs", [])
+	for o in outs:
+		if o is Dictionary and String(o.get("semantic", "")) == "aim_point":
+			return  # 已经有目标口（新锻的件），不重复补
+	outs.append_array([
+		{"id": "target", "semantic": "aim_point", "shape": "point"},
+		{"id": "locked", "semantic": "fire", "shape": "level"},
+	])
+	e["outputs"] = outs
+
+
 ## 联机进件（2026-12-28）：把**客户端上传**的锻造件条目直接注册进运行时注册表。
 ## 不落盘、不覆盖已有 id——房主据此在内存里烘出客户端自带的车；
 ## 落盘留档是另一条路（JoinStore，只批准才写）。返回 "" = 成功，否则是原因。
@@ -648,6 +673,7 @@ static func register_runtime(id: StringName, entry: Dictionary) -> String:
 		return "id=%s 已被占用" % sid
 	var e := flatten(entry)
 	e["id"] = id
+	_migrate_legacy_radar(e)
 	if String(e.get("label", "")).is_empty():
 		e["label"] = sid.trim_prefix(FORGED_PREFIX)
 	# 严格模式：能力代码 / 弹种 / 材质引用认不出就整条拒——客户端带 mod 的

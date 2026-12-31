@@ -426,6 +426,32 @@ func _t_forge() -> void:
 			has_target = true
 	_ok(has_target, "E10 锻造雷达自带 target 输出口（导弹 lock 可接）")
 
+	# 旧锻造雷达修补锚（2026-12-31）：接线修复前锻出来的雷达件缺 target/locked，
+	# 装载/进件时在内存里补齐——玩家的旧件不用重锻就能接出目标口。
+	var legacy := {
+		"id": "smoke:legacy_radar",
+		"label": "旧雷达",
+		"material": "armor",
+		"sim": {"abilities": [{"type": "radar"}]},
+		"wiring": {"outputs": [
+			{"id": "damaged", "semantic": "damaged"},
+			{"id": "destroyed", "semantic": "destroyed"},
+		]},
+	}
+	var lf := ModuleDefs.flatten(legacy)
+	ModuleDefs._migrate_legacy_radar(lf)
+	var patched := false
+	for o in lf.get("outputs", []):
+		if String(o.get("id", "")) == "target" and String(o.get("semantic", "")) == "aim_point":
+			patched = true
+	_ok(patched, "E11 旧锻造雷达装载时补 target/locked 口（不用重锻）")
+	ModuleDefs._migrate_legacy_radar(lf)  # 幂等：补过的不再翻倍
+	var n_target := 0
+	for o in lf.get("outputs", []):
+		if String(o.get("id", "")) == "target":
+			n_target += 1
+	_ok(n_target == 1, "E12 迁移幂等（重复装载不重复补口）")
+
 
 # ------------------------------------------------------------- F 俯仰基线
 
