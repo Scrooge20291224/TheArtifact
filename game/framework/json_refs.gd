@@ -59,9 +59,8 @@ const RULES := {
 	"bullet": {"tables": [F_MODULES], "list_key": "modules", "forged": true},
 	"bullet_def": {"tables": [F_MODULES], "list_key": "modules", "forged": true},
 	"payload": {"tables": [F_MODULES], "list_key": "modules", "forged": true},
-	"bullet_aa": {"tables": [F_MODULES], "list_key": "modules", "forged": true},
-	"bullet_air": {"tables": [F_MODULES], "list_key": "modules", "forged": true},
-	"bullet_direct": {"tables": [F_MODULES], "list_key": "modules", "forged": true},
+	# 2026-12-31"一门炮一种弹"：bullet_aa / bullet_air / bullet_direct 退役，
+	# 表型引用条目删除（§29.7）。
 	"npc": {"tables": [F_NPCS], "fallback_tables": [F_NPCS_TEST], "list_key": "npcs"},
 	"vehicle": {"tables": [F_VEHICLES], "fallback_tables": [F_VEHICLES_TEST],
 		"list_key": "vehicles"},

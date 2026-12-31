@@ -930,22 +930,24 @@ func _t_weapon_data() -> void:
 		and String(gun.bullet_def.id) == "core:bullet"
 		and absf(gun.cooldown - 0.14) < 0.001 and absf(gun.bullet_speed - 950.0) < 0.01,
 		"直射机炮：逻辑落 weapon 类，弹种/冷却/初速来自 JSON")
-	# 对空机炮：对空弹种引用经数据解析到位
+	# 对空机炮：2026-12-31"一门炮一种弹"——对空/对地只切瞄准剖面，
+	# bullet_aa 引用退役，弹种恒为主弹（JSON 里不再有 bullet_aa 键）
 	var aa = ModuleAbility.first_of(defs.get_module(&"core:w1_cannon_aa"), Abilities.Weapon)
-	_check(aa != null and aa.bullet_def_aa != null
-		and String(aa.bullet_def_aa.id) == "core:bullet_air",
-		"对空机炮：bullet_aa 弹种引用从 JSON 解析到位")
+	_check(aa != null and aa.bullet_def != null
+		and String(aa.bullet_def.id) == "core:bullet"
+		and aa.aa_allowed(),
+		"对空机炮：单弹种 + 仰角上限推导对空资格")
 	# 霰弹：弹丸数是数据不是代码
 	var sg = ModuleAbility.first_of(defs.get_module(&"core:w2_shotgun"), Abilities.Weapon)
 	_check(sg != null and int(sg.pellets) == 6 and absf(sg.spread_deg - 16.0) < 0.01,
 		"霰弹炮：pellets/spread 从 JSON 落位")
-	# 曲射：榴弹炮——高抛弹种与退化直射弹种两条引用都来自数据
+	# 曲射：榴弹炮——2026-12-31 三引用退役后单弹种：退化直射也用主弹
 	var hz = ModuleAbility.first_of(defs.get_module(&"core:w10_howitzer"), Abilities.Howitzer)
-	_check(hz != null and hz.bullet_def != null and hz.bullet_def_direct != null
+	_check(hz != null and hz.bullet_def != null
 		and String(hz.bullet_def.id) == "core:grenade"
-		and String(hz.bullet_def_direct.id) == "core:shell_grenade_flat"
-		and absf(hz.gravity - 800.0) < 0.01,
-		"曲射榴弹炮：高抛/直射双弹种引用与重力来自 JSON")
+		and absf(hz.gravity - 800.0) < 0.01
+		and absf(hz.elev_min_deg - 10.0) < 0.01 and absf(hz.elev_max_deg - 85.0) < 0.01,
+		"曲射榴弹炮：单弹种引用、重力与俯仰区间来自 JSON")
 	# 激光：穿墙开关是数据
 	var lb = ModuleAbility.first_of(defs.get_module(&"core:w5_laser_block"), Abilities.Laser)
 	var lp = ModuleAbility.first_of(defs.get_module(&"core:w5_laser_pierce"), Abilities.Laser)

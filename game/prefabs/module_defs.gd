@@ -418,13 +418,16 @@ static func ability_known(t: StringName) -> bool:
 
 
 ## 能力参数：键名即能力字段名，有就写、没有就跳过。
-## 只有几个键要翻译：`bullet`（模块 id → 弹种定义）、`bullet_aa` / `bullet_air`
-## （对空弹种，分别写进武器的 bullet_def_aa / 炮塔的 bullet_def_air）、
-## `faction`（字符串 → 阵营）。
+## 只有几个键要翻译：`bullet`（模块 id → 弹种定义）、`faction`（字符串 → 阵营）。
+## 2026-12-31"一门炮一种弹"（§29.7）：bullet_aa / bullet_direct / bullet_air
+## 三引用退役——对空/对地只切瞄准剖面（俯仰区间表达），退化直射用主弹。
+## 旧键遇到时静默跳过（不报错：archive 里的历史数据还在引用它们）。
 static func _apply_ability_params(a, p: Dictionary) -> void:
 	for k in p:
 		var key := String(k)
 		if key == "type":
+			continue
+		if key in ["bullet_aa", "bullet_direct", "bullet_air"]:
 			continue
 		var v = p[k]
 		if key == "bullet" or key == "bullet_def" or key == "payload":
@@ -434,16 +437,6 @@ static func _apply_ability_params(a, p: Dictionary) -> void:
 				continue
 			a.set("bullet_def", get_module(mid))
 			continue
-		if key == "bullet_aa":
-			a.set("bullet_def_aa", _bullet_ref(v))
-			continue
-		if key == "bullet_direct":
-			# 榴弹炮的退化直射弹（够不着/仰角不足时用）：地面平面、没有高度
-			a.set("bullet_def_direct", _bullet_ref(v))
-			continue
-		if key == "bullet_air":
-			a.set("bullet_def_air", _bullet_ref(v))
-			continue
 		if key == "faction":
 			a.set("bullet_faction", _faction(v))
 			continue
@@ -452,9 +445,11 @@ static func _apply_ability_params(a, p: Dictionary) -> void:
 
 
 static func _bullet_ref(v) -> ModuleDef:
+	# 2026-12-31 三引用退役后已无调用方，保留给 ForgeRules 预设链临时兜底；
+	# 阶段 11 锻造台改造时删除。
 	var mid := StringName(String(v))
 	if not is_ballistic(mid):
-		push_error("[module] 对空弹药 %s 没登记或不是抛射体（已忽略）" % String(mid))
+		push_error("[module] 弹药 %s 没登记或不是抛射体（已忽略）" % String(mid))
 		return null
 	return get_module(mid)
 
@@ -718,7 +713,9 @@ static func validate_ballistic_refs(e: Dictionary) -> String:
 
 
 static func _ballistic_ref_err(a: Dictionary) -> String:
-	for key in ["bullet", "bullet_def", "payload", "bullet_aa", "bullet_direct", "bullet_air"]:
+	# 2026-12-31"一门炮一种弹"：bullet_aa / bullet_direct / bullet_air 退役，
+	# 不再进校验清单（apply 时静默跳过，archive 历史数据不受影响）。
+	for key in ["bullet", "bullet_def", "payload"]:
 		var v = a.get(key, null)
 		if v is String and not String(v).is_empty() \
 				and not is_ballistic(StringName(v)):

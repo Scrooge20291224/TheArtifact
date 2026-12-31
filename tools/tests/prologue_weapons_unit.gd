@@ -94,7 +94,8 @@ func _ready() -> void:
 	if fk != null and not fk.abilities.is_empty():
 		var f = fk.abilities[0]
 		_t(f.bullet_def != null, "faker 高抛弹存在")
-		_t(f.bullet_def_direct != null, "faker 退化直射弹存在")
+		_t(String(f.bullet_def.id) == "core:grenade",
+			"faker 单弹种：退化直射也用主弹（bullet_direct 退役 2026-12-31）")
 
 	# ---- 6) 锻造间武器能力预设链（2026-12-30 用户需求）----
 	# build_entry 带预设 → 产物条目复制预设 abilities/inputs → ModuleDefs 造得出。

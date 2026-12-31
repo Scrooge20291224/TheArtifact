@@ -142,9 +142,10 @@ func _scene_forge_delete() -> void:
 	await get_tree().process_frame
 	var found := false
 	for c in _forge._forged_list.get_children():
-		if c is HBoxContainer and c.get_child(0) is Label \
-				and (c.get_child(0) as Label).text == TEST_FORGED:
-			found = true
+		if c is HBoxContainer and c.get_child(0) is Label:
+			# 统一清单（4a97dd5）行格式 = 显示名［N口］，按前缀匹配
+			if (c.get_child(0) as Label).text.begins_with(TEST_FORGED):
+				found = true
 	_check(found, "锻造间「已有零件」列出临时模块")
 	_forge._ask_delete_forged(TEST_FORGED)
 	_forge._delete_forged(TEST_FORGED)

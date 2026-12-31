@@ -655,13 +655,14 @@ static func _fmt(f: float) -> String:
 
 ## 把条目里的**数据引用**按 idmap 重写成 token id：
 ##   * `base`（继承同包另一件）
-##   * abilities / ability 覆盖段里的弹种键（bullet / bullet_aa / payload …）
+##   * abilities / ability 覆盖段里的弹种键（bullet / payload …；
+##     bullet_aa/bullet_direct/bullet_air 已退役 2026-12-31）
 ## 只动 `forged:` 开头的引用——core: 弹种是服务端自有的，原样保留。
 func _rewrite_refs(e: Dictionary, idmap: Dictionary) -> void:
 	var base := String(e.get("base", ""))
 	if base.begins_with("forged:") and idmap.has(base.trim_prefix("forged:")):
 		e["base"] = idmap[base.trim_prefix("forged:")]
-	var bullets := ["bullet", "bullet_def", "payload", "bullet_aa", "bullet_direct", "bullet_air"]
+	var bullets := ["bullet", "bullet_def", "payload"]
 	for key in ["abilities", "ability"]:
 		var arr = e.get(key, [])
 		if not (arr is Array):

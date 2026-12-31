@@ -1,6 +1,6 @@
 {
  "schema": 3,
- "comment": "模块定义表。**键名就是 ModuleDef 的字段名**：引擎拿字符串去找字段，有就生效、没有就什么都不做。字段按用途分三段写：draw（形状/涂装/炮管，客户端只靠这一段就能画）、sim（质量/抓地/底盘/推进器/能力，只有跑逻辑的一端需要）、wiring（inputs/outputs 信号口）。id / label / material / base 留在顶层：material 同时决定多沉与基色；base 表示以另一条为底、本条目只写差异。内置内容一律 core: 前缀，mod 用 <mod_id>:。material 只写 id（见 artifact_materials.json），质量/装甲/血量由材质密度 × 面积推出。abilities 用 type 选类型，其余键是该能力的字段名；弹药写模块 id（bullet / bullet_aa / bullet_air）。2026-12-22 起 AIR 层取消：对空/对地的差别在瞄准高度剖面与拦截容差，弹种不再有平面属性。【2026-12-30 分家】测试/搁置条目移至 data/archive/units/modules_archive.json（加载器不读，仅存档备查）。【2026-12-30 分家】测试/搁置条目移至 data/archive/units/modules_archive.json（加载器不读，仅存档备查）。",
+ "comment": "模块定义表。**键名就是 ModuleDef 的字段名**：引擎拿字符串去找字段，有就生效、没有就什么都不做。字段按用途分三段写：draw（形状/涂装/炮管，客户端只靠这一段就能画）、sim（质量/抓地/底盘/推进器/能力，只有跑逻辑的一端需要）、wiring（inputs/outputs 信号口）。id / label / material / base 留在顶层：material 同时决定多沉与基色；base 表示以另一条为底、本条目只写差异。内置内容一律 core: 前缀，mod 用 <mod_id>:。material 只写 id（见 artifact_materials.json），质量/装甲/血量由材质密度 × 面积推出。abilities 用 type 选类型，其余键是该能力的字段名；弹药写模块 id（bullet；2026-12-31 一门炮一种弹，bullet_aa/bullet_direct/bullet_air 退役）。2026-12-22 起 AIR 层取消：对空/对地的差别在瞄准高度剖面与拦截容差，弹种不再有平面属性。【2026-12-30 分家】测试/搁置条目移至 data/archive/units/modules_archive.json（加载器不读，仅存档备查）。【2026-12-30 分家】测试/搁置条目移至 data/archive/units/modules_archive.json（加载器不读，仅存档备查）。",
  "modules": [
   {
    "id": "core:bullet",
@@ -1159,8 +1159,7 @@
        26,
        0
       ],
-      "elev_max_deg": 85.0,
-      "bullet_aa": "core:shell_semiauto_air"
+      "elev_max_deg": 85.0
      }
     ]
    },
@@ -1697,8 +1696,7 @@
        26,
        0
       ],
-      "elev_max_deg": 85.0,
-      "bullet_aa": "core:bullet_air"
+      "elev_max_deg": 85.0
      }
     ]
    },
@@ -2100,7 +2098,6 @@
      {
       "type": "howitzer",
       "bullet": "core:grenade",
-      "bullet_direct": "core:shell_grenade_flat",
       "cooldown": 0.9,
       "bullet_speed": 650.0,
       "gravity": 800.0,
@@ -2673,7 +2670,6 @@
      {
       "type": "howitzer",
       "bullet": "core:grenade",
-      "bullet_direct": "core:shell_grenade_flat",
       "cooldown": 1.2,
       "bullet_speed": 820.0,
       "gravity": 800.0,
@@ -3191,8 +3187,7 @@
        22,
        0
       ],
-      "elev_max_deg": 85.0,
-      "bullet_aa": "core:ciws_bullet_air"
+      "elev_max_deg": 85.0
      }
     ]
    },
@@ -3272,7 +3267,6 @@
       "turret_mount": true,
       "turret_rate_deg": 720.0,
       "bullet": "core:ciws_bullet",
-      "bullet_air": "core:ciws_bullet_air",
       "bullet_speed": 1500.0,
       "faction": "player",
       "makes_noise": false,
@@ -4789,7 +4783,6 @@
      {
       "type": "howitzer",
       "bullet": "core:grenade",
-      "bullet_direct": "core:shell_grenade_flat",
       "cooldown": 1.1,
       "bullet_speed": 520.0,
       "gravity": 800.0,

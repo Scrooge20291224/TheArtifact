@@ -741,6 +741,11 @@ class Crush extends ModuleAbility:
 class Weapon extends ModuleAbility:
 	var bullet_def: ModuleDef
 	var cooldown := 0.14
+	## 初速 v0（2026-12-31 用户定音哨兵语义，直射/曲射/激光由它推导）：
+	## >0 实弹（> Types.DIRECT_SPEED_THRESHOLD=350 直射、≤350 低速）、
+	## 0 = 地雷/炮塔放置类（零速落地）、-1 = 激光（无弹体，直接配激光参数）。
+	## 引擎执行侧不合并三类（Weapon/Howitzer/Laser 照旧），本字段只是数据层的
+	## 统一引用；JSON 键名不变（bullet_speed），哨兵值由锻造台/内容层产生。
 	var bullet_speed := 950.0
 	## 一次打出几颗弹丸、总散布角（度）。单发时按 ±spread 随机
 	var pellets := 1
@@ -756,7 +761,8 @@ class Weapon extends ModuleAbility:
 	## 推导——elev_max_deg > 0° 才响应 X）。aa 是"当前模式"，不是换弹：冷却、
 	## 散布全部沿用。两种模式的差别在**瞄准高度剖面**——对空瞄向
 	## (瞄准点, H_SKY)、对地瞄向瞄准点的地表高度；拦截看弹体间的高度容差，
-	## 不看物理层。bullet_def_aa 仍可换弹种（外观/参数差异化），为空则只切模式。
+	## 不看物理层。2026-12-31 用户定音"一门炮一种弹"：bullet_def_aa 退役，
+	## 切档不换弹种，弹道差异全部由俯仰区间表达。
 	## 运行档位在模块状态 `aa_mode` 里（X 是逐模块按的，def 共享的两挺枪
 	## 不该被一个开关一起翻）。
 	var aa := false
@@ -765,8 +771,6 @@ class Weapon extends ModuleAbility:
 	## 缺省标准值直射 [-5, +10]（榴弹炮子类给 [10, 85]）。
 	var elev_min_deg := -5.0
 	var elev_max_deg := 10.0
-	## 对空模式下使用的弹种。为空时切换只改状态、弹种不变（等于没接对空弹）。
-	var bullet_def_aa: ModuleDef
 
 	func _init(p_def: ModuleDef = null, p_cooldown := 0.14, p_speed := 950.0) -> void:
 		bullet_def = p_def
@@ -808,10 +812,9 @@ class Weapon extends ModuleAbility:
 			return bool(module.get_state(&"aa_mode", aa))
 		return aa
 
-	## 当前模式实际打出去的弹种。
-	func current_bullet(module = null) -> ModuleDef:
-		if mode_aa(module) and bullet_def_aa != null:
-			return bullet_def_aa
+	## 当前模式实际打出去的弹种。2026-12-31"一门炮一种弹"：恒返主弹，
+	## 对空/对地只切瞄准剖面（bullet_def_aa 退役）。
+	func current_bullet(_module = null) -> ModuleDef:
 		return bullet_def
 
 	## 弹速上报：火控按需来取。
@@ -931,8 +934,6 @@ class Weapon extends ModuleAbility:
 class Howitzer extends Weapon:
 	## 抛射重力：只参与弹体高度积分，不影响 2D 物理
 	var gravity := Types.GRAVITY
-	## 退化直射时用的弹种：普通地面弹，没有高度
-	var bullet_def_direct: ModuleDef
 
 	func _init(p_def: ModuleDef = null, p_cooldown := 0.8, p_speed := 1000.0) -> void:
 		super(p_def, p_cooldown, p_speed)
@@ -1042,12 +1043,14 @@ class Howitzer extends Weapon:
 		var theta: float = solve_elevation(dist, h0)
 		if theta < 0.0:
 			# 退化直射：沿瞄准直线（发射车中心高 → 瞄准点地表高）平推，
-			# 任何爬升越线的地形都会把它拦住
-			var flat: ModuleDef = bullet_def_direct if bullet_def_direct != null else bdef
-			body.bus.bullet_requested.emit(muzzle, forward, bullet_speed, flat,
+			# 任何爬升越线的地形都会把它拦住。2026-12-31"一门炮一种弹"：
+			# bullet_def_direct 退役，用主弹（core:grenade）——轨迹由剖面
+			# 参数强制平推（combat_service：轨迹跟瞄准走，不跟弹种走），
+			# 榴弹的爆炸战斗部在直射时同样生效。
+			body.bus.bullet_requested.emit(muzzle, forward, bullet_speed, bdef,
 				faction, body.fire_ignore(_module), 0.0,
 				launch_z, TerrainRulesScript.height_at(nature, aim_point), dist)
-			body.add_impulse(-forward * flat.mass * bullet_speed / maxf(recoil_buffer, 0.001), muzzle, "recoil")
+			body.add_impulse(-forward * bdef.mass * bullet_speed / maxf(recoil_buffer, 0.001), muzzle, "recoil")
 			return true
 		var v_h: float = bullet_speed * cos(theta)
 		var v_z: float = bullet_speed * sin(theta)
@@ -2159,11 +2162,10 @@ class TurretAI extends ModuleAbility:
 	## 返回 Inf，自然落到下面的雷达 / 外部 target 分支。
 	## 触发源与瞄准源分开，正是"玩家 = 鼠标、AI = 敌人"这件事的落点。
 	var aim_port: StringName = &"aim"
-	## 对空弹种（2026-12-22 二定音：AIR 层取消，"对空"是瞄准高度剖面不是层）。
-	## 近防塔不需要玩家按 X——拦截弹瞄向来袭弹的**预测高度**
-	## （当前 altitude + v_altitude × 飞行时间），补下降速率的提前量；
-	## projectile_only 为真时恒用对空弹，不按目标物理层换弹。
-	var bullet_def_air = null
+	## 2026-12-31"一门炮一种弹"：bullet_def_air 退役。近防塔不需要玩家按 X
+	## ——拦截弹瞄向来袭弹的**预测高度**（当前 altitude + v_altitude × 飞行
+	## 时间），补下降速率的提前量；弹种恒用主弹（bullet_def），对空/对地只
+	## 由 aa_mode flag 决定瞄准剖面。
 	## 优先打带战斗部的东西（榴弹/火箭），普通弹药排在后面。
 	## 否则两把高射速机炮扫来的子弹会永远占住炮口，致命榴弹反而轮不到。
 	var prioritize_warheads := true
@@ -2209,7 +2211,7 @@ class TurretAI extends ModuleAbility:
 		# 末端瞄准坐标：拦截弹按自身阻力解飞行时间（fly_time），目标位置按
 		# 两帧差分速度外推——物理只算一遍（peek_next_frame），雷达不做积分。
 		var drag := 0.0
-		var def = bullet_def_air if bullet_def_air != null else bullet_def
+		var def = bullet_def
 		if def != null:
 			drag = def.air_drag
 		for i in 3:
@@ -2326,7 +2328,7 @@ class TurretAI extends ModuleAbility:
 		var me: Vector2 = body.global_transform * body.center_of_mass
 		var p: Vector2 = asm.global_transform * asm.center_of_mass
 		var v3 := _obs_velocity(asm)
-		var drag: float = bullet_def_air.air_drag if bullet_def_air != null else 0.0
+		var drag: float = bullet_def.air_drag if bullet_def != null else 0.0
 		var t_est := fly_time(p.distance_to(me), bullet_speed, drag)
 		var z_est: float = asm.altitude + v3.z * t_est
 		if asm.is_lob:
@@ -2484,12 +2486,9 @@ class TurretAI extends ModuleAbility:
 		if has_proj:
 			proj_v3 = _obs_velocity(proj)
 			# 层判定走 aa_mode flag（2026-12-30 用户定音）：检测方写、武器侧读。
-			# 出膛前这一遍是判据的最高频刷新（同一份公式），随后读 flag 选弹种
-			# ——0.35s 扫描间隔内的快速落弹不至于用错弹。
-			if bullet_def_air != null:
-				module.set_state(&"aa_mode", _threat_layer(body, proj))
-			if bool(module.get_state(&"aa_mode", false)) and bullet_def_air != null:
-				shot_def = bullet_def_air
+			# 出膛前这一遍是判据的最高频刷新（同一份公式），aa_mode 决定瞄准
+			# 剖面（对空/对地）；2026-12-31"一门炮一种弹"后不再换弹种。
+			module.set_state(&"aa_mode", _threat_layer(body, proj))
 		# 抛射：按水平距离解高低角，竖直初速交给弹体自己积分高度。
 		# 高差进解算（2026-12-22 用户定）：发射点高度 = 车心地表 + 底盘身高，
 		# 与 Howitzer 同一份 solve_lob——炮台隔墙炮击也吃增程/减程。
