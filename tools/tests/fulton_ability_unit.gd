@@ -359,7 +359,7 @@ func _fulton_def() -> ModuleDef:
 ## 撞击清单里放一条 impact，然后结算——命中事件就是从那里转给能力的。
 ## 伤害写 0：富尔顿弹头本来就又轻又慢，抓住跟"打掉多少血"无关。
 func _eng_hit(shooter_module, target_module) -> void:
-	var bomb = _bake.spawn_component([{"def": _bomb_def(), "faction": Types.Faction.PLAYER}])
+	var bomb = _bake.spawn_component([{"def": _bomb_def(), "faction": Types.Faction.PLAYER, "launch": true}])
 	bomb.damage_source = shooter_module
 	bomb._pending_impacts.append({
 		"kind": "impact",

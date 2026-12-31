@@ -3151,6 +3151,8 @@ func _launch_missiles(group_body, targets: Dictionary, launcher) -> int:
 			"def": carrier.launched_def,
 			"xform": Transform2D.IDENTITY,
 			"faction": m.faction,
+			# 发射打标（§29.12）：离体的导弹就是被发射出来的弹体
+			"launch": true,
 		}])
 		shot.global_transform = world_xf
 		shot.linear_velocity = Vector2.ZERO

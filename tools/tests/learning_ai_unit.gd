@@ -181,7 +181,7 @@ func _t_blast() -> void:
 	var d := _bullet_def()
 	d.explode_radius = 60.0
 	d.explode_dps = 10.0
-	var bomb = _bake.spawn_component([{"def": d, "faction": Types.Faction.PLAYER}])
+	var bomb = _bake.spawn_component([{"def": d, "faction": Types.Faction.PLAYER, "launch": true}])
 	bomb.damage_source = gun
 	bomb._detonate()
 	var found = null

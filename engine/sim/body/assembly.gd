@@ -338,10 +338,9 @@ func bake(p_modules: Array) -> void:
 
 	# 弹体不作为被撞目标（弹体互拦走 _tick_interceptions），不建模块代理：
 	# 否则弹体掩码含 MODULE_PROXY 时会撞上自己的代理而原地自锁。
-	var is_projectile := false
-	for m in modules:
-		if m.def.ballistic:
-			is_projectile = true
+	# 判据 = 发射打标（§29.12）：is_ballistic 只由发射路径设置
+	# （spawn_component 的 "launch" 提示），不再看模块数据。
+	var is_projectile := is_ballistic
 
 	# 形状先建，再写自定义质量属性，否则引擎会按形状重算覆盖。
 	for m in modules:
@@ -2228,7 +2227,9 @@ func structural_live(m) -> bool:
 		return false
 	# 弹体不是"游离体"：它本身就是一颗独立飞行物（无核、靠自己飞），
 	# 走的就是炮弹逻辑——智能炮弹同理，不该被这道闸停掉。
-	if m.def.ballistic:
+	# 判据 = 发射打标（§29.12）：is_ballistic 是装配体级标志，只认被发射出来的；
+	# 数据层的 def.ballistic 从此只管弹种引用合法性与库存闸门。
+	if is_ballistic:
 		return true
 	var r = _tree_root(m)
 	return r != null and r.def.is_core and r.is_live()
@@ -2828,10 +2829,15 @@ func _rebuild_drift() -> void:
 			drift_angle_restable = m.def.drift_angle_restable
 
 
-## 抛射体参数汇总：只要分量里有"靠初速飞行"的模块，整块就按弹道体处理。
-## 弹道体只跳过摩擦，碰撞、伤害、生命周期仍然完全走 Artifact 那一套。
+## 抛射体参数汇总：**is_ballistic 由发射路径打标**（§29.12，2026-12-31 用户定音
+## ——被 spawn 出来的才是弹体，不在 bake 时从 d.ballistic 聚合），本函数只负责：
+## ① 从弹种定义聚合碎片的物理性质（寿命/阻力/跳弹/穿透/EMP/涂装/曲射）——
+##    弹道属性是"这块碎片的物理性质"，跟它还能不能用无关：功能血量打空
+##    （WRECK）之后它仍是一块会飞的碎片，寿命与低速自毁必须继续生效，
+##    否则残骸会永远留在场上——这正是"打中后停住的子弹堆成一片"的成因；
+## ② 撤标：模块全灭（DESTROYED）翻回 false，对齐旧聚合语义。残骸（WRECK）
+##    不算灭——标志保持，行为不变。
 func _rebuild_projectile() -> void:
-	is_ballistic = false
 	projectile_lifetime = 0.0
 	air_drag = 0.0
 	ricochet_limit_deg = 0.0
@@ -2844,14 +2850,9 @@ func _rebuild_projectile() -> void:
 	is_lob = false
 	gravity = 0.0
 	for m in modules:
-		# 弹道属性是"这块碎片的物理性质"，跟它还能不能用无关：
-		# 功能血量打空（WRECK）之后它仍是一块会飞的碎片，寿命与低速自毁必须继续生效，
-		# 否则残骸会永远留在场上——这正是"打中后停住的子弹堆成一片"的成因。
 		if m.state == Types.State.DESTROYED:
 			continue
 		var d = m.def
-		if d.ballistic:
-			is_ballistic = true
 		# 曲射弹：高度由重力积分（直射弹的高度沿瞄准剖面推进，见 _tick_altitude）。
 		# 重力按弹种取，武器不参与积分。
 		if d.grenade:
@@ -2868,6 +2869,14 @@ func _rebuild_projectile() -> void:
 			pierce_speed_keep = d.pierce_speed_keep
 		emp_charge = maxf(emp_charge, d.emp_charge)
 		paint_charge = maxf(paint_charge, d.paint_charge)
+	# 撤标判据（§29.12）：没有一块活着的模块 = 全灭，翻回 false。
+	var live := false
+	for m in modules:
+		if m.state != Types.State.DESTROYED:
+			live = true
+			break
+	if not live:
+		is_ballistic = false
 	# 抛射体不吃引擎的全局线性阻尼：直射弹的减速**只来自弹种自己声明的
 	# 空气阻力**（air_drag），碰撞减速另算。曲射弹保持真空抛体——闭式射程解
 	# 与预览线依赖真空弹道，不进这一条。

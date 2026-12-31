@@ -170,9 +170,10 @@ func _ready() -> void:
 		var air_ids := {}
 		var ground_ids := {}
 		var grenade_ids := {}
-		# ── ②c 弹种切换（2026-12-23 用户定音）：按**预期拦截位置**的高度决策 ──
-		#    先空转 100 帧耗掉 TurretAI 出厂 1.5s 开火预热（_cd 初值），
-		#    再放高空平飞弹（z=60，远在底盘 20 之上）→ 对空弹（天顶瞄准）；
+		# ── ②c 剖面切换（S2 一门炮一种弹 + §29.12 发射打标）：按**预期拦截位置**
+		#    的高度决策不再换弹种——高空威胁同样打主弹，只有 aa_mode 剖面切到
+		#    对空（瞄向天空高度）。先空转 100 帧耗掉 TurretAI 出厂 1.5s 开火
+		#    预热（_cd 初值），再放高空平飞弹（z=60，远在底盘 20 之上）；
 		#    它打不中车（区间外飞掠），但 CIWS 仍按威胁判据接战。
 		await _step(sim, 100, dt, true)
 		sim.combat.spawn_bullet(Vector2(-500.0, 0.0), Vector2.RIGHT, 820.0,
@@ -181,8 +182,9 @@ func _ready() -> void:
 		for f4 in 40:
 			await _step(sim, 1, dt, true)
 			_watch(sim, ciws_ids, air_ids, ground_ids)
-		_ok(air_ids.size() >= 1,
-			"高空弹按预期拦截位置切对空弹（天顶瞄准，对空弹 %d 发）" % air_ids.size())
+		_ok(ground_ids.size() >= 1,
+			"高空弹按剖面接战（一门炮一种弹：主弹 %d 发，aa_mode 只切剖面）"
+				% ground_ids.size())
 		# ── ② 持续火力：4 波 × 6 发直射弹（z=14 ∈ 命中区间）+ 2 高抛榴弹 ──
 		for w in 4:
 			for s in 6:

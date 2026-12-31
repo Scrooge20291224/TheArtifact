@@ -27,10 +27,13 @@ func spawn_bullet(
 	if bake == null:
 		return
 	# 一颗子弹 = 一个单模块分量。质量/装甲/血量/跳弹/穿透/寿命都在这个模块定义里
+	# 发射打标（§29.12，2026-12-31 用户定音）：被武器 spawn 出来的东西自动是
+	# 弹体——is_ballistic 不再从模块数据聚合，由这条 launch 提示在 bake 前落位。
 	var asm = bake.spawn_component([{
 		"def": def,
 		"xform": Transform2D.IDENTITY,
 		"faction": faction,
+		"launch": true,
 	}])
 	if asm == null:
 		return

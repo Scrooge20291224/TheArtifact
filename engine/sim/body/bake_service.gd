@@ -74,6 +74,15 @@ func spawn_component(specs: Array) -> AssemblyBody:
 		if spec.has("contain") and spec["contain"] != null and m is HullArtifactScript:
 			m.set_contain(make_module(spec["contain"], spec.get("faction", Types.Faction.NEUTRAL)))
 		mods.append(m)
+	# 发射打标（§29.12，2026-12-31 用户定音）：弹体标志不再从模块数据聚合——
+	# **被发射出来的才是弹体**，发射路径在 specs 里声明 `"launch": true`。
+	# 必须赶在 bake 之前落位：模块代理（弹体不建）、碰撞层/掩码、CCD、
+	# 绘制层全部按它定。数据层的 ballistic 字段从此只描述"弹种引用合法性"，
+	# 不再决定运行时行为。
+	for spec in specs:
+		if spec is Dictionary and bool(spec.get("launch", false)):
+			body.is_ballistic = true
+			break
 	# 建造约束：单模块必须关于前向轴对称，发力点强制在质心
 	if mods.size() == 1:
 		var err: String = mods[0].def.layout_error()
@@ -85,10 +94,9 @@ func spawn_component(specs: Array) -> AssemblyBody:
 	# 靶子、平台、子弹），所以没有哪条生成路径会"漏设"而被画到别人下面。
 	# 弹体单独一档：它要飞过车顶，不能被任何载具挡住（见 `draw_layers.gd`）。
 	var layer := DrawLayers.ARTIFACT
-	for m in mods:
-		if m.def != null and m.def.ballistic:
-			layer = DrawLayers.BULLET
-			break
+	if body.is_ballistic:
+		# 发射打标的弹体单独一档：它要飞过车顶，不能被任何载具挡住
+		layer = DrawLayers.BULLET
 	DrawLayers.apply(body, layer)
 	# **构建即对接**：一次 spawn 出多块，等于把这几块当场焊成一台车。
 	# 对接会留下 links（物理邻接），构建也必须留——否则它们在逻辑上是各自独立的树
@@ -943,6 +951,10 @@ func _split_components(body, comps: Array) -> Array:
 			# 否则 `controller_module` 会退化成"uid 最小的那块"，整块在脱离后全是"不受控"。
 			# 必须在 bake 之前设，bake 只在它为 null 时才兜底。
 			nb.controller_module = _first_live_core(info["mods"])
+			# 弹体标志随碎片走（§29.12 发射打标）：分裂出来的每一块都是
+			# 同一次发射的碎片，寿命/低速自毁/层全部沿用；哪块全灭由
+			# _rebuild_projectile 的撤标判据各自负责。
+			nb.is_ballistic = body.is_ballistic
 			nb.bake(info["mods"])
 			if bus != null:
 				bus.assembly_spawned.emit(nb)

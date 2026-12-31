@@ -84,16 +84,24 @@ func _t_vehicles() -> void:
 
 func _t_ballistic() -> void:
 	print("[smoke] -- B 弹体链 --")
-	# 通用机炮弹（demo）：发射打标目标形态
+	# 通用机炮弹（demo）：S3 发射打标目标形态——launch 提示 = 弹体，
+	# 不带 launch 的同一弹种 = 普通模块（库存件语义，§29.12）
 	var bdef: ModuleDef = DemoDefs.bullet()
-	var b = _spawn([{"def": bdef, "faction": Types.Faction.HOSTILE}])
+	var b = _spawn([{"def": bdef, "faction": Types.Faction.HOSTILE, "launch": true}])
 	if b != null:
-		_ok(b.is_ballistic, "B1 demo 弹 spawn → is_ballistic=true")
+		_ok(b.is_ballistic, "B1 发射打标：launch 提示 → is_ballistic=true")
 		_ok(b.collision_layer == Types.LAYER_BULLET, "B2 弹体占 LAYER_BULLET")
 		_ok(b.continuous_cd == RigidBody2D.CCD_MODE_CAST_SHAPE, "B3 弹体开 CCD")
 		_ok(absf(b.mass - bdef.mass) < bdef.mass * 0.01,
 			"B4 弹体质量不乘 MASS_SCALE（%.3f ≈ %.3f）" % [b.mass, bdef.mass])
 		b.free()
+	var stock = _spawn([{"def": bdef, "faction": Types.Faction.HOSTILE}])
+	if stock != null:
+		_ok(not stock.is_ballistic,
+			"B1b 未发射的弹种模块 = 普通模块（is_ballistic=false，§29.12 打标语义）")
+		_ok(stock.collision_layer == Types.LAYER_ARTIFACT,
+			"B2b 未发射的弹种模块占普通层")
+		stock.free()
 	_ok(ImpactRules.MIN_SPEED > 0.0, "B5 零伤线 MIN_SPEED=%.0f 存在" % ImpactRules.MIN_SPEED)
 	# 四弹种语义锚（S2/S5/S7 迁移后这些断言改读新形态，语义不变）
 	var zeus := ModuleDefs.get_module(&"core:zeus_slug")
@@ -130,7 +138,8 @@ func _t_impact() -> void:
 	target.global_position = Vector2(0.0, 300.0)
 	var m = target.modules[0]
 	var hp0 := float(m.hp)
-	var bomb = _spawn([{"def": DemoDefs.bullet(), "faction": Types.Faction.PLAYER}])
+	var bomb = _spawn([{"def": DemoDefs.bullet(), "faction": Types.Faction.PLAYER,
+		"launch": true}])
 	if bomb == null:
 		_ok(false, "C2 撞击弹 spawn 失败")
 		target.free()

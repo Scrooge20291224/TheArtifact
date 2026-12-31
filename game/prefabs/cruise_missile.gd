@@ -99,6 +99,8 @@ static func launch(bake, host, target: Vector2, dir: Vector2, warhead: String):
 		"def": def_for(warhead),
 		"xform": Transform2D.IDENTITY,
 		"faction": Types.Faction.NEUTRAL,
+		# 发射打标（§29.12）：导弹就是被发射出来的弹体
+		"launch": true,
 	}])
 	if body == null:
 		return null
