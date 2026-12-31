@@ -5151,6 +5151,18 @@
      0.2
     ]
    },
+   "mount": {
+    "ports": [
+     {
+      "id": "front",
+      "angle": 0
+     },
+     {
+      "id": "rear",
+      "angle": 180
+     }
+    ]
+   },
    "sim": {
     "mass": 2.0,
     "armor": 10.0,

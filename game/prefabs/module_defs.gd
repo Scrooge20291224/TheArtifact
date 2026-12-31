@@ -619,6 +619,7 @@ static func _load_forged() -> void:
 		var e := flatten(raw)
 		e["id"] = id
 		_migrate_legacy_radar(e)
+		_migrate_legacy_ports(e)
 		# 没写 label 就用文件名：玩家在托盘里看到的是自己起的名字，不是一串 id
 		if String(e.get("label", "")).is_empty():
 			e["label"] = name
@@ -661,6 +662,22 @@ static func _migrate_legacy_radar(e: Dictionary) -> void:
 	e["outputs"] = outs
 
 
+## 旧锻造件端口兜底（2026-12-31 用户实测踩坑）：装配间托盘跳过无端口的件，
+## 端口自动补的修复只对**新锻**的件生效——之前锻出来的无端口件照样装不上车。
+## 与雷达口迁移同一套思路：装载/进件时在**内存里**幂等补一个朝后的尾部端口
+## （与 forge_rules 兜底同源），玩家落盘文件不动。出厂条目不参与——弹药/雷达
+## 的"无端口不装配"是设计口径，不是缺陷。
+static func _migrate_legacy_ports(e: Dictionary) -> void:
+	var mount_v: Variant = e.get("mount", {})
+	if not (mount_v is Dictionary):
+		return
+	var ports_v: Variant = (mount_v as Dictionary).get("ports", [])
+	if ports_v is Array and not (ports_v as Array).is_empty():
+		return  # 已经有端口（新锻的件/玩家显式放的），不重复补
+	(mount_v as Dictionary)["ports"] = [{"id": "p1", "angle": 180.0}]
+	e["mount"] = mount_v
+
+
 ## 联机进件（2026-12-28）：把**客户端上传**的锻造件条目直接注册进运行时注册表。
 ## 不落盘、不覆盖已有 id——房主据此在内存里烘出客户端自带的车；
 ## 落盘留档是另一条路（JoinStore，只批准才写）。返回 "" = 成功，否则是原因。
@@ -674,6 +691,7 @@ static func register_runtime(id: StringName, entry: Dictionary) -> String:
 	var e := flatten(entry)
 	e["id"] = id
 	_migrate_legacy_radar(e)
+	_migrate_legacy_ports(e)
 	if String(e.get("label", "")).is_empty():
 		e["label"] = sid.trim_prefix(FORGED_PREFIX)
 	# 严格模式：能力代码 / 弹种 / 材质引用认不出就整条拒——客户端带 mod 的

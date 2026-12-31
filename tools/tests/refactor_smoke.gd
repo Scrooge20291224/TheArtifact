@@ -489,6 +489,23 @@ func _t_forge() -> void:
 	var fns: Array = noport.get("forge", {}).get("functions", [])
 	_ok(fns.size() == 1 and String(fns[0].get("preset", "")) == "core:m2_missile_gun",
 		"E17 功能圆落盘带 preset（重编辑不退化成通用数值）")
+	# E18 出厂导弹炮自带安装端口（2026-12-31 用户纠偏：错在我——出厂模块本该
+	# 直接出现在装配间托盘，定义漏了 mount 让它永远进不了托盘，还反过来让
+	# 玩家去锻造间绕一圈。托盘 = ModuleDefs 全表过滤无端口件）。
+	var gun := ModuleDefs.get_module(&"core:m2_missile_gun")
+	_ok(gun != null and not gun.ports.is_empty(),
+		"E18 出厂导弹炮自带安装端口（装配间托盘直接可见可装）")
+	# E19 旧锻件端口兜底迁移：装载/进件内存幂等补尾部端口（与雷达口迁移同套路），
+	# 落盘不动；出厂口径（无端口不装配的弹药/雷达）不受影响——迁移只被锻造件
+	# 装载路径调用。
+	var legacy_entry := {"id": "forged:冒烟旧件", "polygon": [[-10,-10],[10,-10],[10,10],[-10,10]]}
+	ModuleDefs._migrate_legacy_ports(legacy_entry)
+	var lp: Array = legacy_entry.get("mount", {}).get("ports", [])
+	_ok(lp.size() == 1 and is_equal_approx(float(lp[0].get("angle", 0.0)), 180.0),
+		"E19 旧锻件装载时端口兜底（不用重锻就能装）")
+	ModuleDefs._migrate_legacy_ports(legacy_entry)
+	_ok((legacy_entry.get("mount", {}).get("ports", []) as Array).size() == 1,
+		"E20 端口兜底幂等（重复装载不重复补）")
 
 
 # ------------------------------------------------------------- F 俯仰基线
