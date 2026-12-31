@@ -67,7 +67,9 @@ func _ready() -> void:
 		_finish()
 		return
 	player.global_position = Vector2(-200, 0)
-	enemy.global_position = Vector2(200, 0)
+	# 1300px 外：出膛 500×0.8s 抛射段走 400px，还剩 ~900px 给点火加速段——
+	# 敌车放太近（400px）弹在抛射段就撞上了，M6「点火后在加速」永远量不到
+	enemy.global_position = Vector2(1100, 0)
 
 	# ---- 复刻视图 _launch_missiles 的发射步骤 ----
 	var carrier = null
@@ -87,7 +89,7 @@ func _ready() -> void:
 	_ok(carrier.ignition_delay >= 0.5,
 		"M9 发动机点火延迟 ≥ 0.5s（抛射段惯性直飞，实测 %.2fs）" % carrier.ignition_delay)
 	# 射程定案（2026-12-31 用户"进一步延长射程"方便测试）：自毁引信 4s→12s→20s，
-	# 极限射程 ≈ 抛射 400×0.8s + 加速到 900 ≈ 1.7 万像素
+	# 极限射程 ≈ 抛射 500×0.8s + 加速到 900 ≈ 1.7 万像素
 	var fly_def = ModuleDefs.get_module(&"core:m1_missile_fly")
 	var fuse_life: float = fly_def.projectile_lifetime if fly_def != null else 0.0
 	_ok(fuse_life >= 20.0, "M8 自毁引信寿命 ≥ 20s（射程定案，实测 %.0fs）" % fuse_life)
@@ -223,10 +225,19 @@ func _ready() -> void:
 	# G5 tick 3 秒：拐弯命中（发射方向朝上 = 纯拐弯考核）
 	var enemy_hp2: float = enemy2.modules[0].hp
 	var hit := false
+	var g5_spawn: Vector2 = shot_guided.global_position
 	for i in 180:
 		await get_tree().physics_frame
 		if is_instance_valid(shot_guided) and shot_guided.is_inside_tree():
 			shot_guided.step_physics(1.0 / 60.0)
+			if i % 30 == 0:
+				var alt_v: Variant = shot_guided.get("v_altitude")
+				var alt: float = float(alt_v) if alt_v != null else -1.0
+				print("[missile] G5 f%d pos=%s v=%.0f dir=%.1f° alt=%.1f"
+					% [i, str(shot_guided.global_position.round()),
+					shot_guided.linear_velocity.length(),
+					rad_to_deg(shot_guided.linear_velocity.angle()) if shot_guided.linear_velocity.length() > 1.0 else -999.0,
+					alt])
 		if is_instance_valid(gun_body) and gun_body.is_inside_tree():
 			gun_body.step_physics(1.0 / 60.0)
 		if is_instance_valid(enemy2) and enemy2.is_inside_tree():
@@ -234,6 +245,10 @@ func _ready() -> void:
 		if (not is_instance_valid(enemy2)) or enemy2.modules.is_empty() \
 				or enemy2.modules[0].hp < enemy_hp2 - 0.5:
 			hit = true
+			break
+		if not (is_instance_valid(shot_guided) and shot_guided.is_inside_tree()):
+			print("[missile] G5 弹体第 %d 帧消失（出膛点 %s，敌车 %s）"
+				% [i, str(g5_spawn), str(enemy2.global_position if is_instance_valid(enemy2) else Vector2.INF)])
 			break
 	_ok(hit, "G5 朝上发射拐弯命中敌车（敌车 HP %.1f → %.1f）" % [enemy_hp2,
 		enemy2.modules[0].hp if is_instance_valid(enemy2) and not enemy2.modules.is_empty() else -1.0])

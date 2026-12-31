@@ -5054,7 +5054,7 @@
      {
       "type": "missile",
       "launched_def": "core:m1_missile_fly",
-      "launch_speed": 400.0,
+      "launch_speed": 500.0,
       "ignition_delay": 0.8
      }
     ]
@@ -5172,7 +5172,7 @@
       "type": "weapon",
       "bullet": "core:m1_missile_fly",
       "cooldown": 1.0,
-      "bullet_speed": 400.0,
+      "bullet_speed": 700.0,
       "spread_deg": 0.0,
       "muzzle_offset": [
        26,

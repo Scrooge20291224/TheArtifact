@@ -1737,7 +1737,11 @@ class Missile extends ModuleAbility:
 class Homing extends ModuleAbility:
 	var accel := 1600.0
 	var max_speed := 900.0
-	var turn_rate := 6.0
+	## 转向率（rad/s）：决定转弯半径 = 速度 / 转向率。2027-01-01 用户实测
+	## "转向力太大"定案下调——6.0 在 700 速下转弯半径才 ~117px，弹一出手就
+	## 拧成麻花根本不像炮弹；3.0（砍半）给出 ~230px 的从容弧线，
+	## 近距（半径内）仍能拐到位，远目标才见明显拐弯。
+	var turn_rate := 3.0
 
 	func bullet_key() -> StringName:
 		return &"bullet_homing"
@@ -1771,8 +1775,22 @@ class Homing extends ModuleAbility:
 				body.aim_z0 = body.altitude
 				body.aim_z1 = TerrainRulesScript.height_at(body.nature, tp)
 				body.aim_dist = maxf(body.global_position.distance_to(tp), 60.0)
-		speed = minf(speed + float(module.get_state(&"homing_accel", accel)) * delta,
-			float(module.get_state(&"homing_vmax", max_speed)))
+		# 近距限速（2027-01-01 用户实测"很难命中" + 探针轨迹诊断）：极速 900 ×
+		# 转向 3.0 = 转弯半径 300px，目标贴在半径内时弹永远绕着目标兜圈
+		# 追不上，最后贴地磨死。收敛条件是"转弯半径 < 目标距离"：距离近时
+		# 把目标速度压到 0.7·转向率·距离（半径 = 距离/0.7）——弹越近飞得越慢、
+		# 拐得越急，末端是低速俯冲；远离时放开回极速。下限 200 保方向可用
+		# （dir 来自速度向量，速度太低会失去指向）。
+		var sp_cap: float = float(module.get_state(&"homing_vmax", max_speed))
+		if tp.is_finite():
+			var dist_t: float = body.global_position.distance_to(tp)
+			sp_cap = minf(sp_cap, maxf(200.0,
+				0.7 * float(module.get_state(&"homing_turn", turn_rate)) * dist_t))
+		var acc: float = float(module.get_state(&"homing_accel", accel))
+		if speed < sp_cap:
+			speed = minf(speed + acc * delta, sp_cap)
+		elif speed > sp_cap:
+			speed = maxf(sp_cap, speed - acc * delta)
 		body.linear_velocity = dir * speed
 		# 弹体朝向跟着速度走，纯外观：单模块刚体没有内部力矩，不影响飞行
 		body.rotation = dir.angle()
