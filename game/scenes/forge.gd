@@ -356,12 +356,110 @@ func _module_row(id: StringName, deletable: bool) -> HBoxContainer:
 	lab.tooltip_text = String(id)
 	row.add_child(lab)
 	if deletable:
+		# 编辑（2026-12-31 用户需求：只能删除重做太麻烦）——把落盘件读回画布继续改
+		var edit := Button.new()
+		edit.text = "编辑"
+		edit.pressed.connect(_load_for_edit.bind(
+			String(id).trim_prefix(ModuleDefs.FORGED_PREFIX)))
+		row.add_child(edit)
 		var del := Button.new()
 		del.text = "删除"
 		del.pressed.connect(_ask_delete_forged.bind(
 			String(id).trim_prefix(ModuleDefs.FORGED_PREFIX)))
 		row.add_child(del)
 	return row
+
+
+## 把一件已锻零件读回画布继续改。落盘数据本来就是「正向归一化到局部 +X」的
+## 那一份（§24.2），所以正向箭头直接回 0°，形状/端口/功能圆逐字还原——
+## 什么都不改再「锻造成型」一次 = 原样覆盖，幂等。
+func _load_for_edit(name: String) -> void:
+	var entry: Dictionary = ForgeFile.load_entry(name)
+	if entry.is_empty():
+		_show("读不到 %s（文件可能不在内容目录里）" % ForgeFile.rel_path(name), true)
+		return
+	var poly = entry.get("draw", {}).get("polygon", [])
+	if not (poly is Array) or (poly as Array).size() < 3:
+		_show("%s 没有形状数据（不是锻造间产物？）" % name, true)
+		return
+	_placing = {}
+	_drag = {}
+	_points = PackedVector2Array()
+	for v in poly:
+		_points.append(Vector2(float(v[0]), float(v[1])))
+	_closed = true
+	_crossings = []
+	# 功能圆：type/at/preset 逐字还原（预设没落盘的旧件自然回落空 = 通用数值）
+	_functions = []
+	var fns = entry.get("forge", {}).get("functions", [])
+	if fns is Array:
+		for f in fns:
+			var at: Array = f.get("at", [0.0, 0.0])
+			_functions.append({
+				"type": StringName(String(f.get("type", ""))),
+				"at": Vector2(float(at[0]), float(at[1])),
+				"preset": String(f.get("preset", "")),
+			})
+	# 安装端口：id/angle 逐字还原，端口序号接着最大编号走
+	_ports = []
+	var mps = entry.get("mount", {}).get("ports", [])
+	var seq := 0
+	if mps is Array:
+		for p in mps:
+			var pid := String(p.get("id", ""))
+			_ports.append({"id": pid, "angle": float(p.get("angle", 0.0))})
+			if pid.begins_with("p") and pid.substr(1).is_valid_int():
+				seq = maxi(seq, int(pid.substr(1)))
+	_port_seq = seq
+	_material = StringName(String(entry.get("material", "armor")))
+	_forward_deg = 0.0
+	# 轴对称件还原半边：完整环滤出作者半边，还原出的环与落盘环逐点对得上
+	# 才进对称模式（对不上就按自由画处理，形状照样能改）。
+	_sym_axis = &""
+	_half = PackedVector2Array()
+	var sym := String(entry.get("symmetric_axis", ""))
+	if sym == "x" or sym == "y":
+		var axis := StringName(sym)
+		var half := _half_from_ring(_points, axis)
+		var ring := ForgeSymmetry.half_to_polygon(half, axis)
+		var ok := ring.size() == _points.size()
+		if ok:
+			for i in _points.size():
+				if ring[i].distance_to(_points[i]) > 0.05:
+					ok = false
+					break
+		if ok:
+			_sym_axis = axis
+			_half = half
+			# 同步对称模式 UI（不打 toggled 信号，直接置态）
+			if _sym_check != null:
+				_sym_check.set_pressed_no_signal(true)
+			for i in _axis_pick.item_count:
+				if String(_axis_pick.get_item_metadata(i)) == sym:
+					_axis_pick.select(i)
+					break
+	_name_edit.text = name
+	_refresh_counts()
+	_show("已载入「%s」——改完直接「锻造成型」，同名覆盖" % name, false)
+	_set_hint("正在编辑「%s」：拖顶点/端口/功能圆改布局；锻造成型覆盖原件" % name, false)
+	queue_redraw()
+
+
+## 从完整闭合环还原作者半边（对称件重编辑）：镜像侧的点整个跳过（它们本
+## 来就是镜像产物），轴上点与作者半边的点按环序保留。
+func _half_from_ring(ring: PackedVector2Array, axis: StringName) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	for p in ring:
+		var on_half: bool = (p.y <= ForgeSymmetry.AXIS_EPS if String(axis) == "x"
+				else p.x >= -ForgeSymmetry.AXIS_EPS)
+		if not on_half:
+			continue
+		if out.size() > 0 and out[out.size() - 1].distance_to(p) <= 0.01:
+			continue
+		out.append(p)
+	if out.size() > 1 and out[0].distance_to(out[out.size() - 1]) <= 0.01:
+		out.remove_at(out.size() - 1)
+	return out
 
 
 ## 删零件必须先问一句：文件删掉就找不回来了（已经装在车上的那辆车也会读不到这件）。
@@ -971,6 +1069,7 @@ func _on_forge() -> void:
 	var entry: Dictionary = ForgeRules.build_entry(
 		ForgeFile.file_name(name), norm["polygon"], _material, norm["ports"], fns, sym,
 		_core_check != null and _core_check.button_pressed)
+	var auto_port := (norm["ports"] as Array).is_empty()
 	var err := ForgeFile.save(name, entry)
 	if not err.is_empty():
 		_show("锻造失败：%s" % err, true)
@@ -980,8 +1079,10 @@ func _on_forge() -> void:
 	if not verr.is_empty():
 		_show("写出去的文件自己校验不过：%s" % verr, true)
 		return
-	_show("已锻造 → %s（装配间托盘里已经有了）" % ProjectSettings.globalize_path(
-		ForgeFile.abs_path(name)), false)
+	_show("已锻造 → %s（装配间托盘里已经有了）%s" % [
+		ProjectSettings.globalize_path(ForgeFile.abs_path(name)),
+		"；没放安装端口，自动补了一个尾部端口（尾部朝后，可安装）" if auto_port else "",
+	], false)
 	_refresh_forged()
 
 

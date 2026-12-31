@@ -41,6 +41,16 @@ static func exists(name: String) -> bool:
 	return ContentResolver.exists(rel_path(name))
 
 
+## 回读一件锻造件的完整落盘 JSON（锻造间「编辑」用，2026-12-31 用户需求）。
+## 读不到 / 不是合法 JSON 对象返回 {}，调用方给玩家一句看得懂的话。
+static func load_entry(name: String) -> Dictionary:
+	var text := ContentResolver.read_text(rel_path(name))
+	if text.is_empty():
+		return {}
+	var parsed = JSON.parse_string(text)
+	return parsed if parsed is Dictionary else {}
+
+
 ## 写盘："" = 成功，否则是给人看的原因。
 static func save(name: String, entry: Dictionary) -> String:
 	var abs := abs_path(name)

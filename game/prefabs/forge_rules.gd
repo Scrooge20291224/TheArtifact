@@ -481,6 +481,13 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 		outs.append_array(radar_outputs)
 		wiring["outputs"] = outs
 
+	# 安装端口兜底（2026-12-31 用户实测踩坑「导弹炮连接口都没有，我怎么装」）：
+	# 装配间托盘跳过无端口的件（弹药/雷达口径），玩家漏放端口 = 锻出来的件
+	# 装不上车、托盘里根本不出现。显式放的端口优先；自动补的端口朝后
+	# （相对正向 180°），想要别的位置/数量在锻造间自己放。
+	if (ports as Array).is_empty():
+		ports = [{"id": "p1", "angle": 180.0}]
+
 	var entry := {
 		"id": ID_PREFIX + name,
 		"label": name,
@@ -495,12 +502,18 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 		entry["sim"] = sim
 	if not wiring.is_empty():
 		entry["wiring"] = wiring
-	# 功能圆的位置只作记录（§24.3：运行时一律按模块中心 + 正向工作）
+	# 功能圆的位置只作记录（§24.3：运行时一律按模块中心 + 正向工作）；
+	# 预设 id 一起落盘（2026-12-31「重新编辑」）：没有它，改一件预设件再锻
+	# 就会退化成通用数值。
 	var ats: Array = []
 	for f in functions:
 		var at: Vector2 = f.get("at", Vector2.ZERO)
-		ats.append({"type": String(f.get("type", "")),
-			"at": [snappedf(at.x, 0.01), snappedf(at.y, 0.01)]})
+		var rec := {"type": String(f.get("type", "")),
+			"at": [snappedf(at.x, 0.01), snappedf(at.y, 0.01)]}
+		var ps := String(f.get("preset", ""))
+		if not ps.is_empty():
+			rec["preset"] = ps
+		ats.append(rec)
 	entry["forge"] = {"functions": ats, "unit": "radius"}
 	# 轴对称件（45 卡）：落盘记轴，装配台 H 镜像据此不改变自身
 	if not String(symmetric_axis).is_empty():

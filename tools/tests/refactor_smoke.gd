@@ -462,6 +462,33 @@ func _t_forge() -> void:
 	_ok(mc2 != null and mc2.launch_speed >= ImpactRules.MIN_SPEED,
 		"E13 导弹出膛装药 ≥ 零伤线（%.0f ≥ %.0f，无害析构不吃出生弹）"
 			% [(mc2.launch_speed if mc2 != null else -1.0), ImpactRules.MIN_SPEED])
+	# E14 安装端口兜底（2026-12-31 用户实测「导弹炮连接口都没有，我怎么装」）：
+	# 装配间托盘跳过无端口的件，漏放端口 = 锻出来的件装不上车。没放端口的
+	# 件自动补一个尾部端口；显式放的端口原样保留。
+	var noport := ForgeRules.build_entry("冒烟无端口", rect, &"weapon", [],
+		[{"type": &"weapon", "at": Vector2.ZERO, "preset": "core:m2_missile_gun"}])
+	var nports: Array = noport.get("mount", {}).get("ports", [])
+	_ok(nports.size() == 1 and String(nports[0].get("id", "")) == "p1"
+		and is_equal_approx(float(nports[0].get("angle", 0.0)), 180.0),
+		"E14 无端口件自动补尾部端口（漏放也能装上车）")
+	var withport := ForgeRules.build_entry("冒烟有端口", rect, &"weapon",
+		[{"id": "front", "angle": 0}],
+		[{"type": &"weapon", "at": Vector2.ZERO, "preset": "core:m2_missile_gun"}])
+	_ok((withport.get("mount", {}).get("ports", []) as Array).size() == 1
+		and String(withport["mount"]["ports"][0].get("id", "")) == "front",
+		"E15 显式端口不被兜底覆盖")
+	# E16 导弹炮预设复制带 lock 输入（2026-12-31 连发测试工具的数据前提）：
+	# 武器圆选导弹炮预设 → abilities + wiring 输入整组同源复制。
+	var wins: Array = noport.get("wiring", {}).get("inputs", [])
+	var has_lock := false
+	for inp in wins:
+		if String(inp.get("id", "")) == "lock":
+			has_lock = true
+	_ok(has_lock, "E16 导弹炮预设复制带 lock 输入（雷达 target 可接）")
+	# E17 功能圆落盘带 preset（「重新编辑」还原预设的数据前提；2026-12-31）
+	var fns: Array = noport.get("forge", {}).get("functions", [])
+	_ok(fns.size() == 1 and String(fns[0].get("preset", "")) == "core:m2_missile_gun",
+		"E17 功能圆落盘带 preset（重编辑不退化成通用数值）")
 
 
 # ------------------------------------------------------------- F 俯仰基线
