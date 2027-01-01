@@ -388,7 +388,6 @@ func _bomb_def() -> ModuleDef:
 	d.hp = 0.5
 	d.ballistic = true
 	d.projectile_lifetime = 0.9
-	d.min_speed = 40.0
 	return d
 
 

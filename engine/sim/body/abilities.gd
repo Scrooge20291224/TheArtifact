@@ -2279,6 +2279,43 @@ class BulletPaint extends ModuleAbility:
 		return &"bullet_paint"
 
 
+## 弹体飞行（§29.27 S5）：把弹种的"怎么飞"从模块顶层字段收进能力对象。
+## lifetime = 自毁寿命（0 = 不限），lob = 带连续高度按重力积分（曲射/抛射），
+## gravity = 抛射重力。三者都是离开弹体飞行就无意义的功能参数，归 bullet_ 白名单。
+## ModuleDef 的 projectile_lifetime / grenade / gravity 是它的透明代理（零改动读取点）。
+class BulletFlight extends ModuleAbility:
+	func param_meta() -> Dictionary:
+		return {
+			"lifetime": {"label": "自毁寿命", "unit": "s", "min": 0.0, "max": 60.0},
+			"lob": {"label": "抛射高度积分"},
+			"gravity": {"label": "抛射重力", "unit": "px/s²", "min": 0.0, "max": 3000.0},
+		}
+
+	var lifetime := 0.0
+	var lob := false
+	var gravity := 800.0
+
+	func bullet_key() -> StringName:
+		return &"bullet_flight"
+
+
+## 随损性能（§29.27 S5）：模块出力随自身血量下降的曲线。不同模块的曲线不同，
+## 不可从几何/材质涌现，因此按用户总方略归能力对象参数（唯一事实来源）；
+## ModuleDef 的 performance_scaling / performance_curve 是它的透明代理。
+class PerformanceScaling extends ModuleAbility:
+	func param_meta() -> Dictionary:
+		return {
+			"scaling": {"label": "随损降出力"},
+			"curve": {"label": "出力曲线（hp→scale）"},
+		}
+
+	var scaling := false
+	var curve: Array = []
+
+	func stacking() -> StringName:
+		return &"unique"
+
+
 ## 无线链路：只负责建立 peer（逻辑链路树）。**没有信号槽**。
 ## 链路一成立，两端就在同一棵逻辑树上，模块之间直接互接对方的输出口——
 ## 传输由解析层做，不需要"发到 tx、再从 rx 取回"这层中转，也就不需要这里的槽状态。

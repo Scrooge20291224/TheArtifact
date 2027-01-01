@@ -75,7 +75,6 @@ static func def_for(warhead: String) -> ModuleDef:
 	d.armor = 4.0
 	d.color = Color(1.0, 0.78, 0.24) if nuke else Color(1.0, 0.55, 0.20)
 	d.ballistic = true
-	d.min_speed = 0.0
 	d.projectile_lifetime = LIFETIME
 	# 不跳弹、不穿墙：带爆炸战斗部的弹撞上什么就在哪里炸（§29.10：_explodes()
 	# 豁免让战斗部弹恒走引爆路径，物理判定跳过）

@@ -99,13 +99,13 @@ var hp_wreck := 0.0
 ##   推进器 → 乘额定推力（满血 200N，半血 150N）
 ##   武器   → 除冷却（满血 1 秒一发，半血 1.33 秒一发）
 ## 以后新加的耗力部件读 `ArtifactModule.output_scale()` 即可，不必再改这里。
-var performance_scaling := false
+var performance_scaling: bool: get = _get_performance_scaling, set = _set_performance_scaling
 ## 性能曲线：`[{"hp": 0.5, "scale": 0.75}, …]`。
 ## `hp` = **血量降到这个比例（含）以下就进入这一档**，`scale` = 该档的出力系数。
 ## 所以 `{"hp": 1.0, "scale": 1.0}` 是满血基准：半血（≤0.5）掉到 0.75，四分之一血（≤0.25）掉到 0.5。
 ## 血量比例低于所有档时按最低档算——归零时模块本来就死了，不必再写 0 档。
 ## 用字典而不是小类：JSON 可以直接把这个数组按字段名写进来，不需要中间转换层。
-var performance_curve: Array = []
+var performance_curve: Array: get = _get_performance_curve, set = _set_performance_curve
 var is_core := false
 var color := Color(0.62, 0.62, 0.68)
 ## 材质类别（DESIGN §21.2）：外形仍由 `polygon` 决定，这一项只决定"表面长什么样"。
@@ -192,7 +192,7 @@ var visual_rotation_deg := 90.0
 ## "字段化"机制静默跳过（_apply_field 的 fallback），主表清理见 modules.json。
 ## EMP：命中时给被打的模块累加的干扰条（0..1）。大于 0 就是干扰弹——
 ## 只加条、不打实体伤害，打满即该模块 offline，回落归零才复活。
-var emp_charge := 0.0
+var emp_charge: float: get = _get_emp_charge, set = _set_emp_charge
 ## EMP 免疫：被打干扰时完全不加条。
 ## 没有"浮游组件"这个类别——浮游件也是普通装配体，没有任何字段能标出它的用途，
 ## 所以免疫只能逐个模块定义来设：真的会拿来当浮动件的那些，由数据作者自己声明。
@@ -201,7 +201,7 @@ var emp_immune := false
 ## stealth coating（`apply_coating()`，构造即检：功能血量 ≤ 90% 涂不上）。
 ## > 0 即油漆弹——零伤害（explode_dps/impulse 填 0），涂料不分敌我、幂等、
 ## 无倒计时，失效是血量驱动的（模块 < 90% 自动掉漆）。
-var paint_charge := 0.0
+var paint_charge: float: get = _get_paint_charge, set = _set_paint_charge
 
 ## 抛射体：靠初速飞行的 Artifact（子弹、炮弹）。不受抓地摩擦与低速死区影响。
 var ballistic := false
@@ -212,10 +212,8 @@ var air_plane := false
 ## 2026-12-22 定音：直射弹**不再配寿命**——减速来自空气阻力，速度跌破
 ## ImpactRules.MIN_SPEED（伤害公式零伤线）由引擎按"物理上无害"析构。
 ## 寿命仅剩特种弹在用（富尔顿弹的射程包线、巡航导弹的自毁引信）。
-var projectile_lifetime := 0.0
+var projectile_lifetime: float: get = _get_projectile_lifetime, set = _set_projectile_lifetime
 ## 已废弃：析构阈值统一为 ImpactRules.MIN_SPEED，弹种自配的析构线不再生效。
-## 字段保留只为兼容旧数据/旧代码（demo_defs），新内容不要再写。
-var min_speed := 0.0
 ## 空气阻力系数（1/s）：直射弹的减速只来自这里，
 ## Godot 按指数衰减 v(t) = v0·e^(−air_drag·t)。榴弹恒为 0——真空抛体
 ## 才有闭式射程解（Howitzer.solve_lob）与精确预览线。
@@ -299,16 +297,16 @@ static func air_drag_of(def: ModuleDef, speed: float) -> float:
 		SHAPE_DRAG_FLOOR)
 ## 榴弹：抛射体带一个连续高度 altitude，每帧按 gravity 积分。
 ## 高度只参与"越墙 / 进空中层 / 落地引爆"的判定，不进 2D 刚体物理。
-var grenade := false
+var grenade: bool: get = _get_grenade, set = _set_grenade
 ## 榴弹的抛射重力。只有 grenade 为真时读。
-var gravity := 800.0
+var gravity: float: get = _get_gravity, set = _set_gravity
 ## 爆炸：抛射体正面命中时生成一片寿命极短的伤害性 Nature；0 表示不爆炸
-var explode_radius := 0.0
-var explode_dps := 0.0
-var explode_lifetime := 0.1
+var explode_radius: float: get = _get_explode_radius, set = _set_explode_radius
+var explode_dps: float: get = _get_explode_dps, set = _set_explode_dps
+var explode_lifetime: float: get = _get_explode_lifetime, set = _set_explode_lifetime
 ## 冲击波强度：爆炸中心向外的总冲量（N·s）。0 = 纯伤害，不推任何东西。
 ## 实际施加时按 (1 - d/r)² 衰减，所以贴中心的目标会被推得最狠。
-var explode_impulse := 0.0
+var explode_impulse: float: get = _get_explode_impulse, set = _set_explode_impulse
 
 
 ## 矮障碍通行系数：1 = 完全不受影响，0 = 过不去（由碰撞层硬挡，不是"更慢"）。
@@ -891,3 +889,114 @@ func _get_thrusters() -> Array:
 
 func _set_thrusters(v) -> void:
 	_thruster_ab(true).specs = v
+
+
+# ---------------------------------------------------------------- 弹道参数代理（§29.27 S5）
+#
+# 弹种的"怎么飞/炸/干扰/涂漆"归 bullet_* 能力对象（§29.3）；下面九个字段是
+# ModuleDef 上的透明代理，读只查能力、写时懒创建。旧弹道字段写法、demo_defs
+# 与巡航导弹工装、assembly._rebuild_projectile 全部零改动。
+
+func _bullet_ability(create: bool, key: StringName):
+	for ab in abilities:
+		if ab.has_method("bullet_key") and ab.bullet_key() == key:
+			return ab
+	if not create:
+		return null
+	var ab = null
+	match key:
+		&"bullet_flight": ab = Abilities.BulletFlight.new()
+		&"bullet_detonate": ab = Abilities.BulletDetonate.new()
+		&"bullet_emp": ab = Abilities.BulletEmp.new()
+		&"bullet_paint": ab = Abilities.BulletPaint.new()
+	if ab != null:
+		abilities.append(ab)
+	return ab
+
+func _get_projectile_lifetime() -> float:
+	var ab = _bullet_ability(false, &"bullet_flight")
+	return ab.lifetime if ab != null else 0.0
+
+func _set_projectile_lifetime(v) -> void:
+	_bullet_ability(true, &"bullet_flight").lifetime = float(v)
+
+func _get_grenade() -> bool:
+	var ab = _bullet_ability(false, &"bullet_flight")
+	return ab.lob if ab != null else false
+
+func _set_grenade(v) -> void:
+	_bullet_ability(true, &"bullet_flight").lob = bool(v)
+
+func _get_gravity() -> float:
+	var ab = _bullet_ability(false, &"bullet_flight")
+	return ab.gravity if ab != null else 800.0
+
+func _set_gravity(v) -> void:
+	_bullet_ability(true, &"bullet_flight").gravity = float(v)
+
+func _get_explode_radius() -> float:
+	var ab = _bullet_ability(false, &"bullet_detonate")
+	return ab.radius if ab != null else 0.0
+
+func _set_explode_radius(v) -> void:
+	_bullet_ability(true, &"bullet_detonate").radius = float(v)
+
+func _get_explode_dps() -> float:
+	var ab = _bullet_ability(false, &"bullet_detonate")
+	return ab.dps if ab != null else 0.0
+
+func _set_explode_dps(v) -> void:
+	_bullet_ability(true, &"bullet_detonate").dps = float(v)
+
+func _get_explode_lifetime() -> float:
+	var ab = _bullet_ability(false, &"bullet_detonate")
+	return ab.lifetime if ab != null else 0.1
+
+func _set_explode_lifetime(v) -> void:
+	_bullet_ability(true, &"bullet_detonate").lifetime = float(v)
+
+func _get_explode_impulse() -> float:
+	var ab = _bullet_ability(false, &"bullet_detonate")
+	return ab.impulse if ab != null else 0.0
+
+func _set_explode_impulse(v) -> void:
+	_bullet_ability(true, &"bullet_detonate").impulse = float(v)
+
+func _get_emp_charge() -> float:
+	var ab = _bullet_ability(false, &"bullet_emp")
+	return ab.charge if ab != null else 0.0
+
+func _set_emp_charge(v) -> void:
+	_bullet_ability(true, &"bullet_emp").charge = float(v)
+
+func _get_paint_charge() -> float:
+	var ab = _bullet_ability(false, &"bullet_paint")
+	return ab.charge if ab != null else 0.0
+
+func _set_paint_charge(v) -> void:
+	_bullet_ability(true, &"bullet_paint").charge = float(v)
+
+
+func _performance_ability(create: bool):
+	for ab in abilities:
+		if ab is Abilities.PerformanceScaling:
+			return ab
+	if not create:
+		return null
+	var ab := Abilities.PerformanceScaling.new()
+	abilities.append(ab)
+	return ab
+
+func _get_performance_scaling() -> bool:
+	var ab = _performance_ability(false)
+	return ab.scaling if ab != null else false
+
+func _set_performance_scaling(v) -> void:
+	_performance_ability(true).scaling = bool(v)
+
+func _get_performance_curve() -> Array:
+	var ab = _performance_ability(false)
+	return ab.curve if ab != null else []
+
+func _set_performance_curve(v) -> void:
+	_performance_ability(true).curve = v

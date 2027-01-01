@@ -226,25 +226,32 @@ static func _add_thrusters(d: ModuleDef, v) -> void:
 	if not (v is Array):
 		return
 	for raw in v:
-		if not (raw is Dictionary):
-			continue
-		var t := ModuleDef.ThrusterSpec.new()
-		for k in raw:
-			var key := String(k)
-			match key:
-				"side":
-					t.side = Types.Side.RIGHT if String(raw[k]) == "right" else Types.Side.LEFT
-				"scope":
-					t.scope = Types.Scope.ASSEMBLY if String(raw[k]) == "assembly" else Types.Scope.LOCAL
-				_:
-					if key in t:
-						t.set(key, _coerce(t.get(key), raw[k]))
-		# 方向在构造时被归一化，走 set 就绕过了那一步，这里补回来。
-		t.direction = t.direction.normalized()
-		if t.max_force <= 0.0:
-			push_error("[module] %s 的推进器 max_force 必须大于 0（已跳过）" % String(d.id))
-			continue
-		d.ensure_thruster_ability().specs.append(t)
+		var t = _make_thruster_spec(raw, String(d.id))
+		if t != null:
+			d.ensure_thruster_ability().specs.append(t)
+
+
+## 单条推进器规格构造（sim.thrusters 与能力圆 thruster.specs 共用同一条路径）。
+static func _make_thruster_spec(raw, owner_id: String = ""):
+	if not (raw is Dictionary):
+		return null
+	var t := ModuleDef.ThrusterSpec.new()
+	for k in raw:
+		var key := String(k)
+		match key:
+			"side":
+				t.side = Types.Side.RIGHT if String(raw[k]) == "right" else Types.Side.LEFT
+			"scope":
+				t.scope = Types.Scope.ASSEMBLY if String(raw[k]) == "assembly" else Types.Scope.LOCAL
+			_:
+				if key in t:
+					t.set(key, _coerce(t.get(key), raw[k]))
+	# 方向在构造时被归一化，走 set 就绕过了那一步，这里补回来。
+	t.direction = t.direction.normalized()
+	if t.max_force <= 0.0:
+		push_error("[module] %s 的推进器 max_force 必须大于 0（已跳过）" % owner_id)
+		return null
+	return t
 
 
 static func _add_abilities(d: ModuleDef, v) -> void:
@@ -405,33 +412,19 @@ static func _patch_ability(d: ModuleDef, v) -> void:
 
 ## 能力实例 → 类型名。只在 `ability` 覆盖时用（按 type 选目标），
 ## 与 `_new_ability` 那张表是一对：那边"名字 → 类"，这边"类 → 名字"。
+## 能力实例 → 注册表类型名（§29.27 S5：按脚本精确反查，全量 38 类覆盖，
+## 不再手写继承链顺序——Fulton/Howitzer 与 Weapon 脚本不同，天然不会误判）。
+static var _type_by_script: Dictionary = {}
+
 static func _ability_type(ab) -> StringName:
-	if ab is Abilities.TurretAI:
-		return &"turret_ai"
-	# 富尔顿也是武器（`Fulton extends Weapon`），所以必须排在 Weapon 前面
-	if ab is Abilities.Fulton:
-		return &"fulton"
-	# Howitzer 同样是 Weapon 子类，必须先于 Weapon 判——
-	# 否则 {"type":"howitzer"} 的 ability 覆盖永远匹配不上（2026-12-30 修）
-	if ab is Abilities.Howitzer:
-		return &"howitzer"
-	if ab is Abilities.Weapon:
-		return &"weapon"
-	if ab is Abilities.Laser:
-		return &"laser"
-	if ab is Abilities.Radar:
-		return &"radar"
-	if ab is Abilities.MouseAim:
-		return &"mouse_aim"
-	if ab is Abilities.Wireless:
-		return &"wireless"
-	if ab is Abilities.Sensor:
-		return &"sensor"
-	if ab is Abilities.Crush:
-		return &"crush"
-	if ab is Abilities.Gait:
-		return &"gait"
-	return &"?"
+	if ab == null:
+		return &""
+	if _type_by_script.is_empty():
+		for t in ABILITY_TYPES:
+			var proto = _new_ability(t, true)
+			if proto != null:
+				_type_by_script[proto.get_script()] = t
+	return _type_by_script.get(ab.get_script(), &"?")
 
 
 # ---------------------------------------------------------------- 能力
@@ -478,6 +471,8 @@ static func _new_ability(t: StringName, quiet := false):
 			return Abilities.Homing.new()
 		&"bullet_rocket":
 			return Abilities.BulletRocket.new()
+		&"bullet_flight":
+			return Abilities.BulletFlight.new()
 		&"bullet_detonate":
 			return Abilities.BulletDetonate.new()
 		&"bullet_emp":
@@ -490,6 +485,8 @@ static func _new_ability(t: StringName, quiet := false):
 			return Abilities.Chassis.new()
 		&"thruster":
 			return Abilities.Thruster.new()
+		&"performance_scaling":
+			return Abilities.PerformanceScaling.new()
 		&"fuel":
 			return Abilities.Fuel.new()
 		&"sensor":
@@ -531,10 +528,10 @@ static func ability_known(t: StringName) -> bool:
 const ABILITY_TYPES: Array[StringName] = [
 	&"turret_ai", &"weapon", &"howitzer", &"laser", &"crush", &"hacker", &"capture",
 	&"fulton", &"boarding_ai", &"gait", &"boost", &"hover", &"jam_toggle", &"handbrake",
-	&"mouse_aim", &"radar", &"missile", &"homing", &"bullet_rocket", &"bullet_detonate",
-	&"bullet_emp", &"bullet_paint", &"wireless", &"fuel", &"sensor", &"pose_report",
+	&"mouse_aim", &"radar", &"missile", &"homing", &"bullet_rocket", &"bullet_flight",
+	&"bullet_detonate", &"bullet_emp", &"bullet_paint", &"wireless", &"fuel", &"sensor", &"pose_report",
 	&"pose_servo", &"orbit", &"shield_rail", &"hinge_arm", &"uav_drive", &"command_point",
-	&"goto", &"oscillate", &"learning_ai", &"chassis", &"thruster",
+	&"goto", &"oscillate", &"learning_ai", &"chassis", &"thruster", &"performance_scaling",
 ]
 
 
@@ -614,6 +611,16 @@ static func _apply_ability_params(a, p: Dictionary) -> void:
 				push_warning("[module] 能力 %s 的键 %s 不在参数表（已忽略）"
 					% [String(a.get_script().resource_path.get_file()), key])
 				continue
+			# 能力圆上配推进器 specs 时走同一条 ThrusterSpec 构造路径
+			# （方向归一化 / side·scope 翻译 / max_force 校验），不落裸字典数组。
+			if key == "specs" and a is Abilities.Thruster and v is Array:
+				var specs: Array = []
+				for raw in v:
+					var t = _make_thruster_spec(raw)
+					if t != null:
+						specs.append(t)
+				a.set("specs", specs)
+				continue
 			var val = _coerce(a.get(key), v)
 			var mm = meta.get(key, null)
 			if mm is Dictionary:
@@ -654,6 +661,11 @@ static func _poly(raw) -> PackedVector2Array:
 
 
 static func _vec2(raw, fallback: Vector2) -> Vector2:
+	if raw is Vector2:
+		return raw
+	# JSON.stringify 把 Vector2 写成 {"x":…,"y":…}，落盘读回走这条
+	if raw is Dictionary and raw.has("x") and raw.has("y"):
+		return Vector2(float(raw["x"]), float(raw["y"]))
 	if raw is Array and raw.size() >= 2:
 		return Vector2(float(raw[0]), float(raw[1]))
 	return fallback

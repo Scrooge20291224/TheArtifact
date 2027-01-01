@@ -72,6 +72,14 @@ func _ready() -> void:
 	_ok(StringName(ch["chassis"]) == &"hover", "字符串名枚举参数生效")
 	var bad_enum: Dictionary = ForgeRules.sanitize_params(&"chassis", {"chassis": "spaceship"})
 	_ok(bad_enum.is_empty(), "非法枚举值被拒收")
+	# Vector2 参数落盘往返：sanitize → JSON.stringify → parse → 构建，不回退默认
+	var v2: Dictionary = ForgeRules.sanitize_params(&"weapon", {"muzzle_offset": Vector2(38.0, 4.0)})
+	var v2rt = JSON.parse_string(JSON.stringify(v2))
+	var v2d = ModuleDefs._build({"abilities": [{"type": "weapon", "muzzle_offset": v2rt["muzzle_offset"]}]},
+		"test:v2_roundtrip")
+	_ok(v2d != null and absf(v2d.abilities[0].muzzle_offset.x - 38.0) < 0.001
+		and absf(v2d.abilities[0].muzzle_offset.y - 4.0) < 0.001,
+		"Vector2 参数 JSON 往返不回退默认（[38,4]）")
 
 	# ---- 3) 能力圆：自定义参数落 abilities + forge.functions[].params ----
 	var entry: Dictionary = ForgeRules.build_entry("能力圆件", _poly(), &"steel", _ports(), [
@@ -196,8 +204,8 @@ func _ready() -> void:
 		if ui._param_panel.get_child_count() < 2:
 			panel_err = String(t) + " 控件不足"
 			break
-	_ok(panel_err.is_empty(), "37 类能力圆全部能自动生成参数面板%s"
-		% ("" if panel_err.is_empty() else "；" + panel_err))
+	_ok(panel_err.is_empty(), "%d 类能力圆全部能自动生成参数面板%s"
+		% [ModuleDefs.ABILITY_TYPES.size(), "" if panel_err.is_empty() else "；" + panel_err])
 	# 选中引用键（bullet/launched_def）的特殊控件分支
 	ui._functions = [{"type": &"weapon", "kind": "ability", "at": Vector2.ZERO,
 		"params": {"bullet": "core:bullet"}}]

@@ -703,7 +703,6 @@ static func missile_launched() -> ModuleDef:
 	d.grip_scale = 0.0
 	d.ballistic = true
 	d.projectile_lifetime = 4.0
-	d.min_speed = 0.0
 	# 不跳弹、不穿墙：带爆炸战斗部的弹撞墙即炸（§29.10：_explodes() 豁免）
 	# 打中就炸一小片：导弹的伤害来自装药，不是靠弹体本身啃
 	d.explode_radius = 80.0

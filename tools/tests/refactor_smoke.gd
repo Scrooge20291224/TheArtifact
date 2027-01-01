@@ -239,19 +239,18 @@ func _t_bullet_abilities() -> void:
 			if e["ability"] is AbilitiesScript.Homing:
 				has_homing = true
 		_ok(has_homing, "H1b bullet_homing 在弹体白名单内登记（导弹恢复追踪）")
-		# H2 战斗部聚合（字段回落）：导弹弹种没写能力，聚合回落 def.explode_*
+		# H2 战斗部聚合（§29.27 S5 统一走能力）：旧字段是能力透明代理
 		_ok(absf(m.explode_radius - fly_def.explode_radius) < 0.01
 			and absf(m.explode_dps - fly_def.explode_dps) < 0.01,
-			"H2 战斗部聚合回落旧字段（%.0f/%.0f）" % [m.explode_radius, m.explode_dps])
+			"H2 战斗部聚合经 bullet_detonate 能力（%.0f/%.0f）" % [m.explode_radius, m.explode_dps])
 		m.free()
-	# H3 战斗部聚合（能力优先）：弹种写 bullet_detonate 能力，聚合读能力
+	# H3 战斗部聚合：弹种写 bullet_detonate 能力，聚合读能力（旧字段已代理到同一能力）
 	var wd := ModuleDef.new()
 	wd.id = &"smoke:det_warhead"
 	wd.material = ModuleDef.MAT_FRAME
 	wd.polygon = ModuleDef.make_rect(8.0, 8.0)
 	wd.mass = 0.1
 	wd.hp = 1.0
-	wd.explode_radius = 999.0   # 旧字段故意写错值：能力优先时聚合不该读到它
 	var det := AbilitiesScript.BulletDetonate.new()
 	det.radius = 55.0
 	det.dps = 210.0
@@ -263,7 +262,7 @@ func _t_bullet_abilities() -> void:
 		_ok(absf(w.explode_radius - 55.0) < 0.01 and absf(w.explode_dps - 210.0) < 0.01
 			and absf(w.explode_lifetime - 0.3) < 0.01
 			and absf(w.explode_impulse - 90.0) < 0.01,
-			"H3 bullet_detonate 能力优先聚合（55/210/0.3/90，旧字段 999 被无视）")
+			"H3 bullet_detonate 能力聚合（55/210/0.3/90）")
 		# H4 引信保险：装定 delay 未到 = 哑弹（fuse 判定链）
 		w.bullet_schedule = {"bullet_detonate": 999.0}
 		_ok(not w.fuse_armed(&"bullet_detonate"),
@@ -271,15 +270,13 @@ func _t_bullet_abilities() -> void:
 		w.bullet_schedule = {}
 		_ok(w.fuse_armed(&"bullet_detonate"), "H4b 缺省装定 = 出膛即解保")
 		w.free()
-	# H5 emp/paint 能力优先聚合
+	# H5 emp/paint 能力聚合
 	var ed := ModuleDef.new()
 	ed.id = &"smoke:emp_paint"
 	ed.material = ModuleDef.MAT_FRAME
 	ed.polygon = ModuleDef.make_rect(8.0, 8.0)
 	ed.mass = 0.1
 	ed.hp = 1.0
-	ed.emp_charge = 0.9
-	ed.paint_charge = 0.7
 	var be := AbilitiesScript.BulletEmp.new()
 	be.charge = 0.45
 	ed.abilities.append(be)
@@ -289,7 +286,7 @@ func _t_bullet_abilities() -> void:
 	var ep = _spawn([{"def": ed, "faction": Types.Faction.HOSTILE, "launch": true}])
 	if ep != null:
 		_ok(absf(ep.emp_charge - 0.45) < 0.001 and absf(ep.paint_charge - 0.25) < 0.001,
-			"H5 bullet_emp/bullet_paint 能力优先聚合（0.45/0.25）")
+			"H5 bullet_emp/bullet_paint 能力聚合（0.45/0.25）")
 		ep.free()
 	# H6 bullet_rocket 注册 + 白名单登记
 	var rd := ModuleDef.new()

@@ -2993,26 +2993,14 @@ func _rebuild_projectile() -> void:
 			has_lob_def = true
 			gravity = d.gravity
 		projectile_lifetime = maxf(projectile_lifetime, d.projectile_lifetime)
-		var emp_ab = ModuleAbility.first_of(d, Abilities.BulletEmp)
-		emp_charge = maxf(emp_charge,
-			emp_ab.charge if emp_ab != null else d.emp_charge)
-		var paint_ab = ModuleAbility.first_of(d, Abilities.BulletPaint)
-		paint_charge = maxf(paint_charge,
-			paint_ab.charge if paint_ab != null else d.paint_charge)
-		# 战斗部聚合（§29.3 阶段 5）：bullet_detonate 能力优先——弹体要素库
-		# 的爆炸参数写在能力上；旧弹种没写能力就回落 def 的 explode_* 字段
-		# （兼容期双轨，同一弹种不会两条都配，能力写了字段就该退役）。
-		var det = ModuleAbility.first_of(d, Abilities.BulletDetonate)
-		if det != null:
-			explode_radius = maxf(explode_radius, det.radius)
-			explode_dps = maxf(explode_dps, det.dps)
-			explode_lifetime = maxf(explode_lifetime, det.lifetime)
-			explode_impulse = maxf(explode_impulse, det.impulse)
-		else:
-			explode_radius = maxf(explode_radius, d.explode_radius)
-			explode_dps = maxf(explode_dps, d.explode_dps)
-			explode_lifetime = maxf(explode_lifetime, d.explode_lifetime)
-			explode_impulse = maxf(explode_impulse, d.explode_impulse)
+		# §29.27 S5：弹道字段群已归 bullet_* 能力对象，模块层九个字段是透明代理
+		# ——兼容期双轨退场，这里统一读代理（旧弹道 JSON 写法也落到同一个能力）。
+		emp_charge = maxf(emp_charge, d.emp_charge)
+		paint_charge = maxf(paint_charge, d.paint_charge)
+		explode_radius = maxf(explode_radius, d.explode_radius)
+		explode_dps = maxf(explode_dps, d.explode_dps)
+		explode_lifetime = maxf(explode_lifetime, d.explode_lifetime)
+		explode_impulse = maxf(explode_impulse, d.explode_impulse)
 	# 撤标判据（§29.12）：没有一块活着的模块 = 全灭，翻回 false。
 	var live := false
 	for m in modules:

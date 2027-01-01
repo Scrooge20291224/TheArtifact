@@ -67,6 +67,7 @@ const ABILITY_LABELS := {
 	&"missile": "导弹",
 	&"homing": "追踪",
 	&"bullet_rocket": "火箭弹体",
+	&"bullet_flight": "弹体飞行",
 	&"bullet_detonate": "爆破弹体",
 	&"bullet_emp": "EMP 弹体",
 	&"bullet_paint": "油漆弹体",
@@ -85,6 +86,7 @@ const ABILITY_LABELS := {
 	&"learning_ai": "学习 AI",
 	&"chassis": "底盘",
 	&"thruster": "推进器",
+	&"performance_scaling": "随损性能",
 }
 
 ## 落盘/面板里允许的参数翻译键（`ModuleDefs._apply_ability_params` 的同一套）。
@@ -241,10 +243,14 @@ static func sanitize_params(t: StringName, params: Dictionary) -> Dictionary:
 				if int(row.get("type", -1)) == TYPE_STRING_NAME:
 					v = StringName(v)
 			TYPE_VECTOR2:
+				# 落盘统一成 [x, y]（与 modules.json 同风格）：JSON.stringify 直接
+				# 序列化 Vector2 会写成 {"x":…,"y":…}，读回还得额外兼容一层。
 				if v is Vector2:
-					pass
+					v = [v.x, v.y]
+				elif v is Dictionary and v.has("x") and v.has("y"):
+					v = [float(v["x"]), float(v["y"])]
 				elif v is Array and (v as Array).size() >= 2:
-					v = Vector2(float(v[0]), float(v[1]))
+					v = [float(v[0]), float(v[1])]
 				else:
 					continue
 			TYPE_ARRAY, TYPE_DICTIONARY:

@@ -109,7 +109,12 @@
     "hp": 0.5,
     "grip_scale": 0.0,
     "ballistic": true,
-    "projectile_lifetime": 0.9
+    "abilities": [
+     {
+      "type": "bullet_flight",
+      "lifetime": 0.9
+     }
+    ]
    }
   },
   {
@@ -221,15 +226,16 @@
     "armor": 60.0,
     "hp": 1.2,
     "grip_scale": 0.0,
-
-
-
-
     "ballistic": true,
-    "explode_radius": 90.0,
-    "explode_dps": 500.0,
-    "explode_lifetime": 0.1,
-    "explode_impulse": 300.0
+    "abilities": [
+     {
+      "type": "bullet_detonate",
+      "radius": 90.0,
+      "dps": 500.0,
+      "lifetime": 0.1,
+      "impulse": 300.0
+     }
+    ]
    }
   },
   {
@@ -426,9 +432,16 @@
     "hp": 0.6,
     "grip_scale": 0.0,
     "ballistic": true,
-    "emp_charge": 0.34,
-    "projectile_lifetime": 2.0,
-    "min_speed": 8.0
+    "abilities": [
+     {
+      "type": "bullet_flight",
+      "lifetime": 2.0
+     },
+     {
+      "type": "bullet_emp",
+      "charge": 0.34
+     }
+    ]
    }
   },
   {
@@ -465,15 +478,21 @@
     "hp": 2.0,
     "grip_scale": 0.0,
     "ballistic": true,
-    "grenade": true,
-    "gravity": 800.0,
-    "projectile_lifetime": 6.0,
-
-
-    "explode_radius": 130.0,
-    "explode_dps": 260.0,
-    "explode_lifetime": 0.18,
-    "explode_impulse": 500.0
+    "abilities": [
+     {
+      "type": "bullet_flight",
+      "lifetime": 6.0,
+      "lob": true,
+      "gravity": 800.0
+     },
+     {
+      "type": "bullet_detonate",
+      "radius": 130.0,
+      "dps": 260.0,
+      "lifetime": 0.18,
+      "impulse": 500.0
+     }
+    ]
    }
   },
   {
@@ -511,12 +530,15 @@
     "hp": 0.8,
     "grip_scale": 0.0,
     "ballistic": true,
-
-
-    "explode_radius": 110.0,
-    "explode_dps": 220.0,
-    "explode_lifetime": 0.16,
-    "explode_impulse": 360.0
+    "abilities": [
+     {
+      "type": "bullet_detonate",
+      "radius": 110.0,
+      "dps": 220.0,
+      "lifetime": 0.16,
+      "impulse": 360.0
+     }
+    ]
    }
   },
   {
@@ -1299,11 +1321,13 @@
     "armor": 18.0,
     "hp": 0.25,
     "grip_scale": 0.0,
-
-
     "ballistic": true,
-    "projectile_lifetime": 1.2,
-    "min_speed": 8.0
+    "abilities": [
+     {
+      "type": "bullet_flight",
+      "lifetime": 1.2
+     }
+    ]
    }
   },
   {
@@ -1341,14 +1365,13 @@
     "armor": 40.0,
     "hp": 0.5,
     "grip_scale": 0.0,
-
-
-
-
-
     "ballistic": true,
-    "projectile_lifetime": 2.0,
-    "min_speed": 8.0
+    "abilities": [
+     {
+      "type": "bullet_flight",
+      "lifetime": 2.0
+     }
+    ]
    }
   },
   {
@@ -1386,14 +1409,13 @@
     "armor": 40.0,
     "hp": 1.5,
     "grip_scale": 0.0,
-
-
-
-
-
     "ballistic": true,
-    "projectile_lifetime": 3.0,
-    "min_speed": 20.0
+    "abilities": [
+     {
+      "type": "bullet_flight",
+      "lifetime": 3.0
+     }
+    ]
    }
   },
   {
@@ -2960,7 +2982,6 @@
    },
    "sim": {
     "mass": 0.15,
-    "grip": 0.0,
     "fallback_grip": 0.0,
     "hp": 16.0,
     "armor": 4.0,
@@ -3025,7 +3046,6 @@
    },
    "sim": {
     "mass": 0.4,
-    "grip": 0.0,
     "fallback_grip": 0.0,
     "hp": 20.0,
     "armor": 6.0,
@@ -3090,7 +3110,6 @@
    },
    "sim": {
     "mass": 0.4,
-    "grip": 0.0,
     "fallback_grip": 0.0,
     "hp": 12.0,
     "armor": 6.0,
@@ -3159,7 +3178,6 @@
    },
    "sim": {
     "mass": 0.4,
-    "grip": 0.0,
     "fallback_grip": 0.0,
     "hp": 12.0,
     "armor": 6.0,
@@ -3222,7 +3240,6 @@
    },
    "sim": {
     "mass": 0.5,
-    "grip": 0.0,
     "fallback_grip": 0.0,
     "hp": 20.0,
     "armor": 6.0,
@@ -3390,7 +3407,6 @@
    },
    "sim": {
     "chassis": "hover",
-    "grip": 0.0,
     "mass": 2.0,
     "hp": 80.0,
     "is_core": true,
@@ -3561,16 +3577,25 @@
     "hp": 2.0,
     "grip_scale": 0.0,
     "ballistic": true,
-    "grenade": true,
-    "gravity": 800.0,
-    "projectile_lifetime": 6.0,
-
-
-    "explode_radius": 260.0,
-    "explode_dps": 0.0,
-    "explode_lifetime": 0.4,
-    "explode_impulse": 0.0,
-    "paint_charge": 1.0
+    "abilities": [
+     {
+      "type": "bullet_flight",
+      "lifetime": 6.0,
+      "lob": true,
+      "gravity": 800.0
+     },
+     {
+      "type": "bullet_detonate",
+      "radius": 260.0,
+      "dps": 0.0,
+      "lifetime": 0.4,
+      "impulse": 0.0
+     },
+     {
+      "type": "bullet_paint",
+      "charge": 1.0
+     }
+    ]
    }
   },
   {
@@ -3669,14 +3694,15 @@
     "hp": 1.2,
     "grip_scale": 0.0,
     "ballistic": true,
-
-
-
-
-    "explode_radius": 150.0,
-    "explode_dps": 600.0,
-    "explode_lifetime": 0.15,
-    "explode_impulse": 400.0
+    "abilities": [
+     {
+      "type": "bullet_detonate",
+      "radius": 150.0,
+      "dps": 600.0,
+      "lifetime": 0.15,
+      "impulse": 400.0
+     }
+    ]
    }
   },
   {
@@ -3714,14 +3740,15 @@
     "hp": 1.0,
     "grip_scale": 0.0,
     "ballistic": true,
-
-
-
-
-    "explode_radius": 50.0,
-    "explode_dps": 200.0,
-    "explode_lifetime": 0.06,
-    "explode_impulse": 150.0
+    "abilities": [
+     {
+      "type": "bullet_detonate",
+      "radius": 50.0,
+      "dps": 200.0,
+      "lifetime": 0.06,
+      "impulse": 150.0
+     }
+    ]
    }
   },
   {
@@ -3759,14 +3786,15 @@
     "hp": 1.0,
     "grip_scale": 0.0,
     "ballistic": true,
-
-
-
-
-    "explode_radius": 80.0,
-    "explode_dps": 320.0,
-    "explode_lifetime": 0.1,
-    "explode_impulse": 120.0
+    "abilities": [
+     {
+      "type": "bullet_detonate",
+      "radius": 80.0,
+      "dps": 320.0,
+      "lifetime": 0.1,
+      "impulse": 120.0
+     }
+    ]
    }
   },
   {
@@ -3804,15 +3832,21 @@
     "hp": 1.5,
     "grip_scale": 0.0,
     "ballistic": true,
-    "grenade": true,
-    "gravity": 800.0,
-    "projectile_lifetime": 8.0,
-
-
-    "explode_radius": 210.0,
-    "explode_dps": 130.0,
-    "explode_lifetime": 2.0,
-    "explode_impulse": 60.0
+    "abilities": [
+     {
+      "type": "bullet_flight",
+      "lifetime": 8.0,
+      "lob": true,
+      "gravity": 800.0
+     },
+     {
+      "type": "bullet_detonate",
+      "radius": 210.0,
+      "dps": 130.0,
+      "lifetime": 2.0,
+      "impulse": 60.0
+     }
+    ]
    }
   },
   {
@@ -4456,18 +4490,20 @@
     "hp": 6.0,
     "grip_scale": 0.0,
     "ballistic": true,
-    "projectile_lifetime": 20.0,
-
-
-
-
-    "explode_radius": 80.0,
-    "explode_dps": 420.0,
-    "explode_lifetime": 0.1,
-    "explode_impulse": 280.0,
     "abilities": [
      {
       "type": "homing"
+     },
+     {
+      "type": "bullet_flight",
+      "lifetime": 20.0
+     },
+     {
+      "type": "bullet_detonate",
+      "radius": 80.0,
+      "dps": 420.0,
+      "lifetime": 0.1,
+      "impulse": 280.0
      }
     ]
    }

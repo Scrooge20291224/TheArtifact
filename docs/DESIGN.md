@@ -6834,3 +6834,29 @@ mount 端口、连接图→断连崩解/逻辑树）；④ 独立运动与挂点
   sum 累加 / 内部滚动窗与参数面板隔离 / 37 类逐个建面板无错 / 控件写回→锻造成型生效）。回归 55 套全绿；
   `ew_chain_hijack_unit` 末尾两条拓扑断言在基线 d8457d7 stash 复现同样失败，与 S4 无关；
   基线既有失败与 headless 视图探针同上。
+
+**S5 实施记录（2027-01-01）：化约审计 + 铸造完备性闭环。**
+- **29.7 武器两引用确认已落地**：`bullet_speed`（v0 哨兵：`-1` 激光 / `0` 放置类 /
+  `>350` 直射 / `≤350` 低速）与 `elev_min_deg/elev_max_deg` 已是 Weapon 参数表成员；
+  `can_aa` 由仰角上限推导、三弹体引用 `bullet_direct/aa/air` 退役。S5 审计确认无残留。
+- **弹道字段群迁 `bullet_*` 能力（§29.3）**：新增 `BulletFlight(lifetime/lob/gravity)`
+  与 `PerformanceScaling(scaling/curve)`，连同既有的 `BulletDetonate/BulletEmp/BulletPaint`
+  一共 6 类弹体/随损能力入注册表（39 类全量）。`ModuleDef` 上 9 个弹道字段 +
+  2 个性能随损字段改为透明代理（读只查能力、写时懒创建），`assembly._rebuild_projectile`
+  双轨回落退场、统一读代理；死字段 `min_speed` 删除。主表 14 块弹种旧弹道顶层键
+  迁成 `sim.abilities[]`，`demo_defs`/`cruise_missile` 工装的 `min_speed` 一并清理。
+- **铸造完备性验收（回答「模块全删只留功能圆能否造出所有模块」）**：新增
+  `forge_completeness_unit` 3 断言——81 块逐块从解析后的权威 `ModuleDef` 反推
+  锻造配方（`forge.functions[]`），走真实 `ForgeRules.build_entry` → `JSON.stringify`
+  → `JSON.parse_string` → `ModuleDefs._build`，比对能力类型与参数、材质、端口、核心、
+  性能曲线、面积等全部运行时语义；配方参数 100% 通过锻造白名单。几何与质量/装甲/血量
+  按 §29.18 豁免逐位一致（由几何×材质涌现）。**81/81 全通过**。
+- **完备性测试抓出并修复的 4 个落盘缺陷**：
+  1. `_vec2` 只认 Array，导致 `JSON.stringify` 的 Vector2（`{"x":…,"y":…}`）读回时
+     回退默认——枪口偏移 `muzzle_offset` 等 14 块武器参数丢失；现兼容 Vector2/Array/Dict；
+  2. `ForgeRules.sanitize_params` 把 Vector2 原样落盘，格式与主表不一致；现统一 `[x,y]`；
+  3. 能力圆上的 `thruster.specs` 绕过 `_add_thrusters`，落进裸字典数组而非 `ThrusterSpec`
+     对象（推力路径会崩）；现抽出 `_make_thruster_spec`，两条路径共用同一构造与校验；
+  4. `_ability_type` 只手写 14 种继承链，其余返回 `&"?"`；现按脚本精确反查全量 39 类。
+- **测试**：`forge_completeness_unit` 3 · `ability_param_table_unit` 18 ·
+  `forge_ability_panel_unit` 25 · `refactor_smoke` 62 全绿；回归见提交记录。

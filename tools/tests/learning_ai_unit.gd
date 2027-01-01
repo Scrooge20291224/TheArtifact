@@ -327,7 +327,6 @@ func _bullet_def() -> ModuleDef:
 	d.hp = 0.5
 	d.ballistic = true
 	d.projectile_lifetime = 1.0
-	d.min_speed = 40.0
 	return d
 
 

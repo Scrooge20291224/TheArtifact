@@ -164,7 +164,6 @@ func _bullet_def(armor: float, explode_radius: float, explode_dps: float, explod
 	d.hp = 0.5
 	d.ballistic = true
 	d.projectile_lifetime = 1.0
-	d.min_speed = 40.0
 	# §29.10：ricochet/pierce 字段退役——本弹带战斗部（explode_*），效果载荷
 	# 恒走引爆路径，物理判定跳过，天然"正面命中不跳不穿"。
 	d.explode_radius = explode_radius

@@ -153,7 +153,6 @@ func _t_warheads() -> void:
 
 	_ok(he.grenade and absf(he.gravity) < 0.001,
 		"常规弹走高度通道但不受重力（下降由进场高度定）")
-	_ok(he.ballistic and he.min_speed == 0.0, "弹体是抛射体、不会因为掉速自毁")
 	_ok(he.layout_error() == "", "单模块布局合法（关于前向轴对称）")
 	_ok(he.explode_radius > 0.0 and he.explode_dps > 0.0, "常规弹有战斗部（半径/伤害都 > 0）")
 
