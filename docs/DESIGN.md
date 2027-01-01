@@ -6957,3 +6957,13 @@ mount 端口、连接图→断连崩解/逻辑树）；④ 独立运动与挂点
   参数表 18 + 接线 21 + 母舰 23 全绿。出厂件清空导致的既有失败（smoke 12、
   fall_damage 4、destructible_platform 3、netplay 15 等）与本次改动无关，
   载具引用 core:hull_track 等缺席，车未生成。
+- **补丁（2027-01-02，用户实测踩坑「walker 只能前后、没 steer/strafe」）**：
+  锻造执行器圆只发一对 fwd 正车喷口 → 通道集合缺 strafe/turn → `_auto_wire`
+  聚合不出 steer/strafe 输入口，转向/侧移无从发力。修复：构建收尾
+  `_auto_wire` 最先跑 `_augment_actuators`——act_type!="" 且有正车推力的
+  执行器按模块包围盒 + 自身正车推力比例补齐缺的通道组（demo 模板同款布局）：
+  反推组（×0.7，负油门点火）、侧移组（步行专属，×0.5×2 对，ASSEMBLY）、
+  转向组（×0.35×2 舷力偶，LOCAL 出力矩）。运行时行为不写回 JSON，幂等；
+  纯喷气("")与无喷口 flag 件不补。旧存盘件（Buckmaster底盘）构建即修，
+  免重锻。验证：actuator_drive_unit 扩到 11 断言全绿（补齐 12 规格、
+  steer/strafe 口聚合、真实驾驶 1.6s 转 2.85 rad 且脉冲同跑、用户件实测）。

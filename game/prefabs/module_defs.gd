@@ -309,6 +309,9 @@ static func _add_ports(d: ModuleDef, v, is_input: bool) -> void:
 
 ## 构建收尾：把能力声明与推进器通道聚合进 ModuleDef 的信号口。
 static func _auto_wire(d: ModuleDef) -> void:
+	# ⓪ 执行器内建通道补齐（§29.28 补丁）：先补规格再聚合，否则步行/履带件
+	# 只有 fwd 通道 → 聚合不出 steer/strafe 口 → 转不了向、平移不了。
+	_augment_actuators(d)
 	var want_in: Array = []
 	var want_out: Array = []
 	# ① 推进器通道 → 油门/转向/平移输入（id 沿用数据层习惯名 drive/turn）。
@@ -359,6 +362,82 @@ static func _has_port(ports: Array, pid: StringName) -> bool:
 		if p.id == pid:
 			return true
 	return false
+
+
+# ---------------------------------------------------------------- 执行器内建通道补齐（§29.28 补丁，2027-01-02）
+#
+# 执行器类型自带通道语义（用户定案原文）：步行「脉冲加速，自带侧向移动」，
+# 履带/轮式/悬浮要能转向。锻造圆只发一对 fwd 喷口，缺的通道组**由引擎按模块
+# 几何 + 自身正车推力比例补齐**（demo 步行模板同款布局）——运行时行为，
+# 不写回 JSON，旧存盘件（Buckmaster底盘）装上车即自动修好。
+# 不补的对象：纯喷气("")（通道全由数据决定）、无喷口的 flag 申报件
+# （没喷口的风扇不吹风）、通道已齐的（幂等，重跑零改动）。
+
+static func _augment_actuators(d: ModuleDef) -> void:
+	for ab in d.abilities:
+		if not (ab is Abilities.Thruster):
+			continue
+		var act := String(ab.act_type)
+		if act.is_empty() or ab.specs.is_empty():
+			continue
+		var ch := {}
+		var fwd_f := 0.0
+		var has_rev := false
+		for t in ab.specs:
+			ch[t.channel] = true
+			if t.channel == ModuleDef.CH_FORWARD:
+				if t.reverse:
+					has_rev = true
+				else:
+					fwd_f += t.max_force
+		# 没有正车推力 = 纯 flag 申报件，不补
+		if fwd_f <= 0.0:
+			continue
+		# 包围盒半宽/半高：补齐规格的落点（布局从 demo 步行/平台模板同源）
+		var hw := 8.0
+		var hh := 8.0
+		for p in d.polygon:
+			hw = maxf(hw, absf(p.x))
+			hh = maxf(hh, absf(p.y))
+		# 反推组：负油门点火。缺了只能前进，松油门滑几百像素才停。
+		if not has_rev:
+			ab.specs.append(_aug_spec(Vector2(0.0, -hh), Vector2.LEFT, fwd_f * 0.7,
+				ModuleDef.CH_FORWARD, true, Types.Scope.ASSEMBLY))
+			ab.specs.append(_aug_spec(Vector2(0.0, hh), Vector2.LEFT, fwd_f * 0.7,
+				ModuleDef.CH_FORWARD, true, Types.Scope.ASSEMBLY))
+		# 侧移组（步行自带侧移）：上下壁各一对，正输入推 +Y，反输入推 −Y。
+		# 平移走 ASSEMBLY（力作用在装配体质心），左右对称布点不引寄生偏航。
+		if act == "walker" and not ch.has(ModuleDef.CH_STRAFE):
+			var sf := fwd_f * 0.5
+			ab.specs.append(_aug_spec(Vector2(-hw, 0.0), Vector2.DOWN, sf,
+				ModuleDef.CH_STRAFE, false, Types.Scope.ASSEMBLY))
+			ab.specs.append(_aug_spec(Vector2(hw, 0.0), Vector2.DOWN, sf,
+				ModuleDef.CH_STRAFE, false, Types.Scope.ASSEMBLY))
+			ab.specs.append(_aug_spec(Vector2(-hw, 0.0), Vector2.UP, sf,
+				ModuleDef.CH_STRAFE, true, Types.Scope.ASSEMBLY))
+			ab.specs.append(_aug_spec(Vector2(hw, 0.0), Vector2.UP, sf,
+				ModuleDef.CH_STRAFE, true, Types.Scope.ASSEMBLY))
+		# 转向组：上壁左右舷各一正一反、下壁同构——同一舷两条同时点火
+		# 形成力偶、净力为零，净力矩就是转向功能。走 LOCAL，转向必须出力矩。
+		if not ch.has(ModuleDef.CH_TURN):
+			var tf := fwd_f * 0.35
+			ab.specs.append(_aug_spec(Vector2(0.0, -hh), Vector2.RIGHT, tf,
+				ModuleDef.CH_TURN, false, Types.Scope.LOCAL, Types.Side.LEFT))
+			ab.specs.append(_aug_spec(Vector2(0.0, -hh), Vector2.LEFT, tf,
+				ModuleDef.CH_TURN, true, Types.Scope.LOCAL, Types.Side.LEFT))
+			ab.specs.append(_aug_spec(Vector2(0.0, hh), Vector2.RIGHT, tf,
+				ModuleDef.CH_TURN, false, Types.Scope.LOCAL, Types.Side.RIGHT))
+			ab.specs.append(_aug_spec(Vector2(0.0, hh), Vector2.LEFT, tf,
+				ModuleDef.CH_TURN, true, Types.Scope.LOCAL, Types.Side.RIGHT))
+
+
+## 补齐规格构造（与 _make_thruster_spec 的 JSON 路径分开：这是引擎内建件，
+## 方向已归一、力值已标定，不需要防呆）。
+static func _aug_spec(offset: Vector2, dir: Vector2, force: float,
+		channel: StringName, reverse: bool,
+		scope: int, side: int = Types.Side.LEFT) -> ModuleDef.ThrusterSpec:
+	return ModuleDef.ThrusterSpec.new(offset, dir.normalized(), force,
+		side, reverse, channel, 0.0, scope)
 
 
 static func _has_semantic(ports: Array, sem: StringName) -> bool:

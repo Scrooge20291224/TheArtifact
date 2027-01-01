@@ -13,6 +13,7 @@ extends Node2D
 const ArenaSimScript = preload("res://engine/sim/arena_sim.gd")
 const ContentResolverScript = preload("res://game/framework/content_resolver.gd")
 const ModuleDefScript = preload("res://engine/sim/body/module_def.gd")
+const ModuleDefsScript = preload("res://game/prefabs/module_defs.gd")
 const AbilitiesScript = preload("res://engine/sim/body/abilities.gd")
 const LEVEL_FILE := "res://tools/tests/levels/fall_damage.json"
 const LEVEL_ID := &"fall_damage"
@@ -125,6 +126,67 @@ func _ready() -> void:
 		"混装逐帧 Δv 谷值被匀加速垫高（%.1f vs 纯步行 %.1f，差值 > 10）" % [m_dv, w_dv])
 	_ok(is_instance_valid(mixed) and String(mixed.chassis) == "walker",
 		"混装配具底盘 flag 取通行最差档 walker（不因风扇变 hover）")
+
+	# ---- 3) 构建路径补齐（§29.28 补丁）：forge 风格步行件（只有一对 fwd 正车）----
+	# 锻造圆只发 fwd 通道；引擎在构建收尾按 act_type 补齐反推/侧移/转向组，
+	# 并由此聚合出 steer/strafe 信号口——补齐在 _auto_wire 之前，端口随通道走。
+	var entry := {
+		"id": "test:forge_walker",
+		"polygon": [[-26, -17], [26, -17], [26, 17], [-26, 17]],
+		"mass": 2.0, "hp": 80.0, "is_core": true,
+		"abilities": [
+			{"type": "thruster", "act_type": "walker",
+				"specs": [
+					{"offset": [0, -8], "direction": [1, 0], "max_force": 2400.0,
+						"side": "left", "channel": "fwd"},
+					{"offset": [0, 8], "direction": [1, 0], "max_force": 2400.0,
+						"side": "right", "channel": "fwd"},
+				]},
+		],
+	}
+	var fw = ModuleDefsScript._build(entry, "test:forge_walker")
+	var chans := {}
+	for t in fw.thrusters:
+		chans[t.channel] = true
+	_ok(fw.thrusters.size() == 12 and chans.has(ModuleDefScript.CH_STRAFE)
+		and chans.has(ModuleDefScript.CH_TURN),
+		"forge 风格步行件构建补齐：2 fwd 正车 → 12 规格（+2 反推 +4 侧移 +4 转向），通道含 strafe/turn")
+	var pids := {}
+	for p in fw.input_ports:
+		pids[p.id] = true
+	_ok(pids.has("drive") and pids.has("turn") and pids.has("strafe"),
+		"信号口自动聚合出 drive(throttle)/turn(steer)/strafe")
+	_ok(String(fw.chassis) == "walker", "补齐不改底盘 flag 派生（walker）")
+
+	# ---- 4) 真实驾驶：满油门 + 右舵，步行件必须既能走又能转向 ----
+	var steered = _spawn(sim, Vector2(120.0, -230.0), fw)
+	var f2: InputFrame = InputFrame.new()
+	f2.throttle = 1.0
+	f2.steer = 1.0
+	sim.players.set_frame(steered.get_meta(&"test_slot"), f2)
+	for _f in RUN_FRAMES:
+		await get_tree().physics_frame
+		for a in sim.assemblies:
+			if is_instance_valid(a):
+				a.step_physics(DT)
+	if is_instance_valid(steered):
+		_ok(absf(steered.global_rotation) > 0.3,
+			"满油门右舵跑 1.6s 车身转过 %.2f rad（转向通道补齐生效）" % absf(steered.global_rotation))
+		_ok(steered.global_position.x > 60.0,
+			"转向过程中脉冲推进仍然在跑（x=%.0f）" % steered.global_position.x)
+	else:
+		_ok(false, "转向探针车体存活")
+
+	# ---- 5) 用户存盘件（有则测，无则跳）：Buckmaster底盘 装上即修 ----
+	var user_d = ModuleDefsScript.get_module(&"forged:Buckmaster底盘")
+	if user_d != null:
+		var uch := {}
+		for t2 in user_d.thrusters:
+			uch[t2.channel] = true
+		_ok(uch.has(ModuleDefScript.CH_TURN) and uch.has(ModuleDefScript.CH_STRAFE),
+			"用户存盘件 Buckmaster底盘 构建后补齐 strafe/turn（旧件免重锻）")
+	else:
+		print("[act] SKIP  用户目录无 forged:Buckmaster底盘（非本机环境）")
 
 	print("[act] ==== %d 通过 / %d 失败 ====" % [_pass, _fail])
 	get_tree().quit(1 if _fail > 0 else 0)
