@@ -1,0 +1,61 @@
+{
+ "id": "core:bonesaw",
+ "label": "Bonesaw 骨锯机枪",
+ "material": "weapon",
+ "mount": {
+  "ports": [
+   {
+    "id": "front",
+    "angle": 0
+   },
+   {
+    "id": "rear",
+    "angle": 180
+   }
+  ]
+ },
+ "comment": "原作 Small 机枪（Corvid），队友A 副武器 / Arlo 双持×2：高射速弹雨，原作攻略证实连发能持续打断盾充能（'Two Bonesaws can even stop some enemies from moving forwards'）。",
+ "draw": {
+  "polygon": [
+   [
+    -24,
+    -11
+   ],
+   [
+    24,
+    -11
+   ],
+   [
+    24,
+    11
+   ],
+   [
+    -24,
+    11
+   ]
+  ],
+  "color": [
+   0.95,
+   0.75,
+   0.35
+  ]
+ },
+ "sim": {
+  "mass": 1.0,
+  "armor": 10.0,
+  "hp": 36.0,
+  "abilities": [
+   {
+    "type": "weapon",
+    "bullet": "core:bullet",
+    "cooldown": 0.11,
+    "bullet_speed": 900.0,
+    "spread_deg": 2.5,
+    "muzzle_offset": [
+     26,
+     0
+    ]
+   }
+  ]
+ }
+}

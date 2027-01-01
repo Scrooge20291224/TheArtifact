@@ -1,0 +1,46 @@
+{
+ "id": "core:abbot_shell",
+ "label": "105mm 高爆弹",
+ "comment": "Abbot 主炮的弹（shell_heavy 数据变体）：高爆为主、穿甲弱（口径大动能低，§29.10 物理判定下打不穿装甲钢），炸圈大。原作 wiki：'rear shot hits almost as hard as an Abbot'——单发重量级主炮弹。",
+ "draw": {
+  "polygon": [
+   [
+    -5,
+    -4
+   ],
+   [
+    5,
+    -4
+   ],
+   [
+    5,
+    4
+   ],
+   [
+    -5,
+    4
+   ]
+  ],
+  "color": [
+   1.0,
+   0.5,
+   0.2
+  ]
+ },
+ "sim": {
+  "mass": 0.12,
+  "armor": 60.0,
+  "hp": 1.2,
+  "grip_scale": 0.0,
+  "ballistic": true,
+  "abilities": [
+   {
+    "type": "bullet_detonate",
+    "radius": 150.0,
+    "dps": 600.0,
+    "lifetime": 0.15,
+    "impulse": 400.0
+   }
+  ]
+ }
+}

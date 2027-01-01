@@ -9,7 +9,11 @@ def load(rel):
     return json.load(open(os.path.join(BASE, rel), encoding='utf-8'))
 
 
-mods = load('units/modules.json')['modules']
+mods = []
+mod_dir = os.path.join(BASE, 'modules')
+for fn in sorted(os.listdir(mod_dir)):
+    if fn.endswith('.json'):
+        mods.append(json.load(open(os.path.join(mod_dir, fn), encoding='utf-8')))
 vehicles = load('units/vehicles.json')['vehicles']
 npcs = load('units/npcs.json')
 

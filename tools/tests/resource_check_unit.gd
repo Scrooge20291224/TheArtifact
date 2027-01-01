@@ -147,8 +147,8 @@ func _scene_forge_delete() -> void:
 			if (c.get_child(0) as Label).text.begins_with(TEST_FORGED):
 				found = true
 	_check(found, "锻造间「已有零件」列出临时模块")
-	_forge._ask_delete_forged(TEST_FORGED)
-	_forge._delete_forged(TEST_FORGED)
+	_forge._ask_delete_module(fid)
+	_forge._delete_module(fid)
 	_check(not ForgeFile.exists(TEST_FORGED), "锻造间删除后模块 JSON 不在了")
 	_check(not ModuleDefs.has(fid), "锻造间删除后模块缓存同步清掉")
 	_forge.queue_free()
@@ -370,12 +370,22 @@ func _scene_invalid_id_nested() -> void:
 func _manifest_contract() -> void:
 	var m: Dictionary = ContentManifest.build(&"dock_demo")
 	var names: PackedStringArray = ContentManifest.names(m)
-	_check(names.size() == 8, "清单覆盖 8 个内容文件（当前 %d）" % names.size())
+	# 统一模块目录（2027-01-01）：模块一文件一条，整目录都进清单
+	var module_files: PackedStringArray = ContentResolver.list_files(
+		preload("res://game/prefabs/module_defs.gd").MODULES_DIR)
+	var expect := 7 + module_files.size()
+	_check(names.size() == expect, "清单覆盖 7 张表 + %d 个模块文件（当前 %d）"
+		% [module_files.size(), names.size()])
 	for want in ["data/levels.json", "data/world/maps.json", "data/units/npcs.json",
-			"data/units/vehicles.json", "data/units/modules.json",
+			"data/units/vehicles.json",
 			"data/units/evolutions.json", "data/units/artifact_materials.json",
 			"data/world/nature_materials.json"]:
 		_check(names.has(want), "清单含 %s" % want)
+	var module_ok := true
+	for mf in module_files:
+		if not names.has(mf):
+			module_ok = false
+	_check(module_ok, "统一模块目录里每个文件都在清单里")
 	var all_draw := true
 	var size_ok := true
 	for e in m["entries"]:

@@ -21,6 +21,7 @@ extends RefCounted
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const BuildFile = preload("res://game/prefabs/build_file.gd")
 const JsonRefs = preload("res://game/framework/json_refs.gd")
+const ForgeFile = preload("res://game/prefabs/forge_file.gd")
 
 const F_LEVEL := "data/levels.json"
 ## 单关文件：`data/levels/<id>.json`（整个文件就是一关）。与 level_loader 同一套约定；
@@ -29,7 +30,6 @@ const LEVEL_DIR := "data/levels"
 const F_MAP := "data/world/maps.json"
 const F_NPCS := "data/units/npcs.json"
 const F_VEHICLES := "data/units/vehicles.json"
-const F_MODULES := "data/units/modules.json"
 ## 进化形态表（`evolutions.json`）：养成型无人机的形态与分支。谁引用它不由关卡决定
 ## （是 `PlayerFleet` 在装配间里读的），所以像玩家车一样**永远算进清单**——
 ## 客户端少了这份文件，"进化"按钮按下去就没反应。
@@ -49,7 +49,6 @@ const KINDS := {
 	F_MAP: "draw",
 	F_NPCS: "draw",
 	F_VEHICLES: "draw",
-	F_MODULES: "draw",
 	F_EVOLUTIONS: "draw",
 	F_ARTIFACT_MAT: "draw",
 	F_NATURE_MAT: "draw",
@@ -123,6 +122,16 @@ static func build(level_id: StringName) -> Dictionary:
 		JsonRefs._resolve(ctx, "vehicle", PLAYER_VEHICLE, root)
 	# 形态表与关卡无关（装配间里才会读），但它决定"进化"能不能用，所以永远带上
 	JsonRefs.load_file(ctx, F_EVOLUTIONS, root)
+	# 统一模块目录（2027-01-01）：模块一文件一条，**整目录**都算进清单——
+	# 客户端少一个模块文件，引用它的车就烘不出来（与旧主表整份同步同一语义）。
+	for rel in ContentResolver.list_files(ForgeFile.DIR):
+		if ctx.files.has(rel):
+			continue
+		ctx.files[rel] = {
+			"name": rel,
+			"kind": "draw",
+			"size": maxi(ContentResolver.size_of(rel), 0),
+		}
 	return _result(ctx, StringName(lid))
 
 
@@ -221,7 +230,7 @@ static func _result(ctx: Dictionary, level_id: StringName) -> Dictionary:
 	return m
 
 
-## "缺 data/modules.json ← data/vehicles.json ← data/npcs.json ← data/levels.json"
+## "缺 data/modules/core_xxx.json ← data/vehicles.json ← data/levels.json"
 static func _missing_line(x: Dictionary) -> String:
 	return "缺 %s" % _chain_line(String(x["name"]), x["chain"])
 

@@ -1,0 +1,55 @@
+{
+ "id": "core:turret_offset",
+ "label": "偏置炮塔基座",
+ "material": "weapon",
+ "comment": "右手件：右半边是直的、左半边斜切，镜像后缺口换到另一侧",
+ "mount": {
+  "ports": [
+   {
+    "id": "front",
+    "angle": 0
+   },
+   {
+    "id": "rear",
+    "angle": 180
+   },
+   {
+    "id": "top",
+    "angle": -90
+   },
+   {
+    "id": "bottom",
+    "angle": 90
+   }
+  ]
+ },
+ "draw": {
+  "polygon": [
+   [
+    -12,
+    -9
+   ],
+   [
+    12,
+    -9
+   ],
+   [
+    12,
+    9
+   ],
+   [
+    -4,
+    9
+   ],
+   [
+    -12,
+    4
+   ]
+  ],
+  "color": [
+   0.5,
+   0.55,
+   0.62
+  ]
+ }
+}

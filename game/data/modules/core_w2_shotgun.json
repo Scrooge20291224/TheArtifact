@@ -1,0 +1,50 @@
+{
+ "id": "core:w2_shotgun",
+ "label": "霰弹炮",
+ "material": "weapon",
+ "comment": "W-2 霰弹（demo_defs.weapon_shotgun 原数值搬运）：一次 6 颗、扇形散布，近距离爆发高，远距离看脸。",
+ "draw": {
+  "polygon": [
+   [
+    -23,
+    -17
+   ],
+   [
+    23,
+    -17
+   ],
+   [
+    23,
+    17
+   ],
+   [
+    -23,
+    17
+   ]
+  ],
+  "color": [
+   0.98,
+   0.55,
+   0.3
+  ]
+ },
+ "sim": {
+  "mass": 1.8,
+  "armor": 10.0,
+  "hp": 50.0,
+  "abilities": [
+   {
+    "type": "weapon",
+    "bullet": "core:shell_pellet",
+    "cooldown": 0.75,
+    "bullet_speed": 820.0,
+    "pellets": 6,
+    "spread_deg": 16.0,
+    "muzzle_offset": [
+     29,
+     0
+    ]
+   }
+  ]
+ }
+}

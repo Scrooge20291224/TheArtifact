@@ -21,8 +21,6 @@ extends RefCounted
 
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
 const ForgeFile = preload("res://game/prefabs/forge_file.gd")
-
-const F_MODULES := "data/units/modules.json"
 const F_NPCS := "data/units/npcs.json"
 const F_VEHICLES := "data/units/vehicles.json"
 const F_MAP := "data/world/maps.json"
@@ -50,15 +48,16 @@ const MAX_DEPTH := 64
 ## 引用键 → 声明式规则：
 ##   tables  : 候选表（id 在 list_key 数组里找；所有表都登记进清单）
 ##   list_key: 候选表里的 id 数组键名
-##   forged  : 接受 `forged:<名字>` → `data/forged/<名字>.json` 单文件
+##   forged    : 接受 `forged:<名字>` → `data/modules/<名字>.json` 单文件
+##   module_file: id → 统一模块目录单文件（`core:xxx` → `core_xxx.json`）
 ##   dir     : 值就是该目录下的文件名（不含扩展名），如 `build` → `data/builds/<名>.json`
 ##   optional: 文件不存在按既有回落语义不报 missing（手测关常点名还没导出的 build）
 const RULES := {
-	"module": {"tables": [F_MODULES], "list_key": "modules", "forged": true},
-	"base": {"tables": [F_MODULES], "list_key": "modules", "forged": true},
-	"bullet": {"tables": [F_MODULES], "list_key": "modules", "forged": true},
-	"bullet_def": {"tables": [F_MODULES], "list_key": "modules", "forged": true},
-	"payload": {"tables": [F_MODULES], "list_key": "modules", "forged": true},
+	"module": {"module_file": true, "forged": true},
+	"base": {"module_file": true, "forged": true},
+	"bullet": {"module_file": true, "forged": true},
+	"bullet_def": {"module_file": true, "forged": true},
+	"payload": {"module_file": true, "forged": true},
 	# 2026-12-31"一门炮一种弹"：bullet_aa / bullet_air / bullet_direct 退役，
 	# 表型引用条目删除（§29.7）。
 	"npc": {"tables": [F_NPCS], "fallback_tables": [F_NPCS_TEST], "list_key": "npcs"},
@@ -194,6 +193,24 @@ static func _resolve(ctx: Dictionary, key: String, value: Variant,
 			if fdoc is Dictionary:
 				hit = true
 				scan_node(ctx, fdoc, _child(chain, frel))
+			continue
+		# 统一模块目录（2027-01-01）：id → `data/modules/` 一文件一条。
+		# 出厂件 `core:xxx` → `core_xxx.json`（冒号换下划线）；裸 id 补 `core:`
+		# 前缀再映射；玩家件走上面的 forged 分支。条目自带 id，映射只管找文件。
+		if bool(rule.get("module_file", false)):
+			var sid := String(id)
+			if not sid.contains(":"):
+				sid = "core:" + sid
+			var mrel := ForgeFile.DIR.path_join("%s.json" % sid.replace(":", "_"))
+			var mdoc = load_file(ctx, mrel, chain)
+			if mdoc is Dictionary:
+				hit = true
+				var mekey := "module#%s" % sid
+				if not ctx.entries.has(mekey):
+					ctx.entries[mekey] = true
+					scan_node(ctx, mdoc, _child(chain, mrel))
+			if not hit:
+				invalid_id(ctx, id, chain)
 			continue
 		# 目录型引用（build → data/builds/<名字>.json，测试件回退 data/test/builds/），
 		# 整份递归扫。`dir` 允许数组：按序试，命中即止。

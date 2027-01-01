@@ -1,0 +1,46 @@
+{
+ "id": "core:shell_grenade_flat",
+ "label": "平射榴弹",
+ "comment": "榴弹炮够不着目标时退化成直射用的弹：地面平面、没有高度，撞上任何正常墙就炸。和榴弹分开成两条，因为有没有高度是弹种性质，不是发射瞬间的开关。",
+ "draw": {
+  "polygon": [
+   [
+    -4,
+    -4
+   ],
+   [
+    4,
+    -4
+   ],
+   [
+    4,
+    4
+   ],
+   [
+    -4,
+    4
+   ]
+  ],
+  "color": [
+   0.95,
+   0.78,
+   0.42
+  ]
+ },
+ "sim": {
+  "mass": 0.18,
+  "armor": 10.0,
+  "hp": 0.8,
+  "grip_scale": 0.0,
+  "ballistic": true,
+  "abilities": [
+   {
+    "type": "bullet_detonate",
+    "radius": 110.0,
+    "dps": 220.0,
+    "lifetime": 0.16,
+    "impulse": 360.0
+   }
+  ]
+ }
+}

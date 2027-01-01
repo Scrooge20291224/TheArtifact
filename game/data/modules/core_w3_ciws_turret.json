@@ -1,0 +1,69 @@
+{
+ "id": "core:w3_ciws_turret",
+ "label": "车尾近防塔",
+ "material": "weapon",
+ "comment": "自动拦截塔：近防炮 + 只认榴弹的火控。不扫雷达（不看阵营/视野），只抓飞行中的榴弹弹体，转到就开火。自动连发不制造噪声。探测范围要大于拦截弹射程：先看见、先转头，才有时间打。",
+ "mount": {
+  "ports": [
+   {
+    "id": "base",
+    "angle": 0
+   },
+   {
+    "id": "rear",
+    "angle": 180
+   }
+  ]
+ },
+ "draw": {
+  "polygon": [
+   [
+    -13,
+    -13
+   ],
+   [
+    13,
+    -13
+   ],
+   [
+    13,
+    13
+   ],
+   [
+    -13,
+    13
+   ]
+  ],
+  "color": [
+   0.5,
+   0.9,
+   0.8
+  ],
+  "barrel_len": 16.0,
+  "barrel_width": 5.0
+ },
+ "sim": {
+  "abilities": [
+   {
+    "type": "turret_ai",
+    "projectile_only": true,
+    "turret_mount": true,
+    "turret_rate_deg": 720.0,
+    "bullet": "core:ciws_bullet",
+    "bullet_speed": 1500.0,
+    "faction": "player",
+    "makes_noise": false,
+    "fire_interval": 0.05,
+    "scan_radius": 900.0,
+    "scan_interval": 0.05,
+    "range_max": 900.0,
+    "spread_deg": 0.5,
+    "aim_tolerance_deg": 8.0,
+    "min_target_speed": 120.0,
+    "turn_kp": 18.0,
+    "turn_kd": 4.0,
+    "max_alpha": 900.0
+   }
+  ]
+ }
+}

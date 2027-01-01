@@ -1,0 +1,44 @@
+{
+ "id": "core:m1_missile",
+ "label": "导弹（挂载）",
+ "comment": "挂载态导弹载体：无核、无推进、无信号口的挂载弹药。解除挂载（G）即发射——但必须先在面板把本件的 lock 输入接到雷达的 target 输出（aim_point 语义），没接线的导弹按 G 只会拒绝，不会瞎飞。飞行体定义在 core:m1_missile_fly（launched_def 按模块 id 引用，与武器 bullet 同一套翻译）。锻造间「导弹」圆从这里整组复制。",
+ "draw": {
+  "polygon": [
+   [
+    -20,
+    -11
+   ],
+   [
+    20,
+    -11
+   ],
+   [
+    20,
+    11
+   ],
+   [
+    -20,
+    11
+   ]
+  ],
+  "color": [
+   0.95,
+   0.55,
+   0.25
+  ]
+ },
+ "sim": {
+  "mass": 2.4,
+  "grip": 60.0,
+  "hp": 18.0,
+  "armor": 6.0,
+  "abilities": [
+   {
+    "type": "missile",
+    "launched_def": "core:m1_missile_fly",
+    "launch_speed": 500.0,
+    "ignition_delay": 0.8
+   }
+  ]
+ }
+}

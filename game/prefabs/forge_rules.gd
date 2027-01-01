@@ -7,7 +7,7 @@ extends RefCounted
 ##   1. 形状：只允许凸。凹角**画的时候就削掉**（§24.1），自交轮廓拒收；
 ##   2. 正向：保存时把多边形与端口角度一起转到模块局部 +X（§24.2）；
 ##   3. 功能：一个圆一个功能，整圆在内 + 圆与圆不相交（§24.3）；
-##   4. 产物：一条与 `modules.json` 同 schema 的条目，id = `forged:<名字>`（§24.4）。
+##   4. 产物：一条与统一模块目录同 schema 的条目，id = `forged:<名字>`（§24.4）。
 ##
 ## **这里不碰文件**：写盘在 `forge_file.gd`，本文件只回答"这形状合不合法 / 这条目长什么样"。
 
@@ -541,7 +541,7 @@ static func _preset_copy(preset: String) -> Dictionary:
 	return {"abilities": (abilities as Array).duplicate(true)}
 
 
-## 造一条可存盘的模块定义（与 `modules.json` 的条目同 schema）。
+## 造一条可存盘的模块定义（与统一模块目录单文件的条目同 schema）。
 ## `poly` / `ports` 必须是**已经归一化**的那份（`normalize_forward()` 的输出）；
 ## `functions` = `[{"type": &"turret", "at": Vector2}, …]`（at 只作记录，§24.3）。
 ## `is_core` = 核心零件开关（2026-12-30 用户需求）：勾上后条目带 `"is_core": true`，

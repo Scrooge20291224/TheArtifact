@@ -1,0 +1,46 @@
+{
+ "id": "core:zeus_slug",
+ "label": "Zeus 穿甲杆弹",
+ "comment": "Zeus 主炮的弹：电磁穿甲杆（12×5 细长杆，口径小压力大）——§29.10 物理判定下穿甲压力全场最高，一杆穿一列，末端小炸。原作 Main 级穿甲。",
+ "draw": {
+  "polygon": [
+   [
+    -6,
+    -2.5
+   ],
+   [
+    6,
+    -2.5
+   ],
+   [
+    6,
+    2.5
+   ],
+   [
+    -6,
+    2.5
+   ]
+  ],
+  "color": [
+   0.85,
+   0.9,
+   1.0
+  ]
+ },
+ "sim": {
+  "mass": 0.06,
+  "armor": 80.0,
+  "hp": 1.0,
+  "grip_scale": 0.0,
+  "ballistic": true,
+  "abilities": [
+   {
+    "type": "bullet_detonate",
+    "radius": 50.0,
+    "dps": 200.0,
+    "lifetime": 0.06,
+    "impulse": 150.0
+   }
+  ]
+ }
+}

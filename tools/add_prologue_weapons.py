@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+# 【已退役】2027-01-01 统一模块目录（game/data/modules/ 一文件一条）后，
+# 序章武器定义已落在各自的 core_*.json 单文件里；本脚本不再可跑，只留档。
 """序章武器能力定义（2026-12-30）：
 六件确认武器（Abbot/Lockdown/Zeus/Bonesaw/Thunderclap/Faker）
 + 树屋曲射化学弹 + 派对客车 Carlos（含弹种与化学炮塔变体）。

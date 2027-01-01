@@ -3,7 +3,7 @@ extends Control
 ## 锻造间（DESIGN §24 · 实验版）：玩家自己造零件。
 ##
 ## 与装配台的分工：装配台是"用现成零件拼车"，锻造间是"造零件"。产物是
-## `data/forged/<名字>.json`（一条模块定义），写完就出现在装配间托盘里。
+## `data/modules/<名字>.json`（一条模块定义），写完就出现在装配间托盘里。
 ##
 ## 交互（全部在画布上，左侧只有按钮）：
 ##   * 画形状：左键逐点；点回起点或回车闭合。**凹角画的时候就绷直**（§24.1），
@@ -69,6 +69,8 @@ var _port_seq := 0
 var _forward_deg := 0.0
 ## 拖拽状态：{kind: "vertex"/"func"/"forward", index, origin}
 var _drag: Dictionary = {}
+## 正在编辑的模块 id（"" = 画新件）。出厂件编辑后按 id 原地覆盖，玩家件按名字覆盖。
+var _edit_id := ""
 ## 功能圆摆放状态：{"type": StringName}，非空时鼠标带着圆预览，左键落位、右键/Esc 取消
 var _placing: Dictionary = {}
 
@@ -234,7 +236,7 @@ func _build_ui() -> void:
 		b.tooltip_text = "整圆要落在形状里，且不能与别的圆相交"
 		b.pressed.connect(_add_function.bind(t))
 		pick_col.add_child(b)
-	# 武器清单：每件自带整组武器数据（弹种/射速/射程与主表 modules.json 同源，
+	# 武器清单：每件自带整组武器数据（弹种/射速/射程与出厂件 core_*.json 同源，
 	# 主表改了锻造件跟着走）。化学迫击炮塔放炮塔圆，其余放直射炮圆。
 	for pid in ForgeRules.WEAPON_PRESETS:
 		var wtype: StringName = &"turret" if pid == "core:chem_turret" else &"weapon"
@@ -318,9 +320,10 @@ func _build_ui() -> void:
 	reset.pressed.connect(_reset)
 	col.add_child(reset)
 
-	# 已有零件 → 模块清单（2026-12-30 用户定案）：与装配间托盘**同一条路径**
-	# （ModuleDefs：主表 modules.json + 玩家锻造 data/forged 一文件一条），
-	# 锻造间能看到的 = 托盘里有的，统一管理不再两本账。
+	# 模块清单 → 统一目录（2027-01-01 用户定案）：所有模块一个路径
+	# （`data/modules/`，一文件一条），不再区分只读主表与玩家自定义——
+	# 锻造间能看到的 = 托盘里有的，每一件都能编辑/删除（出厂件改动落可写
+	# 内容根，备份 zip 兜底恢复）。
 	var list_title := Label.new()
 	list_title.text = "模块清单（与托盘同源）"
 	col.add_child(list_title)
@@ -343,53 +346,28 @@ func _build_ui() -> void:
 	_set_hint("左键逐点点出形状，点回起点或回车闭合；凹角会自动削平（只能造凸形）", false)
 
 
-## 列出内容目录里现有的锻造件（`data/forged/*.json`），每行一个「名字 + 删除」。
+## 列出统一模块目录里的全部模块，每行「名字 + 编辑 + 删除」。
 ## 从锻造间返回/重进都会重建这个场景，所以新造的件自动出现，不用手动刷新。
-## 统一来源（2026-12-30 用户定案）：与装配间托盘同走 `ModuleDefs` 一条路径——
-## 这里列出的 = 托盘里有的，分两组：玩家锻造（data/forged，一文件一条，可删）
-## 和主表模块（data/units/modules.json，只读——删游戏内容走版本管理，
-## 不给游戏内删除入口，防误删）。
+## 统一来源（2027-01-01 用户定案）：与装配间托盘同走 `ModuleDefs` 一条路径，
+## 不再分只读/自定义两组——出厂件的改动写到可写内容根覆盖随包文件。
 func _refresh_forged() -> void:
 	if _forged_list == null:
 		return
 	for c in _forged_list.get_children():
 		_forged_list.remove_child(c)
 		c.queue_free()
-	var forged_ids: Array = []
-	var main_ids: Array = []
-	for id in ModuleDefs.ids():
-		if String(id).begins_with(ModuleDefs.FORGED_PREFIX):
-			forged_ids.append(id)
-		else:
-			main_ids.append(id)
-	# 第一组：玩家锻造（可删）。空组给一句指引，不再整个列表显得"空的"
-	var g1 := Label.new()
-	g1.text = "玩家锻造 · 可删（%s）" % ForgeFile.DIR
-	g1.modulate = Color(0.85, 0.8, 0.6)
-	_forged_list.add_child(g1)
-	if forged_ids.is_empty():
+	var ids: Array = ModuleDefs.ids()
+	if ids.is_empty():
 		var none := Label.new()
-		none.text = "（还没锻过——锻好的件存这里，托盘里同时出现）"
-		none.modulate = Color(1.0, 1.0, 1.0, 0.5)
+		none.text = "（%s 里一个模块都没有？）" % ForgeFile.DIR
+		none.modulate = Color(1.0, 0.7, 0.7, 0.8)
 		_forged_list.add_child(none)
-	for id in forged_ids:
-		_forged_list.add_child(_module_row(id, true))
-	# 第二组：主表模块（只读，与托盘同一份）
-	var g2 := Label.new()
-	g2.text = "主表模块 · 只读（data/units/modules.json）"
-	g2.modulate = Color(0.85, 0.8, 0.6)
-	_forged_list.add_child(g2)
-	if main_ids.is_empty():
-		var none2 := Label.new()
-		none2.text = "（主表读不到模块？）"
-		none2.modulate = Color(1.0, 0.7, 0.7, 0.8)
-		_forged_list.add_child(none2)
-	for id in main_ids:
-		_forged_list.add_child(_module_row(id, false))
+	for id in ids:
+		_forged_list.add_child(_module_row(id))
 
 
-## 一行模块：显示名［N口］，tooltip = 完整 id；deletable 时带删除按钮。
-func _module_row(id: StringName, deletable: bool) -> HBoxContainer:
+## 一行模块：显示名［N口］，tooltip = 完整 id；带编辑/删除按钮。
+func _module_row(id: StringName) -> HBoxContainer:
 	var row := HBoxContainer.new()
 	var lab := Label.new()
 	var ports := "?"
@@ -401,32 +379,29 @@ func _module_row(id: StringName, deletable: bool) -> HBoxContainer:
 	lab.clip_text = true
 	lab.tooltip_text = String(id)
 	row.add_child(lab)
-	if deletable:
-		# 编辑（2026-12-31 用户需求：只能删除重做太麻烦）——把落盘件读回画布继续改
-		var edit := Button.new()
-		edit.text = "编辑"
-		edit.pressed.connect(_load_for_edit.bind(
-			String(id).trim_prefix(ModuleDefs.FORGED_PREFIX)))
-		row.add_child(edit)
-		var del := Button.new()
-		del.text = "删除"
-		del.pressed.connect(_ask_delete_forged.bind(
-			String(id).trim_prefix(ModuleDefs.FORGED_PREFIX)))
-		row.add_child(del)
+	# 编辑（2026-12-31 用户需求：只能删除重做太麻烦）——把落盘件读回画布继续改
+	var edit := Button.new()
+	edit.text = "编辑"
+	edit.pressed.connect(_load_for_edit.bind(String(id)))
+	row.add_child(edit)
+	var del := Button.new()
+	del.text = "删除"
+	del.pressed.connect(_ask_delete_module.bind(String(id)))
+	row.add_child(del)
 	return row
 
 
-## 把一件已锻零件读回画布继续改。落盘数据本来就是「正向归一化到局部 +X」的
-## 那一份（§24.2），所以正向箭头直接回 0°，形状/端口/功能圆逐字还原——
-## 什么都不改再「锻造成型」一次 = 原样覆盖，幂等。
-func _load_for_edit(name: String) -> void:
-	var entry: Dictionary = ForgeFile.load_entry(name)
+## 把一条模块读回画布继续改（出厂件/玩家件同一入口）。落盘数据本来就是
+## 「正向归一化到局部 +X」的那一份（§24.2），所以正向箭头直接回 0°，
+## 形状/端口/功能圆逐字还原——什么都不改再「锻造成型」一次 = 原样覆盖，幂等。
+func _load_for_edit(id: String) -> void:
+	var entry: Dictionary = ForgeFile.load_by_id(StringName(id))
 	if entry.is_empty():
-		_show("读不到 %s（文件可能不在内容目录里）" % ForgeFile.rel_path(name), true)
+		_show("读不到 %s（文件可能不在内容目录里）" % ForgeFile.rel_path_of_id(StringName(id)), true)
 		return
 	var poly = entry.get("draw", {}).get("polygon", [])
 	if not (poly is Array) or (poly as Array).size() < 3:
-		_show("%s 没有形状数据（不是锻造间产物？）" % name, true)
+		_show("%s 没有形状数据（不是锻造间产物？）" % id, true)
 		return
 	_placing = {}
 	_drag = {}
@@ -491,10 +466,11 @@ func _load_for_edit(name: String) -> void:
 				if String(_axis_pick.get_item_metadata(i)) == sym:
 					_axis_pick.select(i)
 					break
-	_name_edit.text = name
+	_edit_id = id
+	_name_edit.text = ForgeFile.rel_path_of_id(StringName(id)).get_file().get_basename()
 	_refresh_counts()
-	_show("已载入「%s」——改完直接「锻造成型」，同名覆盖" % name, false)
-	_set_hint("正在编辑「%s」：拖顶点/端口/功能圆改布局；锻造成型覆盖原件" % name, false)
+	_show("已载入「%s」——改完直接「锻造成型」，覆盖原文件" % id, false)
+	_set_hint("正在编辑「%s」：拖顶点/端口/功能圆改布局；锻造成型覆盖原文件" % id, false)
 	queue_redraw()
 
 
@@ -515,31 +491,31 @@ func _half_from_ring(ring: PackedVector2Array, axis: StringName) -> PackedVector
 	return out
 
 
-## 删零件必须先问一句：文件删掉就找不回来了（已经装在车上的那辆车也会读不到这件）。
-func _ask_delete_forged(name: String) -> void:
+## 删模块必须先问一句：文件删掉就找不回来了（已经装在车上的那辆车也会读不到这件）。
+func _ask_delete_module(id: String) -> void:
 	var dlg := ConfirmationDialog.new()
-	dlg.title = "删除零件"
-	dlg.dialog_text = "删除零件「%s」？\n\n文件：%s\n\n删掉之后撤不回来；已经装了这件零件的载具会读不到它（装配台会拦在入口）。" % [
-		name, ForgeFile.rel_path(name)]
+	dlg.title = "删除模块"
+	dlg.dialog_text = "删除模块「%s」？\n\n文件：%s\n\n删掉之后撤不回来（出厂件可用备份压缩包恢复）；已经装了这件模块的载具会读不到它（装配台会拦在入口）。" % [
+		id, ForgeFile.rel_path_of_id(StringName(id))]
 	dlg.ok_button_text = "删除"
 	dlg.cancel_button_text = "算了"
 	dlg.confirmed.connect(func() -> void:
-		_delete_forged(name)
+		_delete_module(id)
 		dlg.queue_free())
 	dlg.canceled.connect(func() -> void: dlg.queue_free())
 	add_child(dlg)
 	dlg.popup_centered(Vector2i(470, 0))
 
 
-func _delete_forged(name: String) -> void:
-	var err := ForgeFile.discard(name)
+func _delete_module(id: String) -> void:
+	var err := ForgeFile.discard_id(StringName(id))
 	if not err.is_empty():
 		_show("删除失败：%s" % err, true)
 		return
 	# 让 ModuleDefs 重新扫一遍：托盘（装配台）里那一件要立刻消失
 	ModuleDefs.reload()
 	_refresh_forged()
-	_show("已删除 %s" % ForgeFile.rel_path(name), false)
+	_show("已删除 %s" % ForgeFile.rel_path_of_id(StringName(id)), false)
 
 
 func _refresh_counts() -> void:
@@ -1064,6 +1040,7 @@ func _close_shape() -> void:
 
 
 func _reset() -> void:
+	_edit_id = ""   # 重画 = 退出编辑态，再锻就是新件（防止误覆盖出厂件）
 	_reset_shape()
 	_set_hint("清空了，重新点形状", false)
 
@@ -1383,6 +1360,25 @@ func _on_forge() -> void:
 		ForgeFile.file_name(name), norm["polygon"], _material, norm["ports"], fns, sym,
 		_core_check != null and _core_check.button_pressed)
 	var auto_port := (norm["ports"] as Array).is_empty()
+	# 落盘分派（统一目录）：编辑出厂件（core: id）按 id 原地覆盖；
+	# 画新件/编辑玩家件按名字走 `forged:<名字>`（改名 = 另存新件，旧行为不变）。
+	if not _edit_id.is_empty() and not _edit_id.begins_with(ModuleDefs.FORGED_PREFIX):
+		var eid := StringName(_edit_id)
+		var err := ForgeFile.save_id(eid, entry)
+		if not err.is_empty():
+			_show("锻造失败：%s" % err, true)
+			return
+		var verr := ForgeFile.verify_id(eid)
+		if not verr.is_empty():
+			_show("写出去的文件自己校验不过：%s" % verr, true)
+			return
+		_show("已覆盖 → %s（装配间托盘里已经是新的）%s" % [
+			ProjectSettings.globalize_path(ForgeFile.abs_path_of_rel(
+				ForgeFile.rel_path_of_id(eid))),
+			"；没放安装端口，自动补了一个尾部端口（尾部朝后，可安装）" if auto_port else "",
+		], false)
+		_refresh_forged()
+		return
 	var err := ForgeFile.save(name, entry)
 	if not err.is_empty():
 		_show("锻造失败：%s" % err, true)

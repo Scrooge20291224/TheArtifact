@@ -1,0 +1,61 @@
+{
+ "id": "core:thunderclap",
+ "label": "Thunderclap 电震激光",
+ "material": "weapon",
+ "mount": {
+  "ports": [
+   {
+    "id": "front",
+    "angle": 0
+   },
+   {
+    "id": "rear",
+    "angle": 180
+   }
+  ]
+ },
+ "comment": "原作 Main 级电击武器，队友B（Marie 配装）主炮：Laser 能力持续光束，被墙挡（blocked_by_walls）——沿模块前向照射，AI 站桩朝敌即用。",
+ "draw": {
+  "polygon": [
+   [
+    -24,
+    -12
+   ],
+   [
+    24,
+    -12
+   ],
+   [
+    24,
+    12
+   ],
+   [
+    -24,
+    12
+   ]
+  ],
+  "color": [
+   0.45,
+   0.7,
+   1.0
+  ]
+ },
+ "sim": {
+  "mass": 1.6,
+  "armor": 10.0,
+  "hp": 45.0,
+  "abilities": [
+   {
+    "type": "laser",
+    "dps": 170.0,
+    "length": 480.0,
+    "width": 12.0,
+    "muzzle_offset": [
+     26,
+     0
+    ],
+    "blocked_by_walls": true
+   }
+  ]
+ }
+}

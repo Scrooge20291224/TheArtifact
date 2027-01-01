@@ -1,0 +1,82 @@
+{
+ "id": "core:zeus",
+ "label": "Zeus 穿甲炮",
+ "material": "weapon",
+ "mount": {
+  "ports": [
+   {
+    "id": "front",
+    "angle": 0
+   },
+   {
+    "id": "rear",
+    "angle": 180
+   }
+  ]
+ },
+ "comment": "原作 Main 级电磁穿甲，队友A（Hugh 配装）主炮：高初速穿甲杆，一杆穿一列车队。",
+ "draw": {
+  "polygon": [
+   [
+    -30,
+    -9
+   ],
+   [
+    4,
+    -9
+   ],
+   [
+    34,
+    -3.5
+   ],
+   [
+    34,
+    3.5
+   ],
+   [
+    4,
+    9
+   ],
+   [
+    -30,
+    9
+   ]
+  ],
+  "color": [
+   0.85,
+   0.9,
+   1.0
+  ]
+ },
+ "sim": {
+  "mass": 2.2,
+  "armor": 14.0,
+  "hp": 55.0,
+  "abilities": [
+   {
+    "type": "weapon",
+    "bullet": "core:zeus_slug",
+    "cooldown": 5.0,
+    "bullet_speed": 1600.0,
+    "spread_deg": 0.4,
+    "muzzle_offset": [
+     36,
+     0
+    ],
+    "beam": true,
+    "beam_damage": 180.0,
+    "beam_range": 2200.0,
+    "beam_width": 6.0,
+    "beam_trail": 0.5,
+    "beam_color": [
+     0.55,
+     0.75,
+     1.0,
+     0.85
+    ],
+    "beam_pierce": 6.0,
+    "beam_pierce_walls": true
+   }
+  ]
+ }
+}

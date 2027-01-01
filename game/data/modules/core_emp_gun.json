@@ -1,0 +1,61 @@
+{
+ "id": "core:emp_gun",
+ "label": "EMP 枪",
+ "material": "weapon",
+ "comment": "EMP 枪（0.0.6 demo_defs.emp_gun 原数值搬运）：发 core:emp_round 的普通武器，命中模块加干扰条。EMP 只是干扰条灌满——打断拔河、切断链路、把下游打成无写入者的游离段（可按 F 游离片段对接）都走既有规则涌现，没有 EMP 专用分支。",
+ "mount": {
+  "ports": [
+   {
+    "id": "front",
+    "angle": 0
+   },
+   {
+    "id": "rear",
+    "angle": 180
+   }
+  ]
+ },
+ "draw": {
+  "polygon": [
+   [
+    -20,
+    -15
+   ],
+   [
+    20,
+    -15
+   ],
+   [
+    20,
+    15
+   ],
+   [
+    -20,
+    15
+   ]
+  ],
+  "color": [
+   0.55,
+   0.85,
+   1.0
+  ]
+ },
+ "sim": {
+  "mass": 1.2,
+  "armor": 12.0,
+  "hp": 40.0,
+  "abilities": [
+   {
+    "type": "weapon",
+    "bullet": "core:emp_round",
+    "cooldown": 0.55,
+    "bullet_speed": 520.0,
+    "spread_deg": 1.5,
+    "muzzle_offset": [
+     26,
+     0
+    ]
+   }
+  ]
+ }
+}

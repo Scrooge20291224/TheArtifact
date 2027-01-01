@@ -1,6 +1,6 @@
 extends RefCounted
 
-## 模块定义表（数据层）：`res://game/data/modules.json`。
+## 模块定义表（数据层）：`game/data/modules/` 统一目录，一文件一条（2027-01-01）。
 ##
 ## 一条模块 = 一块 Artifact 的完整静态描述（形状 / 材料 / 底盘 / 推进器 / 能力）。
 ##
@@ -31,17 +31,19 @@ extends RefCounted
 ##
 ## 单条不合法只跳过那一条并报错，不牵连整份文件。
 
-## 相对内容根（`content/`）的路径：外部同名文件优先，由 ContentResolver 决定从哪读。
-const DATA_PATH := "data/units/modules.json"
-## 玩家锻造出来的零件（DESIGN §24.4）：**一个文件一条模块**，id 一律 `forged:<文件名>`。
-## 与 `data/modules.json` 的条目同 schema，所以装配/进场那些下游代码一行不改。
-const FORGED_DIR := "data/forged"
-## 锻造件的命名空间前缀（内置件是 `core:`）
+## 统一模块目录（2027-01-01 用户定案）：**所有模块一个路径、一文件一条**，
+## 不再区分只读主表与玩家自定义——出厂件（`core:` id 写在条目里）和玩家锻造件
+## （`forged:<名字>`）在同一目录里同一套加载/校验/编辑/删除。
+const MODULES_DIR := "data/modules"
+## 旧版玩家件目录（迁移前）：一次性把里面的文件拷进统一目录，旧文件不再被扫。
+const LEGACY_FORGED_DIR := "data/forged"
+## 锻造件的命名空间前缀（出厂件是 `core:`）
 const FORGED_PREFIX := "forged:"
 
 ## 材质表只用来校验 material id；共用同一份预加载，避免两处各读一遍文件。
 const ArtifactMaterialsScript = preload("res://game/prefabs/artifact_materials.gd")
 const ContentResolver = preload("res://game/framework/content_resolver.gd")
+const ContentCache = preload("res://engine/net/content/content_cache.gd")
 
 static var _db: Dictionary = {}
 static var _loaded := false
@@ -101,7 +103,7 @@ static func get_module(id: StringName, overrides: Dictionary = {}, faction: int 
 	_ensure()
 	var key := String(qualify(id))
 	if not _db.has(key):
-		push_error("[module] 没有登记模块 id=%s（%s）" % [key, DATA_PATH])
+		push_error("[module] 没有登记模块 id=%s（%s）" % [key, MODULES_DIR])
 		return null
 	var d := _build(_db[key], key)
 	if d == null:
@@ -735,47 +737,11 @@ static func _ensure() -> void:
 	if _loaded:
 		return
 	_loaded = true
-	var text := ContentResolver.read_text(DATA_PATH)
-	if text.is_empty():
-		push_error("[module] 所有内容根里都没有 %s" % DATA_PATH)
-		return
-	var parsed = JSON.parse_string(text)
-	if not (parsed is Dictionary):
-		push_error("[module] %s 不是合法 JSON 对象" % DATA_PATH)
-		return
-	var arr = parsed.get("modules", [])
-	if not (arr is Array):
-		push_error("[module] %s 缺 modules 数组" % DATA_PATH)
-		return
-	for i in arr.size():
-		var raw = arr[i]
-		if not (raw is Dictionary):
-			push_error("[module] 第 %d 条不是对象，跳过" % i)
-			continue
-		var e := flatten(raw)
-		var id := String(qualify(StringName(String(e.get("id", "")))))
-		if id.is_empty():
-			push_error("[module] 第 %d 条缺 id，跳过" % i)
-			continue
-		if _db.has(id):
-			push_error("[module] id=%s 重复，跳过后一条" % id)
-			continue
-		e["id"] = id
-		var err := _validate(e)
-		if not err.is_empty():
-			push_error("[module] %s 不合法：%s（已跳过）" % [id, err])
-			continue
-		_db[id] = e
-	if _db.is_empty():
-		push_error("[module] %s 里一条合法模块都没有" % DATA_PATH)
-	_load_forged()
-
-
-## 扫 `data/forged/*.json`：**一个文件一条模块**，id 用文件名（`forged:<名字>`），
-## 文件里的 `id` 一律被覆盖——玩家改文件名就等于改 id，两个 id 同源没必要各写一份。
-## 单条坏只跳过那一条（与 modules.json 同一套容错）。
-static func _load_forged() -> void:
-	for rel in ContentResolver.list_files(FORGED_DIR):
+	_migrate_legacy_forged()
+	var files := ContentResolver.list_files(MODULES_DIR)
+	if files.is_empty():
+		push_error("[module] 统一模块目录 %s 里一个文件都没有" % MODULES_DIR)
+	for rel in files:
 		if not rel.ends_with(".json"):
 			continue
 		var text := ContentResolver.read_text(rel)
@@ -794,22 +760,64 @@ static func _load_forged() -> void:
 			push_error("[module] %s 里没有模块条目（跳过）" % rel)
 			continue
 		var name := rel.get_file().get_basename()
-		var id := FORGED_PREFIX + name
+		var e := flatten(raw)
+		# id 一律以条目自带的 `id` 为准（出厂件 core:xxx、玩家件 forged:xxx 同一规则）；
+		# 只有旧版锻造件（文件里没写 id）才回落文件名 `forged:<名字>`，保住老存档。
+		var id := String(qualify(StringName(String(e.get("id", "")))))
+		if id.is_empty():
+			id = FORGED_PREFIX + name
 		if _db.has(id):
 			push_error("[module] id=%s 重复，跳过后一条（%s）" % [id, rel])
 			continue
-		var e := flatten(raw)
 		e["id"] = id
-		_migrate_legacy_radar(e)
-		_migrate_legacy_ports(e)
-		# 没写 label 就用文件名：玩家在托盘里看到的是自己起的名字，不是一串 id
-		if String(e.get("label", "")).is_empty():
-			e["label"] = name
+		# 玩家件保留两条旧修补（出厂条目不参与——弹药/雷达的"无端口不装配"
+		# 是设计口径，不是缺陷）。
+		if id.begins_with(FORGED_PREFIX):
+			_migrate_legacy_radar(e)
+			_migrate_legacy_ports(e)
+			if String(e.get("label", "")).is_empty():
+				e["label"] = name
 		var err := _validate(e)
 		if not err.is_empty():
 			push_error("[module] %s 不合法：%s（已跳过）" % [id, err])
 			continue
 		_db[id] = e
+
+
+## 旧版玩家件目录（data/forged）一次性迁移：统一目录里还没有的同名件，
+## 注入 `forged:<名字>` id 后拷过去。旧文件留在原地不再被扫（不删，防手滑）。
+static func _migrate_legacy_forged() -> void:
+	var legacy := ContentResolver.list_files(LEGACY_FORGED_DIR)
+	if legacy.is_empty():
+		return
+	var root := ContentCache.root()
+	for rel in legacy:
+		var name := rel.get_file().get_basename()
+		var target := root.path_join(MODULES_DIR).path_join("%s.json" % name)
+		if FileAccess.file_exists(target):
+			continue
+		var text := ContentResolver.read_text(rel)
+		if text.strip_edges().is_empty():
+			continue
+		var parsed = JSON.parse_string(text)
+		if not (parsed is Dictionary):
+			continue
+		var raw = parsed
+		if parsed.has("modules") and parsed["modules"] is Array and not (parsed["modules"] as Array).is_empty():
+			raw = (parsed["modules"] as Array)[0]
+		if not (raw is Dictionary):
+			continue
+		var e := flatten(raw)
+		if String(e.get("id", "")).is_empty():
+			e["id"] = FORGED_PREFIX + name
+		DirAccess.make_dir_recursive_absolute(target.get_base_dir())
+		var f := FileAccess.open(target, FileAccess.WRITE)
+		if f == null:
+			push_error("[module] 旧锻造件迁移失败：%s" % target)
+			continue
+		f.store_string(JSON.stringify(e, "\t"))
+		f.close()
+		print("[module] 旧锻造件已迁入统一目录：%s" % target)
 
 
 ## 扔掉缓存重新读一遍。锻造间写完盘之后调它，新件当场出现在装配间托盘里

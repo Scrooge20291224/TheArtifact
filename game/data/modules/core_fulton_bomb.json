@@ -1,0 +1,43 @@
+{
+ "id": "core:fulton_bomb",
+ "label": "富尔顿弹头",
+ "comment": "回收装置的弹头：又轻又慢、射程很近（280 px/s × 0.9 s ≈ 250 px）。它不靠伤害干活——质量与血量都极小，撞上了也打不掉血，抓住是**贴上去**这件事本身（详见 abilities.gd 的 on_hit）。",
+ "draw": {
+  "polygon": [
+   [
+    -4,
+    -3
+   ],
+   [
+    4,
+    -3
+   ],
+   [
+    4,
+    3
+   ],
+   [
+    -4,
+    3
+   ]
+  ],
+  "color": [
+   0.86,
+   0.94,
+   0.52
+  ]
+ },
+ "sim": {
+  "mass": 0.02,
+  "armor": 20.0,
+  "hp": 0.5,
+  "grip_scale": 0.0,
+  "ballistic": true,
+  "abilities": [
+   {
+    "type": "bullet_flight",
+    "lifetime": 0.9
+   }
+  ]
+ }
+}

@@ -1,8 +1,9 @@
 extends Node2D
 
 ## 【测试工装 · 不属于引擎】关卡 JSON 加载回归（v0.0.5 重构内容层验收）。
-## 回归方式 = 用 JSON 加载关卡：levels.json / maps.json / npcs.json / modules.json
-## 全链路走一遍，断言的是"数据 → 场上实体"的结构不变量，不观察行为。
+## 回归方式 = 用 JSON 加载关卡：levels.json / maps.json / npcs.json /
+## data/modules/ 统一模块目录全链路走一遍，断言的是"数据 → 场上实体"的
+## 结构不变量，不观察行为。
 ##
 ## 用法：godot --headless --path . res://tools/tests/level_json_unit.tscn
 ## 退出码 = 失败条数（0 = 全过）。
@@ -56,9 +57,8 @@ func _scene_e1_data_tables() -> void:
 	_ok(ok_shape, "每关都有 id + map")
 	_ok(_read_table("data/world/maps.json") is Dictionary, "maps.json 可读")
 	_ok(_read_table("data/units/npcs.json") is Dictionary, "npcs.json 可读")
-	var modules = _read_table("data/units/modules.json")
-	_ok(modules is Dictionary and (modules.get("modules", []) as Array).size() > 0,
-		"modules.json 可读（模块定义全 JSON）")
+	var module_files: PackedStringArray = ContentResolverScript.list_files("data/modules")
+	_ok(module_files.size() > 0, "统一模块目录 data/modules 可读（%d 个单文件）" % module_files.size())
 
 
 ## ---- E2 · dock_demo 真加载：数据 → 场上实体 ----

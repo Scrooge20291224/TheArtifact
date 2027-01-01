@@ -1,0 +1,42 @@
+{
+ "id": "core:glacis",
+ "label": "首上装甲",
+ "material": "armor",
+ "mount": {
+  "ports": [
+   {
+    "id": "front",
+    "angle": 0
+   },
+   {
+    "id": "rear",
+    "angle": 180
+   }
+  ]
+ },
+ "draw": {
+  "polygon": [
+   [
+    -6,
+    -13
+   ],
+   [
+    4,
+    -8
+   ],
+   [
+    4,
+    8
+   ],
+   [
+    -6,
+    13
+   ]
+  ],
+  "color": [
+   0.54,
+   0.56,
+   0.6
+  ]
+ }
+}

@@ -450,7 +450,7 @@ func _begin_join() -> void:
 				if forged.has(fname):
 					continue
 				var txt := ContentResolver.read_text(
-					ModuleDefs.FORGED_DIR.path_join("%s.json" % fname))
+					ModuleDefs.MODULES_DIR.path_join("%s.json" % fname))
 				var fdef = JSON.parse_string(txt) if not txt.is_empty() else null
 				forged[fname] = fdef if fdef is Dictionary else {}
 	_join_chunks = JoinProto.split_payload(JSON.stringify(data))

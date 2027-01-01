@@ -1,0 +1,49 @@
+{
+ "id": "core:w5_laser_pierce",
+ "label": "穿墙激光",
+ "material": "weapon",
+ "comment": "W-5 激光·穿墙（demo_defs.weapon_laser(true) 原数值搬运）：blocked_by_walls=false，直接穿过墙，墙后照常吃伤害。红色型号。",
+ "draw": {
+  "polygon": [
+   [
+    -22,
+    -16
+   ],
+   [
+    22,
+    -16
+   ],
+   [
+    22,
+    16
+   ],
+   [
+    -22,
+    16
+   ]
+  ],
+  "color": [
+   0.95,
+   0.32,
+   0.28
+  ]
+ },
+ "sim": {
+  "mass": 1.6,
+  "armor": 10.0,
+  "hp": 45.0,
+  "abilities": [
+   {
+    "type": "laser",
+    "dps": 140.0,
+    "length": 420.0,
+    "width": 10.0,
+    "muzzle_offset": [
+     24,
+     0
+    ],
+    "blocked_by_walls": false
+   }
+  ]
+ }
+}

@@ -1,0 +1,49 @@
+{
+ "id": "core:w1a_cannon_fast",
+ "label": "速射炮",
+ "material": "weapon",
+ "comment": "同一门机炮，初速 1500（demo_defs.weapon_cannon_fast 原数值搬运）：弹速越接近目标的机动速度，提前量越大、越容易被对方甩开——这是物理，不是火控偏差。",
+ "draw": {
+  "polygon": [
+   [
+    -20,
+    -15
+   ],
+   [
+    20,
+    -15
+   ],
+   [
+    20,
+    15
+   ],
+   [
+    -20,
+    15
+   ]
+  ],
+  "color": [
+   0.95,
+   0.86,
+   0.45
+  ]
+ },
+ "sim": {
+  "mass": 1.2,
+  "armor": 12.0,
+  "hp": 40.0,
+  "abilities": [
+   {
+    "type": "weapon",
+    "bullet": "core:bullet",
+    "cooldown": 0.14,
+    "bullet_speed": 1500.0,
+    "spread_deg": 1.5,
+    "muzzle_offset": [
+     26,
+     0
+    ]
+   }
+  ]
+ }
+}

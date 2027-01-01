@@ -35,9 +35,9 @@ for i in IDS:
     rs = []
     for p, txt in roots:
         if i in txt or ('"' + bare + '"') in txt or ("'" + bare + "'") in txt:
-            # 跳过定义处
-            base = os.path.basename(p)
-            if base in ('modules.json', 'vehicles.json', 'npcs.json') and ('game/data/units' in p):
+            # 跳过定义处（统一模块目录一文件一条 / 表文件）
+            if ('game/data/modules/' in p) or \
+               (base in ('vehicles.json', 'npcs.json') and ('game/data/units' in p)):
                 continue
             rs.append(p)
     print(i, '->', len(rs), rs[:8])

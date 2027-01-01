@@ -1,4 +1,6 @@
 # 【一次性工装】正式内容与测试工装分家（2026-12-30 用户需求）。
+# 【已退役】2027-01-01 统一模块目录后主表已拆成 game/data/modules/*.json，
+# 本脚本不再可跑，只留档。复活归档件 = 把 archive JSON 拷成统一目录单文件（补 id）。
 #  - modules.json：保留正式内容 + 现役机制依赖，其余武器/传感器/遗留 demo 件归档；
 #  - vehicles.json / npcs.json：测试靶车/靶位拆到 game/data/test/（加载器可选合并）；
 #  - 测试关卡 → tools/tests/levels/；测试蓝图 → game/data/test/builds/；mod 样例 → game/data/test/mods/。

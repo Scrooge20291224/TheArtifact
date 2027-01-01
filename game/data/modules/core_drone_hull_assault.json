@@ -1,0 +1,57 @@
+{
+ "id": "core:drone_hull_assault",
+ "label": "无人机核心（突击型）",
+ "base": "core:drone_hull",
+ "comment": "进化分支·突击：机械材质、壳变厚，自带一门自动炮塔（turret_mount 只推进画出来的炮管，本体不转）。它吃掉的是玩家交出去的武器件，所以炮是'长'在核心上的，不是另挂一块。",
+ "draw": {
+  "polygon": [
+   [
+    -30,
+    -14
+   ],
+   [
+    18,
+    -14
+   ],
+   [
+    34,
+    -2
+   ],
+   [
+    34,
+    2
+   ],
+   [
+    18,
+    14
+   ],
+   [
+    -30,
+    14
+   ]
+  ],
+  "color": [
+   0.86,
+   0.62,
+   0.42
+  ],
+  "barrel_len": 18.0,
+  "barrel_width": 6.0
+ },
+ "sim": {
+  "abilities": [
+   {
+    "type": "turret_ai",
+    "turret_mount": true,
+    "turret_rate_deg": 380.0,
+    "use_radar": false,
+    "bullet": "core:bullet",
+    "bullet_speed": 950.0,
+    "fire_interval": 0.45,
+    "range_max": 620.0,
+    "aim_tolerance_deg": 3.0,
+    "spread_deg": 1.0
+   }
+  ]
+ }
+}

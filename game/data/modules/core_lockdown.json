@@ -1,0 +1,61 @@
+{
+ "id": "core:lockdown",
+ "label": "Lockdown 15mm 电荷放射机枪",
+ "material": "weapon",
+ "mount": {
+  "ports": [
+   {
+    "id": "front",
+    "angle": 0
+   },
+   {
+    "id": "rear",
+    "angle": 180
+   }
+  ]
+ },
+ "comment": "原作 Small 机枪（ESD 电荷放射），张伟副武器：发 core:emp_round，机炮射速灌干扰条——封绝/打断拔河/切断链路走既有规则，无 EMP 专用分支。物理伤害由弹体质量天然很小。",
+ "draw": {
+  "polygon": [
+   [
+    -22,
+    -13
+   ],
+   [
+    22,
+    -13
+   ],
+   [
+    22,
+    13
+   ],
+   [
+    -22,
+    13
+   ]
+  ],
+  "color": [
+   0.55,
+   0.85,
+   1.0
+  ]
+ },
+ "sim": {
+  "mass": 1.1,
+  "armor": 12.0,
+  "hp": 40.0,
+  "abilities": [
+   {
+    "type": "weapon",
+    "bullet": "core:emp_round",
+    "cooldown": 0.18,
+    "bullet_speed": 560.0,
+    "spread_deg": 2.0,
+    "muzzle_offset": [
+     26,
+     0
+    ]
+   }
+  ]
+ }
+}

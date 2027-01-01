@@ -1,0 +1,44 @@
+{
+ "id": "core:shell_pellet",
+ "label": "霰弹丸",
+ "material": "composite",
+ "comment": "W-2 霰弹炮的弹（demo_defs.shell_pellet 原数值搬运）：更轻更软，单颗伤害低，靠数量。",
+ "draw": {
+  "polygon": [
+   [
+    -2.5,
+    -2.5
+   ],
+   [
+    2.5,
+    -2.5
+   ],
+   [
+    2.5,
+    2.5
+   ],
+   [
+    -2.5,
+    2.5
+   ]
+  ],
+  "color": [
+   1.0,
+   0.85,
+   0.45
+  ]
+ },
+ "sim": {
+  "mass": 0.01,
+  "armor": 18.0,
+  "hp": 0.25,
+  "grip_scale": 0.0,
+  "ballistic": true,
+  "abilities": [
+   {
+    "type": "bullet_flight",
+    "lifetime": 1.2
+   }
+  ]
+ }
+}

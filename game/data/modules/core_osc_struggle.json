@@ -1,0 +1,64 @@
+{
+ "id": "core:osc_struggle",
+ "label": "震荡器（挣扎靶）",
+ "material": "machine",
+ "comment": "电子战/回收手测脚手架：装一台往复震荡能力（0.0.6 hostile_oscillator 同款数值）——它没有输入口，完全不听任何人的油门，这正是\"没被制服\"的样子：被富尔顿钩住后它带着整车上下晃，挣扎越凶回收窗口的结算越有利。能力随模块一起停摆：打瘫/打掉它就不晃了。",
+ "mount": {
+  "ports": [
+   {
+    "id": "front",
+    "angle": 0
+   },
+   {
+    "id": "rear",
+    "angle": 180
+   },
+   {
+    "id": "top",
+    "angle": -90
+   },
+   {
+    "id": "bottom",
+    "angle": 90
+   }
+  ]
+ },
+ "draw": {
+  "polygon": [
+   [
+    -10,
+    -10
+   ],
+   [
+    10,
+    -10
+   ],
+   [
+    10,
+    10
+   ],
+   [
+    -10,
+    10
+   ]
+  ],
+  "color": [
+   0.86,
+   0.36,
+   0.34
+  ]
+ },
+ "sim": {
+  "mass": 0.5,
+  "fallback_grip": 0.0,
+  "hp": 20.0,
+  "armor": 6.0,
+  "abilities": [
+   {
+    "type": "oscillate",
+    "force": 1400.0,
+    "period": 2.2
+   }
+  ]
+ }
+}
