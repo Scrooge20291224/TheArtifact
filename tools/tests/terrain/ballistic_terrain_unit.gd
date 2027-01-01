@@ -38,7 +38,12 @@ func _ready() -> void:
 	add_child(sim)
 	sim.load_level(&"c_sight")
 	var def = ModuleDefsScript.get_module(&"core:shell_semiauto")
-	_ok(def.pierce_ratio > 0.0, "测试弹本身带穿透能力（验证地形仍能拦住）")
+	# §29.10 物理判定：semiauto（m≈0.125、口径 8）1000 速正对砖墙（A=20）
+	# 穿甲压力 15600 ≥ PEN_K×20=2600 → 判穿——地形恒不可穿的语义由引擎强制
+	# （is_terrain 豁免），不靠弹种没有穿透能力。
+	var verdict: String = ImpactRules.resolve_penetration(
+		0.1248, 8.0, 20.0, Vector2(1000.0, 0.0), Vector2(-1.0, 0.0))
+	_ok(verdict == "pierce", "测试弹对砖墙物理判穿（%s），地形仍由引擎恒拦" % verdict)
 
 	# 1) 平地正对 180 高台西崖连发：全部停在崖外，不得穿入台体
 	var low_shots: Array = []

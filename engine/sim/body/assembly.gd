@@ -558,10 +558,9 @@ var projectile_lifetime := 0.0
 ## 聚合里有曲射弹种（§29.9）：退化直射（剖面指定的榴弹弹种）翻直射后仍保持
 ## 真空抛体——闭式剖面解按恒速推进，吃阻力会在渐近线内永远走不完。
 var has_lob_def := false
-var ricochet_limit_deg := 0.0
-var ricochet_speed_keep := 0.98
-var ricochet_damage_scale := 0.5
-var pierce_ratio := 0.0
+## §29.10（阶段 7）：ricochet_limit_deg/speed_keep/damage_scale 与
+## pierce_ratio/speed_keep 弹种聚合字段退役——穿透/跳弹从入射几何 × 材质
+## 硬度物理推导（ImpactRules.resolve_penetration），不再有弹种字段。
 ## EMP：命中时给被打的模块累加这么多干扰条，**不结算实体伤害**。
 ## 与穿透/跳弹互不干扰——干扰看的是"打没打到"，不是"打进去多深"。
 var emp_charge := 0.0
@@ -575,7 +574,6 @@ var explode_radius := 0.0
 var explode_dps := 0.0
 var explode_lifetime := 0.1
 var explode_impulse := 0.0
-var pierce_speed_keep := 0.97
 var _age := 0.0
 ## 发射车中心高度（车心地表 + chassis_eye），由 CombatService.spawn_bullet 注入。
 ## -1 = 无发射车（测试直发弹体），回落到旧的炮口取样。
@@ -2563,11 +2561,19 @@ func _register_wall_hit(wall: CollisionObject2D, wall_shape: int) -> void:
 		wall_armor = (wall as NatureBlocker).armor
 	# 地形高度区（高台/斜坡/凹坑）恒不可贯穿：只有跳弹或解体，不吃装甲比穿透。
 	var is_terrain := (wall.collision_layer & Types.LAYER_TERRAIN) != 0
-	if ricochet_limit_deg > 0.0 and _grazing_angle(v_pre, normal) <= ricochet_limit_deg:
-		kind = "ricochet"
-	elif not is_terrain and pierce_ratio > 0.0:
-		if module != null and module.def.armor >= wall_armor * pierce_ratio:
+	# §29.10 物理判定（阶段 7）：穿透/跳弹从入射几何 × 材质硬度推导。
+	# 带效果载荷的弹不进判定——引信碰炸优先，撞什么都是炸（grenade/高爆/EMP/油漆）。
+	# 地形恒不可穿：判穿也落到解体（旧语义保持）。
+	var fw := 1.0
+	if module != null and not _has_battlehead():
+		var vdir := v_pre.normalized() if v_pre.length_squared() > 0.0001 else Vector2.RIGHT
+		fw = module.def.frontal_width(vdir)
+		var verdict := ImpactRules.resolve_penetration(
+			mass, fw, wall_armor, v_pre, normal, _impact_mods())
+		if verdict == "pierce" and not is_terrain:
 			kind = "pierce"
+		elif verdict == "ricochet":
+			kind = "ricochet"
 	# 可破坏墙：撞击伤害走 §6.2 同一口径（ImpactRules.wall_impact_damage），不新增公式。
 	# 跳弹只用法向速度分量参与结算（§520）；贯穿与正面命中用入射全速。
 	var wall_damage := 0.0
@@ -2577,12 +2583,17 @@ func _register_wall_hit(wall: CollisionObject2D, wall_shape: int) -> void:
 		if kind == "ricochet":
 			v_rel = absf(v_pre.dot(normal))
 		wall_damage = ImpactRules.wall_impact_damage(
-			mass, module.def.armor, wall_armor, v_rel, kind, ricochet_damage_scale)
+			mass, module.def.armor, wall_armor, v_rel, kind,
+			ImpactRules.RICOCHET_DAMAGE_SCALE)
 	_pending_impacts.append({
 		"kind": kind + "_wall",
 		"other": wall,
 		"normal": normal,
 		"wall_damage": wall_damage,
+		# §29.10：穿透速度保留按穿甲裕度现算（穿得越勉强掉速越多）
+		"speed_keep": ImpactRules.pierce_speed_keep_of(
+			mass, fw, wall_armor, absf(v_pre.dot(normal)), _impact_mods())
+			if kind == "pierce" else 1.0,
 	})
 
 
@@ -2690,18 +2701,31 @@ func _record_impact(o: AssemblyBody, other_shape: int, local_shape: int,
 	var kind := "impact"
 	var normal := Vector2.ZERO
 	var use_speed := v_rel
+	var speed_keep := 1.0
 	if is_ballistic:
 		var n_xf = o.module_world_xform(other_module) if other_shape_owner != null else null
 		normal = _face_normal_at(other_shape_owner if other_shape_owner != null else o,
 			other_shape, global_position, n_xf)
 		if normal != Vector2.ZERO:
-			# 掠射：全反射，只把法向分量换出去
-			if ricochet_limit_deg > 0.0 and _grazing_angle(_prev_velocity, normal) <= ricochet_limit_deg:
-				kind = "ricochet"
-				use_speed = absf(_prev_velocity.dot(normal))
-			# 正面且装甲优势足够大：贯穿，子弹自己不吃这一份
-			elif pierce_ratio > 0.0 and my_module.def.armor >= other_module.def.armor * pierce_ratio:
-				kind = "pierce"
+			# §29.10 物理判定（阶段 7）：穿透/跳弹从入射几何 × 材质硬度推导。
+			# **弹体对弹体恒正面撞击**：拦截弹的职责是引爆目标，穿透会让拦截
+			# 变成"穿过去不炸"——拦截语义优先于穿甲物理（ciws 引爆导弹）。
+			# 带效果载荷的弹不进判定：碰上就起效（爆炸/EMP/油漆）。
+			if not o.is_ballistic and not _has_battlehead():
+				var vdir := _prev_velocity.normalized() \
+					if _prev_velocity.length_squared() > 0.0001 else Vector2.RIGHT
+				var verdict := ImpactRules.resolve_penetration(
+					mass, my_module.def.frontal_width(vdir),
+					other_module.def.armor, _prev_velocity, normal, _impact_mods())
+				if verdict == "ricochet":
+					kind = "ricochet"
+					use_speed = absf(_prev_velocity.dot(normal))
+				elif verdict == "pierce":
+					kind = "pierce"
+					speed_keep = ImpactRules.pierce_speed_keep_of(
+						mass, my_module.def.frontal_width(vdir),
+						other_module.def.armor, absf(_prev_velocity.dot(normal)),
+						_impact_mods())
 
 	var r := ImpactRules.split(mass, my_module.def.armor, o.mass, other_module.def.armor, use_speed)
 	var my_damage: float = r["a"]
@@ -2709,8 +2733,8 @@ func _record_impact(o: AssemblyBody, other_shape: int, local_shape: int,
 	if kind == "pierce":
 		my_damage = 0.0
 	elif kind == "ricochet":
-		my_damage *= ricochet_damage_scale
-		other_damage *= ricochet_damage_scale
+		my_damage *= ImpactRules.RICOCHET_DAMAGE_SCALE
+		other_damage *= ImpactRules.RICOCHET_DAMAGE_SCALE
 	# 干扰弹的物理伤害不特殊处理：它质量与装甲都很低，`ImpactRules.split` 自然给出很小的数。
 	# 系统里没有"预设伤害值"，所以也不该为干扰弹写一条"伤害清零"的特例。
 	# 极限受力：同一份冲量给两侧各自造成的 Δv，超过极限的那一侧当场析构。
@@ -2734,6 +2758,8 @@ func _record_impact(o: AssemblyBody, other_shape: int, local_shape: int,
 		"ignore_core": ignore_core if is_ballistic else null,
 		"break_my": break_my,
 		"break_other": break_other,
+		# §29.10：穿透速度保留按穿甲裕度现算
+		"speed_keep": speed_keep,
 	})
 	# 爆炸：弹头正面命中时炸开一片寿命极短的伤害性 Nature
 	# （跳弹与穿透不炸，只有真正"打在东西上"才炸）
@@ -2785,7 +2811,7 @@ func _resolve_impacts() -> void:
 		if e["kind"] == "pierce_wall":
 			_apply_wall_impact_damage(e)
 			add_collision_exception_with(e["other"])
-			linear_velocity = _prev_velocity * pierce_speed_keep
+			linear_velocity = _prev_velocity * float(e.get("speed_keep", 1.0))
 			continue
 		if e["kind"] == "destroy_wall":
 			# 撞击伤害先打（§443 对可破坏墙解除豁免）；无敌墙由 take_damage 自己忽略。
@@ -2849,7 +2875,7 @@ func _resolve_impacts() -> void:
 			var proxy = e.get("other_proxy", null)
 			if is_instance_valid(proxy):
 				_set_proxy_exception(proxy, "pierce", true)
-			linear_velocity = _prev_velocity * pierce_speed_keep
+			linear_velocity = _prev_velocity * float(e.get("speed_keep", 1.0))
 		elif e["kind"] == "impact":
 			# 对方被打没了（整块析构）就不再阻挡：恢复入射速度继续飞。
 			# 只是模块被打瘫的话，死重仍在，物理上照样挡着，不恢复。
@@ -2857,9 +2883,11 @@ func _resolve_impacts() -> void:
 				linear_velocity = _prev_velocity
 
 
-## 全反射：法向分量翻向、切向不变，乘保留比。
+## 全反射：法向分量翻向、切向不变，乘保留比（§29.10：引擎常数 RICOCHET_KEEP，
+## 理想反射不损失，常数代表撞击面的塑性耗散）。
 func _ricochet_off(normal: Vector2) -> void:
-	var reflected := (_prev_velocity - 2.0 * _prev_velocity.dot(normal) * normal) * ricochet_speed_keep
+	var reflected := (_prev_velocity - 2.0 * _prev_velocity.dot(normal) * normal) \
+		* ImpactRules.RICOCHET_KEEP
 	# 反射后跌破零伤线 = 这颗弹已经物理上无害（ImpactRules.MIN_SPEED 之下
 	# 命中恒为 0 伤害），就地析构——与飞行中的无害析构同一口径。
 	if reflected.length() < ImpactRules.MIN_SPEED:
@@ -2933,19 +2961,15 @@ func shape_drag(dir: Vector2, speed: float) -> float:
 	return ModuleDef.SHAPE_DRAG_COEF * ratio * maxf(speed, 0.0)
 
 
-## ① 从弹种定义聚合碎片的物理性质（寿命/阻力/跳弹/穿透/EMP/涂装/曲射）——
+## ① 从弹种定义聚合碎片的物理性质（寿命/EMP/涂装/曲射）——
 ##    弹道属性是"这块碎片的物理性质"，跟它还能不能用无关：功能血量打空
 ##    （WRECK）之后它仍是一块会飞的碎片，寿命与低速自毁必须继续生效，
 ##    否则残骸会永远留在场上——这正是"打中后停住的子弹堆成一片"的成因；
+##    （§29.10 阶段 7：跳弹/穿透聚合段退役，判定物理化见 ImpactRules.resolve_penetration）
 ## ② 撤标：模块全灭（DESTROYED）翻回 false，对齐旧聚合语义。残骸（WRECK）
 ##    不算灭——标志保持，行为不变。
 func _rebuild_projectile() -> void:
 	projectile_lifetime = 0.0
-	ricochet_limit_deg = 0.0
-	ricochet_speed_keep = 0.98
-	ricochet_damage_scale = 0.5
-	pierce_ratio = 0.0
-	pierce_speed_keep = 0.97
 	emp_charge = 0.0
 	paint_charge = 0.0
 	explode_radius = 0.0
@@ -2966,13 +2990,6 @@ func _rebuild_projectile() -> void:
 			has_lob_def = true
 			gravity = d.gravity
 		projectile_lifetime = maxf(projectile_lifetime, d.projectile_lifetime)
-		if d.ricochet_limit_deg > ricochet_limit_deg:
-			ricochet_limit_deg = d.ricochet_limit_deg
-			ricochet_speed_keep = d.ricochet_speed_keep
-			ricochet_damage_scale = d.ricochet_damage_scale
-		if d.pierce_ratio > pierce_ratio:
-			pierce_ratio = d.pierce_ratio
-			pierce_speed_keep = d.pierce_speed_keep
 		var emp_ab = ModuleAbility.first_of(d, Abilities.BulletEmp)
 		emp_charge = maxf(emp_charge,
 			emp_ab.charge if emp_ab != null else d.emp_charge)
@@ -4266,11 +4283,23 @@ func _face_normal_at(body: CollisionObject2D, shape_index: int, world_point: Vec
 	return best_normal
 
 
-## 掠射角：速度与碰撞边的夹角。|v̂·n| = sin(掠射角)，0° 贴边滑、90° 正面撞。
-func _grazing_angle(v: Vector2, normal: Vector2) -> float:
-	if v.length_squared() < 0.0001:
-		return 90.0
-	return rad_to_deg(asin(clampf(absf(v.normalized().dot(normal)), 0.0, 1.0)))
+## 带效果载荷（§29.10 阶段 7）：爆炸战斗部 / EMP / 油漆——这些弹的语义是
+## **碰上就起效**（引信碰炸、贴上就涂），不该被物理判定弹开或穿过去：
+## 撞墙恒引爆/解体，撞车恒正面撞击（命中即结算效果）。
+func _has_battlehead() -> bool:
+	return _explodes() or emp_charge > 0.0 or paint_charge > 0.0
+
+
+## 瞬时修饰器收集（§29.10 buff 层入口，阶段 7 只建口子）：结算一次撞击前，
+## 从双方能力里收集临时修饰（易跳弹涂装 / 被帽穿甲转正等），作为结算函数
+## 参数传入，结算完即撤、不留状态。没有 buff 时返回 null（零开销主路径）。
+## 29.11 涂装与后续弹药能力从注册表接入：ability 声明 `impact_mods(target)`
+## 返回 ImpactRules.ImpactMods 或 null，本函数负责并成一个栈。
+func _impact_mods() -> ImpactRules.ImpactMods:
+	return null
+
+
+## 掠射角：旧私有实现退役——统一走 ImpactRules.grazing_angle（§29.10）。
 
 
 func active_core_count() -> int:

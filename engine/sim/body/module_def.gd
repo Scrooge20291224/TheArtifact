@@ -221,15 +221,10 @@ var max_reverse_speed := 0.0
 ## 因此默认 +90° 把贴图的 -Y 转到 +X。贴图本身已朝 +X 时才需要改回 0。
 var visual_rotation_deg := 90.0
 
-## 弹种参数（只有作为子弹的定义才用得到）。跳弹手感由弹种决定：
-## 高速穿甲弹几乎不跳，跳弹枪可以擦着墙反弹。
-var ricochet_limit_deg := 40.0
-var ricochet_speed_keep := 0.98
-var ricochet_damage_scale := 0.5
-## 穿透：子弹装甲 ≥ 目标装甲 × pierce_ratio 时贯穿过去，继续飞
-var pierce_ratio := 2.5
-## 穿透后的速度保留：损失要小，保证穿出去还有威力
-var pierce_speed_keep := 0.97
+## §29.10（2027-01-01 阶段 7）：ricochet_limit_deg/speed_keep/damage_scale 与
+## pierce_ratio/pierce_speed_keep 弹种字段退役——穿透/跳弹从入射几何 × 材质硬度
+## 物理推导（ImpactRules.resolve_penetration），零配置。JSON 里的旧键按
+## "字段化"机制静默跳过（_apply_field 的 fallback），主表清理见 modules.json。
 ## EMP：命中时给被打的模块累加的干扰条（0..1）。大于 0 就是干扰弹——
 ## 只加条、不打实体伤害，打满即该模块 offline，回落归零才复活。
 var emp_charge := 0.0
@@ -309,6 +304,23 @@ func shape_ratio(dir: Vector2) -> float:
 	if width <= 0.0:
 		return 1.0
 	return width / sqrt(absf(polygon_area()))
+
+
+## 迎风宽（§29.10 穿透物理层）：以 dir 为视线，多边形在垂直轴上的**绝对**
+## 投影宽度。与 shape_ratio 的差别：不除以 √面积——穿甲压力 = 动能 ÷ 口径，
+## 口径必须随尺寸增长（细长的穿甲杆口径小压力大，"长杆设计"白赚）。
+func frontal_width(dir: Vector2) -> float:
+	var pts := polygon
+	if pts.size() < 3:
+		return 1.0
+	var n := dir.normalized().rotated(PI * 0.5) if dir.length_squared() > 0.0001 else Vector2.UP
+	var lo := INF
+	var hi := -INF
+	for p in pts:
+		var d: float = (p as Vector2).dot(n)
+		lo = minf(lo, d)
+		hi = maxf(hi, d)
+	return maxf(hi - lo, 0.001)
 
 
 ## 该模块作为弹种飞行（朝 +X，局部正向）时的**等效线性阻尼**（1/s）：

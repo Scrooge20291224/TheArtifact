@@ -114,8 +114,10 @@ func _t_ballistic() -> void:
 	_ok(ImpactRules.MIN_SPEED > 0.0, "B5 零伤线 MIN_SPEED=%.0f 存在" % ImpactRules.MIN_SPEED)
 	# 四弹种语义锚（S2/S5/S7 迁移后这些断言改读新形态，语义不变）
 	var zeus := ModuleDefs.get_module(&"core:zeus_slug")
-	_ok(zeus != null and zeus.pierce_ratio >= 5.0, "B6 zeus_slug 穿深语义 ≥5（%.1f）"
-		% (zeus.pierce_ratio if zeus != null else -1.0))
+	_ok(zeus != null and ImpactRules.resolve_penetration(
+			zeus.mass, zeus.frontal_width(Vector2.RIGHT), 62.4,
+			Vector2(820.0, 0.0), Vector2(-1.0, 0.0)) == "pierce",
+		"B6 zeus_slug 物理判穿装甲钢（§29.10，一杆穿一列）")
 	var chem := ModuleDefs.get_module(&"core:chem_shell")
 	_ok(chem != null and chem.grenade and chem.gravity > 0.0,
 		"B7 chem_shell 抛射语义（grenade+gravity）")

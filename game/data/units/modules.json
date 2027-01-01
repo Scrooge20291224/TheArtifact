@@ -239,10 +239,10 @@
     "armor": 60.0,
     "hp": 1.2,
     "grip_scale": 0.0,
-    "ricochet_limit_deg": 20.0,
-    "ricochet_speed_keep": 0.95,
-    "pierce_ratio": 3.0,
-    "pierce_speed_keep": 0.99,
+
+
+
+
     "ballistic": true,
     "explode_radius": 90.0,
     "explode_dps": 500.0,
@@ -283,10 +283,10 @@
     "armor": 70.0,
     "hp": 1.6,
     "grip_scale": 0.0,
-    "ricochet_limit_deg": 15.0,
-    "ricochet_speed_keep": 0.95,
-    "pierce_ratio": 2.5,
-    "pierce_speed_keep": 0.98,
+
+
+
+
     "ballistic": true
    }
   },
@@ -323,10 +323,10 @@
     "armor": 70.0,
     "hp": 1.6,
     "grip_scale": 0.0,
-    "ricochet_limit_deg": 15.0,
-    "ricochet_speed_keep": 0.95,
-    "pierce_ratio": 2.5,
-    "pierce_speed_keep": 0.98,
+
+
+
+
     "ballistic": true
    }
   },
@@ -363,9 +363,9 @@
     "armor": 40.0,
     "hp": 0.3,
     "grip_scale": 0.0,
-    "ricochet_limit_deg": 10.0,
-    "pierce_ratio": 1.2,
-    "pierce_speed_keep": 0.9,
+
+
+
     "ballistic": true
    }
   },
@@ -403,9 +403,9 @@
     "armor": 40.0,
     "hp": 0.3,
     "grip_scale": 0.0,
-    "ricochet_limit_deg": 10.0,
-    "pierce_ratio": 1.2,
-    "pierce_speed_keep": 0.9,
+
+
+
     "ballistic": true
    }
   },
@@ -486,8 +486,8 @@
     "grenade": true,
     "gravity": 800.0,
     "projectile_lifetime": 6.0,
-    "ricochet_limit_deg": 0.0,
-    "pierce_ratio": 0.0,
+
+
     "explode_radius": 130.0,
     "explode_dps": 260.0,
     "explode_lifetime": 0.18,
@@ -529,8 +529,8 @@
     "hp": 0.8,
     "grip_scale": 0.0,
     "ballistic": true,
-    "ricochet_limit_deg": 0.0,
-    "pierce_ratio": 0.0,
+
+
     "explode_radius": 110.0,
     "explode_dps": 220.0,
     "explode_lifetime": 0.16,
@@ -1402,8 +1402,8 @@
     "armor": 18.0,
     "hp": 0.25,
     "grip_scale": 0.0,
-    "pierce_ratio": 2.0,
-    "pierce_speed_keep": 0.95,
+
+
     "ballistic": true,
     "projectile_lifetime": 1.2,
     "min_speed": 8.0
@@ -1444,11 +1444,11 @@
     "armor": 40.0,
     "hp": 0.5,
     "grip_scale": 0.0,
-    "ricochet_limit_deg": 65.0,
-    "ricochet_speed_keep": 0.98,
-    "ricochet_damage_scale": 0.4,
-    "pierce_ratio": 2.0,
-    "pierce_speed_keep": 0.98,
+
+
+
+
+
     "ballistic": true,
     "projectile_lifetime": 2.0,
     "min_speed": 8.0
@@ -1489,11 +1489,11 @@
     "armor": 40.0,
     "hp": 1.5,
     "grip_scale": 0.0,
-    "ricochet_limit_deg": 40.0,
-    "ricochet_speed_keep": 0.98,
-    "ricochet_damage_scale": 0.0,
-    "pierce_ratio": 2.0,
-    "pierce_speed_keep": 0.97,
+
+
+
+
+
     "ballistic": true,
     "projectile_lifetime": 3.0,
     "min_speed": 20.0
@@ -4009,8 +4009,8 @@
     "grenade": true,
     "gravity": 800.0,
     "projectile_lifetime": 6.0,
-    "ricochet_limit_deg": 0.0,
-    "pierce_ratio": 0.0,
+
+
     "explode_radius": 260.0,
     "explode_dps": 0.0,
     "explode_lifetime": 0.4,
@@ -4105,7 +4105,7 @@
   {
    "id": "core:abbot_shell",
    "label": "105mm 高爆弹",
-   "comment": "Abbot 主炮的弹（shell_heavy 数据变体）：高爆为主、穿甲弱（pierce_ratio 压到 0.6），炸圈大。原作 wiki：'rear shot hits almost as hard as an Abbot'——单发重量级主炮弹。",
+   "comment": "Abbot 主炮的弹（shell_heavy 数据变体）：高爆为主、穿甲弱（口径大动能低，§29.10 物理判定下打不穿装甲钢），炸圈大。原作 wiki：'rear shot hits almost as hard as an Abbot'——单发重量级主炮弹。",
    "draw": {
     "polygon": [
      [
@@ -4137,10 +4137,10 @@
     "hp": 1.2,
     "grip_scale": 0.0,
     "ballistic": true,
-    "ricochet_limit_deg": 20.0,
-    "ricochet_speed_keep": 0.9,
-    "pierce_ratio": 0.6,
-    "pierce_speed_keep": 0.8,
+
+
+
+
     "explode_radius": 150.0,
     "explode_dps": 600.0,
     "explode_lifetime": 0.15,
@@ -4150,7 +4150,7 @@
   {
    "id": "core:zeus_slug",
    "label": "Zeus 穿甲杆弹",
-   "comment": "Zeus 主炮的弹：电磁穿甲杆，pierce_ratio 6.0 + speed_keep 0.99——一杆穿一列，末端小炸。原作 Main 级穿甲。",
+   "comment": "Zeus 主炮的弹：电磁穿甲杆（12×5 细长杆，口径小压力大）——§29.10 物理判定下穿甲压力全场最高，一杆穿一列，末端小炸。原作 Main 级穿甲。",
    "draw": {
     "polygon": [
      [
@@ -4182,10 +4182,10 @@
     "hp": 1.0,
     "grip_scale": 0.0,
     "ballistic": true,
-    "ricochet_limit_deg": 12.0,
-    "ricochet_speed_keep": 0.9,
-    "pierce_ratio": 6.0,
-    "pierce_speed_keep": 0.99,
+
+
+
+
     "explode_radius": 50.0,
     "explode_dps": 200.0,
     "explode_lifetime": 0.06,
@@ -4195,7 +4195,7 @@
   {
    "id": "core:carlos_sabot",
    "label": "84mm 穿甲弹",
-   "comment": "Carlos 的弹（sabot）：原作 penetration 150 '穿弱中掩体' → pierce_ratio 4.0；中 AoE → 小炸圈。质量 0.05/装甲 65——物理伤害靠撞击规则涌现。",
+   "comment": "Carlos 的弹（sabot）：原作 penetration 150 '穿弱中掩体'——§29.10 物理判定下高速+小口径天然高穿甲压力；中 AoE → 小炸圈。质量 0.05/装甲 65——物理伤害靠撞击规则涌现。",
    "draw": {
     "polygon": [
      [
@@ -4227,10 +4227,10 @@
     "hp": 1.0,
     "grip_scale": 0.0,
     "ballistic": true,
-    "ricochet_limit_deg": 15.0,
-    "ricochet_speed_keep": 0.9,
-    "pierce_ratio": 4.0,
-    "pierce_speed_keep": 0.98,
+
+
+
+
     "explode_radius": 80.0,
     "explode_dps": 320.0,
     "explode_lifetime": 0.1,
@@ -4275,8 +4275,8 @@
     "grenade": true,
     "gravity": 800.0,
     "projectile_lifetime": 8.0,
-    "ricochet_limit_deg": 0.0,
-    "pierce_ratio": 0.0,
+
+
     "explode_radius": 210.0,
     "explode_dps": 130.0,
     "explode_lifetime": 2.0,
@@ -5095,10 +5095,10 @@
     "grip_scale": 0.0,
     "ballistic": true,
     "projectile_lifetime": 20.0,
-    "ricochet_limit_deg": 0.0,
-    "ricochet_speed_keep": 0.0,
-    "ricochet_damage_scale": 0.0,
-    "pierce_ratio": 0.0,
+
+
+
+
     "explode_radius": 80.0,
     "explode_dps": 420.0,
     "explode_lifetime": 0.1,

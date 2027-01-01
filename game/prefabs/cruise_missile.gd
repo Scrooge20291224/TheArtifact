@@ -77,9 +77,8 @@ static func def_for(warhead: String) -> ModuleDef:
 	d.ballistic = true
 	d.min_speed = 0.0
 	d.projectile_lifetime = LIFETIME
-	# 不跳弹、不穿墙：撞上什么就在哪里炸
-	d.ricochet_limit_deg = 0.0
-	d.pierce_ratio = 0.0
+	# 不跳弹、不穿墙：带爆炸战斗部的弹撞上什么就在哪里炸（§29.10：_explodes()
+	# 豁免让战斗部弹恒走引爆路径，物理判定跳过）
 	d.explode_radius = float(spec["radius"])
 	d.explode_dps = float(spec["dps"])
 	d.explode_lifetime = float(spec["lifetime"])

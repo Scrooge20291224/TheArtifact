@@ -68,7 +68,12 @@ func _ready() -> void:
 		_t(absf(w2.cooldown - 2.5) < 0.01, "carlos 栓动单发 2.5s/发（原作口径）")
 	var zeus := ModuleDefs.get_module(&"core:zeus_slug")
 	if zeus != null:
-		_t(zeus.pierce_ratio >= 5.0, "zeus_slug pierce_ratio %.1f（一杆穿一列）" % zeus.pierce_ratio)
+		# §29.10 物理判定：pierce_ratio 字段退役——穿甲压力 = m·v_n²/口径。
+		# Zeus 细长杆（12×5，m≈0.094）820 速打装甲钢 62.4：P≈12600 裕度 1.55 → 判穿。
+		var v: String = ImpactRules.resolve_penetration(
+			zeus.mass, zeus.frontal_width(Vector2.RIGHT), 62.4,
+			Vector2(820.0, 0.0), Vector2(-1.0, 0.0))
+		_t(v == "pierce", "zeus_slug 物理判穿装甲钢（%s，一杆穿一列）" % v)
 	var chem := ModuleDefs.get_module(&"core:chem_shell")
 	if chem != null:
 		_t(chem.grenade, "chem_shell grenade=true（抛射弹体）")
