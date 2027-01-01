@@ -4523,7 +4523,7 @@
      {
       "type": "weapon",
       "bullet": "core:zeus_slug",
-      "cooldown": 2.0,
+      "cooldown": 5.0,
       "bullet_speed": 1600.0,
       "spread_deg": 0.4,
       "muzzle_offset": [
@@ -4531,11 +4531,13 @@
        0
       ],
       "beam": true,
-      "beam_damage": 120.0,
+      "beam_damage": 180.0,
       "beam_range": 2200.0,
       "beam_width": 6.0,
       "beam_trail": 0.5,
-      "beam_color": [0.55, 0.75, 1.0, 0.85]
+      "beam_color": [0.55, 0.75, 1.0, 0.85],
+      "beam_pierce": 6.0,
+      "beam_pierce_walls": true
      }
     ]
    },

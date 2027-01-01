@@ -19,6 +19,7 @@ const ContentResolverScript = preload("res://game/framework/content_resolver.gd"
 const ModuleDefsScript = preload("res://game/prefabs/module_defs.gd")
 const DamageNatureScript = preload("res://engine/sim/world/damage_nature.gd")
 const AssemblyBodyScript = preload("res://engine/sim/body/assembly.gd")
+const NatureBlockerScript = preload("res://engine/sim/world/nature_blocker.gd")
 const LEVEL_FILE := "res://tools/tests/levels/a1_flat.json"
 const LEVEL_ID := &"a1_flat"
 
@@ -69,13 +70,17 @@ func _ready() -> void:
 	# ---- 1) 能力解析 ----
 	var zeus_w = ModuleDefsScript.get_module(&"core:zeus").abilities[0]
 	_ok(zeus_w.beam == true, "zeus beam 标记落位")
-	_ok(absf(zeus_w.cooldown - 2.0) < 0.001, "zeus 慢充能 cooldown 2.0s（%.2f）" % zeus_w.cooldown)
+	_ok(absf(zeus_w.cooldown - 5.0) < 0.001, "zeus 慢充能 cooldown 5.0s（%.2f）" % zeus_w.cooldown)
 	_ok(zeus_w.beam_damage > 0.0 and zeus_w.beam_trail > 0.0,
 		"zeus 伤害/轨迹参数非零（%.0f / %.2fs）" % [zeus_w.beam_damage, zeus_w.beam_trail])
+	_ok(zeus_w.beam_pierce_walls == true and zeus_w.beam_pierce > 1.0,
+		"zeus 穿墙束落位（pierce %.1f，隔建筑穿透）" % zeus_w.beam_pierce)
 	var semia = ModuleDefsScript.get_module(&"core:w4_semiauto").abilities[0]
 	_ok(semia.beam == true and semia.beam_trail < zeus_w.beam_trail,
 		"14mm 无壳弹 beam 化、轨迹更短（%.2fs < %.2fs，高射速闪烁）"
 		% [semia.beam_trail, zeus_w.beam_trail])
+	_ok(semia.beam_pierce_walls == false and absf(semia.beam_pierce - 1.0) < 0.001,
+		"14mm 不穿墙、标准遮挡口径（pierce %.1f）" % semia.beam_pierce)
 
 	# ---- 2) 伤害结算：板（armor 80）在前、枪（armor 10）在后，沿 +X 一列 ----
 	var plate = ModuleDefsScript.get_module(&"core:m2_plate")
@@ -147,6 +152,12 @@ func _ready() -> void:
 	])
 	target2.global_position = Vector2(100.0, -300.0)
 	var t2m = target2.modules[0]
+	# 穿墙束验收（2027-01-01 用户定音）：弹道中间立一面可破坏墙——
+	# 墙吃一份预算但**不挡光束**，墙后的目标照常吃满穿透剂量
+	var wall = NatureBlockerScript.new()
+	sim.add_child(wall)
+	wall.setup(Rect2(-215.0, -360.0, 30.0, 120.0), 20.0, 400.0, 0.0)
+	var wall_hp0: float = wall.hp
 	var hp0: float = t2m.hp
 	var body_count0: int = sim.assemblies.size()
 	var f := InputFrame.new()
@@ -158,6 +169,9 @@ func _ready() -> void:
 		"zeus 扳机打出光束并命中（hp %.1f → %.1f）" % [hp0, t2m.hp])
 	_ok(sim.assemblies.size() == body_count0,
 		"光束不开弹体（装配体数 %d → %d）" % [body_count0, sim.assemblies.size()])
+	_ok(wall.hp < wall_hp0 and wall.hp > 0.0,
+		"穿墙束打墙不拆迁（hp %.0f → %.0f，吃半份预算后残血）"
+		% [wall_hp0, wall.hp])
 
 	print("[beam_unit] 通过 %d · 失败 %d" % [_pass, _fail])
 	get_tree().quit(1 if _fail > 0 else 0)

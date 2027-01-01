@@ -6618,3 +6618,25 @@ ricochet/pierce 基础层、弹道行为（bullet_xxx 能力自带）、接线�
   装配 144 · 装配间 106 · 模块开关 31 · 富尔顿能力 37 · 平台 20 · IFF 29 ·
   其余 24 套全绿。fulton_resolve/fulton_partial/level_state/deploy_place 的
   失败为基线既有（stash 复现确认），与本次无关。
+
+
+### 29.24 Zeus 穿墙束：隔建筑穿透（2027-01-01，用户实测报障后定音）
+
+用户实测：Zeus 打不穿墙。原作表现——远距离隔着几个建筑一枪下去全部穿透
+打到目标，伤害极高但冷却极长。根因：hitscan 伤害束终点被 direct_fire_reach
+地形截断（墙有高度、算进高度层），墙一挡墙后的目标根本不在剂量带里；
+且遮挡口径 block_scale=200 对 Zeus 太软（装甲 80 的板挡 40% 剂量）。
+
+- **beam 能力新键**（JSON 同名直通）：`beam_pierce_walls`（true = 豁免
+  direct_fire_reach 截断——墙不挡光束，轨迹层同样全长）+ `beam_pierce`
+  （遮挡标定放大 block_scale = 200 × pierce——穿透仍挂装甲值，但剂量
+  几乎不衰：Zeus pierce 6，装甲 80 只挡 0.067）。
+- **穿墙结算**：CombatService 对束沿线矩形扫 LAYER_NATURE，可破坏墙每面
+  吃 `BEAM_WALL_DMG = 0.5` 份预算——打穿不拆迁，残血留给后续炮火收尾。
+  只有穿墙束结算（普通束终点已截断在墙上）；不可破坏墙（max_hp=0）忽略。
+- **数据**：core:zeus cooldown 2.0→5.0（"冷却极长"）、beam_damage 120→180、
+  beam_pierce 6.0 + pierce_walls；14mm 无壳弹维持标准口径不穿墙（普通
+  直射束，被墙挡是本分）。
+- **测试**：beam_unit 13→15 断言（zeus 穿墙键落位 / 14mm 缺省口径 /
+  弹道中立墙：墙吃半份预算残血 + 墙后目标吃满穿透剂量被一枪打空）。
+  回归全绿：冒烟 62 · 穿透 15 · 序章 45 · 墙弹 11 · 弹地形 5。

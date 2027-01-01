@@ -153,6 +153,9 @@ func on_bullet_request(pos, dir, speed, def, faction, ignored, v_altitude,
 ## hitscan 光束伤害束的单跳间隔：伤害 Nature 活 interval+0.01s，
 ## 恰好一跳把 beam_damage 全额打进剂量（dps = damage / 本值）。
 const BEAM_INTERVAL := 0.05
+## 穿墙束（2027-01-01 Zeus 定音）对沿途每面可破坏墙的剂量份额：
+## 打穿不拆迁——墙吃一半预算，残血留给后续炮火收尾。
+const BEAM_WALL_DMG := 0.5
 
 
 ## hitscan 光束开火（2027-01-01 用户定音，对齐原作引擎的 laser 实现）：
@@ -178,13 +181,17 @@ func on_beam_request(muzzle: Vector2, dir: Vector2, specs: Dictionary,
 	var width: float = float(specs.get("width", 6.0))
 	var length: float = float(specs.get("range", 1800.0))
 	var end := muzzle + dir * length
-	# 平飞地形截断（与持续激光同一判据 D1）
-	var nature = host.get("nature") if host != null else null
-	if nature != null and owner_body != null and is_instance_valid(owner_body):
-		var reach: float = TerrainRules.direct_fire_reach(
-			nature, muzzle, dir, length,
-			TerrainRules.chassis_eye(owner_body.chassis))
-		end = muzzle + dir * reach
+	# 穿墙束（2027-01-01 Zeus 定音）：true = 不做地形截断——原作里 Zeus
+	# 隔着几栋建筑一枪穿透打到目标，墙只吃伤害、不挡光束。
+	var pierce_walls: bool = bool(specs.get("pierce_walls", false))
+	# 平飞地形截断（与持续激光同一判据 D1）；穿墙束豁免
+	if not pierce_walls:
+		var nature = host.get("nature") if host != null else null
+		if nature != null and owner_body != null and is_instance_valid(owner_body):
+			var reach: float = TerrainRules.direct_fire_reach(
+				nature, muzzle, dir, length,
+				TerrainRules.chassis_eye(owner_body.chassis))
+			end = muzzle + dir * reach
 	var col_arr: Array = specs.get("color", [])
 	var col := Color(1.0, 0.55, 0.2, 0.85)
 	if col_arr is Array and (col_arr as Array).size() >= 3:
@@ -194,6 +201,23 @@ func on_beam_request(muzzle: Vector2, dir: Vector2, specs: Dictionary,
 	# 即析构（dps×dt 按 interval 累积有帧量化误差，瞬时伤害必须精确）。
 	# interval 只当"等重叠检测就绪"的延迟用。
 	var dmg: float = float(specs.get("damage", 0.0))
+	# 穿墙结算：束沿线用矩形扫一遍 LAYER_NATURE，可破坏墙每面吃一份预算。
+	# 只有穿墙束结算——普通束的终点已经截断在墙上，墙后的东西本来就够不着。
+	if dmg > 0.0 and pierce_walls and host is Node2D:
+		var seg := end - muzzle
+		if seg.length() > 1.0:
+			var space: PhysicsDirectSpaceState2D = (host as Node2D).get_world_2d().direct_space_state
+			var box := RectangleShape2D.new()
+			box.size = Vector2(seg.length(), maxf(width, 6.0) + 8.0)
+			var qp := PhysicsShapeQueryParameters2D.new()
+			qp.shape = box
+			qp.transform = Transform2D(seg.angle(), muzzle + seg * 0.5)
+			qp.collision_mask = Types.LAYER_NATURE
+			qp.collide_with_bodies = true
+			for h in space.intersect_shape(qp, 32):
+				var w = h.get("collider")
+				if w is NatureBlocker and w.destructible():
+					w.take_damage(dmg * BEAM_WALL_DMG)
 	if dmg > 0.0:
 		var hit := DamageNature.beam(host, 0.0,
 			Vector2(1.0, width), lifecycle)
@@ -206,6 +230,9 @@ func on_beam_request(muzzle: Vector2, dir: Vector2, specs: Dictionary,
 		hit.source_module = launcher_module
 		# 遮挡从束起点算（沿弹道结算穿透），不用节点中点——持续激光维持旧几何
 		hit.dose_origin_is_start = true
+		# 穿透强度：遮挡标定放大（block_scale = 200 × pierce）——Zeus 穿几块
+		# 板/几栋墙剂量几乎不衰，"一杆穿一列"升级成"隔着几栋建筑打穿一列"。
+		hit.block_scale = 200.0 * maxf(float(specs.get("pierce", 1.0)), 0.001)
 	# ② 轨迹层：无伤害、固定世界坐标，寿命到点自动析构
 	var trail: float = float(specs.get("trail", 0.0))
 	if trail > 0.0:

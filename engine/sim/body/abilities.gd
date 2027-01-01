@@ -805,6 +805,14 @@ class Weapon extends ModuleAbility:
 	var beam_trail := 0.5
 	## [r,g,b,a]，空 = 引擎默认暖橙
 	var beam_color: Array = []
+	## 穿墙束（2027-01-01 Zeus 定音，对齐原作表现）：true = 光束不被地形/墙
+	## 截断——隔着几栋建筑一枪穿透打到目标，沿途的可破坏墙吃一份伤害但
+	## 不挡光束。14mm 无壳弹这类普通直射束维持 false。
+	var beam_pierce_walls := false
+	## 穿透强度：剂量遮挡标定的放大倍数（block_scale = 200 × 本值）。
+	## 1 = 标准口径（装甲 80 的板挡 0.4 剂量）；Zeus 给 6——装甲 80 只挡
+	## 0.067，穿几块板/几栋墙剂量几乎不衰，"伤害极高"落在遮挡模型上。
+	var beam_pierce := 1.0
 
 	func _init(p_def: ModuleDef = null, p_cooldown := 0.14, p_speed := 950.0) -> void:
 		bullet_def = p_def
@@ -973,6 +981,8 @@ class Weapon extends ModuleAbility:
 			"width": beam_width,
 			"trail": beam_trail,
 			"color": beam_color,
+			"pierce_walls": beam_pierce_walls,
+			"pierce": beam_pierce,
 		}
 		body.bus.beam_requested.emit(muzzle, dir, specs, bullet_def,
 			AssemblyBody.iff_of(module), body.fire_ignore(module), module)
