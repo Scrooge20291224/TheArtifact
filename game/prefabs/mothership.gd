@@ -254,7 +254,7 @@ static func _make_track_def(drive: Dictionary, wh: Vector2) -> ModuleDef:
 	d.mass = maxf(float(drive.get("track_mass", 45.0)), 0.1)
 	d.hp = maxf(float(drive.get("track_hp", 1400.0)), 1.0)
 	d.grip = maxf(float(drive.get("grip", 0.0)), 0.0)
-	d.chassis = ModuleDef.CHASSIS_TRACK
+	d.ensure_thruster_ability().act_type = ModuleDef.CHASSIS_TRACK
 	d.steer_gain = clampf(float(drive.get("steer_gain", 0.1)), 0.0, 1.0)
 
 	var thrust := maxf(float(drive.get("thrust", 0.0)), 1.0)

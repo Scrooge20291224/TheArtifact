@@ -207,6 +207,8 @@ static func _apply_field(d: ModuleDef, key: String, v) -> void:
 	match key:
 		"thrusters":
 			_add_thrusters(d, v)
+		"chassis":
+			pass  # 已退役（§29.28）：flatten 迁移后不应再出现，兜底忽略防报错
 		"abilities":
 			_add_abilities(d, v)
 		"inputs":
@@ -314,8 +316,11 @@ static func _auto_wire(d: ModuleDef) -> void:
 	# 注意 tank（差速坦克）通道**同时**消费油门与转向：左右舷喷口按转向轴
 	# 差速出力（_apply_thrust 的 TANK 分支），漏掉 turn 出厂接线就没地方落。
 	var ch := {}
-	for t in d.thrusters:
-		ch[t.channel] = true
+	# §29.28：一条 Thruster 能力 = 一个执行器，通道要跨**所有**执行器聚合
+	for ab in d.abilities:
+		if ab is Abilities.Thruster:
+			for t in ab.specs:
+				ch[t.channel] = true
 	if ch.has(ModuleDef.CH_TANK) or ch.has(ModuleDef.CH_FORWARD) \
 			or ch.has(ModuleDef.CH_TVC) or ch.has(ModuleDef.CH_TVC_REV):
 		want_in.append({"id": "drive", "semantic": "throttle"})
@@ -453,8 +458,6 @@ static func _new_ability(t: StringName, quiet := false):
 			return Abilities.Fulton.new()
 		&"boarding_ai":
 			return Abilities.BoardingAI.new()
-		&"gait":
-			return Abilities.Gait.new()
 		&"boost":
 			return Abilities.Boost.new()
 		&"hover":
@@ -529,7 +532,7 @@ static func ability_known(t: StringName) -> bool:
 ## 锻造间「能力全量清单」与参数表测试遍历这里——不手写第二张清单。
 const ABILITY_TYPES: Array[StringName] = [
 	&"turret_ai", &"weapon", &"howitzer", &"laser", &"crush", &"hacker", &"capture",
-	&"fulton", &"boarding_ai", &"gait", &"boost", &"hover", &"jam_toggle", &"handbrake",
+	&"fulton", &"boarding_ai", &"boost", &"hover", &"jam_toggle", &"handbrake",
 	&"mouse_aim", &"radar", &"missile", &"homing", &"bullet_rocket", &"bullet_flight",
 	&"bullet_detonate", &"bullet_emp", &"bullet_paint", &"wireless", &"fuel", &"sensor", &"pose_report",
 	&"pose_servo", &"orbit", &"shield_rail", &"hinge_arm", &"uav_drive", &"command_point",
@@ -730,7 +733,62 @@ static func flatten(e: Dictionary) -> Dictionary:
 					out[sk] = sub[sk]
 			continue
 		out[key] = e[k]
+	_migrate_legacy_actuator(out)
 	return out
+
+
+## 旧数据迁移（§29.28 执行器，2027-01-01）：底盘类型从模块参数并入执行器，
+## 加载、联机进件、测试直造全部经 flatten 一站完成。三条规则：
+## ① 平铺 `thrusters` 收编进第一条 Thruster 能力（一个能力 = 一个执行器）；
+## ② 顶层 `chassis` 申报 → 执行器 `act_type`（键删除，flag 从此只能派生）；
+## ③ `gait` 能力条目退役 → 执行器 act_type="walker"，脉冲参数并入。
+## 只申报底盘而没有推进器的件（flag-only）也保留 flag：落成无喷口的执行器。
+static func _migrate_legacy_actuator(e: Dictionary) -> void:
+	var ch = e.get("chassis", null)
+	var has_chassis: bool = ch is String and not String(ch).is_empty()
+	var acts_v = e.get("abilities", null)
+	var acts: Array = acts_v if acts_v is Array else []
+	# ① 找到（或按需创建）执行器能力字典
+	var thr: Dictionary = {}
+	for a in acts:
+		if a is Dictionary and String(a.get("type", "")) == "thruster":
+			thr = a
+			break
+	var flat = e.get("thrusters", null)
+	var has_flat: bool = flat is Array and not (flat as Array).is_empty()
+	if thr.is_empty() and (has_flat or has_chassis):
+		thr = {"type": "thruster"}
+		acts.append(thr)
+	if has_flat:
+		var merged: Array = []
+		var old = thr.get("specs", null)
+		if old is Array:
+			merged = old
+		merged.append_array(flat)
+		thr["specs"] = merged
+		e.erase("thrusters")
+	# ② 底盘申报 → 执行器类型
+	if has_chassis and not thr.is_empty():
+		thr["act_type"] = String(ch)
+	e.erase("chassis")
+	# ③ gait 退役 → 步行执行器
+	var keep: Array = []
+	var gait_seen := false
+	for a in acts:
+		if a is Dictionary and String(a.get("type", "")) == "gait":
+			gait_seen = true
+			if not thr.is_empty():
+				if thr.get("act_type", "") == "":
+					thr["act_type"] = "walker"
+				for k in ["period", "peak", "trough"]:
+					if a.has(k) and not thr.has(k):
+						thr[k] = a[k]
+			continue
+		keep.append(a)
+	if gait_seen:
+		e["abilities"] = keep
+	elif not (acts_v is Array) and not acts.is_empty():
+		e["abilities"] = acts
 
 
 static func _ensure() -> void:
@@ -904,11 +962,11 @@ static func _validate(e: Dictionary, strict := false) -> String:
 		return "polygon 少于 3 点"
 	if e.has("material") and not ArtifactMaterialsScript.has(StringName(String(e["material"]))):
 		return "material=%s 没在 artifact_materials.json 里登记" % String(e["material"])
+	# §29.28 执行器：底盘类型退役，act_type 由 Thruster 能力的枚举校验兜住
+	# （_apply_ability_params 的 enum 检查），这里只拦顶层 `chassis` 键——
+	# flatten 迁移后不应再出现，出现说明数据绕过了 flatten。
 	if e.has("chassis"):
-		var c := StringName(String(e["chassis"]))
-		if not [ModuleDef.CHASSIS_NONE, ModuleDef.CHASSIS_WHEEL, ModuleDef.CHASSIS_TRACK,
-				ModuleDef.CHASSIS_WALKER, ModuleDef.CHASSIS_HOVER].has(c):
-			return "chassis=%s 不是合法底盘" % String(c)
+		return "chassis 键已退役（§29.28）：底盘类型写在 Thruster 能力的 act_type 上"
 	if bool(e.get("performance_scaling", false)):
 		var curve = e.get("performance_curve", [])
 		if not (curve is Array) or curve.is_empty():

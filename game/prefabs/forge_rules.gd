@@ -41,8 +41,8 @@ const FUNCTION_LABELS := {
 	&"missile": "导弹",
 	&"radar": "雷达",
 	&"fuel": "油箱",
-	&"thruster": "推进器",
-	&"chassis": "底盘",
+	&"thruster": "执行器",
+	&"chassis": "抓地",
 }
 
 ## §29.27 S4：能力全量清单的界面名。与 `ModuleDefs.ABILITY_TYPES` 一一对应；
@@ -57,7 +57,6 @@ const ABILITY_LABELS := {
 	&"capture": "占领",
 	&"fulton": "富尔顿回收",
 	&"boarding_ai": "登舰 AI",
-	&"gait": "步态驱动",
 	&"boost": "冲刺",
 	&"hover": "悬停",
 	&"jam_toggle": "干扰开关",
@@ -84,8 +83,8 @@ const ABILITY_LABELS := {
 	&"goto": "航点",
 	&"oscillate": "振荡",
 	&"learning_ai": "学习 AI",
-	&"chassis": "底盘",
-	&"thruster": "推进器",
+	&"chassis": "抓地",
+	&"thruster": "执行器",
 	&"performance_scaling": "随损性能",
 }
 
@@ -290,15 +289,9 @@ static func _apply_circle_params(abilities: Array, params: Dictionary) -> void:
 			a[k] = sp[k]
 
 
-## 同一模块上多个 Thruster 能力只留一条（def.thrusters 透明代理读第一个）。
+## 能力圆 → abilities[]。§29.28 起不再合并 Thruster：一条 Thruster 能力 =
+## 一个执行器，同一模块放两个执行器圆就是两个执行器（履带+悬浮混装从这里来）。
 static func _append_ability(abilities: Array, item: Dictionary) -> void:
-	if String(item.get("type", "")) == "thruster":
-		for a in abilities:
-			if a is Dictionary and String(a.get("type", "")) == "thruster":
-				var s = a.get("specs", [])
-				if s is Array and item.get("specs", []) is Array:
-					s.append_array(item["specs"])
-				return
 	abilities.append(item)
 
 
@@ -566,7 +559,7 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 	var sim: Dictionary = {}
 	var draw: Dictionary = {}
 	var abilities: Array = []
-	var thrusters: Array = []
+	var has_actuator := false  # §29.28：执行器圆落的是 abilities[]，不在平铺 thrusters
 
 	if int(count.get(&"turret", 0)) > 0:
 		# 炮塔分支：选了武器能力预设 → 整组复制预设数据（原汁原味）；
@@ -647,33 +640,40 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 		fuel_ab.merge(sanitize_params(&"fuel", _fn_params(functions, &"fuel")))
 		abilities.append(fuel_ab)
 	if int(count.get(&"thruster", 0)) > 0:
-		# 每个推进器功能 = 一对左右喷口，走 `fwd` 线性通道：成对同开、不受差速干扰，
-		# 这是最"不用调"的一种（玩家只画了形状，没给舷别和角度）。
+		# 每个执行器圆 = 一条 Thruster 能力（§29.28）：一对左右喷口走 `fwd`
+		# 线性通道，成对同开、不受差速干扰；类型与步行脉冲参数跟圆走。
+		# 同一模块放多个执行器圆 = 多个执行器（履带+悬浮混装从这里来），
+		# 各自绑定同一输入组发力，力在物理层自然求和。
 		# drive 输入由推进器通道声明自动聚合（§29.15）。
 		var tp := sanitize_params(&"thruster", _fn_params(functions, &"thruster"))
 		for _i in int(count[&"thruster"]):
+			var act := {"type": "thruster"}
 			if tp.has("specs") and tp["specs"] is Array and not (tp["specs"] as Array).is_empty():
-				thrusters.append_array(tp["specs"])
+				act["specs"] = tp["specs"]
 			else:
-				thrusters.append({"offset": [0.0, -6.0], "direction": [1.0, 0.0],
-					"max_force": 320.0, "side": "left", "channel": "fwd"})
-				thrusters.append({"offset": [0.0, 6.0], "direction": [1.0, 0.0],
-					"max_force": 320.0, "side": "right", "channel": "fwd"})
+				act["specs"] = [
+					{"offset": [0.0, -6.0], "direction": [1.0, 0.0],
+						"max_force": 320.0, "side": "left", "channel": "fwd"},
+					{"offset": [0.0, 6.0], "direction": [1.0, 0.0],
+						"max_force": 320.0, "side": "right", "channel": "fwd"},
+				]
+			for k in ["act_type", "period", "peak", "trough"]:
+				if tp.has(k):
+					act[k] = tp[k]
+			abilities.append(act)
+		has_actuator = true
 	if int(count.get(&"chassis", 0)) > 0:
-		# 底盘决定"怎么过矮障碍"，抓地值给一个中等偏上的数（数值一本在这里）
-		sim["chassis"] = "track"
+		# 抓地圆（§29.28 改版）：底盘类型退役进执行器（act_type），
+		# 本圆只管摩擦手感——抓地值给一个中等偏上的数（数值一本在这里）
 		sim["grip"] = 500.0
-		# 底盘上限等 7 个参数经透明代理落到同一个 Chassis 能力（§29.27 S3）
 		for k in sanitize_params(&"chassis", _fn_params(functions, &"chassis")):
-			if k != "type":
-				sim[k] = _fn_params(functions, &"chassis")[k]
+			sim[k] = _fn_params(functions, &"chassis")[k]
 
 	abilities.append_array(extra_abilities)
 
 	if not abilities.is_empty():
 		sim["abilities"] = abilities
-	if not thrusters.is_empty():
-		sim["thrusters"] = thrusters
+	if has_actuator:
 		# 推力全由这块模块出：残血就该掉推力，与内置底盘同一套曲线
 		sim["performance_scaling"] = true
 		sim["performance_curve"] = [

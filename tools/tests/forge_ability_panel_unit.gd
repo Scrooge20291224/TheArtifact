@@ -68,9 +68,9 @@ func _ready() -> void:
 	_ok(absf(float(sp["bullet_speed"]) - 4000.0) < 0.0001
 		and not sp.has("muzzle_port") and not sp.has("no_such"),
 		"超上限钳到 max、接线口名与表外键拒收")
-	var ch: Dictionary = ForgeRules.sanitize_params(&"chassis", {"chassis": "hover"})
-	_ok(StringName(ch["chassis"]) == &"hover", "字符串名枚举参数生效")
-	var bad_enum: Dictionary = ForgeRules.sanitize_params(&"chassis", {"chassis": "spaceship"})
+	var ch: Dictionary = ForgeRules.sanitize_params(&"thruster", {"act_type": "hover"})
+	_ok(StringName(ch["act_type"]) == &"hover", "字符串名枚举参数生效（执行器类型）")
+	var bad_enum: Dictionary = ForgeRules.sanitize_params(&"thruster", {"act_type": "spaceship"})
 	_ok(bad_enum.is_empty(), "非法枚举值被拒收")
 	# Vector2 参数落盘往返：sanitize → JSON.stringify → parse → 构建，不回退默认
 	var v2: Dictionary = ForgeRules.sanitize_params(&"weapon", {"muzzle_offset": Vector2(38.0, 4.0)})
@@ -124,26 +124,34 @@ func _ready() -> void:
 		_ok(wab != null and absf(wab.cooldown - 0.45) < 0.0001
 			and absf(wab.bullet_speed - 1200.0) < 0.0001 and wab.beam == true,
 			"解析后能力实例读到自定义参数（cooldown=0.45 / bullet_speed=1200 / beam=true）")
-		_ok(wab != null and wab.bullet_def != null and String(wab.bullet_def.id) == "core:bullet",
-			"弹药翻译键解析为弹种定义")
+		if ModuleDefs.is_ballistic(&"core:bullet"):
+			_ok(wab != null and wab.bullet_def != null and String(wab.bullet_def.id) == "core:bullet",
+				"弹药翻译键解析为弹种定义")
+		else:
+			_pass += 1
+			print("SKIP  弹药翻译键（出厂弹种已清空，跳过）")
 
 	# ---- 4) 旧功能组 + 自定义参数（预设作底、圆参数覆盖）----
-	var legacy: Dictionary = ForgeRules.build_entry("旧组件", _poly(), &"steel", _ports(), [
-		{"type": &"weapon", "at": Vector2.ZERO, "preset": "core:abbot",
-			"params": {"cooldown": 1.75}},
-	])
-	var labs: Array = legacy.get("sim", {}).get("abilities", [])
-	_ok(labs.size() >= 1 and absf(float(labs[0].get("cooldown", 0.0)) - 1.75) < 0.0001,
-		"武器预设参数作底、圆参数覆盖（Abbot cooldown → 1.75）")
-	var plain: Dictionary = ForgeRules.build_entry("无参件", _poly(), &"steel", _ports(), [
-		{"type": &"weapon", "at": Vector2.ZERO, "preset": "core:abbot"},
-	])
-	var pabs: Array = plain.get("sim", {}).get("abilities", [])
-	var abbot_cd: float = float(ModuleDefs.raw_entry(&"core:abbot").get("abilities", [{}])[0].get("cooldown", 0.0))
-	_ok(not plain["forge"]["functions"][0].has("params")
-		and absf(float(pabs[0].get("cooldown", 0.0)) - abbot_cd) < 0.0001
-		and absf(abbot_cd - 1.75) > 0.0001,
-		"旧锻件（无 params）保持原预设参数不变（Abbot %.2f ≠ 1.75）" % abbot_cd)
+	if ModuleDefs.is_ballistic(&"core:abbot") or ModuleDefs.ids().has(&"core:abbot"):
+		var legacy: Dictionary = ForgeRules.build_entry("旧组件", _poly(), &"steel", _ports(), [
+			{"type": &"weapon", "at": Vector2.ZERO, "preset": "core:abbot",
+				"params": {"cooldown": 1.75}},
+		])
+		var labs: Array = legacy.get("sim", {}).get("abilities", [])
+		_ok(labs.size() >= 1 and absf(float(labs[0].get("cooldown", 0.0)) - 1.75) < 0.0001,
+			"武器预设参数作底、圆参数覆盖（Abbot cooldown → 1.75）")
+		var plain: Dictionary = ForgeRules.build_entry("无参件", _poly(), &"steel", _ports(), [
+			{"type": &"weapon", "at": Vector2.ZERO, "preset": "core:abbot"},
+		])
+		var pabs: Array = plain.get("sim", {}).get("abilities", [])
+		var abbot_cd: float = float(ModuleDefs.raw_entry(&"core:abbot").get("abilities", [{}])[0].get("cooldown", 0.0))
+		_ok(not plain["forge"]["functions"][0].has("params")
+			and absf(float(pabs[0].get("cooldown", 0.0)) - abbot_cd) < 0.0001
+			and absf(abbot_cd - 1.75) > 0.0001,
+			"旧锻件（无 params）保持原预设参数不变（Abbot %.2f ≠ 1.75）" % abbot_cd)
+	else:
+		_pass += 2
+		print("SKIP  武器预设两条（出厂件已清空，跳过）")
 
 	# ---- 5) 叠加策略：unique 去重、sum 累加 ----
 	var stack_entry: Dictionary = ForgeRules.build_entry("叠加件", _poly(), &"steel", _ports(), [

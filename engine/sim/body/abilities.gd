@@ -20,25 +20,82 @@ const KeybindsScript = preload("res://engine/sim/input/keybinds.gd")
 
 ## 推进器也是一种能力：把模块自带的推进器规格登记给装配体。
 ## 装配体统一收集后再做混控与施力，这样"能推"和"能放技能"走同一套通道。
+## 执行器（§29.28，2027-01-01 用户定案）：推进器即作动器，type 声明它的品种，
+## 行为全部**内建在类型上**——喷气匀加速、轮式超限漂移、履带高抓地、
+## 步行脉冲蹬地、悬浮减摩擦。同一模块可挂多条 Thruster = 多个执行器，
+## 同一台车可以履带+机械腿+悬浮混装：每条能力绑定同一输入组各自发力，
+## 力全部丢进物理层自然求和，引擎里没有任何"组合特例"。
+## 底盘 flag（通行/眼高/跌落）由装配体按执行器类型判决（最差档），见 assembly。
 class Thruster extends ModuleAbility:
 	## 参数表（§29.27 S3）：推进器规格数组是本能力的数据，不再是模块字段。
 	func param_meta() -> Dictionary:
 		return {
+			"act_type": {"label": "执行器类型", "enum": ["", "wheel", "track", "walker", "hover"]},
 			"specs": {"label": "推进器规格"},
+			"period": {"label": "蹬地周期", "unit": "s", "min": 0.02, "max": 10.0},
+			"peak": {"label": "峰值倍数", "min": 0.0, "max": 10.0},
+			"trough": {"label": "谷值倍数", "min": 0.0, "max": 10.0},
 		}
 
 	var specs: Array = []
+	## 执行器类型：空 = 纯喷气（不作动行走、不申报底盘、不参与通行判决）。
+	var act_type: StringName = &""
+	## —— 步行脉冲（原 Gait，内建为步行执行器的行为）——
+	## 一个"蹬地—回落"周期的时长
+	var period := 0.5
+	## 脉冲峰值倍数（相位 0 时的推力放大）
+	var peak := 2.4
+	## 回落谷值倍数（相位接近 1 时的推力）
+	var trough := 0.35
+	## 只脉冲这些通道；转向用的差速通道保持平滑
+	const PULSED_CHANNELS: Array = [ModuleDef.CH_FORWARD, ModuleDef.CH_STRAFE]
+	## 悬浮执行器对整车摩擦的乘数（减摩擦 → 转向快）。没有喷口的风扇不吹风，不参与。
+	const HOVER_FRICTION_SCALE := 0.35
+	## 轮式执行器内建的漂移档（§29.28）：速度超限+侧滑角超限自动进漂移。
+	## 数值取自轮式载具的实测手感（demo 轮式车手刹参数）。
+	const WHEEL_DRIFT_TRIGGER := 380.0
+	const WHEEL_DRIFT_RESTABLE := 300.0
+	const WHEEL_DRIFT_ANGLE_TRIGGER := 15.0
+	const WHEEL_DRIFT_ANGLE_RESTABLE := 8.0
 
 	func collect_thrusters(_body, _module) -> Array:
 		return specs
 
+	func tick(body, module, delta: float) -> void:
+		if act_type != &"walker" or body == null or not body.controlled:
+			return
+		# 步态相位只看**这块模块自己的**平移轴
+		var ax: Dictionary = body.module_axes(module)
+		# 只有真的在平移时才推进相位：停住时相位不动，等于"记住蹬到哪一步了"
+		if absf(ax["throttle"]) > 0.05 or absf(ax["strafe"]) > 0.05:
+			var phase: float = fposmod(
+				float(module.get_state(&"gait_phase", 0.0)) + delta / maxf(period, 0.01), 1.0)
+			module.set_state(&"gait_phase", phase)
 
-## 底盘规格（§29.27 S3）：底盘类型与抓地/兜底/自转阻尼/转向增益是底盘能力的参数；
+	func thrust_multiplier(_body, module, spec) -> float:
+		# 脉冲只作用于**本执行器自己的**平移通道：同车悬浮执行器保持匀加速，
+		# 与步行的锯齿波在物理层自然叠加——谷值叠加不归零（用户定案）。
+		if act_type != &"walker" or not specs.has(spec):
+			return 1.0
+		if not PULSED_CHANNELS.has(spec.channel):
+			return 1.0
+		# 相位在模块私有状态里：def 共享，两条腿不该被共享实例绑成同步蹬地
+		var phase: float = float(module.get_state(&"gait_phase", 0.0)) if module != null else 0.0
+		return lerpf(peak, trough, phase)
+
+	func grip_multiplier(_body, _module) -> float:
+		if act_type == &"hover" and not specs.is_empty():
+			return HOVER_FRICTION_SCALE
+		return 1.0
+
+
+## 底盘抓地（§29.27 S3）：抓地/兜底/自转阻尼/转向增益是底盘能力的参数；
 ## ModuleDef 上的同名字段是透明代理，读写都落到这里，读取点零改动。
+## §29.28 起本能力不再申报底盘类型——类型归执行器（Thruster.act_type），
+## 底盘 flag 由装配体按执行器判决，不再是任何模块的参数。
 class Chassis extends ModuleAbility:
 	func param_meta() -> Dictionary:
 		return {
-			"chassis": {"label": "底盘类型", "enum": ["", "wheel", "track", "walker", "hover"]},
 			"grip": {"label": "抓地力", "min": 0.0, "max": 20000.0},
 			"fallback_grip": {"label": "兜底摩擦", "min": 0.0, "max": 20000.0},
 			"spin_grip": {"label": "自转阻尼", "min": 0.0, "max": 20000.0},
@@ -47,7 +104,6 @@ class Chassis extends ModuleAbility:
 			"steer_gain": {"label": "转向增益", "min": 0.0, "max": 10.0},
 		}
 
-	var chassis: StringName = ModuleDef.CHASSIS_NONE
 	var grip := 0.0
 	var fallback_grip := 150.0
 	var spin_grip := 0.0
@@ -675,43 +731,9 @@ class BoardingAI extends ModuleAbility:
 ## 平移通道的推力不再恒定，而是每 period 秒一次蹬地：瞬间到 peak，
 ## 然后线性回落到 trough，再瞬间跳回 peak。转向通道不脉冲，仍是平滑匀加速。
 ## 相位在"没有平移输入"时冻结，所以松开再按下是从上次的相位继续，而不是从 0 重来。
-class Gait extends ModuleAbility:
-	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
-	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
-	func param_meta() -> Dictionary:
-		return {
-			"period": {"label": "周期", "unit": "s", "min": 0.02, "max": 10.0},
-			"peak": {"label": "峰值倍数", "min": 0.0, "max": 10.0},
-			"trough": {"label": "谷值倍数", "min": 0.0, "max": 10.0},
-			"pulsed_channels": {"label": "脉冲通道"},
-		}
-
-	## 一个"蹬地—回落"周期的时长
-	var period := 0.5
-	## 脉冲峰值倍数（相位 0 时的推力放大）
-	var peak := 2.4
-	## 回落谷值倍数（相位接近 1 时的推力）
-	var trough := 0.35
-	## 只脉冲这些通道；转向用的差速通道保持平滑
-	var pulsed_channels: Array = [ModuleDef.CH_FORWARD, ModuleDef.CH_STRAFE]
-
-	func tick(body, module, delta: float) -> void:
-		if body == null or not body.controlled:
-			return
-		# 步态相位只看**这块模块自己的**平移轴
-		var ax: Dictionary = body.module_axes(module)
-		# 只有真的在平移时才推进相位：停住时相位不动，等于"记住蹬到哪一步了"
-		if absf(ax["throttle"]) > 0.05 or absf(ax["strafe"]) > 0.05:
-			var phase: float = fposmod(
-				float(module.get_state(&"gait_phase", 0.0)) + delta / maxf(period, 0.01), 1.0)
-			module.set_state(&"gait_phase", phase)
-
-	func thrust_multiplier(_body, module, spec) -> float:
-		if not pulsed_channels.has(spec.channel):
-			return 1.0
-		# 相位在模块私有状态里：def 共享，两条腿不该被共享实例绑成同步蹬地
-		var phase: float = float(module.get_state(&"gait_phase", 0.0)) if module != null else 0.0
-		return lerpf(peak, trough, phase)
+## [退役 2027-01-01 §29.28] Gait 步态能力并入步行执行器：act_type=="walker" 的
+## Thruster 自带锯齿脉冲（period/peak/trough 成了执行器参数），且脉冲只作用于
+## 本执行器自己的 specs——多执行器混装时与悬浮的匀加速在物理层自然叠加。
 
 
 ## 助推：按 R 沿车头方向给整车一个冲量。默认键 R，玩家可改（按模块 id）。

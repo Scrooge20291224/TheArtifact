@@ -61,16 +61,17 @@ var mass := 1.0
 ## 下面这些属性是透明代理——读写直接落到 Chassis / Handbrake / Thruster 能力，
 ## ModuleDef 自身不存值；主表、demo_defs、联机序列化与全部读取点零改动。
 var grip: float: get = _get_grip, set = _set_grip
-## 底盘类型：决定"怎么过矮障碍"。障碍本身不区分谁在过它，
-## 四档差异全部写在底盘这一侧——同一块碎石堆对履带是 0.35、对机甲 0.6，
-## 换底盘只改这一行数据，不给障碍写多套。
+## 底盘 flag（§29.28 执行器）：**派生量，不是参数**——取本模块所有执行器
+## （Thruster.act_type）中通行系数最差的一档，没有执行器申报 = NONE。
+## 整车 flag 由装配体在所有模块里再取最差（assembly._rebuild_chassis），
+## 只喂通行/眼高/跌落三张表，不干预任何执行器的发力。
 ## 空字符串 = 没有底盘（枪、弹、散件），不参与通行判定。
 const CHASSIS_NONE := &""
 const CHASSIS_WHEEL := &"wheel"
 const CHASSIS_TRACK := &"track"
 const CHASSIS_WALKER := &"walker"
 const CHASSIS_HOVER := &"hover"
-var chassis: StringName: get = _get_chassis, set = _set_chassis
+var chassis: StringName: get = _get_chassis
 ## 不生成碰撞形状：这块模块物理上不存在（车能开过去、子弹也穿过），
 ## 但仍贡献质量与惯性、仍在逻辑树里、仍可被对接/夺取/EMP。
 ## 用途 = "可通行甲板"：一块大模块当地板，车能压上去而不是被挡住。
@@ -813,12 +814,19 @@ func _get_grip() -> float:
 func _set_grip(v) -> void:
 	_chassis_ability(true).grip = float(v)
 
+## 底盘 flag 派生（§29.28）：本模块所有执行器申报类型中通行最差的一档。
+## 多个执行器（履带+悬浮混装在一块模块里）取最差——模块级判决；
+## 整车再在模块之间取最差（assembly._rebuild_chassis）。
 func _get_chassis() -> StringName:
-	var ab = _chassis_ability(false)
-	return ab.chassis if ab != null else CHASSIS_NONE
-
-func _set_chassis(v) -> void:
-	_chassis_ability(true).chassis = StringName(String(v))
+	var worst := -1.0
+	var out := CHASSIS_NONE
+	for ab in abilities:
+		if ab is Abilities.Thruster and StringName(ab.act_type) != CHASSIS_NONE:
+			var s: float = chassis_scale(StringName(ab.act_type))
+			if worst < 0.0 or s < worst:
+				worst = s
+				out = StringName(ab.act_type)
+	return out
 
 func _get_steer_gain() -> float:
 	var ab = _chassis_ability(false)

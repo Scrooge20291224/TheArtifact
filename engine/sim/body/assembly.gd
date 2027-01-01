@@ -765,6 +765,9 @@ func _rebuild_abilities(com: Vector2) -> void:
 				abilities.append(e)
 
 	for e in abilities:
+		# 执行器类型标（§29.28）：蹬地反作用按执行器判，不是按模块底盘 flag——
+		# 同一模块上步行执行器的推力蹬地，喷口推力不蹬，各执行器各自正常工作。
+		var at: StringName = e["ability"].act_type if e["ability"] is Abilities.Thruster else &""
 		for spec in e["ability"].collect_thrusters(self, e["module"]):
 			var m = e["module"]
 			var point: Vector2 = m.local_xform * spec.offset
@@ -773,7 +776,8 @@ func _rebuild_abilities(com: Vector2) -> void:
 			if spec.scope == Types.Scope.ASSEMBLY:
 				point = com
 			var dir: Vector2 = m.local_xform.basis_xform(spec.direction).normalized()
-			_thrusters.append({"module": m, "spec": spec, "point": point, "dir": dir})
+			_thrusters.append({"module": m, "spec": spec, "point": point, "dir": dir,
+				"act_type": at})
 			_torque_capacity += absf((point - com).cross(dir * spec.max_force))
 	_torque_capacity *= 0.5
 
@@ -2917,6 +2921,17 @@ func _rebuild_drift() -> void:
 		if not m.is_active():
 			continue
 		max_reverse_speed = maxf(max_reverse_speed, m.def.max_reverse_speed)
+		# 轮式执行器内建漂移档（§29.28）：轮式天生"速度超限会漂移"，
+		# 不需要玩家再配手刹圆（手刹圆给的是按空格强漂的输入通道）。
+		# 数值取自轮式载具实测手感，写死在 Thruster 类型上，不是参数。
+		for ab in m.def.abilities:
+			if ab is Abilities.Thruster and ab.act_type == ModuleDef.CHASSIS_WHEEL \
+					and not (ab.specs as Array).is_empty():
+				if Abilities.Thruster.WHEEL_DRIFT_TRIGGER > drift_trigger:
+					drift_trigger = Abilities.Thruster.WHEEL_DRIFT_TRIGGER
+					drift_restable = Abilities.Thruster.WHEEL_DRIFT_RESTABLE
+					drift_angle_trigger = Abilities.Thruster.WHEEL_DRIFT_ANGLE_TRIGGER
+					drift_angle_restable = Abilities.Thruster.WHEEL_DRIFT_ANGLE_RESTABLE
 		if m.def.drift_trigger > drift_trigger:
 			drift_trigger = m.def.drift_trigger
 			drift_restable = m.def.drift_restable
@@ -4079,7 +4094,8 @@ func _apply_thrust(raw: InputFrame) -> void:
 		force_cap += spec.max_force
 		_net_thrust_dir += f_local
 		net_torque += (t.point - center_of_mass).cross(f_local)
-		applied.append({"f": f_local, "p": t.point, "m": t["module"]})
+		applied.append({"f": f_local, "p": t.point, "m": t["module"],
+			"act_type": t.get("act_type", &"")})
 	if force_cap > 0.0:
 		# 不封顶：超载档的出力比例会 > 1，油耗按平方项继续涨（见 `_burn_fuel`）。
 		_output_fraction = maxf(force_sum / force_cap, 0.0)
@@ -4096,13 +4112,16 @@ func _apply_thrust(raw: InputFrame) -> void:
 	for e in applied:
 		var world_f: Vector2 = global_transform.basis_xform(e.f)
 		apply_force(world_f, global_transform.basis_xform(e.p))
-		# 蹬地反作用：只有"靠摩擦力做功"的底盘才蹬（轮式 / 履带 / 步行）。
-		# 悬浮不接触地面；纯推进模块的反作用由上面的摩擦耦合自然带走，
+		# 蹬地反作用：只有"靠摩擦力做功"的执行器才蹬（轮式 / 履带 / 步行）。
+		# 悬浮不接触地面；纯喷气的反作用由上面的摩擦耦合自然带走，
 		# 这里不再施力，否则同一股力会被算两遍。
-		# 判定按**模块**：车尾还悬在甲板外时，它的推力不该凭空蹬在甲板上。
+		# 判定按**执行器**（§29.28）：同一模块上步行执行器的推力蹬地、
+		# 喷口推力不蹬——各执行器各自正常工作，没有组合特例。
+		# 支撑接触仍是模块级的：车尾还悬在甲板外时，它的推力不该凭空蹬在甲板上。
 		if support != null and is_instance_valid(support) and _on_support.has(e.m):
-			var ch: StringName = e.m.def.chassis
-			if ch == ModuleDef.CHASSIS_WHEEL or ch == ModuleDef.CHASSIS_TRACK or ch == ModuleDef.CHASSIS_WALKER:
+			var at: StringName = e.get("act_type", &"")
+			if at == ModuleDef.CHASSIS_WHEEL or at == ModuleDef.CHASSIS_TRACK \
+					or at == ModuleDef.CHASSIS_WALKER:
 				var pt: Vector2 = global_transform * e.p
 				support.apply_force(-world_f, pt - support.global_position)
 	if absf(cancel) > 0.0:

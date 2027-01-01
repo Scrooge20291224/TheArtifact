@@ -198,9 +198,8 @@ static func walker_unit() -> ModuleDef:
 	d.mass = 2.0
 	d.grip = 3200.0
 	d.hp = 80.0
-	d.chassis = ModuleDef.CHASSIS_WALKER
+	d.ensure_thruster_ability().act_type = ModuleDef.CHASSIS_WALKER
 	d.color = Color(0.48, 0.66, 0.58)
-	d.abilities.append(Abilities.Gait.new())
 	d.add_channel_thruster(Vector2(0, -8), Vector2.RIGHT, 1350.0, ModuleDef.CH_FORWARD, false, Types.Scope.ASSEMBLY)
 	d.add_channel_thruster(Vector2(0, 8), Vector2.RIGHT, 1350.0, ModuleDef.CH_FORWARD, false, Types.Scope.ASSEMBLY)
 	d.add_channel_thruster(Vector2(0, -8), Vector2.LEFT, 1250.0, ModuleDef.CH_FORWARD, true, Types.Scope.ASSEMBLY)
@@ -315,7 +314,7 @@ static func tank_tread() -> ModuleDef:
 	d.grip = 800.0
 	d.hp = 80.0
 	d.is_core = true
-	d.chassis = ModuleDef.CHASSIS_TRACK
+	d.ensure_thruster_ability().act_type = ModuleDef.CHASSIS_TRACK
 	d.color = Color(0.30, 0.58, 0.95)
 	_add_four_thrusters(d, PLAYER_THRUST, 15.0)
 	# 转向只靠左右舷差速。重车不能把 3000 的专用转向喷口直接挂上来：
@@ -340,7 +339,7 @@ static func single_thruster() -> ModuleDef:
 	d.grip = 260.0
 	d.hp = 80.0
 	d.is_core = true
-	d.chassis = ModuleDef.CHASSIS_HOVER
+	d.ensure_thruster_ability().act_type = ModuleDef.CHASSIS_HOVER
 	d.color = Color(0.35, 0.72, 0.45)
 	d.add_thruster(Vector2.ZERO, Vector2.RIGHT, 900.0, Types.Side.LEFT)
 	# 信号口：它是唯一一个"只能前进"的型号——没有转向喷口也没有差速，
@@ -367,7 +366,7 @@ static func slipper() -> ModuleDef:
 	d.hp = 80.0
 	d.is_core = true
 	# 无抓地 = 气垫式滑行，矮障碍对它只是地面纹理
-	d.chassis = ModuleDef.CHASSIS_HOVER
+	d.ensure_thruster_ability().act_type = ModuleDef.CHASSIS_HOVER
 	d.color = Color(0.62, 0.55, 0.85)
 	_add_four_thrusters(d, 520.0, 15.0)
 	# 四个喷口是差速布局，转向轴真的有去处，所以油门/转向两路都给。
@@ -403,7 +402,7 @@ static func rcs() -> ModuleDef:
 	d.grip = 500.0
 	d.hp = 80.0
 	d.is_core = true
-	d.chassis = ModuleDef.CHASSIS_HOVER
+	d.ensure_thruster_ability().act_type = ModuleDef.CHASSIS_HOVER
 	d.color = Color(0.25, 0.72, 0.78)
 	# 前进组：成对同开，不受左右舷差速影响
 	d.add_channel_thruster(Vector2(0, -8), Vector2.RIGHT, 420.0, ModuleDef.CH_FORWARD)
@@ -432,7 +431,7 @@ static func tvc() -> ModuleDef:
 	d.grip = 800.0
 	d.hp = 80.0
 	d.is_core = true
-	d.chassis = ModuleDef.CHASSIS_HOVER
+	d.ensure_thruster_ability().act_type = ModuleDef.CHASSIS_HOVER
 	d.color = Color(0.95, 0.62, 0.20)
 	d.add_tvc(Vector2(-24, 0), Vector2.RIGHT, 1200.0, 15.0)
 	# 转向靠喷口偏转 ±15°，转向轴有去处。
@@ -454,7 +453,7 @@ static func wheeled() -> ModuleDef:
 	d.grip = 700.0
 	d.hp = 80.0
 	d.is_core = true
-	d.chassis = ModuleDef.CHASSIS_WHEEL
+	d.ensure_thruster_ability().act_type = ModuleDef.CHASSIS_WHEEL
 	d.color = Color(0.85, 0.42, 0.55)
 	d.drift_trigger = 380.0
 	d.drift_restable = 300.0
@@ -477,7 +476,7 @@ static func wheeled() -> ModuleDef:
 
 ## T-008 步行机甲：WASD 全移动（W/S 前后、A/D 侧向平移），Q/E 原地转向。
 ## 三个特征：
-## 1. 平移推力不恒定，走 Gait 的锯齿脉冲（一次蹬地猛推、随后线性回落，再猛推）；
+## 1. 平移推力不恒定，走步行执行器内建的锯齿脉冲（一次蹬地猛推、随后线性回落，再猛推）；
 ##    相位在松开按键时冻结，再按下从上次的相位继续，不从 0 重来。
 ## 2. 转向不脉冲，和履带同一套平滑差速，可原地转。
 ## 3. 抓地拉到很高，几乎没有惯性：松键后靠摩擦立刻停住，不滑行。
@@ -490,10 +489,10 @@ static func walker() -> ModuleDef:
 	d.grip = 3200.0
 	d.hp = 80.0
 	d.is_core = true
-	d.chassis = ModuleDef.CHASSIS_WALKER
+	d.ensure_thruster_ability().act_type = ModuleDef.CHASSIS_WALKER
 	d.color = Color(0.78, 0.80, 0.55)
-	# 步态脉冲：只作用于前进/后退与侧移，转向通道不受影响
-	d.abilities.append(Abilities.Gait.new())
+	# 步态脉冲内建在步行执行器上（§29.28）：act_type=walker 即自带锯齿脉冲，
+	# 只作用于前进/后退与侧移，转向通道不受影响。
 	# 平移组全部走全局作用域：力作用在装配体质心上。
 	# 机甲的腿是"整体发力"，接了重武器导致质心前移时，侧移/进退不该变成甩尾。
 	# 转向组保持局部（见下），因为力矩就是它的功能。
