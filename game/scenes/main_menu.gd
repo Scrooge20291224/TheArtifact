@@ -68,10 +68,10 @@ func _ready() -> void:
 	# 客户端自带载具的临时缓存：每次游戏启动清空一遍（批准生成的车当场已
 	# 烘进内存，缓存只是留档，清掉不影响任何一局）。
 	JoinStore.clear_all()
-	# 关卡表及其任意层级的嵌套引用统一体检；缺文件先报「找不到资源 xxx，无法加载！」
-	var missing := ContentManifest.missing_of(LEVELS_PATH)
-	if not missing.is_empty():
-		MissingResourceDialog.show(self, missing)
+	# 主菜单只列清单、不加载任何载具/地图/关卡——这里**不做**内容体检
+	# （2027-01-01 用户定音）：以前在这里扫整份 levels.json，把第七码头等
+	# 关卡引用的缺件全算到菜单头上，菜单就弹「资源校验失败」。真正的校验
+	# 在进关那一刻做（arena_view 按这一关的实际引用走清单），坏了也只拦那关。
 	_build_ui()
 	_refresh_list()
 	_refresh_vehicles()

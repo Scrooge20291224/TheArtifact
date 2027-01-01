@@ -118,8 +118,11 @@ static func build(level_id: StringName) -> Dictionary:
 		JsonRefs.scan_node(ctx, e, root)
 		# 玩家点名的 build（入口下拉）：同上，顺着它递归到模块 / 锻造件 / 材质 / 弹药。
 		JsonRefs._resolve(ctx, "build", BuildFile.selected, root)
-		# 引擎写死的出厂玩家车
-		JsonRefs._resolve(ctx, "vehicle", PLAYER_VEHICLE, root)
+		# 引擎写死的出厂玩家车——**只在玩家没点名 build 时**才要（arena_view
+		# 优先用选中的 build，出厂车根本不进场）：无条件解析会让选了自己车的
+		# 玩家被出厂车引用的缺件拦在门外（2027-01-01 用户实测踩坑）。
+		if String(BuildFile.selected).strip_edges().is_empty():
+			JsonRefs._resolve(ctx, "vehicle", PLAYER_VEHICLE, root)
 	# 形态表与关卡无关（装配间里才会读），但它决定"进化"能不能用，所以永远带上
 	JsonRefs.load_file(ctx, F_EVOLUTIONS, root)
 	# 统一模块目录（2027-01-01）：模块一文件一条，**整目录**都算进清单——

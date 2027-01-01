@@ -6900,3 +6900,16 @@ mount 端口、连接图→断连崩解/逻辑树）；④ 独立运动与挂点
   有端口的核心件，一颗都没有时给人话指引（先去锻造间锻一颗）。
 - **验证**：探针端到端（核心按钮出现 / 回退起步 / 重起步清盘）；fleet_config 与
   garage_load 测试的失败为用户清空出厂内容所致（core:demo_hull 等不在），基线复现同败。
+
+#### 内容校验按实际引用收窄（2027-01-01，用户实测踩坑两连）
+- **主菜单不再体检**：菜单只列关卡清单、不加载任何载具/地图/关卡，删掉
+  `_ready` 里对整份 levels.json 的 `missing_of` 体检——以前第七码头引用的
+  缺件会在菜单弹「资源校验失败」。真正的校验在进关那一刻做（arena_view
+  按这一关的实际引用走清单），坏了只拦那一关。
+- **出厂玩家车按需解析**：`ContentManifest.build` 只在玩家**没点名 build**
+  时才解析写死的 `player_demo`（arena_view 本来就优先用选中的 build）——
+  以前选了 Buckmaster 进 prologue，仍被出厂车引用的 demo_hull/近防塔等
+  缺件拦在门外。
+- **验证**：探针 `selected=Buckmaster → missing=0`；`selected=空 → 缺件如实
+  列出（出厂车确实引用已删模块）`。netplay_unit 15 败为清空出厂内容所致，
+  stash 基线同败。
