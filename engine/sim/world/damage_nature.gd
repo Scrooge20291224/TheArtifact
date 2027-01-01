@@ -43,6 +43,18 @@ var block_scale := 200.0
 ## 被墙挡住时终点会被截断到墙最近的边上。
 var origin := Vector2.ZERO
 var end := Vector2.ZERO
+## 剂量遮挡原点开关（2027-01-01 hitscan 伤害束）：true = 遮挡与排序从
+## **束起点**（origin）算——穿透挂装甲值沿弹道结算；false（缺省）= 从节点
+## 位置（爆炸 = 爆心、持续激光 = 束中点）算，历史行为不变。
+var dose_origin_is_start := false
+## 一次性预算（hitscan 伤害层，2027-01-01）：> 0 = 第一跳把这笔预算按
+## 剂量份额一次打完并立刻析构，绕开 dps×dt 的帧量化（误差可达 ±10%）。
+var instant_damage := 0.0
+var _did_dose := false
+
+## 剂量几何原点：爆炸/持续激光用节点位置，hitscan 伤害束用束起点。
+func _dose_src() -> Vector2:
+	return origin if dose_origin_is_start else global_position
 
 var _age := 0.0
 var _tick := 0.0
@@ -162,6 +174,11 @@ func _physics_tick(delta: float) -> void:
 	if lifetime > 0.0 and _age >= lifetime:
 		queue_free()
 		return
+	# 无伤害束（hitscan 轨迹层，2027-01-01）：只负责 _emit_fx 的视觉续命，
+	# 剂量为 0 就别做重叠扫描——它一跳 0.1s 要对所有重叠刚体算遮挡，白烧。
+	# 一次性预算束（hitscan 伤害层）不在此列：它 dps=0 但要结算一次预算。
+	if dps <= 0.0 and instant_damage <= 0.0:
+		return
 	# 激光：来源模块解除对接或被打瘫，这片区域立刻消失
 	if source_body != null:
 		if not is_instance_valid(source_body) or source_module == null \
@@ -199,6 +216,16 @@ func _physics_tick(delta: float) -> void:
 		_push_blast(b)
 	if lifecycle == null:
 		return
+	# 预算：持续束 = dps × 累积 dt（帧量化，总量守恒）；一次性预算束
+	# （hitscan 伤害层，2027-01-01）= instant_damage 原额，绕开帧量化，
+	# "一跳打满预算"才精确。预算打完立刻析构，不许第二次结算。
+	var budget := dps * dt
+	var once := instant_damage > 0.0
+	if once:
+		if _did_dose:
+			return
+		_did_dose = true
+		budget = instant_damage
 	# 先算完全场份额、再统一结算：一边算一边扣血会让后算的模块看到已被削弱的遮挡者，
 	# 跨装配体时结算顺序还会直接影响"谁挡谁"。
 	var plan: Array = []
@@ -206,11 +233,13 @@ func _physics_tick(delta: float) -> void:
 		for m in b.modules.duplicate():
 			var frac: float = _dose_fraction(b, m, pool)
 			if frac > 0.0:
-				plan.append([b, m, dps * dt * frac])
+				plan.append([b, m, budget * frac])
 	for e in plan:
 		# 范围伤害：地板/船体对它的豁免与动能不同（§25.11 ③），所以要带类别。
 		# 归属一并带下去：激光/炮弹打出来的伤害记在发光/开枪的那块模块上。
 		lifecycle.damage(e[0], e[1], e[2], Types.DMG_AREA, source_module)
+	if once:
+		queue_free()
 
 
 ## 某块模块这一跳能吃到的剂量份额（0..1）。
@@ -220,13 +249,14 @@ func _dose_fraction(b, m, pool: Array) -> float:
 	var p: Vector2 = b.module_world_position(m)
 	if _module_distance(b, m) > 0.0:
 		return 0.0
-	var dist: float = p.distance_to(global_position)
+	var src := _dose_src()
+	var dist: float = p.distance_to(src)
 	var frac := 1.0
 	if _radius > 0.0:
 		frac = clampf(1.0 - dist / maxf(_radius, 0.001), 0.0, 1.0)
 		if frac <= 0.0:
 			return 0.0
-	# 从爆心射向本模块质心：沿途每穿过一块带装甲的模块，份额就断崖掉一截。
+	# 从剂量原点射向本模块质心：沿途每穿过一块带装甲的模块，份额就断崖掉一截。
 	# pool 已按距离升序，所以"更远的模块不可能夹在中间"可以直接 break，
 	# 份额一旦 ≤ 0 更是立刻返回——不必把整条线算完。
 	for other in pool:
@@ -237,7 +267,7 @@ func _dose_fraction(b, m, pool: Array) -> float:
 		var block: float = _block_amount(other)
 		if block <= 0.0:
 			continue
-		if not _segment_hits_module(b, global_position, p, other):
+		if not _segment_hits_module(b, src, p, other):
 			continue
 		frac -= block
 		if frac <= 0.0:
@@ -245,10 +275,10 @@ func _dose_fraction(b, m, pool: Array) -> float:
 	return frac
 
 
-## 模块质心到爆心的距离再减去它的外接圆半径：这是"它最近的那一点离爆心有多远"。
+## 模块质心到剂量原点的距离再减去它的外接圆半径：这是"它最近的那一点离爆心有多远"。
 ## 排序与提前收工都用这个值，比质心距离保守（不会漏掉细长的遮挡件）。
 func _blast_distance(m) -> float:
-	return _module_center(m).distance_to(global_position) - _bound_radius(m)
+	return _module_center(m).distance_to(_dose_src()) - _bound_radius(m)
 
 
 ## 模块的世界质心。遮挡池里可能装着别的装配体的模块，所以跟着模块自己的装配体走。

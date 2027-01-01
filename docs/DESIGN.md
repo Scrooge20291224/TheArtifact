@@ -6581,3 +6581,40 @@ ricochet/pierce 基础层、弹道行为（bullet_xxx 能力自带）、接线�
   墙弹11·拦截19·近防11·地形212·弹地形5·a5b7·打击70·弹寿命17·导弹17·
   弧线11·序章45·母舰23·学习AI42·键位52·EW41·油漆19·资源76·联机131·
   观瞄53·俯仰26·装配144）。
+
+
+### 29.23 hitscan 光束武器落地（2027-01-01，用户定音对齐原作引擎实现）
+
+超高速武器（Zeus 电磁炮 / 14mm 无壳弹半自动炮）不走弹体物理——原作引擎层面
+就是 laser。用户定音的 Nature 双层实现：
+
+- **伤害层**：一次性预算的伤害束 Nature（`DamageNature.instant_damage`）——
+  第一跳把 `beam_damage` 按剂量份额一次打完即析构，绕开 dps×dt 的帧量化
+  （原 interval 累积口径误差可达 ±10%）。剂量带**装甲遮挡**（block_scale=200）：
+  穿透挂装甲值结算、"一杆穿一列"从遮挡模型涌现（前板满剂量、后模块被
+  armor/200 份额挡掉）。
+- **轨迹层**：dps=0 的束 Nature，**固定在世界坐标**（不随炮口转），存在
+  `beam_trail` 秒自动析构。Zeus 慢充能（cooldown 1.6→2.0s）配 0.5s 高亮长
+  轨迹；14mm 无壳弹 0.55s 高射速配 0.12s 短闪烁——视觉差异全在 trail 时长。
+- **遮挡几何修正**：剂量遮挡原点新增 `dose_origin_is_start`（hitscan 伤害束
+  从**束起点**沿弹道算穿透；爆炸/持续激光维持旧几何——节点位置）。顺带修：
+  dps=0 的 Nature 不再做重叠扫描（轨迹束纯视觉）。
+- **开火链**：`Weapon.beam` 标记（JSON 键同名直通）→ `_fire_beam` 广播
+  `beam_requested`（无弹体、无后坐、不做空放拒绝）→
+  `CombatService.on_beam_request`——地形截断与持续激光同一判据
+  （direct_fire_reach，D1 平飞）；伤害归属记在开火的模块上。
+- **数据**：core:zeus（damage 120 / range 2200 / width 6 / trail 0.5 / 电蓝）、
+  core:w4_semiauto（damage 45 / range 1600 / width 3 / trail 0.12 / 暖橙）。
+  弹种定义（zeus_slug/shell_semiauto）保留不再被发射——独立直发弹体的测试
+  与物理校准锚不受影响。
+- **测试**：beam_unit 13 断言（能力解析/满剂量精确/穿列遮挡/双层寿命/扳机
+  链不开弹体）；headless 探针必须自驱 step_physics（能力 tick 住在里面），
+  且扳机链要求**真核心**（hull_track，hull 冒充核心过不了 structural_live 闸
+  ——测试遗留语义，注释点名过）。
+- **回归**：冒烟 62 · 序章 45 · 观瞄 53 · 弹寿命 17 · 逐模块碰撞 10 · 拦截 19 ·
+  近防 11 · 演化 58 · 地形 212 · 弹地形 5 · a5b 7 · 打击 70 · 导弹 17 · 弧线 11 ·
+  事件 Nature 24 · 跌落 8 · 油漆 19 · 墙弹 11 · 穿透 15 · 俯仰 26 · 母舰 23 ·
+  学习 42 · 键位 52 · EW 信号 41 · 资源 76 · 联机 131（1 次偶发重跑过）·
+  装配 144 · 装配间 106 · 模块开关 31 · 富尔顿能力 37 · 平台 20 · IFF 29 ·
+  其余 24 套全绿。fulton_resolve/fulton_partial/level_state/deploy_place 的
+  失败为基线既有（stash 复现确认），与本次无关。

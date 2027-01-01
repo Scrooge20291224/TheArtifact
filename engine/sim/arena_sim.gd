@@ -100,6 +100,7 @@ func _init() -> void:
 	combat.bake = bake
 	combat.lifecycle = lifecycle
 	bus.bullet_requested.connect(combat.on_bullet_request)
+	bus.beam_requested.connect(combat.on_beam_request)
 
 
 ## 从内容 JSON 加载一关（关卡表 data/levels.json 或单关文件 data/levels/<id>.json）。

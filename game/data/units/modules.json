@@ -1151,7 +1151,13 @@
        26,
        0
       ],
-      "elev_max_deg": 85.0
+      "elev_max_deg": 85.0,
+      "beam": true,
+      "beam_damage": 45.0,
+      "beam_range": 1600.0,
+      "beam_width": 3.0,
+      "beam_trail": 0.12,
+      "beam_color": [1.0, 0.78, 0.35, 0.8]
      }
     ]
    },
@@ -4517,13 +4523,19 @@
      {
       "type": "weapon",
       "bullet": "core:zeus_slug",
-      "cooldown": 1.6,
+      "cooldown": 2.0,
       "bullet_speed": 1600.0,
       "spread_deg": 0.4,
       "muzzle_offset": [
        36,
        0
-      ]
+      ],
+      "beam": true,
+      "beam_damage": 120.0,
+      "beam_range": 2200.0,
+      "beam_width": 6.0,
+      "beam_trail": 0.5,
+      "beam_color": [0.55, 0.75, 1.0, 0.85]
      }
     ]
    },

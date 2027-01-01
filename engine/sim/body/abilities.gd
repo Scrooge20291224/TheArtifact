@@ -783,11 +783,28 @@ class Weapon extends ModuleAbility:
 	## 缺省标准值直射 [-5, +10]（榴弹炮子类给 [10, 85]）。
 	var elev_min_deg := -5.0
 	var elev_max_deg := 10.0
-	## 引信装定表（§29.4，2026-12-31 阶段 4）：能力键 → delay 秒。
-	## 发射时随 `bullet_requested` 传给弹体，弹体上同名 bullet_ 能力到点才武装；
-	## 缺键 = 0（立即），显式 -1 = 不执行。控制权全在发射器——同一弹头从不同
-	## 炮打出可有不同装定，弹体要素库不自带时序。JSON 键同名直通。
+## 引信装定表（§29.4，2026-12-31 阶段 4）：能力键 → delay 秒。
+## 发射时随 `bullet_requested` 传给弹体，弹体上同名 bullet_ 能力到点才武装；
+## 缺键 = 0（立即），显式 -1 = 不执行。控制权全在发射器——同一弹头从不同
+## 炮打出可有不同装定，弹体要素库不自带时序。JSON 键同名直通。
 	var bullet_schedule := {}
+	## hitscan 光束（2027-01-01 用户定音，对齐原作引擎的 laser 实现）：
+	## 电磁炮/14mm 无壳弹这类超高速武器不走弹体物理——开火瞬间沿瞄准线结算，
+	## 无弹体、无飞行时间、无穿模。两层 Nature：
+	##   伤害层 = 超短命高 DoT 伤害束（剂量带装甲遮挡：穿透挂装甲值结算，
+	##     "一杆穿一列"是遮挡模型的涌现行为）；
+	##   轨迹层 = 固定在世界坐标、不随炮口转的无伤害束，存在 beam_trail 秒。
+	## Zeus 慢充能（cooldown ≥2s + 高亮长轨迹）；14mm 无壳弹高射速 =
+	## 轨迹极短，视觉上就是光束在那闪烁。JSON 键同名直通。
+	var beam := false
+	## 一次开火、一个模块在满剂量（无遮挡）下吃到的总伤害
+	var beam_damage := 0.0
+	var beam_range := 1800.0
+	var beam_width := 6.0
+	## 轨迹束存在时长（秒）。0 = 无轨迹层
+	var beam_trail := 0.5
+	## [r,g,b,a]，空 = 引擎默认暖橙
+	var beam_color: Array = []
 
 	func _init(p_def: ModuleDef = null, p_cooldown := 0.14, p_speed := 950.0) -> void:
 		bullet_def = p_def
@@ -884,6 +901,10 @@ class Weapon extends ModuleAbility:
 	## 竖直分量交给弹体沿剖面推进。瞄准点不可用（AI 车 / headless）回落平飞
 	## ——旧行为，AI 炮不读玩家的鼠标。
 	func _shoot(body, module, muzzle: Vector2, forward: Vector2, bdef: ModuleDef, faction: int) -> bool:
+		# 光束武器：无弹体，开火即结算（见 _fire_beam）。榴弹炮子类整段重写
+		# _shoot，不会走到这里；光束炮永远打得出去，不做空放拒绝。
+		if beam:
+			return _fire_beam(body, module, muzzle, forward)
 		var recoil := Vector2.ZERO
 		# 弹丸不能从**同一个点**出膛：弹头自己是有碰撞体的，同点生成会当场互相压住，
 		# 而弹丸的结构血量极低（霰弹丸 hp 0.25），一碰就 disabled，伤害判定直接作废。
@@ -935,6 +956,26 @@ class Weapon extends ModuleAbility:
 			# 走 add_impulse 而不是直接 apply_impulse：摩擦的低速死区在本帧稍后会写速度，
 			# 直接施加会被它吞掉（静止开火时后座完全不生效）。
 			body.add_impulse(recoil / maxf(recoil_buffer, 0.001), muzzle, "recoil_intercept")
+		return true
+
+	## hitscan 光束开火（2027-01-01 用户定音，对齐原作引擎的 laser 实现）：
+	## 无弹体、无后坐（光子不带动量）——沿炮口朝向广播一道光束请求，
+	## 结算与两层 Nature 全在 CombatService.on_beam_request（命中伤害、
+	## 地形截断都要 sim 侧上下文，武器只管"往哪打、什么参数"）。
+	## 散布沿用 spread_deg；永远打得出去（不做空放拒绝）。
+	func _fire_beam(body, module, muzzle: Vector2, forward: Vector2) -> bool:
+		if body.bus == null:
+			return false
+		var dir: Vector2 = forward.rotated(deg_to_rad(randf_range(-spread_deg, spread_deg)))
+		var specs := {
+			"damage": beam_damage,
+			"range": beam_range,
+			"width": beam_width,
+			"trail": beam_trail,
+			"color": beam_color,
+		}
+		body.bus.beam_requested.emit(muzzle, dir, specs, bullet_def,
+			AssemblyBody.iff_of(module), body.fire_ignore(module), module)
 		return true
 
 	## 并排弹丸的初始间距：取弹头多边形的外接直径 + 1px。

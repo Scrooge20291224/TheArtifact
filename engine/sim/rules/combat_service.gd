@@ -148,3 +148,68 @@ func on_bullet_request(pos, dir, speed, def, faction, ignored, v_altitude,
 		launcher = null) -> void:
 	spawn_bullet(pos, dir, speed, def, faction, ignored, v_altitude,
 		aim_z0, aim_z1, aim_dist, schedule, launcher)
+
+
+## hitscan 光束伤害束的单跳间隔：伤害 Nature 活 interval+0.01s，
+## 恰好一跳把 beam_damage 全额打进剂量（dps = damage / 本值）。
+const BEAM_INTERVAL := 0.05
+
+
+## hitscan 光束开火（2027-01-01 用户定音，对齐原作引擎的 laser 实现）：
+## 无弹体、无飞行时间——沿瞄准线即时结算，两层 Nature（与持续激光同一套
+## DamageNature 基础设施，只是生命周期由"开火标志维持"换成"一次性"）：
+##   ① 伤害层：超短命伤害束——interval 一跳把 beam_damage 全额打进剂量。
+##     剂量带**装甲遮挡**（block_scale=200：装甲 80 的板挡 0.4，穿两块厚板
+##     接近全挡）——穿透挂装甲值结算，"一杆穿一列"从遮挡模型涌现；
+##   ② 轨迹层：dps=0 的束 Nature，**固定在世界坐标**（不随炮口转），存在
+##     beam_trail 秒后自动析构。Zeus 慢充能的高亮长轨迹 / 14mm 无壳弹高射速
+##     的极短闪烁，全由 trail 时长区分。
+## 地形截断与持续激光同一判据（direct_fire_reach，D1 平飞）——黑幕阴影不截
+## 直射，阴影后的目标照常命中。伤害归属记在开火的那块模块上（source_module）。
+func on_beam_request(muzzle: Vector2, dir: Vector2, specs: Dictionary,
+		bdef, faction: int, ignored, launcher_module) -> void:
+	if lifecycle == null or host == null or not is_instance_valid(host):
+		return
+	var owner_body = null
+	if ignored is Dictionary:
+		owner_body = ignored.get("body")
+	elif ignored != null and is_instance_valid(ignored):
+		owner_body = ignored
+	var width: float = float(specs.get("width", 6.0))
+	var length: float = float(specs.get("range", 1800.0))
+	var end := muzzle + dir * length
+	# 平飞地形截断（与持续激光同一判据 D1）
+	var nature = host.get("nature") if host != null else null
+	if nature != null and owner_body != null and is_instance_valid(owner_body):
+		var reach: float = TerrainRules.direct_fire_reach(
+			nature, muzzle, dir, length,
+			TerrainRules.chassis_eye(owner_body.chassis))
+		end = muzzle + dir * reach
+	var col_arr: Array = specs.get("color", [])
+	var col := Color(1.0, 0.55, 0.2, 0.85)
+	if col_arr is Array and (col_arr as Array).size() >= 3:
+		col = Color(float(col_arr[0]), float(col_arr[1]), float(col_arr[2]),
+			float(col_arr[3]) if (col_arr as Array).size() > 3 else 0.85)
+	# ① 伤害层：一次性预算结算——dps=0 + instant_damage，第一跳打满预算
+	# 即析构（dps×dt 按 interval 累积有帧量化误差，瞬时伤害必须精确）。
+	# interval 只当"等重叠检测就绪"的延迟用。
+	var dmg: float = float(specs.get("damage", 0.0))
+	if dmg > 0.0:
+		var hit := DamageNature.beam(host, 0.0,
+			Vector2(1.0, width), lifecycle)
+		hit.set_segment(muzzle, end, width)
+		hit.interval = BEAM_INTERVAL
+		hit.lifetime = BEAM_INTERVAL * 4.0
+		hit.instant_damage = dmg
+		hit.color = col
+		hit.owner_assembly = owner_body
+		hit.source_module = launcher_module
+		# 遮挡从束起点算（沿弹道结算穿透），不用节点中点——持续激光维持旧几何
+		hit.dose_origin_is_start = true
+	# ② 轨迹层：无伤害、固定世界坐标，寿命到点自动析构
+	var trail: float = float(specs.get("trail", 0.0))
+	if trail > 0.0:
+		var tr := DamageNature.beam(host, 0.0, Vector2(1.0, width), lifecycle)
+		tr.set_segment(muzzle, end, width)
+		tr.lifetime = trail
+		tr.color = col

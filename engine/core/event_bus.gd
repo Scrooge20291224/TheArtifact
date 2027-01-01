@@ -27,6 +27,12 @@ signal assembly_spawned(assembly)
 ## 其余发射点传 null（无装定语义）。
 signal bullet_requested(pos, dir, speed, def, faction, ignored, v_altitude,
 	aim_z0, aim_z1, aim_dist, schedule, launcher)
+## hitscan 光束武器开火（2027-01-01 用户定音，对齐原作引擎的 laser 实现）：
+## 无弹体、无飞行时间——伤害由超短命的高 DoT 伤害束 Nature 即时结算，
+## 轨迹由一道固定在世界坐标（不随炮口转）的无伤害 Nature 演示。
+## specs 是武器能力打包的光束参数（damage/range/width/trail/color）；
+## launcher_module 是发射方模块（伤害归属记在枪上）。
+signal beam_requested(muzzle, dir, specs, bdef, faction, ignored, launcher_module)
 ## 富尔顿回收结算完成（`Abilities.Fulton`）：`result` 是 `FultonRules.resolve()` 的返回值。
 ## 广播而不是直接写账本，理由与 `bullet_requested` 相同——引擎不认识"舰队账本"，
 ## 归属/入库由接收方（`engine/strategy/fleet.gd`）走同一条路。
