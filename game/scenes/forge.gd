@@ -1307,6 +1307,28 @@ func _add_port(pos: Vector2) -> void:
 
 # ---------------------------------------------------------------- 锻造
 
+## 功能圆列表 → 落盘 JSON（`forge.functions[]`）。取键一律用 get——编辑旧锻件
+## 读回的圆、没改过参数的新圆都没有 params 键，直接 `f["params"]` 会 Invalid
+## access 崩掉保存（2027-01-01 用户实测踩坑）。
+func _functions_json(rot: float) -> Array:
+	var fns: Array = []
+	for f in _functions:
+		var at: Vector2 = f["at"]
+		var fn := {"type": f["type"], "at": at.rotated(rot)}
+		if f is Dictionary and String(f.get("kind", "")) == "ability":
+			fn["kind"] = "ability"
+		# 武器能力预设跟着功能圆走（2026-12-30）：build_entry 按它整组复制预设数据
+		if f is Dictionary and not String(f.get("preset", "")).is_empty():
+			fn["preset"] = String(f["preset"])
+		# 自定义参数跟着功能圆落盘（§29.27 S4）：forge.functions[].params
+		if f is Dictionary:
+			var p = f.get("params", {})
+			if p is Dictionary and not (p as Dictionary).is_empty():
+				fn["params"] = (p as Dictionary).duplicate(true)
+		fns.append(fn)
+	return fns
+
+
 func _on_forge() -> void:
 	if not _closed:
 		# 镜像环看着已经是闭合多边形：直接顺手定稿，别再报「还没闭合」（与
@@ -1345,20 +1367,7 @@ func _on_forge() -> void:
 	# 正向归一化：形状、端口、功能记录一起转（§24.2），数据里不留"方向"字段
 	var norm := ForgeRules.normalize_forward(_points, _ports, _forward_deg)
 	var rot := -deg_to_rad(_forward_deg)
-	var fns: Array = []
-	for f in _functions:
-		var at: Vector2 = f["at"]
-		var fn := {"type": f["type"], "at": at.rotated(rot)}
-		if f is Dictionary and String(f.get("kind", "")) == "ability":
-			fn["kind"] = "ability"
-		# 武器能力预设跟着功能圆走（2026-12-30）：build_entry 按它整组复制预设数据
-		if f is Dictionary and not String(f.get("preset", "")).is_empty():
-			fn["preset"] = String(f["preset"])
-		# 自定义参数跟着功能圆落盘（§29.27 S4）：forge.functions[].params
-		if f is Dictionary and f.get("params", {}) is Dictionary \
-				and not (f["params"] as Dictionary).is_empty():
-			fn["params"] = (f["params"] as Dictionary).duplicate(true)
-		fns.append(fn)
+	var fns: Array = _functions_json(rot)
 	var sym: StringName = _sym_axis
 	if not String(sym).is_empty() and not ForgeSymmetry.is_symmetric(_points, sym, 0.6):
 		_show("轮廓不是轴对称的，不能按轴对称件锻造", true)

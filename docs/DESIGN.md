@@ -6913,3 +6913,12 @@ mount 端口、连接图→断连崩解/逻辑树）；④ 独立运动与挂点
 - **验证**：探针 `selected=Buckmaster → missing=0`；`selected=空 → 缺件如实
   列出（出厂车确实引用已删模块）`。netplay_unit 15 败为清空出厂内容所致，
   stash 基线同败。
+
+#### 锻造保存崩溃修复（2027-01-01，用户实测踩坑）
+- **现象**：编辑旧锻件（步行驱动圆换底盘圆）点「锻造成型」→
+  `Invalid access to property or key 'params'`。
+- **根因**：`forge.gd` 保存序列化里 `f.get("params", {}) is Dictionary` 在键
+  不存在时也判真（get 回空 dict），接着 `f["params"]` 直接取键就崩——编辑
+  读回的圆、没改过参数的新圆都没有 params 键，全都踩得到。
+- **修复**：序列化抽成 `_functions_json(rot)`，取键一律 `get`；面板测试加
+  断言（无 params 键圆 + preset 圆 + params 圆三种混排序列化不崩、字段原样）。

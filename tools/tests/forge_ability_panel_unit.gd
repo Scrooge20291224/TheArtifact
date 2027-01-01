@@ -226,6 +226,21 @@ func _ready() -> void:
 	var ui_abs: Array = from_ui.get("sim", {}).get("abilities", [])
 	_ok(ui_abs.size() == 1 and absf(float(ui_abs[0].get("cooldown", 0.0)) - 0.66) < 0.0001,
 		"面板改参 → 锻造成型 → 能力字典参数生效")
+	# 保存序列化对「没有 params 键的圆」不崩（2027-01-01 编辑旧锻件实测踩坑）：
+	# 旧锻件读回的圆 / 没改过参的新圆都没有 params 键，直接 f["params"] 会
+	# Invalid access 崩掉整个保存。新圆带 kind/preset 一起验。
+	ui._functions = [
+		{"type": &"capture", "kind": "ability", "at": Vector2.ZERO},
+		{"type": &"weapon", "at": Vector2(5, 0), "preset": "core:abbot"},
+		{"type": &"chassis", "kind": "ability", "at": Vector2(-5, 0),
+			"params": {"grip": 600.0}},
+	]
+	var fn_rows: Array = ui._functions_json(0.0)
+	_ok(fn_rows.size() == 3
+		and not fn_rows[0].has("params") and String(fn_rows[0].get("kind", "")) == "ability"
+		and not fn_rows[1].has("params") and String(fn_rows[1].get("preset", "")) == "core:abbot"
+		and absf(float((fn_rows[2].get("params", {}) as Dictionary).get("grip", 0.0)) - 600.0) < 0.001,
+		"保存序列化：无 params 键的圆不崩、params 键圆参数原样落盘")
 	ui.queue_free()
 
 	print("[forge_ability_panel] ==== %d 通过 / %d 失败 ====" % [_pass, _fail])
