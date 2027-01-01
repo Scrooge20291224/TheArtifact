@@ -48,7 +48,6 @@ const CULL_RADIUS := 3000.0
 ## 调试开关：关掉碰撞伤害（碰撞本身仍然生效，只是不结算伤害）。
 ## 由 game.gd 的 DEBUG_MODE 在 _ready 里设置；测试期间保护无线模块这类易碎件。
 static var collision_damage_enabled := true
-const LINEAR_DRAG_K := 0.7
 const ANGULAR_GRIP_K := 0.1
 const TORQUE_DEADZONE_RATIO := 0.12
 const STEER_INPUT_EPS := 0.05
@@ -120,6 +119,8 @@ var _raw_frame: InputFrame = null
 ## INF = 没注入，实际取 get_global_mouse_position()；探针/无鼠标环境靠它注入。
 var mouse_world := Vector2.INF
 var friction_authority := 0.0
+## 等效摩擦面缓存（§29.30）：速度≈0 时方向不稳，沿用上一帧的取值
+var _face_cache := 1.0
 var angular_authority := 0.0
 ## 底盘类型：多模块时取**最差**的一档（轮式 0 最差）——过不去的短板由整车承担。
 ## 由 bake 时汇总模块定义得到，运行时只读。
@@ -455,8 +456,9 @@ var capture_anchor = null
 ## 载具级能力登记表：[{ability, module}]。推进器、被动、主动技能全部走这一条通道，
 ## 每次烘焙时按当前活跃模块重建，所以模块解除或打瘫后能力自动失效。
 var abilities: Array = []
-## 模块固有属性汇总出的基准抓地，能力乘数在此基础上叠加
-var _base_friction := 0.0
+## 自转阻尼申报的最大值（spin_grip，转向手感参数，§29.30 起平移摩擦
+## 不再由模块数据申报）
+var _spin_grip := 0.0
 ## 手刹强制漂移标志，由 Handbrake 能力每帧写入
 var force_drift := false
 ## 撞击式：相对速度低于这个值算"蹭"，只让物理弹开。真正的公式在 ImpactRules。
@@ -669,24 +671,20 @@ func _add_visual(m) -> void:
 	_baked_nodes.append(s)
 
 
+## §29.30 统一移动阻力（2027-01-02）：平移摩擦完全由底盘系数 × 正压力
+## （mass × FRICTION_G）在 `_apply_friction` 单点合成，模块 grip/fallback_grip/
+## grip_scale 数据退役出公式——摩擦不再是任何模块的可配置数值。
+## 本函数只剩自转阻尼申报（spin_grip，转向手感而非移动阻力）。
 func _rebuild_friction() -> void:
-	var auth := 0.0
-	var fallback := 0.0
+	var spin := 0.0
 	for m in modules:
 		if m.is_active():
-			# 有抓地模块时取最大抓地；一个都没有时用模块声明的兜底摩擦。
-			# 悬浮件把兜底写成 0 → 摩擦权威为 0 → 物理层整段跳过摩擦与低速死区。
-			auth = maxf(auth, m.def.grip)
-			fallback = maxf(fallback, m.def.fallback_grip)
-	# 模块固有属性先汇总成基准值
-	_base_friction = auth if auth > 0.0 else fallback
-	for m in modules:
-		if m.is_active():
-			_base_friction *= m.def.grip_scale
-	_apply_ability_friction()
+			spin = maxf(spin, m.def.spin_grip)
+	_spin_grip = spin
 
 
-## 能力对抓地的乘数每帧刷新：悬浮这类"按一下就变"的能力切换后要立刻生效。
+## 摩擦权威每帧刷新：正压力随 mass（模块被毁会变）、底盘系数随 flag 派生
+## （作动器被打掉会掉档）、能力乘数随状态（HoverToggle 按下即生效）。
 func _apply_ability_friction() -> void:
 	var scale := 1.0
 	for e in abilities:
@@ -694,16 +692,13 @@ func _apply_ability_friction() -> void:
 		if not e["module"].is_active():
 			continue
 		scale *= e["ability"].grip_multiplier(self, e["module"])
-	friction_authority = _base_friction * scale
+	# 摩擦权威 = μ₀·N 基准（底盘系数 × 等效正压力），方向性摩擦面
+	# （投影宽/√面积）在 _apply_friction 里按当前速度方向另乘。
+	friction_authority = ModuleDef.chassis_mu(chassis) * ModuleDef.FRICTION_G \
+		* maxf(mass, MASS_EPS) * scale
 	# 角摩擦同样由摩擦权威提供：转矩 = 力 × 回转半径
 	var gyration := sqrt(maxf(inertia, 0.001) / maxf(mass, MASS_EPS))
-	# 自转阻尼另走一路：悬浮的平移摩擦为 0，但仍需要一点自转阻尼，
-	# 否则转向喷口只能开环控制，永远在瞄准点两边震荡。
-	var spin_auth := 0.0
-	for m in modules:
-		if m.is_active():
-			spin_auth = maxf(spin_auth, m.def.spin_grip)
-	angular_authority = (friction_authority + spin_auth * scale) * gyration * ANGULAR_GRIP_K
+	angular_authority = (friction_authority + _spin_grip * scale) * gyration * ANGULAR_GRIP_K
 
 
 ## 统一收集能力：推进器规格也作为一种能力登记，和被动/主动技能走同一条通道。
@@ -2941,21 +2936,15 @@ func _rebuild_drift() -> void:
 
 ## 抛射体参数汇总：**is_ballistic 由发射路径打标**（§29.12，2026-12-31 用户定音
 ## ——被 spawn 出来的才是弹体，不在 bake 时从 d.ballistic 聚合），本函数只负责：
-## —— §29.9 drag 物理化（2027-01-01 阶段 6，DESIGN 29.9）——
-## 空气阻力从**形状**自然涌现：真实阻力 ∝ v²（F = COEF·形状比·v²），引擎用
-## 线性阻尼实现——返回**等效线性 damp** = COEF × 投影宽/√面积 × 速度（线性
-## damp × v = v² 阻力）。以 dir 为视线看多边形：长边朝前飞阻力小、翻滚横过来
-## 阻力暴增——失稳减速是涌现行为，白赚。低速自保护（v² 在低速时几乎为零）
-## 让弹（900 速）与车（300 速）共用一个系数天然可行。`air_drag` 字段退役
-## （数据不再读），本方法取而代之。
-## 聚合口径（2027-01-01 用户实测纠偏：长串 vs 宽排读数一样，逐模块取最大
-## 根本不随摆放变）：**整装配体**投影宽 ÷ √总面积——所有活模块的多边形经
-## local_xform 摆进装配体坐标系，取整体在垂直于 dir 轴上的投影宽度；面积取
-## 活模块面积之和。同样的装甲，码成沿速度的长条阻力小、摊成宽排阻力大，
-## 排布本身参与物理。曲射弹保持真空（返回 0）——闭式射程解依赖真空弹道。
-func shape_drag(dir: Vector2, speed: float) -> float:
-	if is_lob or modules.is_empty():
-		return 0.0
+## —— §29.30 统一移动阻力（2027-01-02 用户定案）——
+## 等效摩擦面：以 dir 为滑动方向，**整装配体**在垂直轴上的投影宽 ÷ √总面积。
+## 车朝前滑摩擦面窄、横着滑摩擦面宽——被撞横移后阻力暴增、自己刹住是涌现
+## 行为；弹体尖细（投影窄）天然摩擦面小，与真子弹一致。
+## 聚合口径（§29.9 既有定案延续）：所有活模块的多边形经 local_xform 摆进
+## 装配体坐标系整体投影，不是逐模块取最大。
+func slide_face(dir: Vector2) -> float:
+	if modules.is_empty():
+		return 1.0
 	var nd := dir.normalized() if dir.length_squared() > 0.0001 else Vector2.RIGHT
 	var n := nd.rotated(PI * 0.5)
 	var lo := INF
@@ -2973,10 +2962,9 @@ func shape_drag(dir: Vector2, speed: float) -> float:
 			lo = minf(lo, d)
 			hi = maxf(hi, d)
 	if not any or area <= 0.0:
-		return 0.0
+		return 1.0
 	var width := hi - lo
-	var ratio := 1.0 if width <= 0.0 else width / sqrt(area)
-	return ModuleDef.SHAPE_DRAG_COEF * ratio * maxf(speed, 0.0)
+	return 1.0 if width <= 0.0 else width / sqrt(area)
 
 
 ## ① 从弹种定义聚合碎片的物理性质（寿命/EMP/涂装/曲射）——
@@ -3024,14 +3012,9 @@ func _rebuild_projectile() -> void:
 			break
 	if not live:
 		is_ballistic = false
-	# 抛射体的线性阻尼改由 **形状阻力** 每帧供给（§29.9 阶段 6，2027-01-01）：
-	# 不再读弹种 air_drag 字段（已退役），初值按正向飞行取一次，step_physics
-	# 每帧按当前速度方向重算。曲射弹保持真空抛体——闭式射程解与预览线依赖
-	# 真空弹道，不进这一条。
+	# §29.30 统一移动阻力：弹体的减速也走 _apply_friction（库仑口径，
+	# μ = 第五档底盘系数 × 尖细摩擦面），linear_damp 恒 0 不再另立空气阻力。
 	if is_ballistic:
-		linear_damp_mode = RigidBody2D.DAMP_MODE_REPLACE
-		linear_damp = 0.0 if (is_lob or has_lob_def) \
-			else shape_drag(Vector2.RIGHT, linear_velocity.length())
 		# 连续碰撞：拦截弹 1500 对炮弹 820，闭合速度 2300 px/s；
 		# 60Hz 物理帧走 38px，比两个形状半径之和还大，不开 CCD 会互相穿过去。
 		continuous_cd = RigidBody2D.CCD_MODE_CAST_SHAPE
@@ -3695,24 +3678,8 @@ func step_physics(delta: float) -> void:
 	if modules.is_empty():
 		return
 	var _pt := Time.get_ticks_usec()
-	# §29.9 drag 物理化：每帧按当前速度方向重算形状阻力写进 linear_damp——
-	# 长边朝前阻力小、翻滚横过来暴增（方向差是涌现的）。Godot 引擎路径与
-	# 手动积分路径（peek_next_frame 同式）都吃这同一个值。速度太低方向不稳
-	# 时保持上一帧值（速度≈0 衰减无效果，值是多少都不动弹）；曲射弹恒真空。
-	if is_lob or has_lob_def:
-		# 曲射弹/曲射弹种翻直射（退化直射）：真空抛体——闭式剖面解按恒速推进，
-		# 阻力会让剖面在渐近线内永远走不完（intercept 退化直射锚实证）。
-		linear_damp_mode = RigidBody2D.DAMP_MODE_REPLACE
-		linear_damp = 0.0
-	elif linear_velocity.length_squared() > 1.0:
-		linear_damp_mode = RigidBody2D.DAMP_MODE_REPLACE
-		var sd := shape_drag(linear_velocity.normalized(),
-			linear_velocity.length())
-		# 低速基底只归弹体：v² 低速自保护会让直射弹在零伤线附近"永远差一点"，
-		# 无害析构永不触发；载具本来就在低速区工作，不吃基底。
-		if is_ballistic:
-			sd = maxf(sd, ModuleDef.SHAPE_DRAG_FLOOR)
-		linear_damp = sd
+	# §29.30 统一移动阻力：形状阻力（linear_damp）退役，弹与车的减速统一
+	# 走 _apply_friction 的库仑口径——摩擦面按滑动方向每帧取（见 _apply_friction）。
 	_tick_birth_exceptions()
 	# 干扰条回落：只有真被打过的模块才走这段，正常模块零开销
 	for m in modules:
@@ -4128,14 +4095,17 @@ func _apply_thrust(raw: InputFrame) -> void:
 		apply_torque(-cancel)
 
 
+## §29.30 统一移动阻力（2027-01-02 用户定案）——**全装配体唯一的移动阻力**。
+## 库仑滑动摩擦：F = μ · N，N = mass × FRICTION_G（正压力 ∝ 重量），
+## μ = 底盘系数 × 等效摩擦面（投影宽/√面积，按当前速度方向每帧取）。
+## 五档底盘系数见 ModuleDef.chassis_mu：机甲 > 履带 > 轮式 > 悬浮 >
+## 空串（无接地结构 = 弹体，比悬浮还小）。弹体不再有任何特例路径：
+## 尖细形状 + 极低质量让摩擦力天然趋近零，与真子弹一致。
+## terrain / 漂移 / 矮障碍 / 坡度 / 下坡 / 支撑面下限是**环境修正乘数**，
+## 不是第二套阻力。粘性阻力项（mass·K·v）已并入库仑——一个机制，一个实现点。
 func _apply_friction(delta: float, terrain: float, steer: float) -> void:
-	# 抛射体不吃抓地摩擦：它靠初速飞，减速只来自空气阻力（air_drag）与碰撞；
-	# 速度跌破 ImpactRules.MIN_SPEED 零伤线由引擎无害析构（step_physics）。
-	if is_ballistic:
-		return
-	# 摩擦权威为 0（悬浮件）：不施加摩擦与反作用。
-	# 但「不按就停」这条仍要生效——否则低速归零整段被跳过，
-	# 任何微小残余速度都抹不掉，车会一直自己往前漂。
+	# 摩擦权威为 0：不施加摩擦与反作用。但「不按就停」这条仍要生效——
+	# 否则低速归零整段被跳过，任何微小残余速度都抹不掉，车会一直自己往前漂。
 	if friction_authority <= 0.0:
 		var b2: Vector2 = support.velocity_at_world(_support_point) if (support != null and is_instance_valid(support)) else Vector2.ZERO
 		var bw2: float = support.angular_velocity if (support != null and is_instance_valid(support)) else 0.0
@@ -4165,14 +4135,18 @@ func _apply_friction(delta: float, terrain: float, steer: float) -> void:
 	var surf := 1.0
 	if _support_grip > 0.0 and friction_authority > 0.0:
 		surf = maxf(1.0, _support_grip / friction_authority)
-	var mu := friction_authority * terrain * scale * surf
+	# 等效摩擦面按**当前滑动方向**取：车头朝前滑面窄、横移面宽。
+	# 速度≈0 时方向不稳，沿用上一帧的缓存值（衰减无效果，值是多少都不动弹）。
+	if speed > 1.0:
+		_face_cache = slide_face(v / speed)
+	var mu := friction_authority * _face_cache * terrain * scale * surf
 	# 甲板受到的切向力 = -(车受到的切向合力)：蹬地给 -F，摩擦反作用给 -f_car。
 	# 稳态时两者相加归零（车匀速、整体无净外力，甲板不该继续加速），
 	# 加速段与"被外力推动"的情况下不为零，甲板就跟着走。
 	var recoil: bool = on_deck
 	if speed > 0.0001:
-		# 库仑型恒定阻力 + 少量粘性；钳到"本帧最多把速度刹到 0"，不允许反向。
-		var mag := mu + mass * LINEAR_DRAG_K * speed
+		# 库仑型恒定阻力：钳到"本帧最多把速度刹到 0"，不允许反向。
+		var mag := mu
 		mag = minf(mag, mass * speed / delta)
 		var f := -v / speed * mag
 		apply_central_force(f)

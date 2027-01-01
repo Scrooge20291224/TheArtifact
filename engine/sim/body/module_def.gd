@@ -223,19 +223,14 @@ var projectile_lifetime: float: get = _get_projectile_lifetime, set = _set_proje
 ## 旧测试/旧数据平滑迁移，新内容不要再写。
 var air_drag := 0.0
 
-## —— §29.9 drag 物理化（2027-01-01 阶段 6）——
-## 基础阻力系数（v² 口径）：真实空气阻力 ∝ v²（F = k·形状比·v²）。引擎用线性
-## 阻尼实现，等效线性 damp = COEF × 形状比 × 速度（线性 damp × v = v² 阻力）。
-## 校准锚 = 弹种旧 air_drag 语义：8×8 方弹（形状比 1.0）820 速 → damp 0.90
-## （旧 bullet 0.9）；车 300 速 → damp 0.27，减速度 ~80 px/s²——低速自保护
-## 让弹（900 速）与车（300 速）共用一个系数天然可行，v² 是物理本相。
-const SHAPE_DRAG_COEF := 0.0011
-
-## 低速基底阻尼（1/s，线性项）：v² 在低速时几乎为零——直射弹衰减到零伤线
-## 附近会"永远差一点"，无害析构（速度 < MIN_SPEED 即析构）永不触发，弹要飞
-## 到场界 CULL 才消失。基底项代表低速残余（侧风/湍流/滚阻），高速段被 v² 项
-## 完全淹没（820 速时基底减速度 25 vs v² 项 630），只在低速段接管收尾。
-const SHAPE_DRAG_FLOOR := 0.5
+## —— §29.30 统一移动阻力（2027-01-02 用户定案）——
+## 空气阻力与地面摩擦合并为**一个**库仑滑动摩擦：F = μ·N，N = mass·FRICTION_G
+## （正压力），μ = 底盘系数 × 等效摩擦面（投影宽/√面积）。弹体不再是特例：
+## 它的 flag 就是空串 = 无接地结构 = 第五档，比悬浮还小；尖细形状（摩擦面小）
+## 与极低质量（正压力小）让弹的摩擦力天然趋近于零——和真子弹一样。
+## 旧的 v² 空气阻力（SHAPE_DRAG_COEF/FLOOR）随特例一并退役。
+const SHAPE_DRAG_COEF := 0.0011  # 已退役：仅供旧测试兼容期引用
+const SHAPE_DRAG_FLOOR := 0.5    # 已退役：仅供旧测试兼容期引用
 
 ## 多边形面积（鞋带公式，取绝对值）。
 func polygon_area() -> float:
@@ -288,14 +283,14 @@ func frontal_width(dir: Vector2) -> float:
 
 
 ## 该模块作为弹种飞行（朝 +X，局部正向）时的**等效线性阻尼**（1/s）：
-## v² 阻力在 speed 处的线性化（damp·v = v² 阻力），叠加低速基底项。
-## fly_time 闭式解按这个近似取值（弹减速下真实值逐帧变低，预估偏保守）。
+## §29.30 统一阻力下弹体走恒减速库仑口径（a = μ·FRICTION_G·形状比，与速度
+## 无关），这里把它线性化为 damp = a/velocity 供闭式解沿用（damp·v = a）。
 ## `def` 为 null 视为无阻力。
 static func air_drag_of(def: ModuleDef, speed: float) -> float:
 	if def == null:
 		return 0.0
-	return maxf(SHAPE_DRAG_COEF * def.shape_ratio(Vector2.RIGHT) * maxf(speed, 0.0),
-		SHAPE_DRAG_FLOOR)
+	return chassis_mu(CHASSIS_NONE) * FRICTION_G * def.shape_ratio(Vector2.RIGHT) \
+		/ maxf(speed, 1.0)
 ## 榴弹：抛射体带一个连续高度 altitude，每帧按 gravity 积分。
 ## 高度只参与"越墙 / 进空中层 / 落地引爆"的判定，不进 2D 刚体物理。
 var grenade: bool: get = _get_grenade, set = _set_grenade
@@ -366,6 +361,33 @@ static func chassis_name(c: StringName) -> String:
 		CHASSIS_HOVER:
 			return "悬浮（1.0）"
 	return "无底盘（1.0）"
+
+
+## —— §29.30 统一移动阻力（2027-01-02 用户定案）——
+## 底盘摩擦系数（第五张底盘表）：**接地方式决定摩擦系数**，与正压力
+## （FRICTION_G × mass）和等效摩擦面（投影宽/√面积）在同一个公式里合成。
+## 排序 = 用户定案：机甲蹬地抓地最强 > 履带 > 轮式（滚动）> 悬浮（几乎
+## 不接地）> 空串 = 无接地结构（弹体/纯喷气散件，第五档比悬浮还小）。
+## 弹体尖细（摩擦面小）+ 质量极低（正压力小）→ 摩擦力天然趋近零，
+## 与真子弹一致——不再需要 grip_scale=0 之类的数据特例。
+static func chassis_mu(c: StringName) -> float:
+	match c:
+		CHASSIS_WALKER:
+			return 1.4
+		CHASSIS_TRACK:
+			return 1.0
+		CHASSIS_WHEEL:
+			return 0.7
+		CHASSIS_HOVER:
+			return 0.15
+	return 0.02
+
+
+## 等效正压力系数（N per unit mass）：F = μ · mass · FRICTION_G。
+## 标定锚：锻造执行器圆的匀速推力（640 N @ 320×2）必须推得动 mass≈5、
+## face≈1.2 的步行机甲（1.4×1.2×5×70 ≈ 588 N < 640 N），脉冲 2.4× 负责
+## 起步爆发——步行机甲"脉冲蹬地起步"的手感由此涌现。
+const FRICTION_G := 70.0
 
 
 static func make_rect(w: float, h: float) -> PackedVector2Array:

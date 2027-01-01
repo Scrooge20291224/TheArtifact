@@ -49,8 +49,6 @@ class Thruster extends ModuleAbility:
 	var trough := 0.35
 	## 只脉冲这些通道；转向用的差速通道保持平滑
 	const PULSED_CHANNELS: Array = [ModuleDef.CH_FORWARD, ModuleDef.CH_STRAFE]
-	## 悬浮执行器对整车摩擦的乘数（减摩擦 → 转向快）。没有喷口的风扇不吹风，不参与。
-	const HOVER_FRICTION_SCALE := 0.35
 	## 轮式执行器内建的漂移档（§29.28）：速度超限+侧滑角超限自动进漂移。
 	## 数值取自轮式载具的实测手感（demo 轮式车手刹参数）。
 	const WHEEL_DRIFT_TRIGGER := 380.0
@@ -83,24 +81,18 @@ class Thruster extends ModuleAbility:
 		var phase: float = float(module.get_state(&"gait_phase", 0.0)) if module != null else 0.0
 		return lerpf(peak, trough, phase)
 
-	func grip_multiplier(_body, _module) -> float:
-		if act_type == &"hover" and not specs.is_empty():
-			return HOVER_FRICTION_SCALE
-		return 1.0
 
-
-## 底盘抓地（§29.27 S3）：抓地/兜底/自转阻尼/转向增益是底盘能力的参数；
+## 底盘抓地（§29.27 S3）：转向增益/自转阻尼/支撑面下限是底盘能力的参数；
 ## ModuleDef 上的同名字段是透明代理，读写都落到这里，读取点零改动。
-## §29.28 起本能力不再申报底盘类型——类型归执行器（Thruster.act_type），
-## 底盘 flag 由装配体按执行器判决，不再是任何模块的参数。
+## §29.30 统一移动阻力（2027-01-02）：平移摩擦完全由引擎单点公式决定
+## （μ = 底盘系数 × 摩擦面，F = μ·mass·FRICTION_G），grip/fallback_grip/
+## grip_scale 三个平移摩擦参数**退役出公式**（成员保留兼容旧数据读取，
+## 参数表摘除 = 锻造面板与 JSON 校验不再接受）。
 class Chassis extends ModuleAbility:
 	func param_meta() -> Dictionary:
 		return {
-			"grip": {"label": "抓地力", "min": 0.0, "max": 20000.0},
-			"fallback_grip": {"label": "兜底摩擦", "min": 0.0, "max": 20000.0},
 			"spin_grip": {"label": "自转阻尼", "min": 0.0, "max": 20000.0},
 			"surface_grip": {"label": "支撑面摩擦下限", "min": 0.0, "max": 20000.0},
-			"grip_scale": {"label": "抓地乘数", "min": 0.0, "max": 10.0},
 			"steer_gain": {"label": "转向增益", "min": 0.0, "max": 10.0},
 		}
 

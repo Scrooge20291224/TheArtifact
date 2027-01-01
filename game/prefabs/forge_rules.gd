@@ -663,9 +663,9 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 			abilities.append(act)
 		has_actuator = true
 	if int(count.get(&"chassis", 0)) > 0:
-		# 抓地圆（§29.28 改版）：底盘类型退役进执行器（act_type），
-		# 本圆只管摩擦手感——抓地值给一个中等偏上的数（数值一本在这里）
-		sim["grip"] = 500.0
+		# 抓地圆（§29.28 改版）：底盘类型退役进执行器（act_type）；
+		# §29.30 统一移动阻力：平移摩擦由引擎单点公式决定（底盘系数×重量×
+		# 摩擦面），本圆只管转向/支撑面手感参数（steer_gain 等）
 		for k in sanitize_params(&"chassis", _fn_params(functions, &"chassis")):
 			sim[k] = _fn_params(functions, &"chassis")[k]
 

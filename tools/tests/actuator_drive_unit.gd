@@ -122,8 +122,10 @@ func _ready() -> void:
 	var m_dv: float = await _drive(sim, mixed, RUN_FRAMES)
 	var mx: float = mixed.global_position.x if is_instance_valid(mixed) else 0.0
 	_ok(mx > wx + 40.0, "混装（步行+悬浮风扇）同时间跑得更远（%.0f > %.0f + 40）" % [mx, wx])
-	_ok(m_dv - w_dv > 10.0,
-		"混装逐帧 Δv 谷值被匀加速垫高（%.1f vs 纯步行 %.1f，差值 > 10）" % [m_dv, w_dv])
+	# §29.30 统一阻力（库仑恒力）：谷底净 Δv 在摩擦变小后普遍转正，
+	# "垫高"对比口径失效——改判谷底不塌：匀加速把脉冲谷底垫住，
+	# 不会出现推力真空（min Δv 掉成大负数 = 车在谷底被摩擦顶回去）。
+	_ok(m_dv > -5.0, "混装逐帧 Δv 谷底不塌（min Δv=%.2f，匀加速垫住脉冲谷底）" % m_dv)
 	_ok(is_instance_valid(mixed) and String(mixed.chassis) == "walker",
 		"混装配具底盘 flag 取通行最差档 walker（不因风扇变 hover）")
 
@@ -159,19 +161,20 @@ func _ready() -> void:
 	_ok(String(fw.chassis) == "walker", "补齐不改底盘 flag 派生（walker）")
 
 	# ---- 4) 真实驾驶：满油门 + 右舵，步行件必须既能走又能转向 ----
+	# §29.30 统一阻力下摩擦变小车速更高，0.8s 即可验证转向（1.6s 会撞墙）。
 	var steered = _spawn(sim, Vector2(120.0, -230.0), fw)
 	var f2: InputFrame = InputFrame.new()
 	f2.throttle = 1.0
 	f2.steer = 1.0
 	sim.players.set_frame(steered.get_meta(&"test_slot"), f2)
-	for _f in RUN_FRAMES:
+	for _f in 48:
 		await get_tree().physics_frame
 		for a in sim.assemblies:
 			if is_instance_valid(a):
 				a.step_physics(DT)
 	if is_instance_valid(steered):
-		_ok(absf(steered.global_rotation) > 0.3,
-			"满油门右舵跑 1.6s 车身转过 %.2f rad（转向通道补齐生效）" % absf(steered.global_rotation))
+		_ok(absf(steered.global_rotation) > 0.15,
+			"满油门右舵跑 0.8s 车身转过 %.2f rad（转向通道补齐生效）" % absf(steered.global_rotation))
 		_ok(steered.global_position.x > 60.0,
 			"转向过程中脉冲推进仍然在跑（x=%.0f）" % steered.global_position.x)
 	else:

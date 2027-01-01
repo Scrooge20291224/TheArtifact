@@ -45,16 +45,19 @@ func _ready() -> void:
 	# 曾返回异常大值，会让榴弹首帧 altitude 直接击穿地面引爆
 	var dt := 1.0 / 60.0
 
-	# 0) 数据口径：直射弹有阻力无寿命，榴弹真空（§29.9 阶段 6：阻力从形状
-	#    涌现——def 数值口径换 shape_ratio × 基础系数；榴弹真空靠 is_lob
-	#    引擎强制，不靠数值为 0，spawn 出来的弹体 damp 必须是 0）
+	# 0) 数据口径（§29.30 统一移动阻力）：弹体减速走库仑摩擦（μ = 第五档底盘
+	#    系数），不再配寿命；榴弹真空性由 is_lob 在弹体上强制
 	_ok(ModuleDef.air_drag_of(shell, 1000.0) > 0.0 and shell.projectile_lifetime == 0.0,
-		"直射弹：形状阻力生效（820 速等效 damp %.2f/s）、不再配寿命"
-			% ModuleDef.air_drag_of(shell, 820.0))
+		"直射弹：统一阻力口径下仍有微弱减速（1000 速等效 damp %.4f/s）、不再配寿命"
+			% ModuleDef.air_drag_of(shell, 1000.0))
 	_ok(grenade.grenade == true,
 		"榴弹：曲射弹种（真空性由 is_lob 在弹体上强制，见下；6s 为兜底引信非寿命语义）")
 
-	# 1) 阻力生效：0.5s 后速度应落在 v0·e^(−damp·t) 附近
+	# 1) §29.30 用户定案验收：弹体尖细（摩擦面小）+ 质量低（正压力小）
+	#    → 摩擦力极小，和实际的子弹一样——0.5s 内速度几乎不衰减。
+	#    闭式期望：恒减速 a = μ·FRICTION_G·face（μ 取第五档空串系数）。
+	var a_exp: float = ModuleDef.chassis_mu(ModuleDef.CHASSIS_NONE) \
+		* ModuleDef.FRICTION_G * shell.shape_ratio(Vector2.RIGHT)
 	sim.combat.spawn_bullet(Vector2(-500.0, 0.0), Vector2.RIGHT, 1000.0,
 		shell, TypesScript.Faction.PLAYER)
 	var b = sim.assemblies.back()
@@ -64,23 +67,11 @@ func _ready() -> void:
 		if is_instance_valid(b):
 			b.step_physics(dt)
 	var v1: float = b.linear_velocity.length() if is_instance_valid(b) else 0.0
-	_ok(is_instance_valid(b) and v1 < v0 * 0.8,
-		"直射弹吃空气阻力（%.0f → %.0f px/s，0.5s）" % [v0, v1])
-	# v² 衰减模型（§29.9）：damp(速度) = max(COEF·形状比·v, 低速基底)——变速
-	# 过程，固定指数带不成立。期望值用**与引擎同一离散式**数值积分（每步 damp
-	# 按当前速度取），0.4~0.6s 容差带判（headless 步进有抖动）。
-	# COEF·形状比 由等效式反推：air_drag_of(1000) = max(COEF·w·1000, FLOOR)
-	# → COEF·w = air_drag_of(1000)/1000（1000 速下 v² 项远大于基底）。
-	var cw: float = ModuleDef.air_drag_of(shell, 1000.0) / 1000.0
-	var v_exp := v0
-	for i in 24:
-		v_exp *= maxf(0.0, 1.0 - maxf(cw * v_exp, ModuleDef.SHAPE_DRAG_FLOOR) * (1.0 / 60.0))
-	var v_exp_hi := v_exp
-	for i in 6:
-		v_exp_hi *= maxf(0.0, 1.0 - maxf(cw * v_exp_hi, ModuleDef.SHAPE_DRAG_FLOOR) * (1.0 / 60.0))
-	_ok(is_instance_valid(b) and v1 > v_exp_hi * 0.97 and v1 < v_exp * 1.03,
-		"衰减速率符合 v² 形状阻力（0.5s 期望 %.0f / 0.4s 期望 %.0f，实测 %.0f）"
-			% [v_exp_hi, v_exp, v1])
+	_ok(is_instance_valid(b) and v1 > v0 * 0.99,
+		"弹体摩擦极小（%.0f → %.0f px/s，0.5s 衰减 <1%%，与真子弹一致）" % [v0, v1])
+	var v_exp := v0 - a_exp * 0.5
+	_ok(is_instance_valid(b) and absf(v1 - v_exp) < maxf(2.0, v0 * 0.01),
+		"衰减符合恒减速闭式期望（a=%.2f/s²，期望 %.1f 实测 %.1f）" % [a_exp, v_exp, v1])
 
 	# 2) 榴弹真空：2D 平面速度全程恒定（y=450 航道在 dock_demo 全程无障碍，
 	#    别用 y=300——那里有墙 [−30,280,360×40]，榴弹会撞墙引爆）
@@ -108,18 +99,20 @@ func _ready() -> void:
 		print("[projectile_life] 榴弹死亡诊断: pos=%s alt=%.1f |v|=%.1f" % [
 			str(death[0]), death[1], death[2]])
 
-	# 3) 无害析构：速度跌破零伤线的当帧消失
+	# 3) 零伤线口径（§29.30）：弹体摩擦极小，速度不再**自然衰减**到零伤线
+	#    （旧 FLOOR 基底的收尾职责已由寿命/撞地/拦截接管）；零伤线只拦
+	#    「出生就慢」的弹（见 4）与被撞判定。低速直射弹照常飞。
 	sim.combat.spawn_bullet(Vector2(-500.0, -300.0), Vector2.RIGHT,
 		ImpactRules.MIN_SPEED + 2.0, shell, TypesScript.Faction.PLAYER)
 	var slow = sim.assemblies.back()
 	var frames := 0
-	while is_instance_valid(slow) and frames < 120:
+	while is_instance_valid(slow) and frames < 30:
 		await get_tree().physics_frame
 		if is_instance_valid(slow):
 			slow.step_physics(dt)
 		frames += 1
-	_ok(not is_instance_valid(slow) and frames <= 30,
-		"速度跌破零伤线（%.0f）即被无害析构（%d 帧内）" % [ImpactRules.MIN_SPEED, frames])
+	_ok(is_instance_valid(slow),
+		"零伤线以上的低速弹不再自然衰减析构（摩擦极小，%d 帧存活）" % frames)
 
 	# 4) 出生就在零伤线以下：第一次结算即析构
 	sim.combat.spawn_bullet(Vector2(-500.0, -500.0), Vector2.RIGHT,
@@ -201,18 +194,17 @@ func _ready() -> void:
 		if is_instance_valid(kb):
 			kb.step_physics(dt)
 		kf += 1
-	# 形状阻力 1.14/s 下覆盖 600px 约 0.9~1.1s（54~66 帧），留余量判 80
+	# 统一阻力下弹几乎匀速，600px 约 0.6s（36 帧），留余量判 80
 	_ok(not is_instance_valid(kb) and kf <= 80,
 		"动能弹（无爆炸战斗部）撞地析构（%d 帧内）" % kf)
 	_ok(kd[1] <= 1.0 and absf(kd[0].x - 100.0) < 40.0,
 		"析构点落在剖面终点地表（x=%.0f alt=%.1f，理论 x=100）" % [kd[0].x, kd[1]])
 
-	# 9) 装配体级形状阻力（2027-01-01 用户实测纠偏）：聚合口径是**整装配体**
-	#    投影宽 ÷ √总面积，不是逐模块取最大——同样的 6 块首上装甲
-	#    （core:glacis，多边形 [(-6,-13),(4,-8),(4,8),(-6,13)]，面积 210），
-	#    沿速度码成长条（y 向投影 26）阻力小，摊成宽排（y 向投影 156）阻力大。
-	#    旧实现按单块形状比取最大（26/√210≈1.79 恒定），摆放怎么排都不变——
-	#    正是用户报的"两者都在 0.3 左右"。
+	# 9) 装配体级等效摩擦面（§29.30）：聚合口径是**整装配体**投影宽 ÷ √总面积，
+	#    不是逐模块取最大——同样的 6 块首上装甲（core:glacis，
+	#    多边形 [(-6,-13),(4,-8),(4,8),(-6,13)]，面积 210），沿滑动方向码成长条
+	#    （y 向投影 26）摩擦面小，摊成宽排（y 向投影 156）摩擦面大——横移失稳
+	#    后阻力暴增、自己刹住是涌现行为。
 	var glacis = ModuleDefsScript.get_module(&"core:glacis")
 	_ok(glacis != null, "首上装甲 core:glacis 取得到")
 	if glacis != null:
@@ -223,18 +215,17 @@ func _ready() -> void:
 			stack_specs.append({"def": glacis, "xform": Transform2D(0.0, Vector2(0.0, float(i) * 26.0))})
 		var row_body = sim.combat.bake.spawn_component(row_specs)
 		var stack_body = sim.combat.bake.spawn_component(stack_specs)
-		var TEST_SPEED := 300.0
-		var damp_row: float = row_body.shape_drag(Vector2.RIGHT, TEST_SPEED)
-		var damp_stack: float = stack_body.shape_drag(Vector2.RIGHT, TEST_SPEED)
+		var face_row: float = row_body.slide_face(Vector2.RIGHT)
+		var face_stack: float = stack_body.slide_face(Vector2.RIGHT)
 		# 闭式期望：长条 y 投影 26、宽排 y 投影 156，总面积 6×210=1260
-		var exp_row: float = ModuleDef.SHAPE_DRAG_COEF * (26.0 / sqrt(1260.0)) * TEST_SPEED
-		var exp_stack: float = ModuleDef.SHAPE_DRAG_COEF * (156.0 / sqrt(1260.0)) * TEST_SPEED
-		_ok(damp_stack > damp_row * 4.0,
-			"同料 6 块装甲：宽排阻力显著高于长条（%.2f/s vs %.2f/s）" % [damp_stack, damp_row])
-		_ok(absf(damp_row - exp_row) < exp_row * 0.02,
-			"长条阻力符合整装闭式期望（实测 %.3f vs 期望 %.3f）" % [damp_row, exp_row])
-		_ok(absf(damp_stack - exp_stack) < exp_stack * 0.02,
-			"宽排阻力符合整装闭式期望（实测 %.3f vs 期望 %.3f）" % [damp_stack, exp_stack])
+		var exp_row: float = 26.0 / sqrt(1260.0)
+		var exp_stack: float = 156.0 / sqrt(1260.0)
+		_ok(face_stack > face_row * 4.0,
+			"同料 6 块装甲：宽排摩擦面显著高于长条（%.2f vs %.2f）" % [face_stack, face_row])
+		_ok(absf(face_row - exp_row) < exp_row * 0.02,
+			"长条摩擦面符合整装闭式期望（实测 %.3f vs 期望 %.3f）" % [face_row, exp_row])
+		_ok(absf(face_stack - exp_stack) < exp_stack * 0.02,
+			"宽排摩擦面符合整装闭式期望（实测 %.3f vs 期望 %.3f）" % [face_stack, exp_stack])
 
 	print("[projectile_life] 通过 %d · 失败 %d" % [_pass, _fail])
 	ContentResolverScript.set_level_file("")

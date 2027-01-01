@@ -117,21 +117,22 @@ func _ready() -> void:
 		_pass += 1
 		print("SKIP  hull_hover（出厂件已清空，跳过）")
 
-	# ---- 4) 面板契约 ----
+	# ---- 4) 面板契约（§29.30：平移摩擦三参数退役，抓地只剩转向/支撑面手感）----
 	var c_schema := ModuleDefsScript.ability_param_schema(&"chassis")
 	var t_schema := ModuleDefsScript.ability_param_schema(&"thruster")
 	var h_schema := ModuleDefsScript.ability_param_schema(&"handbrake")
-	var c_keys := ["grip", "fallback_grip", "spin_grip",
-		"surface_grip", "grip_scale", "steer_gain"]
+	var c_keys := ["spin_grip", "surface_grip", "steer_gain"]
 	var c_ok := true
 	for k in c_keys:
 		if not c_schema.has(k):
 			c_ok = false
 	_ok(c_ok and not c_schema.has("chassis")
+		and not c_schema.has("grip") and not c_schema.has("fallback_grip")
+		and not c_schema.has("grip_scale")
 		and t_schema.has("specs") and t_schema.has("act_type")
 		and t_schema.has("period") and t_schema.has("peak") and t_schema.has("trough")
 		and h_schema.has("drift_trigger"),
-		"锻造面板 schema：chassis 6 项（类型已退役）+ thruster 执行器 5 参数齐备")
+		"锻造面板 schema：chassis 3 项（平移摩擦退役）+ thruster 执行器 5 参数齐备")
 
 	# ---- 5) 执行器判决（§29.28）----
 	var mix := ModuleDefScript.new()
@@ -157,10 +158,17 @@ func _ready() -> void:
 	_ok(absf(h.thrust_multiplier(null, null, hspec) - 1.0) < 0.001
 		and absf(w.thrust_multiplier(null, null, hspec) - 1.0) < 0.001,
 		"悬浮匀加速不受脉冲；步行也不脉冲别人的喷口（谷值叠加不归零的前提）")
-	_ok(absf(h.grip_multiplier(null, null) - AbilitiesScript.Thruster.HOVER_FRICTION_SCALE) < 0.001,
-		"悬浮执行器内建减摩擦乘数（转向快）")
-	_ok(absf(w.grip_multiplier(null, null) - 1.0) < 0.001,
-		"步行/喷气执行器不动摩擦")
+	# §29.30：悬浮执行器的减摩擦特例退役——摩擦由底盘系数表统一决定，
+	# 五档排序 = 用户定案：机甲 > 履带 > 轮式 > 悬浮 > 弹体（空串，最小）。
+	_ok(ModuleDefScript.chassis_mu(&"walker") > ModuleDefScript.chassis_mu(&"track")
+		and ModuleDefScript.chassis_mu(&"track") > ModuleDefScript.chassis_mu(&"wheel")
+		and ModuleDefScript.chassis_mu(&"wheel") > ModuleDefScript.chassis_mu(&"hover")
+		and ModuleDefScript.chassis_mu(ModuleDefScript.CHASSIS_NONE)
+			< ModuleDefScript.chassis_mu(&"hover"),
+		"五档摩擦系数排序：机甲 > 履带 > 轮式 > 悬浮 > 弹体（空串第五档）")
+	_ok(absf(h.grip_multiplier(null, null) - 1.0) < 0.001
+		and absf(w.grip_multiplier(null, null) - 1.0) < 0.001,
+		"执行器不再自带摩擦乘数（悬浮滑行度由底盘 flag 的 hover 档统一）")
 
 	# ---- 6) 旧数据迁移（flatten 一站，§29.28）----
 	var legacy := ModuleDefsScript.flatten({
