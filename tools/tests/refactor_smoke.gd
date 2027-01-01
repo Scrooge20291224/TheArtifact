@@ -364,8 +364,8 @@ func _t_wireless() -> void:
 			if e["ability"] is AbilitiesScript.Wireless:
 				found = e["ability"]
 		_ok(found != null, "D1 无线模块挂 Wireless 能力")
-		_ok(wl_def.bank_size > 0, "D2 bank_size=%d > 0（S8 归能力属性前的锚）"
-			% wl_def.bank_size)
+		_ok(found.bank_size > 0, "D2 Wireless.bank_size=%d > 0（§29.27 S2 参数归能力）"
+			% found.bank_size)
 		wl.free()
 
 

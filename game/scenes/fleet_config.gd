@@ -1166,7 +1166,7 @@ func _side_text(i: int) -> String:
 	for m in parts[i]:
 		if m.def.is_core and m.state != Types.State.DESTROYED:
 			core += 1
-		if m.def.bank_size > 0 and m.is_live():
+		if ModuleAbility.param_value(m.def, "bank_size") > 0 and m.is_live():
 			wireless += 1
 	if core > 0:
 		return "能单独出击"

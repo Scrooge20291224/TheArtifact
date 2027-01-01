@@ -720,10 +720,12 @@ static func missile_launched() -> ModuleDef:
 ## 无线模块：形状与能力在 modules.json（core:wl1_link），这里只保留
 ## "档位/半径按调用点覆盖"的自由度。`bank_size` 语义仍是 >0 = 这是一块无线模块。
 static func wireless(bank_size: int = 1, link_range: float = 620.0) -> ModuleDef:
-	return ModuleDefsScript.get_module(&"wl1_link", {
-		"bank_size": bank_size,
-		"wireless_range": link_range,
-	})
+	var d := ModuleDefsScript.get_module(&"wl1_link")
+	for ab in d.abilities:
+		if ab is Abilities.Wireless:
+			ab.bank_size = bank_size
+			ab.wireless_range = link_range
+	return d
 
 
 ## 僚机机身（W1 验收用）：无核、无决策，只负责"收到舵量就转"。
@@ -1178,7 +1180,6 @@ static func fuel_tank(seconds := 90.0) -> ModuleDef:
 	var fuel = Abilities.Fuel.new()
 	fuel.fuel_seconds = seconds
 	d.abilities.append(fuel)
-	d.fold_ability_params()
 	return d
 
 

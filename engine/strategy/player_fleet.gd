@@ -405,7 +405,7 @@ static func can_move(v: Dictionary) -> bool:
 ## 出击资格：编队只有两种角色（用户 2026-12-18 定，DESIGN §26.12）：
 ##   **队长** = 玩家**亲自驾驶**的那台 → 必须有活核（控制根）。整趟出击**只能有一台**。
 ##   **僚机** = 无人驾驶、靠无线链路遥控 → 必须**没有活核**、且**有活无线模块**
-##             （`wireless`，即 bank_size > 0 的那种，如 `core:wl1_link`）。
+##             （`wireless`，即 Wireless.bank_size > 0 的那种，如 `core:wl1_link`）。
 ##             带核的车自己就是一台控制根，**不能再被配对**（一个核心只能有一个操控者），
 ##             所以"有核"直接把它从僚机里划掉——只能当队长。
 ## 两样都没有 = 开不动也连不上，不能出击。
@@ -1497,7 +1497,7 @@ static func _row_of(def: ModuleDef, xform: Transform2D, passable: bool, alive: b
 		# 是不是核心。界面据此标"这台能不能开"（§26.10：核心被禁用 = 无核，是资产不是废铁）。
 		"core": def.is_core,
 		# 无线能力：`bank_size > 0` 就是无线模块（tx/rx 槽）。无核的载具靠它出击（§26.12）。
-		"wireless": def.bank_size > 0,
+		"wireless": ModuleAbility.param_value(def, "bank_size") > 0,
 	}
 	# 镜像件只记轴（§23.8）：多边形已经翻过、定义不落盘，重建时按这个轴现场派生。
 	# 不记的话，装到车底 / 右舷的那件重建回来会翻回原样（端口、炮管跟着错位）。

@@ -41,7 +41,9 @@ func _def(sig := 0.0, composite := false) -> ModuleDef:
 	d.polygon = PackedVector2Array([Vector2(-26, -17), Vector2(26, -17),
 		Vector2(26, 17), Vector2(-26, 17)])
 	d.material = &"composite" if composite else &"steel"
-	d.active_signal = sig
+	var rd := AbilitiesScript.Radar.new()
+	rd.active_signal = sig
+	d.abilities.append(rd)
 	return d
 
 
@@ -61,7 +63,6 @@ func _vehicle(pos: Vector2, defs: Array) -> AssemblyBody:
 func _radar_rig(pos: Vector2) -> Dictionary:
 	var a := _vehicle(pos, [_def()])
 	var d := _def()
-	d.jam_resist = 0.0
 	var m: ArtifactModule = ArtifactModuleScript.new(d, 99)
 	m.assembly = a
 	a.modules.append(m)
@@ -119,7 +120,9 @@ func _t_lost_and_home_on_jam() -> void:
 	var jd := ModuleDefScript.new()
 	jd.polygon = PackedVector2Array([Vector2(-16, -13), Vector2(16, -13),
 		Vector2(16, 13), Vector2(-16, 13)])
-	jd.jam_power = 0.35
+	var jd_ab := AbilitiesScript.JamToggle.new()
+	jd_ab.jam_power = 0.35
+	jd.abilities.append(jd_ab)
 	var jm: ArtifactModule = ArtifactModuleScript.new(jd, 1)
 	jm.assembly = jam_car
 	jam_car.modules.append(jm)
@@ -172,7 +175,9 @@ func _t_lost_unlock() -> void:
 	var jd := ModuleDefScript.new()
 	jd.polygon = PackedVector2Array([Vector2(-16, -13), Vector2(16, -13),
 		Vector2(16, 13), Vector2(-16, 13)])
-	jd.jam_power = 0.35
+	var jd_ab := AbilitiesScript.JamToggle.new()
+	jd_ab.jam_power = 0.35
+	jd.abilities.append(jd_ab)
 	var jm: ArtifactModule = ArtifactModuleScript.new(jd, 1)
 	jm.assembly = jam_car
 	jam_car.modules.append(jm)

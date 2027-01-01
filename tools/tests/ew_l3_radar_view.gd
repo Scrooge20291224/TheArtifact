@@ -53,15 +53,19 @@ func _reset() -> void:
 	# （间距必须按 3 模块车算宽，350 时两车板重叠 22px——已修）。
 	_radar = _vehicle(Vector2(200, 400), [&"steel", &"steel"])
 	var rd := _plate_def()
-	rd.active_signal = SignalFieldScript.RADAR_TX
+	var rd_ab := AbilitiesScript.Radar.new()
+	rd_ab.active_signal = SignalFieldScript.RADAR_TX
+	rd.abilities.append(rd_ab)
 	_radar_mod = _add(_radar, rd)
 	_radar_ab = AbilitiesScript.Radar.new()
 	_jam_car = _vehicle(Vector2(560, 400), [&"steel", &"steel"])
 	var jd := _plate_def()
 	# 演示级功率 2.0：d≈420 处 falloff≈0.48 → jam≈0.95，目标圆触顶失锁可见。
 	# 实装 0.35 在这个距离只有 ×1.2（数值对但看不出），功率找平留给 L4。
-	jd.jam_power = 2.0
-	jd.active_signal = 192200.0
+	var jam_ab := AbilitiesScript.JamToggle.new()
+	jam_ab.jam_power = 2.0
+	jam_ab.active_signal = 192200.0
+	jd.abilities.append(jam_ab)
 	_jam_mod = _add(_jam_car, jd)
 	_targets = [
 		{"car": _vehicle(Vector2(1400, 220), [&"steel", &"steel"]), "label": "钢车（对照）"},
@@ -130,8 +134,10 @@ func _input(e: InputEvent) -> void:
 			_rotate(PI / 12.0)
 		elif k.keycode == KEY_J:
 			_jam_on = not _jam_on
-			_jam_mod.def.jam_power = 2.0 if _jam_on else 0.0
-			_jam_mod.def.active_signal = 192200.0 if _jam_on else 0.0
+			for ab in _jam_mod.def.abilities:
+				if ab is AbilitiesScript.JamToggle:
+					ab.jam_power = 2.0 if _jam_on else 0.0
+					ab.active_signal = 192200.0 if _jam_on else 0.0
 		elif k.keycode == KEY_L:
 			if _locked == _sel:
 				_locked = -1
@@ -183,7 +189,7 @@ func _try_lock(i: int) -> void:
 func _echo(car: AssemblyBody) -> Dictionary:
 	return _radar.echo_at(car,
 		_radar.global_transform * _radar.center_of_mass,
-		_radar_mod.def.jam_resist)
+		ModuleAbility.param_value(_radar_mod.def, "jam_resist"))
 
 
 func _process(_delta: float) -> void:

@@ -331,7 +331,7 @@ func _t7_broken_link_restores_topology() -> void:
 	# 无线模块本体失效 = 物理链路断了 → 关系自然失效
 	# （hacker 也是 bank 模块，wireless_module() 取表序第一块，须把攻方 bank 全打坏）
 	for m in _atk.modules:
-		if m.def.bank_size > 0:
+		if ModuleAbility.param_value(m.def, "bank_size") > 0:
 			m.state = TypesScript.State.DISABLED
 	_tgt._tick_intrusion(0.0)
 	_check(_tgt.intrusion_from(_atk) == null, "无线模块失效 → 入侵关系失效")

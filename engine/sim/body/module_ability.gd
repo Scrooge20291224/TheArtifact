@@ -169,6 +169,42 @@ func param_defaults() -> Dictionary:
 	return out
 
 
+# 功能参数读取（§29.27 S2）：模块层不再寄存功能字段，读取一律从能力对象拿。
+# 同一模块多条能力时的合并策略集中这一张表（与 stacking() 同一思路），
+# 免得每个读取点各写一遍循环、各定一遍口径。
+const PARAM_POLICY := {
+	"fuel_seconds": [&"sum", 0.0],
+	"bank_size": [&"sum", 0.0],
+	"wireless_range": [&"max", 620.0],
+	"jam_power": [&"sum", 0.0],
+	"active_signal": [&"max", 0.0],
+	"tx_power": [&"min", 1.0],
+	"jam_resist": [&"max", 0.0],
+}
+
+## 读一块模块上某功能参数的聚合值。只认能力 `param_meta()` 白名单内的成员
+## （与 JSON/锻造面板同一张白名单）；没有任何能力携带时返回出厂缺省值。
+static func param_value(def, key: String) -> float:
+	var pol: Array = PARAM_POLICY.get(key, [&"sum", 0.0])
+	var mode: StringName = pol[0]
+	var acc: float = float(pol[1])
+	var found := false
+	if def != null:
+		for ab in def.abilities:
+			if ab == null or not (key in ab.param_meta()) or not (key in ab):
+				continue
+			var v := float(ab.get(key))
+			if not found:
+				acc = v
+				found = true
+			else:
+				match mode:
+					&"sum": acc += v
+					&"max": acc = maxf(acc, v)
+					&"min": acc = minf(acc, v)
+	return acc
+
+
 ## 按键触发。key 是本次按下的键，能力自己决定是否响应。返回 true 表示生效。
 func trigger(_body, _module, _key: int) -> bool:
 	return false

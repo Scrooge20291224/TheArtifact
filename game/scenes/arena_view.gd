@@ -1981,7 +1981,7 @@ func _target_reachable(m) -> bool:
 ## 跳板通道（B3/D2′）：m 是一块无线模块，它有一条正常配对 peer，
 ## 且那个 peer 已被我夺下（owner_root == 我方核心）、且那条入侵链路仍成立。
 func _springboard_reachable(m) -> bool:
-	if not is_instance_valid(m) or m.def.bank_size <= 0:
+	if not is_instance_valid(m) or ModuleAbility.param_value(m.def, "bank_size") <= 0:
 		return false
 	var peer = m.get_state(&"peer", null)
 	if not is_instance_valid(peer) or peer == m:
@@ -2359,7 +2359,7 @@ func _duel_attack_quality(d: Duel) -> float:
 		return 1.0
 	var q: float = atk.link_quality_to(asm)
 	# 跳板第二腿：target 是无线模块、其正常配对 peer 已被我夺下 → 链式信道。
-	if d.target.def.bank_size > 0:
+	if ModuleAbility.param_value(d.target.def, "bank_size") > 0:
 		var peer = d.target.get_state(&"peer", null)
 		if is_instance_valid(peer) and is_instance_valid(peer.assembly) \
 				and peer.assembly != asm and peer.assembly != atk \
@@ -2374,14 +2374,14 @@ func _duel_attack_quality(d: Duel) -> float:
 func _pair_quality(a, b) -> float:
 	var pa: Vector2 = a.assembly.module_world_position(a)
 	var pb: Vector2 = b.assembly.module_world_position(b)
-	var d0 := maxf(minf(a.def.wireless_range, b.def.wireless_range), 1.0) * 0.5
+	var d0 := maxf(minf(ModuleAbility.param_value(a.def, "wireless_range"), ModuleAbility.param_value(b.def, "wireless_range")), 1.0) * 0.5
 	var occ := SignalFieldScript.OCCLUSION_CLEAR
 	if sim.nature != null and not VisibilityRulesScript.los_ok(sim.nature, pa, pb,
 			TerrainRulesScript.EYE_H, TerrainRulesScript.EYE_H):
 		occ = SignalFieldScript.OCCLUSION_BLOCKED
 	var s_raw := SignalFieldScript.signal_strength(
-		minf(a.def.tx_power, b.def.tx_power), pa.distance_to(pb), d0, occ)
-	var jam: float = a.assembly._jam_at(pa, a.def.jam_resist, b.def.jam_resist)
+		minf(ModuleAbility.param_value(a.def, "tx_power"), ModuleAbility.param_value(b.def, "tx_power")), pa.distance_to(pb), d0, occ)
+	var jam: float = a.assembly._jam_at(pa, ModuleAbility.param_value(a.def, "jam_resist"), ModuleAbility.param_value(b.def, "jam_resist"))
 	return SignalFieldScript.quality(s_raw, jam)
 
 ## 对方在这一场里的主动投入（下/秒）：无线入侵按链路算，焊进来的登舰核心按它自己的 AI 算。

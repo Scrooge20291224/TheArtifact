@@ -181,8 +181,9 @@ func _t_jam_toggle() -> void:
 		Vector2(26, 17), Vector2(-26, 17)])
 	var jam_d: ModuleDef = ModuleDefScript.new()
 	jam_d.id = &"test:jammer"
-	jam_d.jam_power = 0.5
-	jam_d.abilities = [AbilitiesScript.JamToggle.new()]
+	var jam_ab := AbilitiesScript.JamToggle.new()
+	jam_ab.jam_power = 0.5
+	jam_d.abilities = [jam_ab]
 	var a: AssemblyBody = AssemblyScript.new()
 	var cm: ArtifactModule = ArtifactModuleScript.new(core_d, 1)
 	cm.assembly = a

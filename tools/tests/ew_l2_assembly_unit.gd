@@ -16,6 +16,7 @@ const ModuleDefScript = preload("res://engine/sim/body/module_def.gd")
 const ArtifactModuleScript = preload("res://engine/sim/body/artifact_module.gd")
 const SignalFieldScript = preload("res://engine/sim/rules/signal_field.gd")
 const ArenaSimScript = preload("res://engine/sim/arena_sim.gd")
+const AbilitiesScript = preload("res://engine/sim/body/abilities.gd")
 
 const RANGE := 620.0            # 无线量程（d0 = 310）
 const DT := 1.0 / 60.0
@@ -45,10 +46,16 @@ func _def(bank := 0, core := false, jam := 0.0) -> ModuleDef:
 	var d: ModuleDef = ModuleDefScript.new()
 	d.polygon = PackedVector2Array([Vector2(-26, -17), Vector2(26, -17),
 		Vector2(26, 17), Vector2(-26, 17)])
-	d.bank_size = bank
 	d.is_core = core
-	d.jam_power = jam
-	d.wireless_range = RANGE
+	if bank > 0:
+		var w := AbilitiesScript.Wireless.new()
+		w.bank_size = bank
+		w.wireless_range = RANGE
+		d.abilities.append(w)
+	if jam > 0.0:
+		var j := AbilitiesScript.JamToggle.new()
+		j.jam_power = jam
+		d.abilities.append(j)
 	return d
 
 

@@ -325,10 +325,10 @@ class Fulton extends Weapon:
 		var left := 0.0
 		var cap := 0.0
 		for m in mods:
-			if m.def.fuel_seconds <= 0.0:
+			if ModuleAbility.param_value(m.def, "fuel_seconds") <= 0.0:
 				continue
 			left += maxf(m.fuel, 0.0)
-			cap += m.def.fuel_seconds
+			cap += ModuleAbility.param_value(m.def, "fuel_seconds")
 		return clampf(left / cap, 0.0, 1.0) if cap > 0.0 else 1.0
 
 	## 威胁度原值 = Σ(射速 × 射程)。射程取"弹速 × 弹体寿命"，
@@ -757,7 +757,6 @@ class JamToggle extends ModuleAbility:
 		}
 
 	## 常开噪声源功率（§28.4）：> 0 即干扰机，按本值持续吃载具燃料、断油即停。
-	## 模块顶层 jam_power 字段迁到本能力（§29.26），构建期折叠回 def。
 	var jam_power := 0.0
 	## 向外发射强度：干扰机是全场最强发射源（开机即信标，被动侦听用）。
 	var active_signal := 0.0
@@ -1697,6 +1696,7 @@ class Radar extends ModuleAbility:
 	func param_meta() -> Dictionary:
 		return {
 			"active_signal": {"label": "暴露强度", "min": 0.0},
+			"jam_resist": {"label": "抗干扰", "min": 0.0, "max": 1.0},
 			"fallback_ahead": {"label": "前向假目标", "min": 10.0, "max": 1000.0},
 			"lead": {"label": "提前量"},
 			"projectile_speed": {"label": "默认弹速", "min": 0.0, "max": 4000.0},
@@ -1710,8 +1710,9 @@ class Radar extends ModuleAbility:
 		}
 
 	## 向外发射的主动信号强度（> 0 = 雷达开机即暴露；被动侦听路径的信号源）。
-	## 模块顶层 active_signal 字段迁到本能力（§29.26），构建期折叠回 def。
 	var active_signal := 0.0
+	## 接收端抗干扰 0–1：雷达自己的火控回波吃这一项，与 Wireless.jam_resist 合并取大。
+	var jam_resist := 0.0
 	var aim_port: StringName = &"aim"
 	var target_port: StringName = &"target"
 	## "锁定即开火"的输出口：锁着给 1、解锁给 0。武器 trigger 接上它就是自动炮台
@@ -1837,7 +1838,7 @@ class Radar extends ModuleAbility:
 			# 干扰下的雷达看不见远处静默目标；强信号源（干扰机）侦听路径
 			# E_eff 大、r 小，天然仍可见（home-on-jam 推论，无特例分支）。
 			if body.has_method("echo_at") and bool(body.echo_at(
-					asm, origin, module.def.jam_resist).get("lost", false)):
+					asm, origin, ModuleAbility.param_value(module.def, "jam_resist")).get("lost", false)):
 				continue
 			for m in asm.modules:
 				if not m.is_active():
@@ -1880,7 +1881,8 @@ class Radar extends ModuleAbility:
 		if k is Dictionary and k.get("m", null) == asm and int(k.get("f", -1)) == f:
 			return k
 		var origin: Vector2 = body.global_transform * body.center_of_mass
-		var e: Dictionary = body.echo_at(asm, origin, module.def.jam_resist)
+		var e: Dictionary = body.echo_at(asm, origin,
+				ModuleAbility.param_value(module.def, "jam_resist"))
 		e["m"] = asm
 		e["f"] = f
 		module.set_state(&"radar_echo", e)
@@ -2254,9 +2256,8 @@ class Fuel extends ModuleAbility:
 		return &"sum"
 
 
-## 无线链路（§29.26）：模块不再用顶层 bank_size/wireless_range 描述"是不是无线件"
-## ——这两个数就是本能力的参数（槽数 / 链路半径）。构建期折叠回模块字段，
-## 旧读取点（def.bank_size 等）零改动。
+## 无线链路（§29.26/§29.27 S2）：槽数、半径、发射功率、抗干扰都是本能力的参数，
+## 模块层不留对应字段；读取一律走 `ModuleAbility.param_value(def, 键)`。
 class Wireless extends ModuleAbility:
 	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
 	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
@@ -2264,12 +2265,18 @@ class Wireless extends ModuleAbility:
 		return {
 			"bank_size": {"label": "槽数", "min": 0, "max": 8, "step": 1},
 			"wireless_range": {"label": "链路半径", "min": 0.0, "max": 3000.0},
+			"tx_power": {"label": "发射功率", "min": 0.0, "max": 5.0},
+			"jam_resist": {"label": "抗干扰", "min": 0.0, "max": 1.0},
 		}
 
-	## tx/rx 槽数：可用槽 = min(本端, 对端)。0 = 没写（沿用模块旧字段）。
+	## tx/rx 槽数：可用槽 = min(本端, 对端)。0 = 不是无线模块。
 	var bank_size := 0
-	## 链路半径（像素）：两端取小，0 = 没写（沿用模块默认 620）。
-	var wireless_range := 0.0
+	## 链路半径（像素）：两端取小；620 = 出厂缺省。
+	var wireless_range := 620.0
+	## 发射功率：< 1 表示这台发射机被限流，信号跟着变小。
+	var tx_power := 1.0
+	## 抗干扰 0–1：接收端属性，1 = 完全免疫。
+	var jam_resist := 0.0
 
 
 ## 电子传感（态势感知）：一块"眼睛"。**只提供数据，不驱动任何物理**。

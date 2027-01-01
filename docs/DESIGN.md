@@ -6762,3 +6762,27 @@ mount 端口、连接图→断连崩解/逻辑树）；④ 独立运动与挂点
   序章 45 · 锻造 7+12+49 · 开关 31 · 电子战 41+28+10+13+9 · 信号 75 · 事件 24 ·
   光束 15 · 穿透 15 · 弹体寿命 17 · 舰队 144 · 装配间 106 · 母舰 23 ·
   资源校验 76 · 键位 52。
+
+**S2 实施记录（2027-01-01）**：
+- **读取器**：`ModuleAbility.param_value(def, key)` 成为功能参数的唯一读取出口。
+  聚合策略集中在 `PARAM_POLICY` 一张表（fuel_seconds/bank_size/jam_power = sum；
+  wireless_range/active_signal/jam_resist = max；tx_power = min；出厂缺省
+  tx_power=1 / wireless_range=620 / 其余 0）。只认能力 `param_meta()` 白名单内
+  的成员，与 JSON/锻造面板同一张白名单；无能力携带时返回出厂缺省值。
+- **能力字段补齐**：`Wireless` 增 `tx_power`(1.0) / `jam_resist`(0.0)，
+  `wireless_range` 出厂默认由 0 改 620.0；`Radar` 增 `jam_resist`(0.0)。
+  均入 `param_meta()`，锻造面板可配。
+- **模块层退役**：`ModuleDef` 删除 `fuel_seconds / bank_size / wireless_range /
+  tx_power / jam_power / jam_resist / active_signal` 七个字段与
+  `fold_ability_params()` 兼容层（29.26 的临时折叠快照退场）。44 处读取点
+  迁移到 `param_value`（assembly 30、abilities 2、arena_view 8、
+  artifact_module / bake_service / view_builder / fleet_config / player_fleet
+  各 1）。`demo_defs.wireless` 改为直接改能力对象，不再借 overrides 写模块字段。
+- **测试迁移**：`ability_params_unit` 25 断言（新增模块层清洁 / 出厂缺省 /
+  顶层旧写法不再生效）；EW 五探针、refactor_smoke、module_switch、
+  signal_duel、test_kit、keybind 的工装同步改挂能力。
+- **回归**：参数 25 · 参数表 18 · 接线 21 · 冒烟 62 · 电子战 41+28+10+13+9+17 ·
+  锻造 7+12+49 · 模块开关 31 · 键位 52 · 联机 131 · 舰队 144+58+42+67 ·
+  装配间 106 · 母舰 23 · 序章 45 · 观瞄 53 · 武器链全套全绿。
+  deploy_place / level_state / fulton_resolve / fulton_partial 为基线既有失败
+  （29.23 stash 复现确认，与本次无关）。

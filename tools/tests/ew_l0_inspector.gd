@@ -59,18 +59,23 @@ func _draw() -> void:
 
 	var area := SF.polygon_area(d.polygon)
 	var vc := SF.volume_coef(area)
-	var ew_hit: bool = d.active_signal != 0.0 or d.jam_power != 0.0 or d.tx_power != 1.0 \
-		or d.jam_resist != 0.0
+	var active_signal := ModuleAbility.param_value(d, "active_signal")
+	var jam_power := ModuleAbility.param_value(d, "jam_power")
+	var tx_power := ModuleAbility.param_value(d, "tx_power")
+	var jam_resist := ModuleAbility.param_value(d, "jam_resist")
+	var wireless_range := ModuleAbility.param_value(d, "wireless_range")
+	var ew_hit: bool = active_signal != 0.0 or jam_power != 0.0 or tx_power != 1.0 \
+		or jam_resist != 0.0
 	var lines := [
 		"L0 模块巡检器   %d / %d   ←/→ 翻页   ESC 退出" % [_idx + 1, _ids.size()],
 		"id: %s" % id,
 		"material: %s    mass: %.1f" % [d.material, d.mass],
 		"polygon 顶点 %d    面积 %.0f px²    体积系数 %.2f" % [d.polygon.size(), area, vc],
 		"",
-		"---- EW 字段（L0 验收点）----",
-		"active_signal: %.2f   (0=静默 / 雷达开机>0 / 干扰机最强)" % d.active_signal,
-		"tx_power: %.2f    wireless_range: %.0f" % [d.tx_power, d.wireless_range],
-		"jam_power: %.2f    jam_resist: %.2f" % [d.jam_power, d.jam_resist],
+		"---- EW 字段（L0 验收点，读自能力对象）----",
+		"active_signal: %.2f   (0=静默 / 雷达开机>0 / 干扰机最强)" % active_signal,
+		"tx_power: %.2f    wireless_range: %.0f" % [tx_power, wireless_range],
+		"jam_power: %.2f    jam_resist: %.2f" % [jam_power, jam_resist],
 		"",
 		"EW 命中: %s" % ("★ 本条带 EW 字段" if ew_hit else "（默认值，未写新键）"),
 	]

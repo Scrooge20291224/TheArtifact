@@ -1076,7 +1076,7 @@ func conducts(u, p) -> bool:
 
 ## 跨刚体的无线边：两端都是无线模块、双向 peer 互指、且在半径内。
 func _wireless_edge_live(a, b) -> bool:
-	if a.def.bank_size <= 0 or b.def.bank_size <= 0:
+	if ModuleAbility.param_value(a.def, "bank_size") <= 0 or ModuleAbility.param_value(b.def, "bank_size") <= 0:
 		return false
 	if a.get_state(&"peer", null) != b:
 		return false
@@ -1132,10 +1132,10 @@ func _refresh_link_now() -> void:
 		occ = SignalFieldScript.OCCLUSION_BLOCKED
 	# 发射端取两端较小值：链路质量受最弱发射端限制（§28.3 未细分，此为保守口径）。
 	var s_raw := SignalFieldScript.signal_strength(
-		minf(m.def.tx_power, peer.def.tx_power), pa.distance_to(pb), d0, occ)
+		minf(ModuleAbility.param_value(m.def, "tx_power"), ModuleAbility.param_value(peer.def, "tx_power")), pa.distance_to(pb), d0, occ)
 	# 干扰 = 全场噪声源（干扰机模块 + EMP 脉冲场，§28.5 同一份场）；
 	# 抗干扰取两端较小值——一端听不见就等于这条链路不通（§28.7）。
-	var jam := _jam_at(pa, m.def.jam_resist, peer.def.jam_resist)
+	var jam := _jam_at(pa, ModuleAbility.param_value(m.def, "jam_resist"), ModuleAbility.param_value(peer.def, "jam_resist"))
 	link_quality = SignalFieldScript.quality(s_raw, jam)
 	uplink_latency = SignalFieldScript.latency(link_quality)
 
@@ -1144,7 +1144,7 @@ func _refresh_link_now() -> void:
 ## 返回 null = 本端不走无线（本地驾驶没有链路，§28.4）。
 func _uplink_module():
 	for m in modules:
-		if not m.is_active() or m.def.bank_size <= 0:
+		if not m.is_active() or ModuleAbility.param_value(m.def, "bank_size") <= 0:
 			continue
 		var peer = m.get_state(&"peer", null)
 		if not is_instance_valid(peer) or peer.state != Types.State.ACTIVE:
@@ -1178,13 +1178,13 @@ func _jam_at(pa: Vector2, resist_a: float, resist_b: float) -> float:
 			if other.has_fuel_tank() and other.fuel_left() <= 0.0:
 				continue
 			for m2 in other.modules:
-				if not m2.is_active() or m2.def.jam_power <= 0.0:
+				if not m2.is_active() or ModuleAbility.param_value(m2.def, "jam_power") <= 0.0:
 					continue
 				# 分模块出力限幅读**干扰机宿主**的那一份（出力控制台滑条只写玩家车，
 				# 敌车默认全开）。EMP 脉冲场不受限幅——那是环境噪声，不是某台干扰机。
 				var lim := clampf(float(other.module_output.get(int(m2.uid), 1.0)),
 					0.0, MAX_OUTPUT_SCALE)
-				sources.append({"power": m2.def.jam_power * lim,
+				sources.append({"power": ModuleAbility.param_value(m2.def, "jam_power") * lim,
 					"dist": pa.distance_to(other.module_world_position(m2)),
 					"d0": SignalFieldScript.JAM_D0})
 		# EMP 脉冲场：宿主登记的短时噪声源（ttl 由宿主推进，§28.5 脉冲形状）。
@@ -1207,7 +1207,7 @@ func link_quality_to(other) -> float:
 		return 1.0
 	var m = null
 	for mod in modules:
-		if mod.is_active() and mod.def.bank_size > 0:
+		if mod.is_active() and ModuleAbility.param_value(mod.def, "bank_size") > 0:
 			m = mod
 			break
 	if m == null:
@@ -1215,14 +1215,14 @@ func link_quality_to(other) -> float:
 	var pa := module_world_position(m)
 	var pb: Vector2 = other.global_transform * other.center_of_mass
 	# §28.3：发起端无线量程的一半当半功率半径（与配对链路同口径）。
-	var d0 := maxf(m.def.wireless_range, 1.0) * 0.5
+	var d0 := maxf(ModuleAbility.param_value(m.def, "wireless_range"), 1.0) * 0.5
 	var occ := SignalFieldScript.OCCLUSION_CLEAR
 	if nature != null and not VisibilityScript.los_ok(nature, pa, pb,
 			TerrainRulesScript.EYE_H, TerrainRulesScript.EYE_H):
 		occ = SignalFieldScript.OCCLUSION_BLOCKED
 	var s_raw := SignalFieldScript.signal_strength(
-		m.def.tx_power, pa.distance_to(pb), d0, occ)
-	var jam := _jam_at(pa, m.def.jam_resist, m.def.jam_resist)
+		ModuleAbility.param_value(m.def, "tx_power"), pa.distance_to(pb), d0, occ)
+	var jam := _jam_at(pa, ModuleAbility.param_value(m.def, "jam_resist"), ModuleAbility.param_value(m.def, "jam_resist"))
 	return SignalFieldScript.quality(s_raw, jam)
 
 
@@ -1269,8 +1269,8 @@ func echo_at(target, from: Vector2, jam_resist: float) -> Dictionary:
 	# 侦听：目标侧最强的主动信号（开机雷达 / 干扰机；静默目标 0）。
 	var sig := 0.0
 	for m2 in target.modules:
-		if m2.is_active() and float(m2.def.active_signal) > sig:
-			sig = float(m2.def.active_signal)
+		if m2.is_active() and float(ModuleAbility.param_value(m2.def, "active_signal")) > sig:
+			sig = float(ModuleAbility.param_value(m2.def, "active_signal"))
 	e += SignalFieldScript.listen_effect(sig, d)
 	# 干扰在接收端（雷达侧）：抗干扰用雷达自己的 jam_resist（调用方传入）。
 	var jam := _jam_at(from, jam_resist, jam_resist)
@@ -1436,7 +1436,7 @@ func has_control_source() -> bool:
 ## 没有核心的一端不可能是根，所以这里只朝"有核的那一端"看。
 func _link_host():
 	for m in modules:
-		if not m.is_active() or m.def.bank_size <= 0:
+		if not m.is_active() or ModuleAbility.param_value(m.def, "bank_size") <= 0:
 			continue
 		var peer = m.get_state(&"peer", null)
 		if not is_instance_valid(peer) or peer.state != Types.State.ACTIVE:
@@ -1634,7 +1634,7 @@ func _prune_dead_peers() -> void:
 	var broke := false
 	for m in modules:
 		# 只看结构性存活：被打干扰的无线模块不该触发"配对解除"
-		if not m.is_live() or m.def.bank_size <= 0:
+		if not m.is_live() or ModuleAbility.param_value(m.def, "bank_size") <= 0:
 			continue
 		var peer = m.get_state(&"peer", null)
 		if peer == null:
@@ -1691,8 +1691,8 @@ func wireless_in_range(a, b) -> bool:
 ## 配对量程：两端都限量程取较小值，单端限用该端，都不限 = INF（配对判定与
 ## §28.3 的 d0 换算共用同一份，避免两处口径漂移）。
 func _pair_range_limit(a, b) -> float:
-	var ra: float = a.def.wireless_range
-	var rb: float = b.def.wireless_range
+	var ra: float = ModuleAbility.param_value(a.def, "wireless_range")
+	var rb: float = ModuleAbility.param_value(b.def, "wireless_range")
 	if ra > 0.0 and rb > 0.0:
 		return minf(ra, rb)
 	if ra > 0.0:
@@ -1705,7 +1705,7 @@ func _pair_range_limit(a, b) -> float:
 ## 本装配体上第一块无线模块（没有返回 null）。
 func wireless_module():
 	for m in modules:
-		if m.is_active() and m.def.bank_size > 0:
+		if m.is_active() and ModuleAbility.param_value(m.def, "bank_size") > 0:
 			return m
 	return null
 
@@ -1899,7 +1899,7 @@ func pair_wireless(other_module) -> bool:
 	var mine = wireless_module()
 	if mine == null or not is_instance_valid(other_module):
 		return false
-	if other_module.def.bank_size <= 0:
+	if ModuleAbility.param_value(other_module.def, "bank_size") <= 0:
 		return false
 	mine.set_state(&"peer", other_module)
 	other_module.set_state(&"peer", mine)
@@ -2082,7 +2082,7 @@ func signal_source_options(m_self, p) -> Array:
 		if m == m_self and (generic or p.shape == &"point"):
 			continue
 		# 禁止跨链转发：无线模块的 rx 不能再当别人的槽源，否则一条链路能接力。
-		if generic and m.def.bank_size > 0:
+		if generic and ModuleAbility.param_value(m.def, "bank_size") > 0:
 			continue
 		for q in m.def.output_ports:
 			var qsem := port_semantic(m, q)
@@ -3906,7 +3906,7 @@ func _thrust_scale(spec: ModuleDef.ThrusterSpec) -> float:
 func fuel_tanks() -> Array:
 	var out: Array = []
 	for m in modules:
-		if m.def.fuel_seconds > 0.0 and m.is_active():
+		if ModuleAbility.param_value(m.def, "fuel_seconds") > 0.0 and m.is_active():
 			out.append(m)
 	return out
 
@@ -3917,14 +3917,14 @@ func fuel_tanks() -> Array:
 func all_fuel_tanks() -> Array:
 	var out: Array = []
 	for m in modules:
-		if m.def.fuel_seconds > 0.0:
+		if ModuleAbility.param_value(m.def, "fuel_seconds") > 0.0:
 			out.append(m)
 	return out
 
 
 func has_fuel_tank() -> bool:
 	for m in modules:
-		if m.def.fuel_seconds > 0.0:
+		if ModuleAbility.param_value(m.def, "fuel_seconds") > 0.0:
 			return true
 	return false
 
@@ -3934,7 +3934,7 @@ func has_fuel_tank() -> bool:
 func fuel_capacity() -> float:
 	var s := 0.0
 	for m in all_fuel_tanks():
-		s += m.def.fuel_seconds
+		s += ModuleAbility.param_value(m.def, "fuel_seconds")
 	return s
 
 
@@ -3956,7 +3956,7 @@ func fuel_ratio() -> float:
 ## 加满（补给点 / 测试用）。只补活着的油箱。
 func refuel() -> void:
 	for m in fuel_tanks():
-		m.fuel = m.def.fuel_seconds
+		m.fuel = ModuleAbility.param_value(m.def, "fuel_seconds")
 
 
 ## 出力许可。**没有油箱 = 不启用燃料限制**：老场景与所有没装油箱的载具照旧，
@@ -3974,8 +3974,8 @@ func _fuel_gate() -> float:
 func jam_load() -> float:
 	var s := 0.0
 	for m in modules:
-		if m.is_active() and m.def.jam_power > 0.0:
-			s += m.def.jam_power * clampf(float(module_output.get(int(m.uid), 1.0)),
+		if m.is_active() and ModuleAbility.param_value(m.def, "jam_power") > 0.0:
+			s += ModuleAbility.param_value(m.def, "jam_power") * clampf(float(module_output.get(int(m.uid), 1.0)),
 				0.0, 1.0)
 	return minf(s, 1.0)
 

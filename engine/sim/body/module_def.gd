@@ -88,11 +88,6 @@ var steer_gain := 1.0
 ## 功能血量。2026-12-10 起由**多边形面积**推出（面积 × `hp_per_area`），与材质无关；
 ## 手写的值只在抛射体 / 可通行地形这类豁免件上生效。
 var hp := 10.0
-## 燃料箱容量：**满出力可持续的秒数**（不是焦耳）。0 = 这块模块不是油箱。
-## 用"秒"作单位有两个好处：玩家一眼能读懂续航；换更大功率的推进器时，
-## 不必重算能量，油箱口径自然跟着载具规模走。
-## 没有任何能力的模块也可以有油箱——油量不是 ability，是这块模块的存量。
-var fuel_seconds := 0.0
 ## 残骸耐久：功能血量归零后还有第二段血量，归零才彻底消失。
 ## 0 表示按自动值（2× 功能血量）；显著大于 hp 是为了"打瘫容易、彻底消灭难"。
 var hp_wreck := 0.0
@@ -189,27 +184,9 @@ var surface_grip := 0.0
 var abilities: Array = []
 ## 推进器能力的缓存实例：推进器也走 ability 通道，同一个定义共享一个实例。
 var _thruster_ability = null
-## 无线链路：模块上 tx/rx 槽的个数，0 表示这不是无线模块。
-## 可用槽数 = min(本端, 对端)；多出来的槽无效。档位只改这个数字，核心不认识"初级/高级"。
-var bank_size := 0
-## 链路半径（像素）：超过即失效。0 表示不限距。
-## 两端都写半径时取较小值——任何一端够不着，链路都不成立。
-var wireless_range := 620.0
-## 发射功率（DESIGN §28.2）：< 1 表示这台发射机被限流，信号跟着变小。
-## 它只影响"自己发出去多响"，不是抗干扰——那是 `jam_resist`。
-var tx_power := 1.0
-## 干扰机功率：> 0 表示这块模块是**常开的噪声源**（DESIGN §28.4），
-## 按本值持续吃掉载具燃料，断油即停。它没有触发键——装上就在干扰。
-var jam_power := 0.0
-## 抗干扰 0–1：**接收端**属性，1 = 完全免疫（干扰项整段不生效）。
-## 一条链路两端各算一次，取较小的那个——一端听不见就等于这条链路不通。
-var jam_resist := 0.0
-## 主动信号值（补充设计 2026-12-27，冻结版）：这台模块**向外发射**的信号强度。
-## 正常模块 = 0（静默）；雷达开机 > 0；干扰机全场最强（> 雷达）。
-## 它是被动侦听路径的信号源——哪怕目标 RCS = 0（隐身），只要自己发射就会被听到
-## （潜艇开主动声呐）。与 tx_power 无关：tx_power 是通信链路的"嗓门"，
-## active_signal 是雷达/干扰机这种"暴露自己的发射"。
-var active_signal := 0.0
+## 功能参数（bank_size / wireless_range / tx_power / jam_power / jam_resist /
+## active_signal / fuel_seconds）已归各自能力对象（§29.27 S2），
+## 模块层只留物理实体属性；读取统一走 `ModuleAbility.param_value(def, 键)`。
 ## 输入组标识，空字符串 = 不接入任何输入源（野外散件的初始状态）。
 ## 注意：这只决定"接不接输入"，不决定"读哪些键"。
 ## 每个模块读哪些输入轴由推进器（或武器）的 channel 决定，全部写死在本定义里，
@@ -272,42 +249,6 @@ const SHAPE_DRAG_COEF := 0.0011
 ## 到场界 CULL 才消失。基底项代表低速残余（侧风/湍流/滚阻），高速段被 v² 项
 ## 完全淹没（820 速时基底减速度 25 vs v² 项 630），只在低速段接管收尾。
 const SHAPE_DRAG_FLOOR := 0.5
-
-# ---------------------------------------------------------------- §29.26 功能参数归能力
-#
-# 存量与暴露参数（燃料秒数 / 无线槽数+半径 / 干扰功率+暴露 / 雷达暴露）的
-# 唯一事实来源是**能力实例的字段**（Fuel / Wireless / JamToggle / Radar），
-# 数据层不再写模块顶层键。但运行时读取点与大量测试仍读 def.fuel_seconds 等
-# ——构建期在这里把能力参数折叠回同名模块字段（派生快照），读取点零改动。
-# 没有任何能力携带该字段时不动原值（旧数据顶层写法与测试直写的兼容余量）。
-const ABILITY_FOLD_SUM := ["fuel_seconds", "bank_size", "jam_power"]
-const ABILITY_FOLD_MAX := ["active_signal"]
-const ABILITY_FOLD_LAST := ["wireless_range"]
-
-func fold_ability_params() -> void:
-	var sums := {}
-	var maxs := {}
-	var lasts := {}
-	for ab in abilities:
-		for k in ABILITY_FOLD_SUM:
-			if k in ab and float(ab.get(k)) > 0.0:
-				sums[k] = float(sums.get(k, 0.0)) + float(ab.get(k))
-		for k in ABILITY_FOLD_MAX:
-			if k in ab and float(ab.get(k)) > 0.0:
-				maxs[k] = maxf(float(maxs.get(k, 0.0)), float(ab.get(k)))
-		for k in ABILITY_FOLD_LAST:
-			if k in ab and float(ab.get(k)) > 0.0:
-				lasts[k] = float(ab.get(k))
-	for k in sums:
-		set(k, _fold_cast(get(k), sums[k]))
-	for k in maxs:
-		set(k, _fold_cast(get(k), maxs[k]))
-	for k in lasts:
-		set(k, _fold_cast(get(k), lasts[k]))
-
-static func _fold_cast(current, v):
-	return int(v) if current is int else float(v)
-
 
 ## 多边形面积（鞋带公式，取绝对值）。
 func polygon_area() -> float:

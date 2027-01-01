@@ -57,9 +57,9 @@ func spawn_ew(arena, defs: Array):
 	var y := -34.0
 	var bank_n := 0
 	for i in range(1, defs.size()):
-		var at := Vector2(60.0, 44.0 * bank_n) if defs[i].bank_size > 0 \
-			else Vector2(0.0, y)
-		if defs[i].bank_size <= 0:
+		var at := Vector2(60.0, 44.0 * bank_n) \
+			if ModuleAbility.param_value(defs[i], "bank_size") > 0 else Vector2(0.0, y)
+		if ModuleAbility.param_value(defs[i], "bank_size") <= 0:
 			y -= 40.0
 		else:
 			bank_n += 1

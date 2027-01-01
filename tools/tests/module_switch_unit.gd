@@ -17,6 +17,7 @@ const EventBusScript = preload("res://engine/core/event_bus.gd")
 const ArenaSimScript = preload("res://engine/sim/arena_sim.gd")
 const DemoDefs = preload("res://game/prefabs/demo_defs.gd")
 const ModuleDefsScript = preload("res://game/prefabs/module_defs.gd")
+const Abilities = preload("res://engine/sim/body/abilities.gd")
 
 var _pass := 0
 var _fail := 0
@@ -258,7 +259,9 @@ func _jammer() -> ModuleDef:
 	d.polygon = ModuleDef.make_rect(30.0, 30.0)
 	d.mass = 0.5
 	d.hp = 20.0
-	d.jam_power = 0.35
+	var jam := Abilities.JamToggle.new()
+	jam.jam_power = 0.35
+	d.abilities.append(jam)
 	return d
 
 
@@ -269,7 +272,9 @@ func _tank() -> ModuleDef:
 	d.polygon = ModuleDef.make_rect(30.0, 30.0)
 	d.mass = 0.5
 	d.hp = 20.0
-	d.fuel_seconds = 90.0
+	var fuel := Abilities.Fuel.new()
+	fuel.fuel_seconds = 90.0
+	d.abilities.append(fuel)
 	return d
 
 

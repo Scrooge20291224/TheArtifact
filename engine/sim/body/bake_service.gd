@@ -1022,7 +1022,7 @@ func preview_split(body, module_a, module_b) -> Dictionary:
 			if m.def.is_core and m.state != Types.State.DESTROYED:
 				n += 1
 			# 能出击的另一条路：活无线模块（母舰、无人平台都是这么开的）
-			if m.def.bank_size > 0 and m.is_live():
+			if ModuleAbility.param_value(m.def, "bank_size") > 0 and m.is_live():
 				remote = true
 		cores.append(n)
 		deployable.append(n > 0 or remote)

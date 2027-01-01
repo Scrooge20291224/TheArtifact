@@ -1,25 +1,29 @@
 extends Node2D
 
-## 【测试工装 · 不属于引擎】§29.26 功能参数归能力验收（2027-01-01）。
+## 【测试工装 · 不属于引擎】§29.26 + §29.27 S2 功能参数归能力验收（2027-01-01）。
 ##
-## 目标：模块 sim 顶层寄生的能力参数（燃料秒数 / 无线槽数+半径 / 干扰功率+
-## 暴露 / 雷达暴露）全部迁进能力类字段，数据层不再写模块顶层键；构建期把
-## 能力聚合值折叠回同名模块字段（派生快照）——运行时读取点零改动。
+## 模块层只留物理实体属性；功能参数（燃料秒数 / 无线槽数+半径+发射功率+
+## 抗干扰 / 干扰功率+暴露 / 雷达暴露+抗干扰）全部是能力对象的成员。
+## 读取统一走 `ModuleAbility.param_value(def, 键)`，聚合策略集中在 PARAM_POLICY。
 ## 探针验收：
 ##   1) 能力字段与叠加策略：Fuel = sum，Wireless/JamToggle/Radar 各自参数；
-##   2) 数据层：五条模块的参数全在能力字典里，主表无任何模块在顶层写这些键；
-##   3) 折叠：get_module 后 def 同名字段 == 能力聚合值（含两条 Fuel 的 sum）；
-##   4) 兼容：顶层旧写法（无能力）仍被接受；overrides 压过能力值；
-##   5) 锻造链：燃料圆 → 产物写 Fuel 能力 → 解析后 def.fuel_seconds == 18×圆数。
+##   2) 数据层：五条模块的参数全在能力字典里，主表无任何模块顶层写这些键；
+##   3) 模块层清洁：7 个功能字段已从 ModuleDef 删除，读自能力对象；
+##   4) 读取器策略：sum/max/min、缺省值、白名单守卫；
+##   5) 锻造链：燃料圆 → Fuel 能力 → 读取器聚合出 18×圆数。
 ##
 ## 用法：godot --headless --path . res://tools/tests/ability_params_unit.tscn
 
+const ModuleDefScript = preload("res://engine/sim/body/module_def.gd")
 const ModuleDefsScript = preload("res://game/prefabs/module_defs.gd")
 const AbilitiesScript = preload("res://engine/sim/body/abilities.gd")
 const ForgeRulesScript = preload("res://game/prefabs/forge_rules.gd")
 const DemoDefsScript = preload("res://game/prefabs/demo_defs.gd")
 
-const FOLD_KEYS := ["fuel_seconds", "bank_size", "wireless_range", "jam_power", "active_signal"]
+const PARAM_KEYS := [
+	"fuel_seconds", "bank_size", "wireless_range",
+	"jam_power", "active_signal", "tx_power", "jam_resist",
+]
 
 var _pass := 0
 var _fail := 0
@@ -35,7 +39,7 @@ func _ok(ok: bool, msg: String) -> void:
 
 
 func _ready() -> void:
-	print("==== 功能参数归能力验收（29.26）====")
+	print("==== 功能参数归能力验收（29.26 / 29.27 S2）====")
 
 	# ---- 1) 能力类字段与叠加策略 ----
 	var fuel := AbilitiesScript.Fuel.new()
@@ -45,11 +49,12 @@ func _ready() -> void:
 	_ok(ModuleDefsScript.ability_stacking(&"wireless") == &"per_instance",
 		"Wireless 维持 per_instance（现有行为不变）")
 	var w := AbilitiesScript.Wireless.new()
-	_ok("bank_size" in w and "wireless_range" in w, "Wireless 能力自带槽数/半径字段")
+	_ok("bank_size" in w and "wireless_range" in w and "tx_power" in w and "jam_resist" in w,
+		"Wireless 能力自带槽数/半径/发射功率/抗干扰字段")
 	var jt := AbilitiesScript.JamToggle.new()
 	_ok("jam_power" in jt and "active_signal" in jt, "JamToggle 能力自带功率/暴露字段")
 	var rd := AbilitiesScript.Radar.new()
-	_ok("active_signal" in rd, "Radar 能力自带暴露字段")
+	_ok("active_signal" in rd and "jam_resist" in rd, "Radar 能力自带暴露/抗干扰字段")
 
 	# ---- 2) 数据层：参数在能力字典里，顶层不再出现 ----
 	var raws := {}
@@ -77,33 +82,47 @@ func _ready() -> void:
 	var dirty: Array = []
 	for id in ModuleDefsScript.ids():
 		var e: Dictionary = ModuleDefsScript.raw_entry(StringName(String(id)))
-		for k in FOLD_KEYS:
+		for k in PARAM_KEYS:
 			if e.has(k):
 				dirty.append("%s.%s" % [id, k])
 	_ok(dirty.is_empty(),
 		"数据清洁度：主表 %d 条模块顶层不再写功能参数键%s"
 		% [ModuleDefsScript.ids().size(), "" if dirty.is_empty() else "；残留：" + str(dirty)])
 
-	# ---- 3) 折叠：能力聚合值回到 def 同名字段 ----
-	var wl = ModuleDefsScript.get_module(&"core:wl1_link")
-	_ok(wl != null and int(wl.bank_size) == 1
-		and absf(float(wl.wireless_range) - 620.0) < 0.01,
-		"折叠 wl1_link：def.bank_size=1 / def.wireless_range=620（读取点零改动）")
-	var hk = ModuleDefsScript.get_module(&"core:hacker")
-	_ok(hk != null and int(hk.bank_size) == 1, "折叠 hacker：def.bank_size=1（无线能力字段）")
-	var jm = ModuleDefsScript.get_module(&"core:jammer")
-	_ok(jm != null and absf(float(jm.jam_power) - 0.35) < 0.001
-		and absf(float(jm.active_signal) - 192200.0) < 1.0,
-		"折叠 jammer：def.jam_power=0.35 / def.active_signal=192200")
-	var rad = ModuleDefsScript.get_module(&"core:r1_radar")
-	_ok(rad != null and absf(float(rad.active_signal) - 48050.0) < 1.0,
-		"折叠 r1_radar：def.active_signal=48050")
-	var m4 = ModuleDefsScript.get_module(&"core:m4_fuel")
-	_ok(m4 != null and absf(float(m4.fuel_seconds) - 90.0) < 0.01
-		and ModuleAbility_first(m4, AbilitiesScript.Fuel) != null,
-		"折叠 m4_fuel：def.fuel_seconds=90 且有 Fuel 能力")
+	# ---- 3) 模块层清洁：7 个功能字段退役 ----
+	var bare = ModuleDefScript.new()
+	var leftover: Array = []
+	for k in PARAM_KEYS:
+		if k in bare:
+			leftover.append(k)
+	_ok(leftover.is_empty(), "ModuleDef 不再登记任何功能参数字段%s"
+		% ("" if leftover.is_empty() else "；残留：" + str(leftover)))
+	_ok(absf(ModuleAbility.param_value(bare, "tx_power") - 1.0) < 0.001
+		and absf(ModuleAbility.param_value(bare, "wireless_range") - 620.0) < 0.01
+		and absf(ModuleAbility.param_value(bare, "active_signal")) < 0.001,
+		"无能力模块读出厂缺省：tx_power=1 / wireless_range=620 / active_signal=0")
 
-	# ---- 4) 多实例同模块：sum 叠加 + 顶层旧写法兼容 + overrides 优先级 ----
+	# ---- 4) 读取器：五条主表模块 ----
+	var wl = ModuleDefsScript.get_module(&"core:wl1_link")
+	_ok(wl != null and int(ModuleAbility.param_value(wl, "bank_size")) == 1
+		and absf(ModuleAbility.param_value(wl, "wireless_range") - 620.0) < 0.01,
+		"param_value wl1_link：bank_size=1 / wireless_range=620（读自 Wireless 能力）")
+	var hk = ModuleDefsScript.get_module(&"core:hacker")
+	_ok(hk != null and int(ModuleAbility.param_value(hk, "bank_size")) == 1,
+		"param_value hacker：bank_size=1（无线能力字段）")
+	var jm = ModuleDefsScript.get_module(&"core:jammer")
+	_ok(jm != null and absf(ModuleAbility.param_value(jm, "jam_power") - 0.35) < 0.001
+		and absf(ModuleAbility.param_value(jm, "active_signal") - 192200.0) < 1.0,
+		"param_value jammer：jam_power=0.35 / active_signal=192200")
+	var rad = ModuleDefsScript.get_module(&"core:r1_radar")
+	_ok(rad != null and absf(ModuleAbility.param_value(rad, "active_signal") - 48050.0) < 1.0,
+		"param_value r1_radar：active_signal=48050")
+	var m4 = ModuleDefsScript.get_module(&"core:m4_fuel")
+	_ok(m4 != null and absf(ModuleAbility.param_value(m4, "fuel_seconds") - 90.0) < 0.01
+		and ModuleAbility.first_of(m4, AbilitiesScript.Fuel) != null,
+		"param_value m4_fuel：fuel_seconds=90 且有 Fuel 能力")
+
+	# ---- 5) 多实例同模块：sum 叠加 + 顶层旧写法不再生效 + 构造覆盖 ----
 	var e1 := {
 		"id": "test:two_fuel",
 		"label": "双油箱",
@@ -118,9 +137,9 @@ func _ready() -> void:
 	var df = null
 	if err1.is_empty():
 		df = ModuleDefsScript.get_module(&"test:two_fuel")
-	_ok(df != null and absf(float(df.fuel_seconds) - 30.0) < 0.01
+	_ok(df != null and absf(ModuleAbility.param_value(df, "fuel_seconds") - 30.0) < 0.01
 		and df.abilities.size() == 2,
-		"sum 叠加：同一模块两条 Fuel（10+20）→ def.fuel_seconds=30（%s）"
+		"sum 叠加：同一模块两条 Fuel（10+20）→ param_value=30（%s）"
 		% ("注册成功" if err1.is_empty() else err1))
 
 	var e2 := {
@@ -132,15 +151,16 @@ func _ready() -> void:
 	}
 	var err2 := ModuleDefsScript.register_runtime(&"test:legacy_fuel", e2)
 	var dl = ModuleDefsScript.get_module(&"test:legacy_fuel") if err2.is_empty() else null
-	_ok(dl != null and absf(float(dl.fuel_seconds) - 55.0) < 0.01,
-		"旧数据兼容：无 Fuel 能力的顶层 fuel_seconds 仍被接受（%s）"
+	_ok(dl != null and absf(ModuleAbility.param_value(dl, "fuel_seconds")) < 0.001,
+		"顶层旧写法退役：无 Fuel 能力时顶层 fuel_seconds 不再成为功能参数（%s）"
 		% ("注册成功" if err2.is_empty() else err2))
 
 	var dw = DemoDefsScript.wireless(2, 800.0)
-	_ok(dw != null and int(dw.bank_size) == 2 and absf(float(dw.wireless_range) - 800.0) < 0.01,
-		"overrides 压过能力值：demo_defs.wireless(2, 800) → 2 / 800")
+	_ok(dw != null and int(ModuleAbility.param_value(dw, "bank_size")) == 2
+		and absf(ModuleAbility.param_value(dw, "wireless_range") - 800.0) < 0.01,
+		"demo_defs.wireless(2, 800) 直接改能力对象 → 2 / 800")
 
-	# ---- 5) 锻造链：燃料圆 → Fuel 能力 ----
+	# ---- 6) 锻造链：燃料圆 → Fuel 能力 ----
 	var rect := PackedVector2Array([Vector2(-20, -16), Vector2(20, -16), Vector2(20, 16), Vector2(-20, 16)])
 	var entry := ForgeRulesScript.build_entry("双燃料圆", rect, &"engine",
 		[{"id": "back", "angle": 180.0}],
@@ -155,23 +175,16 @@ func _ready() -> void:
 	_ok(found and absf(secs - 36.0) < 0.01,
 		"锻造燃料圆：产物写 Fuel 能力（2 圆 × 18s = 36s；%.1f）" % secs)
 	var dd = ModuleDefsScript._build(ModuleDefsScript.flatten(entry), "forged:双燃料圆")
-	_ok(dd != null and absf(float(dd.fuel_seconds) - 36.0) < 0.01,
-		"锻造件解析后 def.fuel_seconds=36（折叠生效）")
+	_ok(dd != null and absf(ModuleAbility.param_value(dd, "fuel_seconds") - 36.0) < 0.01,
+		"锻造件解析后 param_value=36（能力聚合生效）")
 	_ok(not entry.has("fuel_seconds") and not (entry.get("sim", {}) as Dictionary).has("fuel_seconds"),
 		"锻造产物不再写顶层 fuel_seconds 键")
 
-	# ---- 6) 辅助构造也走能力 ----
+	# ---- 7) 辅助构造也走能力 ----
 	var ft := DemoDefsScript.fuel_tank(37.0)
-	_ok(ft != null and absf(float(ft.fuel_seconds) - 37.0) < 0.01
-		and ModuleAbility_first(ft, AbilitiesScript.Fuel) != null,
-		"demo_defs.fuel_tank(37)：Fuel 能力 + 折叠后 def.fuel_seconds=37")
+	_ok(ft != null and absf(ModuleAbility.param_value(ft, "fuel_seconds") - 37.0) < 0.01
+		and ModuleAbility.first_of(ft, AbilitiesScript.Fuel) != null,
+		"demo_defs.fuel_tank(37)：Fuel 能力 + param_value=37")
 
 	print("[ability_params] 通过 %d · 失败 %d" % [_pass, _fail])
 	get_tree().quit(1 if _fail > 0 else 0)
-
-
-func ModuleAbility_first(def, type: Variant):
-	for ab in def.abilities:
-		if is_instance_of(ab, type):
-			return ab
-	return null

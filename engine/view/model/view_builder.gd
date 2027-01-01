@@ -48,7 +48,7 @@ static func build(asm, session: Dictionary, tree: Array = []):
 			"thrusters": not m.def.thrusters.is_empty(),
 			# 耗油件（2026-12-27 用户口径）：推进器之外，干扰机这类常开件也烧油，
 			# 出力控制台的分模块列表必须出现——不然「烧我的油却限不了它」。
-			"burns_fuel": not m.def.thrusters.is_empty() or m.def.jam_power > 0.0,
+			"burns_fuel": not m.def.thrusters.is_empty() or ModuleAbility.param_value(m.def, "jam_power") > 0.0,
 			"output": float(asm.module_output.get(m.uid, 1.0)),
 		})
 	_build_signal_rows(v, tree)
