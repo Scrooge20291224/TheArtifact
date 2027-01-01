@@ -101,14 +101,21 @@ func _build_ui() -> void:
 
 	for id in ModuleDefs.ids():
 		var d = ModuleDefs.get_module(id)
-		if d == null or d.is_core or d.ballistic:
+		if d == null or d.ballistic:
 			continue
 		if d.ports.is_empty():
 			continue  # 没有端口的件不装配（弹药/雷达）
 		var b := Button.new()
-		b.text = "%s［%d 口］" % [ModuleDefs.label(id), d.ports.size()]
-		b.tooltip_text = "端口：" + _port_text(d)
-		b.pressed.connect(_spawn.bind(id))
+		if d.is_core:
+			# 核心件也能起步建车（2026-12-18「从任意一颗核心起步」）：点它 =
+			# 清空装配、以它为基准车体重新开始，不再固定死 core:demo_hull
+			b.text = "［核心］%s［%d 口］" % [ModuleDefs.label(id), d.ports.size()]
+			b.tooltip_text = "点它 = 清空装配，以这颗核心为基准车体重新起步\n端口：" + _port_text(d)
+			b.pressed.connect(_restart_from_core.bind(id))
+		else:
+			b.text = "%s［%d 口］" % [ModuleDefs.label(id), d.ports.size()]
+			b.tooltip_text = "端口：" + _port_text(d)
+			b.pressed.connect(_spawn.bind(id))
 		list.add_child(b)
 
 	# 读写配置：装配台唯一会写文件的地方（DESIGN §23.9）；同名保存即覆盖。
@@ -348,12 +355,35 @@ static func _mirror_value(d) -> Variant:
 # ---------------------------------------------------------------- 放置与抓取
 
 func _place_core() -> void:
-	var d = ModuleDefs.get_module(CORE_ID)
+	var d = ModuleDefs.get_module(CORE_ID) if ModuleDefs.has(CORE_ID) else null
 	if d == null:
-		push_error("[garage] 基准车体 %s 造不出来" % String(CORE_ID))
+		# 基准车体不在了（内容目录被清过/裁剪过）：回退到第一颗可用核心
+		# （2026-12-18 用户定案「新建载具从任意一颗核心起步」，装配台同一原则）。
+		for id in ModuleDefs.ids():
+			var cand = ModuleDefs.get_module(id)
+			if cand != null and cand.is_core and not cand.ports.is_empty():
+				d = cand
+				break
+	if d == null:
+		if _hint != null:
+			_hint.text = "内容目录里没有核心件——先去锻造间勾「核心零件」锻一颗，托盘点它起步"
+		push_warning("[garage] 找不到任何核心件（%s 也不在）" % String(CORE_ID))
 		return
 	# 基准车体固定不动：`fixed = true` 的件抓不起来
 	_plan.add(d, Transform2D(0.0, Vector2.ZERO), {}, true)
+
+
+## 从托盘点一颗核心件：清空当前装配，改以它为基准车体重新起步。
+func _restart_from_core(id: StringName) -> void:
+	var d = ModuleDefs.get_module(id)
+	if d == null or not d.is_core:
+		return
+	_held = {}
+	_plan.items.clear()
+	_plan.add(d, Transform2D(0.0, Vector2.ZERO), {}, true)
+	if _hint != null:
+		_hint.text = "以「%s」为基准车体重新起步：继续点托盘往上拼" % ModuleDefs.label(id)
+	queue_redraw()
 
 
 ## 托盘点一下：模块从鼠标位置开始跟着走（还没落位）。
