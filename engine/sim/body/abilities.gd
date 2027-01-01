@@ -32,6 +32,15 @@ class Thruster extends ModuleAbility:
 ## 焊在你车上但没被制服的敌人会带着整车晃；它挂在核心模块上，
 ## 核心一被制服（模块不再活跃）这条能力自动停摆，不需要任何额外判断。
 class Oscillate extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"axis": {"label": "摇摆轴"},
+			"force": {"label": "力", "min": 0.0, "max": 10000.0},
+			"period": {"label": "周期", "unit": "s", "min": 0.05, "max": 20.0},
+		}
+
 	## 世界坐标下的施力轴。默认屏幕上下（±Y）
 	var axis := Vector2.UP
 	## 峰值力（一个周期内按正弦切换正负）
@@ -58,6 +67,13 @@ class Oscillate extends ModuleAbility:
 ## [冻结] 电子战·入侵：连打累积入侵条，打满即夺走那块模块的控制权。
 ## 2026-12-12 起内容层不再提供入口（见 game.gd 顶部《冻结机制总表》），代码保留备用。
 class Hacker extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"power": {"label": "反制强度", "min": 0.0, "max": 5.0},
+		}
+
 	## 反制强度：叠在守方基础回拽之上（0.6 基础 + 0.8 = 满血时净推进为负，硬推必输）
 	var power := 0.8
 
@@ -100,6 +116,14 @@ class Capture extends ModuleAbility:
 ## 模块被打掉/被禁用就自动停摆，不需要额外的清理分支；也没有"失能"flag——
 ## 结算需要的每一条输入都是场上现成的物理量。
 class Fulton extends Weapon:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		var m := super.param_meta()
+		m["window"] = {"label": "回收窗口", "unit": "s", "min": 0.1, "max": 30.0}
+		m["leash_px"] = {"label": "绳长", "min": 10.0, "max": 5000.0}
+		return m
+
 	## 回收窗口（秒）。窗口内目标的一切挣扎都会折算进结算。
 	var window := 3.0
 	## 绳长：窗口内目标跑出这个距离就算脱钩（按"未挂上"处理，什么都没发生）
@@ -367,6 +391,16 @@ class Fulton extends Weapon:
 ## 总经验是**唯一**真源：等级、"还差多少升下一级"全部现算（多算少记），
 ## 所以解锁科技树只花经验、不花等级，两者永远对得上。
 class LearningAI extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"xp_taken": {"label": "受击经验", "min": 0.0, "max": 100.0},
+			"xp_repaired": {"label": "修复经验", "min": 0.0, "max": 100.0},
+			"xp_dealt": {"label": "输出经验", "min": 0.0, "max": 100.0},
+			"level_xp": {"label": "等级门槛"},
+		}
+
 	## 经验的折算口径：都按"占出厂功能血量的比例"给分。
 	## 于是大件挨半天与小件被秒杀同价，也不会因为谁血厚谁刷分快。
 	var xp_taken := 12.0
@@ -588,6 +622,14 @@ class LearningAI extends ModuleAbility:
 ## 2026-12-12 起内容层不再生成（DEBUG_BOARDING_TEST 关闭），代码保留备用。
 ## 复活时它是**纯服务端 AI**，不涉及客户端意图，对联网没有额外要求。
 class BoardingAI extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"speed": {"label": "速度", "min": 0.0, "max": 1000.0},
+			"tap_hz": {"label": "点按频率", "min": 0.1, "max": 30.0},
+		}
+
 	## 接近玩家的巡航速度（px/s）
 	var speed := 240.0
 	## 焊上来之后，它每秒"敲"多少下（换算成和玩家一样的离散冲量）
@@ -602,6 +644,16 @@ class BoardingAI extends ModuleAbility:
 ## 然后线性回落到 trough，再瞬间跳回 peak。转向通道不脉冲，仍是平滑匀加速。
 ## 相位在"没有平移输入"时冻结，所以松开再按下是从上次的相位继续，而不是从 0 重来。
 class Gait extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"period": {"label": "周期", "unit": "s", "min": 0.02, "max": 10.0},
+			"peak": {"label": "峰值倍数", "min": 0.0, "max": 10.0},
+			"trough": {"label": "谷值倍数", "min": 0.0, "max": 10.0},
+			"pulsed_channels": {"label": "脉冲通道"},
+		}
+
 	## 一个"蹬地—回落"周期的时长
 	var period := 0.5
 	## 脉冲峰值倍数（相位 0 时的推力放大）
@@ -632,6 +684,14 @@ class Gait extends ModuleAbility:
 
 ## 助推：按 R 沿车头方向给整车一个冲量。默认键 R，玩家可改（按模块 id）。
 class Boost extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"impulse": {"label": "冲量", "min": 0.0, "max": 10000.0},
+			"cooldown": {"label": "冷却", "unit": "s", "min": 0.05, "max": 30.0},
+		}
+
 	var impulse := 1400.0
 	var cooldown := 2.0
 
@@ -658,6 +718,13 @@ class Boost extends ModuleAbility:
 
 ## 强制悬浮：按 T 切换。开启期间整车抓地力按乘数下降，关掉即恢复。默认键 T，可改。
 class Hover extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"multiplier": {"label": "抬升倍数", "min": 0.0, "max": 5.0},
+		}
+
 	var multiplier := 0.3
 
 	func listens_key(_module = null) -> int:
@@ -681,6 +748,14 @@ class Hover extends ModuleAbility:
 ## 关 = §25.18 停摆口径：不出力、不干扰、不烧油，仍导电仍可被夺——
 ## 与信号面板的 ⏻ 是**同一把闸**（set_module_halted），不是新状态位。
 class JamToggle extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"jam_power": {"label": "干扰功率", "min": 0.0, "max": 5.0},
+			"active_signal": {"label": "暴露强度", "min": 0.0},
+		}
+
 	## 常开噪声源功率（§28.4）：> 0 即干扰机，按本值持续吃载具燃料、断油即停。
 	## 模块顶层 jam_power 字段迁到本能力（§29.26），构建期折叠回 def。
 	var jam_power := 0.0
@@ -723,6 +798,16 @@ class Handbrake extends ModuleAbility:
 ## 就按间隔持续对它造成伤害。
 ## 与撞击伤害是两回事：碾压是**单方面**的，攻击方不承担任何伤害，也没有反作用力。
 class Crush extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"power": {"label": "碾压力", "min": 0.0, "max": 200.0},
+			"interval": {"label": "间隔", "unit": "s", "min": 0.01, "max": 5.0},
+			"min_speed": {"label": "触发速度", "min": 0.0, "max": 500.0},
+			"aim_dot": {"label": "朝向点积", "min": -1.0, "max": 1.0},
+		}
+
 	## 碾压威力：结算时按对方装甲折扣，与子弹同一口径
 	var power := 10.0
 	## 结算间隔：不是每帧掉血，避免一接触就秒杀，也方便读数值
@@ -769,6 +854,29 @@ class Crush extends ModuleAbility:
 ## 弹种的全部物理参数（质量、装甲、血量、跳弹）都在 bullet_def 里，
 ## 武器只负责"多久打一发、打几颗、散多开"。
 class Weapon extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"cooldown": {"label": "冷却", "unit": "s", "min": 0.02, "max": 10.0, "step": 0.01},
+			"bullet_speed": {"label": "初速", "unit": "px/s", "min": 0.0, "max": 4000.0, "step": 10.0},
+			"pellets": {"label": "弹丸数", "min": 1, "max": 32, "step": 1},
+			"spread_deg": {"label": "散布", "unit": "°", "min": 0.0, "max": 90.0, "step": 0.1},
+			"muzzle_offset": {"label": "枪口偏移"},
+			"recoil_buffer": {"label": "缓冲", "min": 0.05, "max": 10.0, "step": 0.05},
+			"elev_min_deg": {"label": "仰角下限", "unit": "°", "min": -90.0, "max": 90.0},
+			"elev_max_deg": {"label": "仰角上限", "unit": "°", "min": -90.0, "max": 90.0},
+			"bullet_schedule": {"label": "引信装定"},
+			"beam": {"label": "光束武器"},
+			"beam_damage": {"label": "光束伤害", "min": 0.0, "max": 5000.0},
+			"beam_range": {"label": "光束射程", "min": 0.0, "max": 8000.0},
+			"beam_width": {"label": "光束宽度", "min": 0.0, "max": 60.0},
+			"beam_trail": {"label": "轨迹时长", "unit": "s", "min": 0.0, "max": 5.0},
+			"beam_color": {"label": "光束颜色"},
+			"beam_pierce_walls": {"label": "穿墙"},
+			"beam_pierce": {"label": "穿透强度", "min": 1.0, "max": 20.0, "step": 0.1},
+		}
+
 	var bullet_def: ModuleDef
 	var cooldown := 0.14
 	## 初速 v0（2026-12-31 用户定音哨兵语义，直射/曲射/激光由它推导）：
@@ -1039,6 +1147,13 @@ class Weapon extends ModuleAbility:
 ## [10, 85]）时，这一炮退化为加农炮式直射：
 ## 地面平面、没有高度——这就是"鼠标拉太远，榴弹自动退化成对地直射"。
 class Howitzer extends Weapon:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		var m := super.param_meta()
+		m["gravity"] = {"label": "重力", "unit": "px/s²", "min": 0.0, "max": 3000.0}
+		return m
+
 	## 抛射重力：只参与弹体高度积分，不影响 2D 物理
 	var gravity := Types.GRAVITY
 
@@ -1173,6 +1288,17 @@ class Howitzer extends Weapon:
 ## 激光：开火期间维持一条伤害性 Nature，停止开火立刻析构。
 ## 光束本身不阻挡、不改摩擦，只是叠在地面上的一层伤害。
 class Laser extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"dps": {"label": "每秒伤害", "min": 0.0, "max": 5000.0},
+			"length": {"label": "长度", "min": 0.0, "max": 5000.0},
+			"width": {"label": "宽度", "min": 0.0, "max": 200.0},
+			"muzzle_offset": {"label": "枪口偏移"},
+			"blocked_by_walls": {"label": "墙体阻挡"},
+		}
+
 	var dps := 140.0
 	var length := 420.0
 	var width := 10.0
@@ -1247,6 +1373,26 @@ class Laser extends ModuleAbility:
 ## 目标装配体存在**模块私有状态**里，不放在能力对象上：def 会被多个模块共用，
 ## 把目标挂在能力上会让两台 UAV 抢同一个目标。
 class UavDrive extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"throttle": {"label": "油门", "min": 0.0, "max": 1.0},
+			"steer": {"label": "舵量", "min": -1.0, "max": 1.0},
+			"oscillate": {"label": "往返"},
+			"period": {"label": "往返周期", "unit": "s", "min": 0.05, "max": 20.0},
+			"orbit_radius": {"label": "环绕半径", "min": 10.0, "max": 3000.0},
+			"orbit_release": {"label": "脱离倍数", "min": 1.0, "max": 5.0},
+			"lead_deg": {"label": "环绕前移角", "unit": "°", "min": 0.0, "max": 180.0},
+			"orbit_dir": {"label": "环绕方向"},
+			"chase_throttle": {"label": "直冲油门", "min": 0.0, "max": 1.0},
+			"orbit_throttle": {"label": "绕圈油门", "min": 0.0, "max": 1.0},
+			"align_min_deg": {"label": "推进前对齐角", "unit": "°", "min": 0.0, "max": 180.0},
+			"deadzone_deg": {"label": "死区", "unit": "°", "min": 0.0, "max": 45.0},
+			"full_deg": {"label": "满舵角", "unit": "°", "min": 0.5, "max": 180.0},
+			"min_output": {"label": "最小输出", "min": 0.0, "max": 1.0},
+		}
+
 	## 固定油门 0..1。太低推不动抓地，太高会一进场就撞墙看不清过程
 	var throttle := 0.55
 	var port: StringName = &"thrust"
@@ -1355,6 +1501,16 @@ class UavDrive extends ModuleAbility:
 ## 误差大时满舵、接近对齐时按比例收小，并带死区防止在目标附近来回抖。
 ## 两个输出口一正一反（cw 正、ccw 负），与手动摇杆的接线方式保持一致。
 class MouseAim extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"deadzone_deg": {"label": "死区", "unit": "°", "min": 0.0, "max": 45.0},
+			"full_deg": {"label": "满舵角", "unit": "°", "min": 0.5, "max": 180.0},
+			"min_output": {"label": "最小输出", "min": 0.0, "max": 1.0},
+			"damping": {"label": "阻尼", "min": 0.0, "max": 5.0},
+		}
+
 	## 死区：误差小于它就不给输出
 	var deadzone_deg := 1.5
 	## 满舵角：误差大于它就给 1.0
@@ -1433,6 +1589,25 @@ class CommandPoint extends ModuleAbility:
 ## 油门用 bang-bang 而不是连续小值：高抓地的车低于约 0.4 的油根本推不动，
 ## 连续输出会让它"看起来在努力、其实原地不动"。
 class Goto extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"stop_radius": {"label": "停止半径", "min": 1.0, "max": 2000.0},
+			"stop_speed": {"label": "停止速度", "min": 0.0, "max": 1000.0},
+			"align_min_deg": {"label": "推进前对齐角", "unit": "°", "min": 0.0, "max": 180.0},
+			"cruise_throttle": {"label": "巡航油门", "min": 0.0, "max": 1.0},
+			"approach_distance": {"label": "减速区", "min": 0.0, "max": 3000.0},
+			"approach_gain": {"label": "期望速度斜率", "min": 0.0, "max": 20.0},
+			"cruise_speed": {"label": "巡航速度", "min": 1.0, "max": 2000.0},
+			"speed_gain": {"label": "刹车增益", "min": 0.0, "max": 30.0},
+			"deadzone_deg": {"label": "死区", "unit": "°", "min": 0.0, "max": 45.0},
+			"full_deg": {"label": "满舵角", "unit": "°", "min": 0.5, "max": 180.0},
+			"min_output": {"label": "最小输出", "min": 0.0, "max": 1.0},
+			"damping": {"label": "阻尼", "min": 0.0, "max": 5.0},
+			"rearm_radius": {"label": "重装半径", "min": 0.0, "max": 200.0},
+		}
+
 	var target_port: StringName = &"target"
 	var pos_port: StringName = &"cw"
 	var neg_port: StringName = &"ccw"
@@ -1517,6 +1692,23 @@ class Goto extends ModuleAbility:
 ## 瞄准点也不可用（无鼠标、无人接管）时 = 输出"质心 + 车头 × 150"，同样每帧重算。
 ## 它自己不动、不转，只改"往哪儿看"，所以不会和物理层抢角速度。
 class Radar extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"active_signal": {"label": "暴露强度", "min": 0.0},
+			"fallback_ahead": {"label": "前向假目标", "min": 10.0, "max": 1000.0},
+			"lead": {"label": "提前量"},
+			"projectile_speed": {"label": "默认弹速", "min": 0.0, "max": 4000.0},
+			"lead_accel": {"label": "二阶外推"},
+			"max_lead_accel": {"label": "加速度上限", "min": 0.0, "max": 20000.0},
+			"lead_iterations": {"label": "迭代次数", "min": 1, "max": 8, "step": 1},
+			"auto_scan": {"label": "自动扫描"},
+			"scan_radius": {"label": "扫描半径", "min": 0.0, "max": 5000.0},
+			"scan_interval": {"label": "扫描间隔", "unit": "s", "min": 0.02, "max": 10.0},
+			"noise_window": {"label": "枪声窗口", "unit": "s", "min": 0.0, "max": 30.0},
+		}
+
 	## 向外发射的主动信号强度（> 0 = 雷达开机即暴露；被动侦听路径的信号源）。
 	## 模块顶层 active_signal 字段迁到本能力（§29.26），构建期折叠回 def。
 	var active_signal := 0.0
@@ -1821,6 +2013,18 @@ class PoseReport extends ModuleAbility:
 ## 真正的飞行体由主循环在解除挂载时生成，这块模块随即被析构——
 ## 所以挂载态完全不参与弹道判据，不会把整车变成弹道体。
 class Missile extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"launch_speed": {"label": "出膛初速", "min": 0.0, "max": 2000.0},
+			"ignition_delay": {"label": "点火延迟", "unit": "s", "min": 0.0, "max": 10.0},
+			"accel": {"label": "加速度", "min": 0.0, "max": 10000.0},
+			"max_speed": {"label": "最大速度", "min": 0.0, "max": 3000.0},
+			"turn_rate": {"label": "转向速率", "unit": "rad/s", "min": 0.0, "max": 30.0},
+			"bullet_schedule": {"label": "引信装定"},
+		}
+
 	## 发射后生成的弹体定义
 	var launched_def: ModuleDef
 	## 出膛装药初速（2026-12-31 用户实测踩坑）：必须 ≥ ImpactRules.MIN_SPEED。
@@ -1858,6 +2062,15 @@ class Missile extends ModuleAbility:
 ## 登记（base 类返回空会被弹体白名单闸挡掉，导弹就再也不会追了）；
 ## 装定 delay 到点前完全惯性直飞（武装闸在 tick 循环，阶段 4 已落）。
 class Homing extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"accel": {"label": "加速度", "min": 0.0, "max": 10000.0},
+			"max_speed": {"label": "最大速度", "min": 0.0, "max": 3000.0},
+			"turn_rate": {"label": "转向速率", "unit": "rad/s", "min": 0.0, "max": 30.0},
+		}
+
 	var accel := 1600.0
 	var max_speed := 900.0
 	## 转向率（rad/s）：决定转弯半径 = 速度 / 转向率。2027-01-01 用户实测
@@ -1934,6 +2147,14 @@ class Homing extends ModuleAbility:
 ## （装定 delay 由武装闸管）。字段的语义与 Homing 一致，参数却各归各——
 ## 火箭只有动力段，没有制导段。
 class BulletRocket extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"accel": {"label": "加速度", "min": 0.0, "max": 10000.0},
+			"max_speed": {"label": "最大速度", "min": 0.0, "max": 3000.0},
+		}
+
 	var accel := 1600.0
 	var max_speed := 900.0
 
@@ -1959,6 +2180,16 @@ class BulletRocket extends ModuleAbility:
 ## 到点后引信武装。爆炸参数聚合进弹体字段见 `_rebuild_projectile`（能力优先，
 ## def 旧字段回落，兼容期双轨）。
 class BulletDetonate extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"radius": {"label": "爆炸半径", "min": 0.0, "max": 1000.0},
+			"dps": {"label": "每秒伤害", "min": 0.0, "max": 5000.0},
+			"lifetime": {"label": "存活时长", "unit": "s", "min": 0.01, "max": 5.0},
+			"impulse": {"label": "冲击力", "min": 0.0, "max": 10000.0},
+		}
+
 	var radius := 0.0
 	var dps := 0.0
 	## 爆炸伤害区的存活时长（秒）：缺省对齐 def.explode_lifetime 的 0.1
@@ -1971,6 +2202,13 @@ class BulletDetonate extends ModuleAbility:
 
 ## 干扰战斗部（§29.3）：命中累加干扰条的能力形态（③类）。聚合与回落同战斗部。
 class BulletEmp extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"charge": {"label": "EMP 当量", "min": 0.0, "max": 100.0},
+		}
+
 	var charge := 0.0
 
 	func bullet_key() -> StringName:
@@ -1980,6 +2218,13 @@ class BulletEmp extends ModuleAbility:
 ## 涂装战斗部（§29.3）：引爆时圈内涂 stealth coating 的能力形态（③类）。
 ## 零伤害弹药把它当唯一弹头：dps/impulse 全 0，radius 表达涂装范围。
 class BulletPaint extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"charge": {"label": "涂装当量", "min": 0.0, "max": 100.0},
+		}
+
 	var charge := 0.0
 
 	func bullet_key() -> StringName:
@@ -1995,6 +2240,13 @@ class BulletPaint extends ModuleAbility:
 ## sum 叠加策略第一个消费者。一块模块可带多条 Fuel（累加秒数）；模块只提供
 ## 几何/材质/耐久，存量归能力。打掉模块 = 折算掉这份能力，断油语义不变。
 class Fuel extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"fuel_seconds": {"label": "续航", "unit": "s", "min": 0.0, "max": 600.0},
+		}
+
 	## 满出力可持续秒数（不是焦耳）。同一模块多条 Fuel 按 sum 叠加。
 	var fuel_seconds := 0.0
 
@@ -2006,6 +2258,14 @@ class Fuel extends ModuleAbility:
 ## ——这两个数就是本能力的参数（槽数 / 链路半径）。构建期折叠回模块字段，
 ## 旧读取点（def.bank_size 等）零改动。
 class Wireless extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"bank_size": {"label": "槽数", "min": 0, "max": 8, "step": 1},
+			"wireless_range": {"label": "链路半径", "min": 0.0, "max": 3000.0},
+		}
+
 	## tx/rx 槽数：可用槽 = min(本端, 对端)。0 = 没写（沿用模块旧字段）。
 	var bank_size := 0
 	## 链路半径（像素）：两端取小，0 = 没写（沿用模块默认 620）。
@@ -2022,6 +2282,13 @@ class Wireless extends ModuleAbility:
 ## 所以配对上来就生效、链路一断就失效：不需要"接管舰桥"这类船级特例，
 ## 也不需要给刚体打 `vision_radius` 元数据。
 class Sensor extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"vision_radius": {"label": "视距", "min": 0.0, "max": 3000.0},
+		}
+
 	## 这块传感器能看多远（世界单位）。0 = 不提供视野。
 	var vision_radius := 0.0
 
@@ -2034,6 +2301,22 @@ class Sensor extends ModuleAbility:
 ## 它不推进、不导航，也不改宿主——每帧朝目标点施力，所以碰撞冲量仍然能把它撞歪，
 ## 只是下一帧又被拉回来。
 class PoseServo extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"bearing_deg": {"label": "方位角", "unit": "°"},
+			"surface_offset": {"label": "表面间隙", "min": 0.0, "max": 500.0},
+			"spin_deg": {"label": "姿态角", "unit": "°"},
+			"kp": {"label": "位置 P", "min": 0.0, "max": 1000.0},
+			"kd": {"label": "位置 D", "min": 0.0, "max": 500.0},
+			"max_accel": {"label": "加速度上限", "min": 0.0, "max": 100000.0},
+			"k_theta": {"label": "姿态 P", "min": 0.0, "max": 2000.0},
+			"k_omega": {"label": "姿态 D", "min": 0.0, "max": 1000.0},
+			"max_alpha": {"label": "角加速度上限", "min": 0.0, "max": 5000.0},
+			"predict_frames": {"label": "预测帧数", "min": 0.0, "max": 10.0},
+		}
+
 	## 输入口：目标质心世界坐标 / 朝向单位向量
 	var pos_port: StringName = &"pos"
 	var fwd_port: StringName = &"fwd"
@@ -2264,6 +2547,13 @@ class PoseServo extends ModuleAbility:
 ## 伺服负责"贴住并跟随"，策略负责"贴着转"——换策略不用动伺服。
 ## 这是最小玩法层：恒定角速度绕宿主转；以后的状态机/选位都长在这一层。
 class Orbit extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"rate_deg": {"label": "改角速率", "unit": "°/s", "min": -720.0, "max": 720.0},
+		}
+
 	## 正 = 绕宿主逆时针（屏幕上看是向左转）
 	var rate_deg := 40.0
 
@@ -2287,6 +2577,23 @@ class Orbit extends ModuleAbility:
 ## 原型直接拿宿主引用算目标位姿；正式版应把 pos/fwd 走无线链路，和浮动件同一套。
 ## 力与力矩落段走 `Abilities` 公共伺服核；滑移进度在模块私有状态里（def 共享）。
 class ShieldRail extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"open_offset": {"label": "开态偏移"},
+			"closed_offset": {"label": "闭态偏移"},
+			"tilt_deg": {"label": "倾角", "unit": "°"},
+			"slide_target": {"label": "滑移目标", "min": 0.0, "max": 1.0},
+			"slide_rate": {"label": "滑移速率", "min": 0.1, "max": 30.0},
+			"kp": {"label": "位置 P"},
+			"kd": {"label": "位置 D"},
+			"max_accel": {"label": "加速度上限"},
+			"k_theta": {"label": "姿态 P"},
+			"k_omega": {"label": "姿态 D"},
+			"max_alpha": {"label": "角加速度上限"},
+		}
+
 	var host = null
 	## 宿主局部坐标下的盾心：slide = 0 是开态，slide = 1 是闭态
 	var open_offset := Vector2.ZERO
@@ -2351,6 +2658,22 @@ class ShieldRail extends ModuleAbility:
 ## 力不回传：冲击先由伺服吸收，吸不完才推动臂、去撞谁算谁的（与盾同一套取舍）。
 ## 力与力矩落段走 `Abilities` 公共伺服核；铰链角在模块私有状态里（def 共享）。
 class HingeArm extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"mount": {"label": "挂载点"},
+			"angle_target": {"label": "目标角", "unit": "°"},
+			"rate_deg": {"label": "摆角速度", "unit": "°/s", "min": 1.0, "max": 1440.0},
+			"reach": {"label": "臂长", "min": 1.0, "max": 500.0},
+			"kp": {"label": "位置 P"},
+			"kd": {"label": "位置 D"},
+			"max_accel": {"label": "加速度上限"},
+			"k_theta": {"label": "姿态 P"},
+			"k_omega": {"label": "姿态 D"},
+			"max_alpha": {"label": "角加速度上限"},
+		}
+
 	## 宿主装配体。原型直接拿引用；正式版应把这个位姿走 pos/fwd 无线链路。
 	var host = null
 	## 挂载点（宿主局部坐标）= 铰链位置
@@ -2406,6 +2729,43 @@ class HingeArm extends ModuleAbility:
 ## 逐实体状态（冷却 / 双份锁 / 扫描冷却 / 外部目标）全部在**模块私有状态**里：
 ## def 共享，两座同 def 炮塔各管各的锁与冷却，VisionAI 也是逐模块塞目标。
 class TurretAI extends ModuleAbility:
+	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
+	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
+	func param_meta() -> Dictionary:
+		return {
+			"range_max": {"label": "射程", "min": 0.0, "max": 5000.0},
+			"fire_interval": {"label": "开火间隔", "unit": "s", "min": 0.01, "max": 10.0, "step": 0.01},
+			"aim_tolerance_deg": {"label": "瞄准容差", "unit": "°", "min": 0.0, "max": 90.0},
+			"spread_deg": {"label": "散布", "unit": "°", "min": 0.0, "max": 90.0},
+			"bullet_speed": {"label": "初速", "min": 0.0, "max": 4000.0},
+			"muzzle_offset": {"label": "枪口偏移"},
+			"turn_kp": {"label": "转向 P"},
+			"turn_kd": {"label": "转向 D"},
+			"max_alpha": {"label": "角加速度上限"},
+			"use_radar": {"label": "雷达自扫"},
+			"scan_radius": {"label": "扫描半径", "min": 0.0, "max": 5000.0},
+			"scan_interval": {"label": "扫描间隔", "unit": "s", "min": 0.02, "max": 10.0},
+			"noise_window": {"label": "枪声窗口", "unit": "s", "min": 0.0, "max": 30.0},
+			"scan_half_angle_deg": {"label": "扫描半角", "unit": "°", "min": 1.0, "max": 180.0},
+			"patrol_speed_deg": {"label": "巡逻转速", "unit": "°/s", "min": 0.0, "max": 720.0},
+			"lob": {"label": "抛射模式"},
+			"lob_gravity": {"label": "抛射重力"},
+			"lob_min_elevation_deg": {"label": "抛射仰角下限"},
+			"lob_max_elevation_deg": {"label": "抛射仰角上限"},
+			"elev_min_deg": {"label": "俯仰下限"},
+			"elev_max_deg": {"label": "俯仰上限"},
+			"projectile_only": {"label": "近防模式"},
+			"enabled": {"label": "启用"},
+			"turret_mount": {"label": "炮塔模式"},
+			"turret_rate_deg": {"label": "炮塔转速", "unit": "°/s", "min": 0.0, "max": 1440.0},
+			"manual_aim": {"label": "手动瞄准"},
+			"prioritize_warheads": {"label": "战斗部优先"},
+			"makes_noise": {"label": "开火噪声"},
+			"min_target_speed": {"label": "拦截门槛速度", "min": 0.0, "max": 1000.0},
+			"bullet_schedule": {"label": "引信装定"},
+			"bullet_faction": {"label": "弹体阵营"},
+		}
+
 	var bullet_def: ModuleDef
 	## 引信装定表（§29.4）：与 Weapon.bullet_schedule 同语义，发射时随信号传给弹体。
 	var bullet_schedule := {}

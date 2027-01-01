@@ -521,8 +521,58 @@ static func ability_known(t: StringName) -> bool:
 	return _new_ability(t, true) != null
 
 
-## 能力参数：键名即能力字段名，有就写、没有就跳过。
+## 能力类型全量注册表（§29.27）：与 `_new_ability` 的 match 一一对应。
+## 锻造间「能力全量清单」与参数表测试遍历这里——不手写第二张清单。
+const ABILITY_TYPES: Array[StringName] = [
+	&"turret_ai", &"weapon", &"howitzer", &"laser", &"crush", &"hacker", &"capture",
+	&"fulton", &"boarding_ai", &"gait", &"boost", &"hover", &"jam_toggle", &"handbrake",
+	&"mouse_aim", &"radar", &"missile", &"homing", &"bullet_rocket", &"bullet_detonate",
+	&"bullet_emp", &"bullet_paint", &"wireless", &"fuel", &"sensor", &"pose_report",
+	&"pose_servo", &"orbit", &"shield_rail", &"hinge_arm", &"uav_drive", &"command_point",
+	&"goto", &"oscillate", &"learning_ai",
+]
+
+
+## 全部已知能力类型（锻造间能力全量清单的来源）。
+static func ability_types() -> Array:
+	return ABILITY_TYPES
+
+
+## 参数表访问器（§29.27）：锻造间放能力圆后，配置面板按这张表自动生成。
+## 返回 `{参数名: {value, default, type, label, min, max, step, unit, enum}}`：
+## value/default = 出厂空实例的默认值（成员初始值，唯一事实来源）；实际模块实例
+## 的运行值用 `ab.param_values()`（一模块一能力实例）。
+## 表里没有的成员不是参数（接线口名/状态键/内部缓存），JSON 与面板都不能改。
+static func ability_param_schema(t: StringName) -> Dictionary:
+	var ab = _new_ability(t, true)
+	if ab == null:
+		return {}
+	var meta: Dictionary = ab.param_meta()
+	var defaults: Dictionary = ab.param_defaults()
+	var out := {}
+	for k in meta:
+		var key := String(k)
+		if not (key in ab):
+			continue
+		var m = meta[k]
+		var row := {
+			"value": defaults.get(key),
+			"default": defaults.get(key),
+			"type": typeof(defaults.get(key)),
+		}
+		if m is String:
+			row["label"] = m
+		elif m is Dictionary:
+			for mk in m:
+				row[mk] = m[mk]
+		out[key] = row
+	return out
+
+
+## 能力参数：键名即能力字段名。
 ## 只有几个键要翻译：`bullet`（模块 id → 弹种定义）、`faction`（字符串 → 阵营）。
+## §29.27 起按 `param_meta()` 白名单校验：表外的成员不改（告警一次）、数值超范围
+## 钳到边界（告警）——锻造面板自定义出来的值不会把仿真参数带到表外。
 ## 2026-12-31"一门炮一种弹"（§29.7）：bullet_aa / bullet_direct / bullet_air
 ## 三引用退役——对空/对地只切瞄准剖面（俯仰区间表达），退化直射用主弹。
 ## 旧键遇到时静默跳过（不报错：archive 里的历史数据还在引用它们）。
@@ -554,7 +604,26 @@ static func _apply_ability_params(a, p: Dictionary) -> void:
 			a.set("bullet_faction", _faction(v))
 			continue
 		if key in a:
-			a.set(key, _coerce(a.get(key), v))
+			var meta: Dictionary = a.param_meta() if a.has_method("param_meta") else {}
+			if not meta.is_empty() and not (key in meta):
+				push_warning("[module] 能力 %s 的键 %s 不在参数表（已忽略）"
+					% [String(a.get_script().resource_path.get_file()), key])
+				continue
+			var val = _coerce(a.get(key), v)
+			var mm = meta.get(key, null)
+			if mm is Dictionary:
+				if (val is int or val is float) and (mm.has("min") or mm.has("max")):
+					var lo: float = float(mm.get("min", val))
+					var hi: float = float(mm.get("max", val))
+					if float(val) < lo or float(val) > hi:
+						push_warning("[module] 能力参数 %s=%s 超出范围 [%s, %s]（已钳制）"
+							% [key, str(val), str(lo), str(hi)])
+						val = int(clampf(float(val), lo, hi)) if val is int else clampf(float(val), lo, hi)
+				if mm.has("enum") and mm["enum"] is Array and not (val in mm["enum"]):
+					push_warning("[module] 能力参数 %s=%s 不在枚举 %s（已忽略）"
+						% [key, str(val), str(mm["enum"])])
+					continue
+			a.set(key, val)
 
 
 static func _bullet_ref(v) -> ModuleDef:

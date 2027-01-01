@@ -131,6 +131,44 @@ func tick(_body, _module, _delta: float) -> void:
 	pass
 
 
+# ---------------------------------------------------------------- 参数表（§29.27，2027-01-01 方略）
+#
+# 能力是对象：功能参数 = 它的成员。每个类用 `param_meta()` 声明"哪些成员是参数"
+# ——白名单语义：没在表里的成员（接线口名、模块状态键、内部缓存）不是参数，
+# JSON 与锻造面板都不许改它。表值 = {label, unit, min, max, step, enum}，
+# 缺省值就是成员变量的初始值（唯一事实来源，不另抄一份常量）。
+
+## 参数表声明。返回 `{成员名: 元数据}`；基类空表 = 这个能力没有可配参数。
+## 子类覆写时用 `super.param_meta()` 合父类表（Weapon → Howitzer/Fulton）。
+func param_meta() -> Dictionary:
+	return {}
+
+
+## 这个实例的参数白名单（名字列表）。
+func param_names() -> Array:
+	return param_meta().keys()
+
+
+## 当前实例的参数值快照（只含白名单里的成员）。
+func param_values() -> Dictionary:
+	var out := {}
+	for k in param_meta():
+		if k in self:
+			out[k] = get(k)
+	return out
+
+
+## 出厂默认参数快照：新建一个同类的空实例，读同一张白名单。
+## 默认值来自成员初始值——类里改默认值，面板与校验跟着走，不会两处漂移。
+func param_defaults() -> Dictionary:
+	var proto = get_script().new()
+	var out := {}
+	for k in param_meta():
+		if k in proto:
+			out[k] = proto.get(k)
+	return out
+
+
 ## 按键触发。key 是本次按下的键，能力自己决定是否响应。返回 true 表示生效。
 func trigger(_body, _module, _key: int) -> bool:
 	return false

@@ -6705,3 +6705,60 @@ mount 端口、连接图→断连崩解/逻辑树）；④ 独立运动与挂点
   回归全绿：接线 21 · 电子战 41+28+10+13+9+17 · 舰队 144+58+42+67 · 母舰 23 ·
   装配间 106 · 库存 24 · 冒烟 62 · 序章 45 · 模块开关 31 · 键位 52 · 锻造
   7+12+49 · 资源校验 76 · 信号 75 · 事件 24 · 光束 15 · 联机 131。
+
+### 29.27 能力对象参数化：方略与阶段计划（2027-01-01，用户定音）
+
+**总方略两层**：① 总参数化约优先——复杂参数机制应由更基本的机制自然涌现，
+而不是人为定义（drag、跳弹/穿透、hp/装甲/质量、接线、叠加策略已走这条路）；
+② 无法化约的参数归属能力对象——能力是对象（不是函数），对象带一份「参数表」
+（param table）：参数有默认值、能在锻造间自定义。
+
+**归属判据（用户定音，务实优先，不纠结“是不是物理属性”）**：判「锻造间能不能
+指定它」——能（几何/材质/端口/核心位）留模块层；不能、且功能运行需要的，
+一律下沉为功能对象参数（油箱容量、无线半径、干扰功率、暴露值、推进器规格、
+底盘抓地/转向增益……）。最小改动、集中改动。
+- **模块层** = 物理实体：多边形、材质、端口、核心标记、派生继承，以及由几何×
+  材质涌现的量（hp/armor/mass、drag、跳弹/穿透）；
+- **功能层** = 能力对象：一切不能被上述涌现、而功能运行需要的参数。
+
+**阶段**（每段独立可测可提交）：
+- **S1 参数表机制**（本轮）：`ModuleAbility.param_meta()` 声明参数白名单
+  （仅在表内的成员可被 JSON/面板改；端口名/状态键/内部缓存不在表内），
+  `param_values()/param_defaults()` 实例快照；`ModuleDefs.ability_param_schema(type)`
+  产 {name: {value, default, type, label, min, max, step, unit, enum}} 供锻造面板；
+  `_apply_ability_params` 按表校验（类型、数值范围钳制+告警、未知键跳过）；
+  `ABILITY_TYPES` 全量注册表 + 测试扫描主表所有 abilities 键 ⊆ 已声明参数。
+- **S2 模块层功能参数退役**：`def.bank_size / wireless_range / jam_power /
+  active_signal / fuel_seconds / tx_power / jam_resist` 读取点（assembly.gd
+  20+ 处 + player_fleet/arena_view/fleet_config/view_builder/bake_service）迁到
+  `ModuleAbility.first_of(def, ...)`；`fold_ability_params()` 兼容层退场、字段删。
+- **S3 物理量下沉**：thrusters 规格 → Thruster 能力；chassis/grip/steer_gain/
+  grip_scale/fallback_grip → 驱动/底盘能力；drift_* → Handbrake；
+  performance_scaling/curve → 声明者能力（§29.5）。
+- **S4 锻造间全量能力圆 + 自动配置面板**（§29.17/29.18）：功能圆清单由注册表
+  生成（能力全量），放圆选类 → schema 自动生成配置面板；独立型每圆各配、累加型
+  显总值、唯一型提示多余；落盘 `forge.functions[].params`；弹体走同一流程
+  （§29.3/§29.12：发射打标 + bullet_* 能力参数）。
+- **S5 化约审计 + 铸造完备性闭环**：29.7 武器两引用（v0+仰角区间）落地；
+  弹道字段群迁 bullet_* 参数（§29.3）；新增「铸造完备性」测试——81 块逐块可
+  由锻造 schema（几何近似+功能圆参数）等价重建并比对产物。
+
+**S1 实施记录（2027-01-01）**：
+- `ModuleAbility.param_meta()` 参数白名单——31 个能力类覆写（Handbrake/Capture/
+  CommandPoint/PoseReport 四个纯开关类空表）；Howitzer/Fulton 用
+  `super.param_meta()` 合并 Weapon 表再加自己的参数。表值
+  {label, unit, min, max, step, enum}；`param_values()` / `param_defaults()`
+  （默认值来自成员初始值，不另抄常量）。端口名/状态键/内部缓存不在表内。
+- `ModuleDefs.ABILITY_TYPES`（35 类全量注册表）+ `ability_types()` +
+  `ability_param_schema(t)`：{value, default, type, label, min, max, step, unit}
+  ——锻造面板自动生成 UI 的契约。
+- `_apply_ability_params` 走白名单校验：表外键告警并忽略（接线口名/状态键
+  不再是可写参数）；数值超范围钳到边界并告警；保留 bullet/launched_def/
+  faction 翻译键与退役键静默跳过。
+- 测试：新增 `ability_param_table_unit` 18 断言（ABILITY_TYPES 35 类可实例化 /
+  主表 47 条能力字典键 100% 落在参数表内 / 表行质量（label·默认值·范围）/
+  范围钳制 / 表外键不改成员 / 端口名不可写 / 类型化写入 / param 快照 /
+  子类合并 / 面板契约）。回归全绿：ability_params 23 · wiring 21 · 冒烟 62 ·
+  序章 45 · 锻造 7+12+49 · 开关 31 · 电子战 41+28+10+13+9 · 信号 75 · 事件 24 ·
+  光束 15 · 穿透 15 · 弹体寿命 17 · 舰队 144 · 装配间 106 · 母舰 23 ·
+  资源校验 76 · 键位 52。
