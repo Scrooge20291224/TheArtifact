@@ -1309,8 +1309,15 @@ func _add_port(pos: Vector2) -> void:
 
 func _on_forge() -> void:
 	if not _closed:
-		_show("还没闭合形状", true)
-		return
+		# 镜像环看着已经是闭合多边形：直接顺手定稿，别再报「还没闭合」（与
+		# _add_function 同一套兜底——虚线镜像环在玩家眼里就是画完了）
+		if not String(_sym_axis).is_empty() and _half.size() >= 2:
+			_close_symmetric()
+			if not _closed:
+				return
+		else:
+			_show("还没闭合形状", true)
+			return
 	var res := ForgeSymmetry.fix_shape(_points, _sym_axis) if not String(_sym_axis).is_empty() \
 		else ForgeRules.fix_shape(_points)
 	if String(res["error"]) != "" or not res["crossings"].is_empty():
