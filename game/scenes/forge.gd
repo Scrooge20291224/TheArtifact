@@ -54,8 +54,10 @@ var _points := PackedVector2Array()
 var _closed := false
 ## 自交边对（非空 = 当前轮廓不能用；界面把这些边标红）
 var _crossings: Array = []
-## 已放的功能圆：{type, at}
+## 已放的功能圆：{type, at, preset?, params?}
 var _functions: Array = []
+## 当前选中的功能圆下标（-1 = 未选中，配置面板显示引导）
+var _selected_func := -1
 ## 端口：{id, angle}
 var _ports: Array = []
 var _port_seq := 0
@@ -84,6 +86,8 @@ var _side_panel: PanelContainer
 var _forged_list: VBoxContainer
 var _name_edit: LineEdit
 var _count_label: Label
+## 功能圆自动参数面板（§29.27 S4：由能力 param_schema 生成，不手写控件）
+var _param_panel: VBoxContainer
 var _hint: Label
 var _result: Label
 
@@ -241,10 +245,35 @@ func _build_ui() -> void:
 		mb.tooltip_text = "锻造成品自带挂载导弹；装配后要在面板把 lock 接到雷达 target，解除挂载（G）才发射"
 		mb.pressed.connect(_add_function.bind(&"missile", pid))
 		col.add_child(mb)
+	# 能力全量圆（§29.27 S4）：清单由 ModuleDefs.ABILITY_TYPES 生成，
+	# 与上面七个旧功能组重复的七类不重复列按钮（旧组圆同样可配参数）。
+	var ab_title := Label.new()
+	ab_title.text = "全部能力（按注册表生成 · 点圆后可改参数）"
+	ab_title.modulate = Color(0.65, 0.85, 1.0)
+	col.add_child(ab_title)
+	for t in ModuleDefs.ability_types():
+		if ForgeRules.is_legacy_group(t):
+			continue
+		var ab := Button.new()
+		ab.text = "%s · 半径 %.0f" % [ForgeRules.label_of(t), ForgeRules.radius_of(t)]
+		ab.tooltip_text = "放一个 %s 能力圆；选中后下方面板按参数表自动生成配置项" % String(t)
+		ab.pressed.connect(_add_function.bind(t, "", "ability"))
+		col.add_child(ab)
 
 	_count_label = Label.new()
 	_count_label.modulate = Color(0.75, 0.8, 0.85)
 	col.add_child(_count_label)
+
+	# 参数面板：选中功能圆后按 ability_param_schema 自动生成控件
+	var param_title := Label.new()
+	param_title.text = "圆参数（选中功能圆后配置）"
+	param_title.modulate = Color(0.65, 0.85, 1.0)
+	col.add_child(param_title)
+	_param_panel = VBoxContainer.new()
+	_param_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_param_panel.add_theme_constant_override("separation", 3)
+	col.add_child(_param_panel)
+	_rebuild_param_panel()
 
 	col.add_child(HSeparator.new())
 
@@ -391,15 +420,22 @@ func _load_for_edit(name: String) -> void:
 	_crossings = []
 	# 功能圆：type/at/preset 逐字还原（预设没落盘的旧件自然回落空 = 通用数值）
 	_functions = []
+	_selected_func = -1
 	var fns = entry.get("forge", {}).get("functions", [])
 	if fns is Array:
 		for f in fns:
 			var at: Array = f.get("at", [0.0, 0.0])
-			_functions.append({
+			var rec := {
 				"type": StringName(String(f.get("type", ""))),
 				"at": Vector2(float(at[0]), float(at[1])),
 				"preset": String(f.get("preset", "")),
-			})
+				"kind": String(f.get("kind", "")),
+			}
+			var fp = f.get("params", {})
+			if fp is Dictionary and not (fp as Dictionary).is_empty():
+				rec["params"] = (fp as Dictionary).duplicate(true)
+			_functions.append(rec)
+	_rebuild_param_panel()
 	# 安装端口：id/angle 逐字还原，端口序号接着最大编号走
 	_ports = []
 	var mps = entry.get("mount", {}).get("ports", [])
@@ -607,6 +643,248 @@ func _show(text: String, bad: bool) -> void:
 	_result.modulate = Color(1.0, 0.55, 0.45) if bad else Color(0.70, 0.90, 0.75)
 
 
+# ---------------------------------------------------------------- 自动参数面板（§29.27 S4）
+
+func _select_func(index: int) -> void:
+	_selected_func = index
+	_rebuild_param_panel()
+	queue_redraw()
+
+
+func _clear_param_panel() -> void:
+	if _param_panel == null:
+		return
+	for c in _param_panel.get_children():
+		_param_panel.remove_child(c)
+		c.queue_free()
+
+
+## 选中功能圆 → 由能力注册表 + ability_param_schema 自动生成控件；
+## 没有手写第二张参数表，新增能力自动出现在面板里。
+func _rebuild_param_panel() -> void:
+	_clear_param_panel()
+	if _param_panel == null:
+		return
+	if _selected_func < 0 or _selected_func >= _functions.size():
+		var tip := Label.new()
+		tip.text = "点画布上的功能圆查看 / 修改参数"
+		tip.modulate = Color(1.0, 1.0, 1.0, 0.55)
+		_param_panel.add_child(tip)
+		return
+	var f: Dictionary = _functions[_selected_func]
+	var t := StringName(String(f.get("type", "")))
+	var preset := String(f.get("preset", ""))
+	var head := Label.new()
+	head.text = "%s（第 %d 个圆）" % [ForgeRules.label_of(t), _selected_func + 1]
+	head.modulate = Color(0.95, 0.90, 0.70)
+	_param_panel.add_child(head)
+
+	if not f.has("params") or not (f["params"] is Dictionary):
+		f["params"] = {}
+	var params: Dictionary = f["params"]
+	var types: Array = ForgeRules.circle_ability_types(t, preset, String(f.get("kind", "")))
+	if types.is_empty():
+		var none := Label.new()
+		none.text = "（无能力参数）"
+		_param_panel.add_child(none)
+		return
+
+	var note := Label.new()
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	note.modulate = Color(0.70, 0.85, 0.95)
+	note.text = _stacking_note(types)
+	_param_panel.add_child(note)
+
+	var shown := {}
+	for at in types:
+		var sc: Dictionary = ModuleDefs.ability_param_schema(at)
+		if sc.is_empty():
+			continue
+		var sec := Label.new()
+		sec.text = "· %s" % ForgeRules.label_of(at)
+		sec.modulate = Color(0.80, 0.90, 1.0)
+		_param_panel.add_child(sec)
+		# 参数按键名排序：面板顺序稳定，不依赖能力脚本里字典的书写顺序
+		var keys: Array = sc.keys()
+		keys.sort()
+		for k in keys:
+			var key := String(k)
+			if shown.has(key):
+				continue
+			shown[key] = true
+			_param_panel.add_child(_param_row(key, sc[k], params))
+		# 弹药/飞行体是翻译键（指向模块 id），不在 param_meta 白名单里，单独给选择器
+		var ab = ModuleDefs._new_ability(at, true)
+		if ab != null:
+			if "bullet_def" in ab:
+				_param_panel.add_child(_module_ref_row("弹药", "bullet", params))
+			if "launched_def" in ab:
+				_param_panel.add_child(_module_ref_row("飞行体", "launched_def", params))
+
+	var reset := Button.new()
+	reset.text = "恢复默认参数"
+	reset.pressed.connect(func() -> void:
+		params.clear()
+		_rebuild_param_panel()
+		queue_redraw())
+	_param_panel.add_child(reset)
+
+
+## 叠加策略提示：唯一型多余圆当场提示，累加型显个数，独立型显并存。
+func _stacking_note(types: Array) -> String:
+	var notes: Array = []
+	for at in types:
+		var stack := ModuleDefs.ability_stacking(at)
+		var n := 0
+		for f in _functions:
+			var fts: Array = ForgeRules.circle_ability_types(
+				StringName(String(f.get("type", ""))), String(f.get("preset", "")),
+				String(f.get("kind", "")))
+			if fts.has(at):
+				n += 1
+		var policy := "独立型" if stack == &"per_instance" \
+				else "累加型" if stack == &"sum" else "唯一型"
+		var msg := "%s %s ×%d" % [policy, ForgeRules.label_of(at), n]
+		if stack == &"unique" and n > 1:
+			msg += "（多余，构建时只留 1 个）"
+		notes.append(msg)
+	return " · ".join(notes)
+
+
+## 指向模块 id 的参数（bullet / launched_def）：从抛射体注册表生成下拉框。
+func _module_ref_row(title: String, key: String, params: Dictionary) -> Control:
+	var hb := HBoxContainer.new()
+	var lb := Label.new()
+	lb.text = title
+	lb.custom_minimum_size = Vector2(56.0, 0.0)
+	hb.add_child(lb)
+	var ob := OptionButton.new()
+	ob.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ob.add_item("（默认）")
+	ob.set_item_metadata(0, "")
+	var cur := String(params.get(key, ""))
+	var ids: Array = []
+	for id in ModuleDefs.ids():
+		if ModuleDefs.is_ballistic(id):
+			ids.append(String(id))
+	ids.sort()
+	for i in ids.size():
+		var id: String = String(ids[i])
+		var disp := ModuleDefs.label(StringName(id))
+		if disp == id:
+			disp = id.get_slice(":", 1)
+		ob.add_item(disp)
+		ob.set_item_metadata(i + 1, id)
+		if id == cur:
+			ob.select(i + 1)
+	ob.item_selected.connect(func(i: int) -> void:
+		var v := String(ob.get_item_metadata(i))
+		if v.is_empty():
+			params.erase(key)
+		else:
+			params[key] = v)
+	hb.add_child(ob)
+	return hb
+
+
+## 一行参数控件：类型决定控件，范围/步长/枚举/单位全取自 schema。
+func _param_row(key: String, row: Dictionary, params: Dictionary) -> Control:
+	var title := String(row.get("label", key))
+	var unit := String(row.get("unit", ""))
+	if not unit.is_empty():
+		title += " (%s)" % unit
+	var dv = params.get(key, row.get("default"))
+	var ty := int(row.get("type", -1))
+	match ty:
+		TYPE_BOOL:
+			var cb := CheckButton.new()
+			cb.text = title
+			cb.button_pressed = bool(dv)
+			cb.toggled.connect(func(on: bool) -> void: params[key] = on)
+			return cb
+		TYPE_INT, TYPE_FLOAT:
+			var hb := HBoxContainer.new()
+			var lb := Label.new()
+			lb.text = title
+			lb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			hb.add_child(lb)
+			var sb := SpinBox.new()
+			sb.min_value = float(row.get("min", -1000000.0))
+			sb.max_value = float(row.get("max", 1000000.0))
+			sb.step = float(row.get("step", 1.0 if ty == TYPE_INT else 0.01))
+			if sb.step <= 0.0:
+				sb.step = 0.01
+			sb.value = float(dv)
+			sb.custom_minimum_size = Vector2(88.0, 0.0)
+			sb.value_changed.connect(func(v: float) -> void:
+				params[key] = int(roundi(v)) if ty == TYPE_INT else v)
+			hb.add_child(sb)
+			return hb
+		TYPE_STRING, TYPE_STRING_NAME:
+			if row.has("enum") and row["enum"] is Array:
+				var hb := HBoxContainer.new()
+				var lb := Label.new()
+				lb.text = title
+				lb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				hb.add_child(lb)
+				var ob := OptionButton.new()
+				var opts: Array = row["enum"]
+				for i in opts.size():
+					ob.add_item(String(opts[i]))
+					if String(opts[i]) == String(dv):
+						ob.select(i)
+				ob.item_selected.connect(func(i: int) -> void:
+					var s := String(opts[i])
+					params[key] = StringName(s) if ty == TYPE_STRING_NAME else s)
+				hb.add_child(ob)
+				return hb
+		TYPE_VECTOR2:
+			var hb := HBoxContainer.new()
+			var lb := Label.new()
+			lb.text = title
+			lb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			hb.add_child(lb)
+			var v: Vector2 = dv if dv is Vector2 else Vector2.ZERO
+			var sx := SpinBox.new()
+			var sy := SpinBox.new()
+			for sb in [sx, sy]:
+				sb.min_value = -5000.0
+				sb.max_value = 5000.0
+				sb.step = 0.5
+				sb.custom_minimum_size = Vector2(62.0, 0.0)
+			sx.value = v.x
+			sy.value = v.y
+			sx.value_changed.connect(func(x: float) -> void:
+				var old: Vector2 = params.get(key, Vector2.ZERO) if params.get(key, Vector2.ZERO) is Vector2 else Vector2.ZERO
+				params[key] = Vector2(x, old.y))
+			sy.value_changed.connect(func(y: float) -> void:
+				var old: Vector2 = params.get(key, Vector2.ZERO) if params.get(key, Vector2.ZERO) is Vector2 else Vector2.ZERO
+				params[key] = Vector2(old.x, y))
+			hb.add_child(sx)
+			hb.add_child(sy)
+			return hb
+	# Array / Dictionary / 普通字符串：JSON 文本，解析成功才写回参数
+	var hb := HBoxContainer.new()
+	var lb := Label.new()
+	lb.text = title
+	lb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hb.add_child(lb)
+	var le := LineEdit.new()
+	le.text = JSON.stringify(dv)
+	le.custom_minimum_size = Vector2(96.0, 0.0)
+	le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	le.tooltip_text = "JSON 值；非法或与参数类型不符时不生效"
+	le.text_changed.connect(func(txt: String) -> void:
+		var parsed = JSON.parse_string(txt)
+		if parsed == null or typeof(parsed) != ty:
+			le.tooltip_text = "JSON 无效（期望 %s）" % type_string(ty)
+			return
+		le.tooltip_text = "JSON 有效"
+		params[key] = parsed)
+	hb.add_child(le)
+	return hb
+
+
 # ---------------------------------------------------------------- 输入
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -677,6 +955,7 @@ func _on_left_press(pos: Vector2) -> void:
 		return
 	var k := _hit_func(pos)
 	if k >= 0:
+		_select_func(k)
 		_drag = {"kind": "func", "index": k, "origin": _functions[k]["at"]}
 		return
 	var vi := _hit_vertex(pos)
@@ -694,6 +973,11 @@ func _on_right_press(pos: Vector2) -> void:
 	var k := _hit_func(pos)
 	if k >= 0:
 		_functions.remove_at(k)
+		if _selected_func == k:
+			_selected_func = -1
+		elif _selected_func > k:
+			_selected_func -= 1
+		_rebuild_param_panel()
 		_refresh_counts()
 		_set_hint("删掉了一个功能圆（腾出来的地方可以放别的）", false)
 		queue_redraw()
@@ -773,12 +1057,14 @@ func _reset_shape() -> void:
 	_half = PackedVector2Array()
 	_crossings = []
 	_functions = []
+	_selected_func = -1
 	_ports = []
 	_port_seq = 0
 	_forward_deg = 0.0
 	_closed = false
 	_drag = {}
 	_placing = {}
+	_rebuild_param_panel()
 	_show("", false)
 	_refresh_counts()
 	queue_redraw()
@@ -921,7 +1207,7 @@ func _hit_forward(pos: Vector2) -> bool:
 ## 点功能按钮：不直接落正中，而是进入摆放状态，鼠标带着圆预览。
 ## 武器清单按钮会带 `preset`（主表模块 id）：这个圆锻造成型时整组复制
 ## 该武器的 abilities/inputs，形状仍由玩家画。
-func _add_function(t: StringName, preset: String = "") -> void:
+func _add_function(t: StringName, preset: String = "", kind: String = "") -> void:
 	if not _closed:
 		# 镜像环看着已经是闭合多边形：直接顺手定稿，别再报「先闭合」
 		if not String(_sym_axis).is_empty() and _half.size() >= 2:
@@ -931,7 +1217,7 @@ func _add_function(t: StringName, preset: String = "") -> void:
 		else:
 			_set_hint("先把形状闭合（点回起点或回车），再放功能", true)
 			return
-	_placing = {"type": t, "preset": preset}
+	_placing = {"type": t, "preset": preset, "kind": kind}
 	_drag = {}
 	var with_ability := (t == &"turret" or t == &"weapon" or t == &"missile") \
 			and not preset.is_empty()
@@ -964,8 +1250,12 @@ func _commit_placement(pos: Vector2) -> void:
 	var preset := String(_placing.get("preset", ""))
 	if not preset.is_empty():
 		placed["preset"] = preset
+	var kind := String(_placing.get("kind", ""))
+	if kind == "ability":
+		placed["kind"] = kind
 	_functions.append(placed)
 	_placing = {}
+	_select_func(_functions.size() - 1)
 	_refresh_counts()
 	_set_hint("放了一个%s%s（拖动改位置，右键删；功能圆只判可容纳性，轴对称件也不必成对）" % [
 		ForgeRules.label_of(t),
@@ -1058,9 +1348,15 @@ func _on_forge() -> void:
 	for f in _functions:
 		var at: Vector2 = f["at"]
 		var fn := {"type": f["type"], "at": at.rotated(rot)}
+		if f is Dictionary and String(f.get("kind", "")) == "ability":
+			fn["kind"] = "ability"
 		# 武器能力预设跟着功能圆走（2026-12-30）：build_entry 按它整组复制预设数据
 		if f is Dictionary and not String(f.get("preset", "")).is_empty():
 			fn["preset"] = String(f["preset"])
+		# 自定义参数跟着功能圆落盘（§29.27 S4）：forge.functions[].params
+		if f is Dictionary and f.get("params", {}) is Dictionary \
+				and not (f["params"] as Dictionary).is_empty():
+			fn["params"] = (f["params"] as Dictionary).duplicate(true)
 		fns.append(fn)
 	var sym: StringName = _sym_axis
 	if not String(sym).is_empty() and not ForgeSymmetry.is_symmetric(_points, sym, 0.6):
@@ -1158,6 +1454,8 @@ func _draw() -> void:
 		var col := Color(0.35, 0.85, 0.60, 0.95) if _fits(i, f["at"]) else Color(1.0, 0.35, 0.30, 0.95)
 		draw_arc(at, r, 0.0, TAU, 40, col, 2.0)
 		draw_circle(at, 2.0, col)
+		if i == _selected_func:
+			draw_arc(at, r + 3.0, 0.0, TAU, 40, Color(1.0, 0.85, 0.35, 0.90), 1.6)
 
 	# 摆放预览：跟着鼠标走，绿=可落位、红=放不下（轴对称件也不画镜像圆）
 	if not _placing.is_empty():

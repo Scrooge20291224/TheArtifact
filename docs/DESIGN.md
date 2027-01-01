@@ -6807,3 +6807,26 @@ mount 端口、连接图→断连崩解/逻辑树）；④ 独立运动与挂点
 - **回归**：参数 25 · 参数表 18 · 代理 7 · 接线 21 · 冒烟 62 · 装配间 106 ·
   观瞄 53 · 舰队 144+58+42+67 · 母舰 23 · 电子战全套 · 武器链全套 · 联机 131
   全绿；基线既有失败同上。
+
+**S4 实施记录（2027-01-01）**：锻造间全量能力圆 + 自动配置面板。
+- **清单与半径**：`ForgeRules.ABILITY_LABELS` 给 37 类能力中文名；能力圆半径
+  由 `ability_param_schema(t).size()` 派生（2 + 0.5√n，钳 2~6），不抄第二张表；
+  `forge.gd` 的能力清单直接遍历 `ModuleDefs.ability_types()`，跳过与七个旧功能组
+  同名的七类（避免重复按钮，旧组圆同样可配参数）。
+- **新旧圆分流**：`forge.functions[]` 增 `kind: "ability"` 区分能力圆与旧功能组圆
+  ——七个同名能力（weapon/radar/fuel/thruster/chassis/missile）靠 kind 准确分流，
+  能力圆逐个落 `abilities[]` 且各配各的参数，旧组圆保持预设/硬编码分支与 100% 兼容。
+  落盘 `forge.functions[].params`；「编辑」读回时 kind/params 逐字还原。
+- **参数校验**：`ForgeRules.sanitize_params(t, params)` 与 `ModuleDefs._apply_ability_params`
+  共用 `ability_param_schema` 白名单：类型/范围钳制/枚举/翻译键（bullet/launched_def）
+  通过，接线口名与表外键拒收，JSON 往返的 Array[StringName] 按默认值元素类型还原。
+  旧功能组圆的参数作「预设参数覆盖层」，不重写预设整组数据。
+- **自动面板**：`forge.gd` 选中功能圆（黄圈高亮）→ `_rebuild_param_panel()` 按 schema
+  逐项生成控件（float/int SpinBox、bool CheckButton、enum OptionButton、Vector2 双轴、
+  Array/Dict JSON 行、弹药/飞行体模块下拉框），数值变更即时写回圆 `params`；
+  叠加策略提示（独立/累加/唯一型多余圆告警）与「恢复默认参数」。
+- **测试**：新增 `forge_ability_panel_unit` 23 断言（全量注册表覆盖 / 白名单与钳制 /
+  能力圆落盘与 JSON 往返 / ModuleDef 解析 / 武器预设覆盖 / 旧件兼容 / unique 去重 /
+  sum 累加 / 37 类逐个建面板无错 / 控件写回→锻造成型生效）。回归 55 套全绿；
+  `ew_chain_hijack_unit` 末尾两条拓扑断言在基线 d8457d7 stash 复现同样失败，与 S4 无关；
+  基线既有失败与 headless 视图探针同上。

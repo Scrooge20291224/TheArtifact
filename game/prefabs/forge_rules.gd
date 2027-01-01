@@ -45,6 +45,54 @@ const FUNCTION_LABELS := {
 	&"chassis": "底盘",
 }
 
+## §29.27 S4：能力全量清单的界面名。与 `ModuleDefs.ABILITY_TYPES` 一一对应；
+## 上面七个旧功能组名优先用 FUNCTION_LABELS（保持老按钮文案不动）。
+const ABILITY_LABELS := {
+	&"turret_ai": "炮塔 AI",
+	&"weapon": "直射炮",
+	&"howitzer": "迫击炮",
+	&"laser": "激光",
+	&"crush": "碾压",
+	&"hacker": "黑客",
+	&"capture": "占领",
+	&"fulton": "富尔顿回收",
+	&"boarding_ai": "登舰 AI",
+	&"gait": "步态驱动",
+	&"boost": "冲刺",
+	&"hover": "悬停",
+	&"jam_toggle": "干扰开关",
+	&"handbrake": "手刹漂移",
+	&"mouse_aim": "鼠标瞄准",
+	&"radar": "雷达",
+	&"missile": "导弹",
+	&"homing": "追踪",
+	&"bullet_rocket": "火箭弹体",
+	&"bullet_detonate": "爆破弹体",
+	&"bullet_emp": "EMP 弹体",
+	&"bullet_paint": "油漆弹体",
+	&"wireless": "无线电台",
+	&"fuel": "燃料",
+	&"sensor": "传感器",
+	&"pose_report": "姿态报告",
+	&"pose_servo": "姿态伺服",
+	&"orbit": "环绕",
+	&"shield_rail": "盾轨",
+	&"hinge_arm": "铰链臂",
+	&"uav_drive": "无人机驱动",
+	&"command_point": "指挥点",
+	&"goto": "航点",
+	&"oscillate": "振荡",
+	&"learning_ai": "学习 AI",
+	&"chassis": "底盘",
+	&"thruster": "推进器",
+}
+
+## 落盘/面板里允许的参数翻译键（`ModuleDefs._apply_ability_params` 的同一套）。
+## 它们映射到能力成员，不在 `param_meta()` 白名单里。
+const TRANSLATE_KEYS: Array[String] = [
+	"bullet", "bullet_def", "payload", "launched_def", "faction",
+]
+
 const ArtifactMaterialsScript = preload("res://game/prefabs/artifact_materials.gd")
 const ModuleDefsScript = preload("res://game/prefabs/module_defs.gd")
 
@@ -78,11 +126,174 @@ const MISSILE_PRESETS: Array[String] = [
 
 
 static func label_of(t: StringName) -> String:
-	return String(FUNCTION_LABELS.get(t, String(t)))
+	if FUNCTION_LABELS.has(t):
+		return String(FUNCTION_LABELS[t])
+	return String(ABILITY_LABELS.get(t, String(t)))
+
+
+## 旧功能组（炮塔/直射炮/导弹/雷达/油箱/推进器/底盘）才走预设与硬编码分支；
+## 其余能力类型按注册表逐个落 `abilities[]`（§29.27 S4）。
+static func is_legacy_group(t: StringName) -> bool:
+	return FUNCTION_RADII.has(t)
+
+
+static func is_ability_type(t: StringName) -> bool:
+	return t in ModuleDefsScript.ABILITY_TYPES
+
+
+static func is_function_type(t: StringName) -> bool:
+	return is_legacy_group(t) or is_ability_type(t)
+
+
+## 能力圆半径由参数表规模派生（参数越多，圆越大），确定性、不另抄一张表。
+static func ability_radius_of(t: StringName) -> float:
+	var n := ModuleDefsScript.ability_param_schema(t).size()
+	return clampf(2.0 + 0.5 * sqrt(float(n)), 2.0, 6.0)
 
 
 static func radius_of(t: StringName) -> float:
-	return float(FUNCTION_RADII.get(t, 3.0))
+	if FUNCTION_RADII.has(t):
+		return float(FUNCTION_RADII[t])
+	if is_ability_type(t):
+		return ability_radius_of(t)
+	return 3.0
+
+
+## 圆是不是「能力圆」（kind=ability，或类型不在旧功能组里）。
+## 与七个旧功能组同名的能力（fuel/radar/weapon/...）靠 kind 区分：
+## 旧组圆走预设/硬编码分支，能力圆逐个落 abilities[] 并各配各的参数。
+static func is_ability_circle(f: Dictionary) -> bool:
+	var t := StringName(String(f.get("type", "")))
+	if String(f.get("kind", "")) == "ability":
+		return is_ability_type(t)
+	return is_ability_type(t) and not is_legacy_group(t)
+
+
+## 圆对应的能力类型列表（配置面板与叠加提示都走这里，不手写第二张表）。
+static func circle_ability_types(t: StringName, preset: String = "", kind: String = "") -> Array:
+	if is_ability_type(t) and (kind == "ability" or not is_legacy_group(t)):
+		return [t]
+	if not is_legacy_group(t):
+		return []
+	if not preset.is_empty():
+		var raw := ModuleDefsScript.raw_entry(StringName(preset))
+		var alist = raw.get("abilities", [])
+		if alist is Array:
+			var out: Array = []
+			for a in alist:
+				if a is Dictionary:
+					var at := StringName(String(a.get("type", "")))
+					if not out.has(at):
+						out.append(at)
+			return out
+	match t:
+		&"turret": return [&"turret_ai"]
+		&"weapon": return [&"weapon"]
+		&"missile": return [&"missile"]
+		&"radar": return [&"radar"]
+		&"fuel": return [&"fuel"]
+		&"chassis": return [&"chassis"]
+		&"thruster": return [&"thruster"]
+	return []
+
+
+## 参数白名单校验 + 范围钳制（与 `ModuleDefs._apply_ability_params` 同一张表）。
+## 落盘前先过一遍，避免伪造的键/越界值写进 forged 文件。
+static func sanitize_params(t: StringName, params: Dictionary) -> Dictionary:
+	var sc: Dictionary = ModuleDefsScript.ability_param_schema(t)
+	var out := {}
+	for k in params:
+		var key := String(k)
+		if key == "type":
+			continue
+		if key in TRANSLATE_KEYS:
+			out[key] = params[k]
+			continue
+		if not sc.has(key):
+			continue
+		var row: Dictionary = sc[key]
+		var v = params[k]
+		match int(row.get("type", -1)):
+			TYPE_INT:
+				if not (v is int or v is float):
+					continue
+				v = int(roundf(float(v)))
+				if row.has("min"):
+					v = maxi(v, int(roundf(float(row["min"]))))
+				if row.has("max"):
+					v = mini(v, int(roundf(float(row["max"]))))
+			TYPE_FLOAT:
+				if not (v is int or v is float):
+					continue
+				v = float(v)
+				if row.has("min"):
+					v = maxf(v, float(row["min"]))
+				if row.has("max"):
+					v = minf(v, float(row["max"]))
+			TYPE_BOOL:
+				if not (v is bool or v is int):
+					continue
+				v = bool(v)
+			TYPE_STRING, TYPE_STRING_NAME:
+				v = String(v)
+				if row.has("enum") and row["enum"] is Array and not (v in row["enum"]):
+					continue
+				if int(row.get("type", -1)) == TYPE_STRING_NAME:
+					v = StringName(v)
+			TYPE_VECTOR2:
+				if v is Vector2:
+					pass
+				elif v is Array and (v as Array).size() >= 2:
+					v = Vector2(float(v[0]), float(v[1]))
+				else:
+					continue
+			TYPE_ARRAY, TYPE_DICTIONARY:
+				if typeof(v) != int(row["type"]):
+					continue
+				# JSON 往返会把 Array[StringName] 变成 Array[String]；按默认值元素类型还原
+				if int(row["type"]) == TYPE_ARRAY and v is Array and row.get("default") is Array:
+					var def_arr: Array = row["default"]
+					if not def_arr.is_empty() and def_arr[0] is StringName:
+						var sn_arr: Array = []
+						for elem in v:
+							sn_arr.append(StringName(String(elem)))
+						v = sn_arr
+		out[key] = v
+	return out
+
+
+## 第一个带该类型的功能圆上的自定义参数（旧功能组沿用同一口径）。
+static func _fn_params(functions: Array, t: StringName) -> Dictionary:
+	for f in functions:
+		if f is Dictionary and StringName(String(f.get("type", ""))) == t:
+			var p = f.get("params", {})
+			return p if p is Dictionary else {}
+	return {}
+
+
+## 把圆上的自定义参数叠到该圆产出的能力字典上（预设参数作底，圆参数覆盖）。
+static func _apply_circle_params(abilities: Array, params: Dictionary) -> void:
+	if params.is_empty():
+		return
+	for a in abilities:
+		if not (a is Dictionary):
+			continue
+		var t := StringName(String(a.get("type", "")))
+		var sp := sanitize_params(t, params)
+		for k in sp:
+			a[k] = sp[k]
+
+
+## 同一模块上多个 Thruster 能力只留一条（def.thrusters 透明代理读第一个）。
+static func _append_ability(abilities: Array, item: Dictionary) -> void:
+	if String(item.get("type", "")) == "thruster":
+		for a in abilities:
+			if a is Dictionary and String(a.get("type", "")) == "thruster":
+				var s = a.get("specs", [])
+				if s is Array and item.get("specs", []) is Array:
+					s.append_array(item["specs"])
+				return
+	abilities.append(item)
 
 
 # ---------------------------------------------------------------- 1. 形状
@@ -334,9 +545,17 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 		ports: Array, functions: Array, symmetric_axis: StringName = &"",
 		is_core := false) -> Dictionary:
 	var count := {}
+	var extra_abilities: Array = []
 	for f in functions:
 		var t := StringName(String(f.get("type", "")))
-		if FUNCTION_RADII.has(t):
+		# §29.27 S4：能力圆逐个落 abilities[]，参数经白名单校验后随圆落盘
+		if f is Dictionary and is_ability_circle(f):
+			var p = f.get("params", {})
+			var item: Dictionary = {"type": String(t)}
+			if p is Dictionary:
+				item.merge(sanitize_params(t, p))
+			_append_ability(extra_abilities, item)
+		elif is_function_type(t):
 			count[t] = int(count.get(t, 0)) + 1
 	var sim: Dictionary = {}
 	var draw: Dictionary = {}
@@ -347,6 +566,7 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 		# 炮塔分支：选了武器能力预设 → 整组复制预设数据（原汁原味）；
 		# 没选 → 落回通用硬编码数值。接线全部自动聚合（§29.15）。
 		var pc := _preset_copy(_fn_preset(functions, &"turret"))
+		var turret_from := abilities.size()
 		if not pc.is_empty():
 			abilities += pc["abilities"]
 		else:
@@ -371,12 +591,14 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 				"aim_tolerance_deg": 3.0,
 				"spread_deg": 1.2,
 			})
+		_apply_circle_params(abilities.slice(turret_from), _fn_params(functions, &"turret"))
 		draw["barrel_len"] = 22.0
 		draw["barrel_width"] = 7.0
 	if int(count.get(&"weapon", 0)) > 0:
 		# 直射炮分支：同炮塔——预设优先，通用数值兜底。扳机口由 Weapon
 		# 能力声明自动聚合（§29.15），这里只落能力参数。
 		var pcw := _preset_copy(_fn_preset(functions, &"weapon"))
+		var weapon_from := abilities.size()
 		if not pcw.is_empty():
 			abilities += pcw["abilities"]
 		else:
@@ -387,6 +609,7 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 				"cooldown": 0.22,
 				"spread_deg": 1.0,
 			})
+		_apply_circle_params(abilities.slice(weapon_from), _fn_params(functions, &"weapon"))
 		if not draw.has("barrel_len"):
 			draw["barrel_len"] = 26.0
 			draw["barrel_width"] = 6.0
@@ -395,34 +618,51 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 		# abilities（数据同源主表 core:m1_missile）；没选预设时兜底落默认弹
 		# （core:m1_missile_fly）。lock 口由 Missile 能力声明自动聚合。
 		# 多个圆 = 多条 Missile 能力 = 解除挂载时齐射多发。
+		var mp := _fn_params(functions, &"missile")
 		for _i in int(count[&"missile"]):
 			var pcm := _preset_copy(_fn_preset(functions, &"missile"))
+			var mfrom := abilities.size()
 			if not pcm.is_empty():
 				abilities += pcm["abilities"]
 			else:
 				abilities.append({"type": "missile", "launched_def": "core:m1_missile_fly"})
+			_apply_circle_params(abilities.slice(mfrom), mp)
 		# 导弹挂在车上不改变整车弹道判据：它自己不是武器，不出炮管
 	if int(count.get(&"radar", 0)) > 0:
-		abilities.append({"type": "radar"})
+		var radar_ab := {"type": "radar"}
+		radar_ab.merge(sanitize_params(&"radar", _fn_params(functions, &"radar")))
+		abilities.append(radar_ab)
 		# 出厂接线同源 r1_radar（§29.15 后由 Radar 能力声明自动聚合）：
 		# inputs aim（默认鼠标）/ muzzle（默认无）；outputs target / locked。
 	if int(count.get(&"fuel", 0)) > 0:
 		# 油箱是能力（§29.26）：每个燃料圆一条 Fuel（18s/圆），同模块多条按
 		# sum 叠加；构建期折叠回 def.fuel_seconds（满出力可持续秒数）。
-		abilities.append({"type": "fuel", "fuel_seconds": 18.0 * float(count[&"fuel"])})
+		var fuel_ab := {"type": "fuel", "fuel_seconds": 18.0 * float(count[&"fuel"])}
+		fuel_ab.merge(sanitize_params(&"fuel", _fn_params(functions, &"fuel")))
+		abilities.append(fuel_ab)
 	if int(count.get(&"thruster", 0)) > 0:
 		# 每个推进器功能 = 一对左右喷口，走 `fwd` 线性通道：成对同开、不受差速干扰，
 		# 这是最"不用调"的一种（玩家只画了形状，没给舷别和角度）。
 		# drive 输入由推进器通道声明自动聚合（§29.15）。
+		var tp := sanitize_params(&"thruster", _fn_params(functions, &"thruster"))
 		for _i in int(count[&"thruster"]):
-			thrusters.append({"offset": [0.0, -6.0], "direction": [1.0, 0.0],
-				"max_force": 320.0, "side": "left", "channel": "fwd"})
-			thrusters.append({"offset": [0.0, 6.0], "direction": [1.0, 0.0],
-				"max_force": 320.0, "side": "right", "channel": "fwd"})
+			if tp.has("specs") and tp["specs"] is Array and not (tp["specs"] as Array).is_empty():
+				thrusters.append_array(tp["specs"])
+			else:
+				thrusters.append({"offset": [0.0, -6.0], "direction": [1.0, 0.0],
+					"max_force": 320.0, "side": "left", "channel": "fwd"})
+				thrusters.append({"offset": [0.0, 6.0], "direction": [1.0, 0.0],
+					"max_force": 320.0, "side": "right", "channel": "fwd"})
 	if int(count.get(&"chassis", 0)) > 0:
 		# 底盘决定"怎么过矮障碍"，抓地值给一个中等偏上的数（数值一本在这里）
 		sim["chassis"] = "track"
 		sim["grip"] = 500.0
+		# 底盘上限等 7 个参数经透明代理落到同一个 Chassis 能力（§29.27 S3）
+		for k in sanitize_params(&"chassis", _fn_params(functions, &"chassis")):
+			if k != "type":
+				sim[k] = _fn_params(functions, &"chassis")[k]
+
+	abilities.append_array(extra_abilities)
 
 	if not abilities.is_empty():
 		sim["abilities"] = abilities
@@ -469,6 +709,11 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 		var ps := String(f.get("preset", ""))
 		if not ps.is_empty():
 			rec["preset"] = ps
+		if f is Dictionary and is_ability_circle(f):
+			rec["kind"] = "ability"
+		var fp = f.get("params", {})
+		if fp is Dictionary and not (fp as Dictionary).is_empty():
+			rec["params"] = sanitize_params(StringName(String(f.get("type", ""))), fp)
 		ats.append(rec)
 	entry["forge"] = {"functions": ats, "unit": "radius"}
 	# 轴对称件（45 卡）：落盘记轴，装配台 H 镜像据此不改变自身
