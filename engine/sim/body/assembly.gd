@@ -734,13 +734,15 @@ func _rebuild_abilities(com: Vector2) -> void:
 		# 弹体的动力要素将来由 bullet_rocket 表达，不认 thrusters 规格。
 		# 普通载具不受影响（is_ballistic 恒 false）。
 		var bullet_whitelist: bool = is_ballistic
-		# 推进器：模块带 specs 就登记一个 Thruster 能力（缓存在 def 上，避免每次重烘新建）
+		# 推进器：§29.27 S3 起 specs 归 Thruster 能力，模块定义里直接带着它，
+		# 下面 for a in m.def.abilities 那条路会登记一次。这里只给"没有 Thruster
+		# 能力却仍有 specs"的旧件合成兜底（绝不能双重登记，否则推力翻倍）。
 		# **按写入者登记**，不按"本刚体自己的核心"：被夺到别人树上的模块照样出力，
 		# 力加在它所在的刚体上（物理），驱动量取写入者那一侧的帧（逻辑）。
 		# 没有写入者的游离件仍然不登记——没有主人就没有油门。
-		# 弹体不登记（白名单闸见上）。
 		if not m.def.thrusters.is_empty() and not bullet_whitelist \
-				and (mine or signal_source(m) != null):
+				and (mine or signal_source(m) != null) \
+				and ModuleAbility.first_of(m.def, Abilities.Thruster) == null:
 			if m.def._thruster_ability == null:
 				var ta := Abilities.Thruster.new()
 				ta.specs = m.def.thrusters
@@ -750,7 +752,8 @@ func _rebuild_abilities(com: Vector2) -> void:
 			# 弹体白名单（§29.3）：非 bullet_ 前缀能力在弹体上不登记。
 			if bullet_whitelist and not String(a.bullet_key()).begins_with("bullet_"):
 				continue
-			if not mine and not a.self_driven:
+			if not mine and not a.self_driven \
+					and not (a is Abilities.Thruster and signal_source(m) != null):
 				continue
 			abilities.append({"ability": a, "module": m})
 		# 船体墙的 Contain 代理（§25.11 ④）：登记的是**被装那件自己的能力**，

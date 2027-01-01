@@ -184,9 +184,14 @@ static func _build(e: Dictionary, id: String) -> ModuleDef:
 	else:
 		d = ModuleDef.new()
 	d.id = StringName(id)
+	# 能力先装（§29.27 S3）：底盘/漂移/推进器参数已归能力对象，ModuleDef 上的
+	# 同名字段是代理；先有能力，后面的顶层字段（含 overrides）才能落到同一个能力上，
+	# 而不是先建一个能力再被 unique 去重丢掉参数。
+	if e.has("abilities"):
+		_apply_field(d, "abilities", e["abilities"])
 	for k in e:
 		var key := String(k)
-		if key == "id" or key == "base":
+		if key == "id" or key == "base" or key == "abilities":
 			continue
 		_apply_field(d, key, e[k])
 	# 接线自动聚合（§29.15）：直调 _build 的路径（测试/局部解析）也要聚合；
@@ -239,7 +244,7 @@ static func _add_thrusters(d: ModuleDef, v) -> void:
 		if t.max_force <= 0.0:
 			push_error("[module] %s 的推进器 max_force 必须大于 0（已跳过）" % String(d.id))
 			continue
-		d.thrusters.append(t)
+		d.ensure_thruster_ability().specs.append(t)
 
 
 static func _add_abilities(d: ModuleDef, v) -> void:
@@ -481,6 +486,10 @@ static func _new_ability(t: StringName, quiet := false):
 			return Abilities.BulletPaint.new()
 		&"wireless":
 			return Abilities.Wireless.new()
+		&"chassis":
+			return Abilities.Chassis.new()
+		&"thruster":
+			return Abilities.Thruster.new()
 		&"fuel":
 			return Abilities.Fuel.new()
 		&"sensor":
@@ -525,7 +534,7 @@ const ABILITY_TYPES: Array[StringName] = [
 	&"mouse_aim", &"radar", &"missile", &"homing", &"bullet_rocket", &"bullet_detonate",
 	&"bullet_emp", &"bullet_paint", &"wireless", &"fuel", &"sensor", &"pose_report",
 	&"pose_servo", &"orbit", &"shield_rail", &"hinge_arm", &"uav_drive", &"command_point",
-	&"goto", &"oscillate", &"learning_ai",
+	&"goto", &"oscillate", &"learning_ai", &"chassis", &"thruster",
 ]
 
 

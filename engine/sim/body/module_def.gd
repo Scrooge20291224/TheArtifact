@@ -57,9 +57,10 @@ class ThrusterSpec:
 var id: StringName = &""
 var polygon := PackedVector2Array()
 var mass := 1.0
-## 血的来源在"面积"：生成模块时 `apply_physical_model()` 会按 `polygon` 重算，
-## 这里的值只在抛射体 / 可通行地形这两类豁免件上生效。
-var grip := 0.0
+## 底盘/抓地/漂移/推进器规格等参数归能力对象（§29.27 S3）：
+## 下面这些属性是透明代理——读写直接落到 Chassis / Handbrake / Thruster 能力，
+## ModuleDef 自身不存值；主表、demo_defs、联机序列化与全部读取点零改动。
+var grip: float: get = _get_grip, set = _set_grip
 ## 底盘类型：决定"怎么过矮障碍"。障碍本身不区分谁在过它，
 ## 四档差异全部写在底盘这一侧——同一块碎石堆对履带是 0.35、对机甲 0.6，
 ## 换底盘只改这一行数据，不给障碍写多套。
@@ -69,7 +70,7 @@ const CHASSIS_WHEEL := &"wheel"
 const CHASSIS_TRACK := &"track"
 const CHASSIS_WALKER := &"walker"
 const CHASSIS_HOVER := &"hover"
-var chassis: StringName = CHASSIS_NONE
+var chassis: StringName: get = _get_chassis, set = _set_chassis
 ## 不生成碰撞形状：这块模块物理上不存在（车能开过去、子弹也穿过），
 ## 但仍贡献质量与惯性、仍在逻辑树里、仍可被对接/夺取/EMP。
 ## 用途 = "可通行甲板"：一块大模块当地板，车能压上去而不是被挡住。
@@ -84,7 +85,7 @@ var hull := false
 var gun_mount := false
 ## 转向输入增益：缩放 `tank` 差速与 `turn` 纯转向通道的转向轴，不动油门。
 ## 重型/高抓地载具可以 <1，做出"加速快、转向沉"的手感，不必用质量同时兼顾两件事。
-var steer_gain := 1.0
+var steer_gain: float: get = _get_steer_gain, set = _set_steer_gain
 ## 功能血量。2026-12-10 起由**多边形面积**推出（面积 × `hp_per_area`），与材质无关；
 ## 手写的值只在抛射体 / 可通行地形这类豁免件上生效。
 var hp := 10.0
@@ -123,7 +124,7 @@ var sprite_path := ""
 ## 0 = 不画炮管。
 var barrel_len := 0.0
 var barrel_width := 0.0
-var thrusters: Array[ThrusterSpec] = []
+var thrusters: Array: get = _get_thrusters, set = _set_thrusters
 
 ## 信号口：模块对外的"命令接口"。与结构对接端口（dock port）是两回事，
 ## 这里只管"收发刺激"，不参与拓扑、没有占用位。
@@ -152,33 +153,20 @@ var output_ports: Array = []
 
 ## 漂移：> 0 时启用。进入需**同时**满足"速度够快"与"推力方向与速度方向夹角够大"；
 ## 退出需同时满足"速度够低"与"夹角够小"。两组阈值各自迟滞（trigger > restable）。
-var drift_trigger := 0.0
-var drift_restable := 0.0
-var drift_angle_trigger := 25.0
-var drift_angle_restable := 12.0
+var drift_trigger: float: get = _get_drift_trigger, set = _set_drift_trigger
+var drift_restable: float: get = _get_drift_restable, set = _set_drift_restable
+var drift_angle_trigger: float: get = _get_drift_angle_trigger, set = _set_drift_angle_trigger
+var drift_angle_restable: float: get = _get_drift_angle_restable, set = _set_drift_angle_restable
 ## 装甲值（硬度），与血量是两回事：它只削减每次命中的穿透威力，不参与存亡判定。
 ## 2026-12-10 起由**材质密度**推出（密度 × `armor_per_density`），不再逐模块手写；
 ## 手写的值只在抛射体 / 可通行地形这类豁免件上生效。
 ## 烘焙后每个模块仍保留自己的多边形，命中哪个形状就查哪个模块的装甲，
 ## 所以同一辆车不同部位抗性不同——抗性差异现在来自"这一块是什么材料"。
 var armor := 0.0
-## 抓地力乘数（物理属性，不是 ability）。多个模块连乘，烘焙时直接聚合。
-## 物理量（质量、摩擦、惯量）一律走定义字段，不注册为 ability。
-var grip_scale := 1.0
-## 整车没有任何模块提供抓地力时的兜底摩擦（力）。
-## 悬浮件把本字段置 0，摩擦权威就是 0，物理层整段跳过摩擦与低速死区——
-## 不用"挂着某个能力"这种类型判断来跳过。
-var fallback_grip := 150.0
-## 自转阻尼（独立于抓地）。悬浮没有平移摩擦，但完全不阻尼的自转会让
-## 转向喷口变成开环控制——永远在瞄准点两侧来回震荡。
-## 默认 0：其它底盘靠抓地摩擦派生角阻尼，不需要这一项。
-var spin_grip := 0.0
-## 支撑面摩擦下限（力，与 grip 同单位）：**本模块作为"地面/甲板"被别人踩住时**，
-## 踩它的那个载具的摩擦权威至少是这个值。摩擦是"接触双方"的属性，只看车的抓地，
-## 甲板表面就没有任何话语权——同车踩在裸地和踩在防滑魔毯上打滑程度完全一样。
-## 用**下限**而不是乘数：乘数会把高抓地的车一起放大，履带/机甲反而在甲板上推不动自己。
-## 0 = 不改变（默认）；只有 `no_collision` 的可通行模块会作为支撑面被查询。
-var surface_grip := 0.0
+var grip_scale: float: get = _get_grip_scale, set = _set_grip_scale
+var fallback_grip: float: get = _get_fallback_grip, set = _set_fallback_grip
+var spin_grip: float: get = _get_spin_grip, set = _set_spin_grip
+var surface_grip: float: get = _get_surface_grip, set = _set_surface_grip
 ## 模块能力列表（ModuleAbility 子类实例）。一个模块可以有多个能力，例如
 ## 轮式底盘同时带"推进器"和"手刹漂移"。烘焙时被装配体统一收集。
 var abilities: Array = []
@@ -400,7 +388,7 @@ func add_thruster(
 	side: int,
 	reverse := false
 ) -> ModuleDef:
-	thrusters.append(ThrusterSpec.new(offset, direction, force, side, reverse))
+	ensure_thruster_ability().specs.append(ThrusterSpec.new(offset, direction, force, side, reverse))
 	return self
 
 
@@ -415,7 +403,7 @@ func add_channel_thruster(
 	reverse := false,
 	scope := Types.Scope.LOCAL
 ) -> ModuleDef:
-	thrusters.append(
+	ensure_thruster_ability().specs.append(
 		ThrusterSpec.new(offset, direction, force, Types.Side.LEFT, reverse, channel, 0.0, scope)
 	)
 	return self
@@ -428,7 +416,7 @@ func add_tvc(
 	force: float,
 	gimbal_deg: float
 ) -> ModuleDef:
-	thrusters.append(
+	ensure_thruster_ability().specs.append(
 		ThrusterSpec.new(offset, direction, force, Types.Side.LEFT, false, CH_TVC, gimbal_deg)
 	)
 	return self
@@ -441,7 +429,7 @@ func add_tvc_rev(
 	force: float,
 	gimbal_deg: float
 ) -> ModuleDef:
-	thrusters.append(
+	ensure_thruster_ability().specs.append(
 		ThrusterSpec.new(offset, direction, force, Types.Side.LEFT, false, CH_TVC_REV, gimbal_deg)
 	)
 	return self
@@ -456,7 +444,7 @@ func add_turn_thruster(
 	side: int,
 	reverse := false
 ) -> ModuleDef:
-	thrusters.append(ThrusterSpec.new(offset, direction, force, side, reverse, CH_TURN))
+	ensure_thruster_ability().specs.append(ThrusterSpec.new(offset, direction, force, side, reverse, CH_TURN))
 	return self
 
 
@@ -774,3 +762,132 @@ func mirror_in_place(axis: StringName = &"y") -> void:
 		p.angle = fposmod(-p.angle if about_x else 180.0 - p.angle, 360.0)
 	# 多边形换了，交点也换了：必须重解
 	solve_ports()
+
+
+# ---------------------------------------------------------------- 能力参数代理（§29.27 S3）
+#
+# 底盘/漂移/推进器规格的参数归能力对象；下面这些属性是 ModuleDef 上的透明代理。
+# 读只查能力，写时懒创建对应能力——主表、demo_defs、联机序列化、视图与全部
+# 读取点都不必改一行，而能力对象是唯一事实来源（锻造间按能力参数生成即可）。
+
+func _chassis_ability(create: bool):
+	for ab in abilities:
+		if ab is Abilities.Chassis:
+			return ab
+	if not create:
+		return null
+	var ab := Abilities.Chassis.new()
+	abilities.append(ab)
+	return ab
+
+
+func _handbrake_ability(create: bool):
+	for ab in abilities:
+		if ab is Abilities.Handbrake:
+			return ab
+	if not create:
+		return null
+	var ab := Abilities.Handbrake.new()
+	abilities.append(ab)
+	return ab
+
+
+func _thruster_ab(create: bool):
+	for ab in abilities:
+		if ab is Abilities.Thruster:
+			return ab
+	if not create:
+		return null
+	var ab := Abilities.Thruster.new()
+	abilities.append(ab)
+	return ab
+
+
+## 供构建期追加推进器规格用（读路径不创建能力，避免给每个空模块塞空能力）。
+func ensure_thruster_ability():
+	return _thruster_ab(true)
+
+
+func _get_grip() -> float:
+	var ab = _chassis_ability(false)
+	return ab.grip if ab != null else 0.0
+
+func _set_grip(v) -> void:
+	_chassis_ability(true).grip = float(v)
+
+func _get_chassis() -> StringName:
+	var ab = _chassis_ability(false)
+	return ab.chassis if ab != null else CHASSIS_NONE
+
+func _set_chassis(v) -> void:
+	_chassis_ability(true).chassis = StringName(String(v))
+
+func _get_steer_gain() -> float:
+	var ab = _chassis_ability(false)
+	return ab.steer_gain if ab != null else 1.0
+
+func _set_steer_gain(v) -> void:
+	_chassis_ability(true).steer_gain = float(v)
+
+func _get_grip_scale() -> float:
+	var ab = _chassis_ability(false)
+	return ab.grip_scale if ab != null else 1.0
+
+func _set_grip_scale(v) -> void:
+	_chassis_ability(true).grip_scale = float(v)
+
+func _get_fallback_grip() -> float:
+	var ab = _chassis_ability(false)
+	return ab.fallback_grip if ab != null else 150.0
+
+func _set_fallback_grip(v) -> void:
+	_chassis_ability(true).fallback_grip = float(v)
+
+func _get_spin_grip() -> float:
+	var ab = _chassis_ability(false)
+	return ab.spin_grip if ab != null else 0.0
+
+func _set_spin_grip(v) -> void:
+	_chassis_ability(true).spin_grip = float(v)
+
+func _get_surface_grip() -> float:
+	var ab = _chassis_ability(false)
+	return ab.surface_grip if ab != null else 0.0
+
+func _set_surface_grip(v) -> void:
+	_chassis_ability(true).surface_grip = float(v)
+
+func _get_drift_trigger() -> float:
+	var ab = _handbrake_ability(false)
+	return ab.drift_trigger if ab != null else 0.0
+
+func _set_drift_trigger(v) -> void:
+	_handbrake_ability(true).drift_trigger = float(v)
+
+func _get_drift_restable() -> float:
+	var ab = _handbrake_ability(false)
+	return ab.drift_restable if ab != null else 0.0
+
+func _set_drift_restable(v) -> void:
+	_handbrake_ability(true).drift_restable = float(v)
+
+func _get_drift_angle_trigger() -> float:
+	var ab = _handbrake_ability(false)
+	return ab.drift_angle_trigger if ab != null else 25.0
+
+func _set_drift_angle_trigger(v) -> void:
+	_handbrake_ability(true).drift_angle_trigger = float(v)
+
+func _get_drift_angle_restable() -> float:
+	var ab = _handbrake_ability(false)
+	return ab.drift_angle_restable if ab != null else 12.0
+
+func _set_drift_angle_restable(v) -> void:
+	_handbrake_ability(true).drift_angle_restable = float(v)
+
+func _get_thrusters() -> Array:
+	var ab = _thruster_ab(false)
+	return ab.specs if ab != null else []
+
+func _set_thrusters(v) -> void:
+	_thruster_ab(true).specs = v

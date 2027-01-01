@@ -6786,3 +6786,24 @@ mount 端口、连接图→断连崩解/逻辑树）；④ 独立运动与挂点
   装配间 106 · 母舰 23 · 序章 45 · 观瞄 53 · 武器链全套全绿。
   deploy_place / level_state / fulton_resolve / fulton_partial 为基线既有失败
   （29.23 stash 复现确认，与本次无关）。
+
+**S3 实施记录（2027-01-01）**：
+- **能力对象承接**：新增 `Chassis` 能力（chassis/grip/fallback_grip/spin_grip/
+  surface_grip/grip_scale/steer_gain，unique）；`Thruster` 能力声明 `specs` 参数并
+  进入能力注册表；`Handbrake` 声明四个 drift_* 阈值。ABILITY_TYPES 36→37 类。
+- **透明代理（集中改动）**：`ModuleDef` 上这 12 个属性改为 getter/setter 代理，
+  读只查能力、写时懒创建对应能力，**自身不存值**；主表、demo_defs、母舰蓝图、
+  联机序列化与全部读取点零改动（符合「最小改动/集中改动」）。属性 `in` 与
+  `get_property_list()` 行为不变，`_build` 先装 abilities 再应用顶层字段，
+  确保顶层物理字段落到同一个能力上而不是被 unique 去重丢掉。
+- **双重登记闸**：`AssemblyBody._rebuild_abilities` 的合成兜底仅在 def 没有
+  Thruster 能力时才合成——否则能力表 + 合成段把同一组喷口登记两遍、推力翻倍
+  （view_smoke 爬坡断言抓出）。被夺模块的 Thruster 能力保留写入者帧语义。
+- **范围收口**：`performance_scaling/curve` 保留在模块层——性能随损是模块损毁
+  后的物理表现，不是可配功能参数，不强行归能力。
+- **测试**：新增 `ability_physics_proxy_unit` 7 断言（出厂缺省且只读不污染 /
+  七个底盘字段落一个 Chassis / 漂移落 Handbrake / 推进器落 Thruster /
+  主表 hull_track 与 hull_hover / 锻造面板 schema）。
+- **回归**：参数 25 · 参数表 18 · 代理 7 · 接线 21 · 冒烟 62 · 装配间 106 ·
+  观瞄 53 · 舰队 144+58+42+67 · 母舰 23 · 电子战全套 · 武器链全套 · 联机 131
+  全绿；基线既有失败同上。

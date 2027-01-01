@@ -21,10 +21,42 @@ const KeybindsScript = preload("res://engine/sim/input/keybinds.gd")
 ## 推进器也是一种能力：把模块自带的推进器规格登记给装配体。
 ## 装配体统一收集后再做混控与施力，这样"能推"和"能放技能"走同一套通道。
 class Thruster extends ModuleAbility:
+	## 参数表（§29.27 S3）：推进器规格数组是本能力的数据，不再是模块字段。
+	func param_meta() -> Dictionary:
+		return {
+			"specs": {"label": "推进器规格"},
+		}
+
 	var specs: Array = []
 
 	func collect_thrusters(_body, _module) -> Array:
 		return specs
+
+
+## 底盘规格（§29.27 S3）：底盘类型与抓地/兜底/自转阻尼/转向增益是底盘能力的参数；
+## ModuleDef 上的同名字段是透明代理，读写都落到这里，读取点零改动。
+class Chassis extends ModuleAbility:
+	func param_meta() -> Dictionary:
+		return {
+			"chassis": {"label": "底盘类型", "enum": ["", "wheel", "track", "walker", "hover"]},
+			"grip": {"label": "抓地力", "min": 0.0, "max": 20000.0},
+			"fallback_grip": {"label": "兜底摩擦", "min": 0.0, "max": 20000.0},
+			"spin_grip": {"label": "自转阻尼", "min": 0.0, "max": 20000.0},
+			"surface_grip": {"label": "支撑面摩擦下限", "min": 0.0, "max": 20000.0},
+			"grip_scale": {"label": "抓地乘数", "min": 0.0, "max": 10.0},
+			"steer_gain": {"label": "转向增益", "min": 0.0, "max": 10.0},
+		}
+
+	var chassis: StringName = ModuleDef.CHASSIS_NONE
+	var grip := 0.0
+	var fallback_grip := 150.0
+	var spin_grip := 0.0
+	var surface_grip := 0.0
+	var grip_scale := 1.0
+	var steer_gain := 1.0
+
+	func stacking() -> StringName:
+		return &"unique"
 
 
 ## 往复震荡：不看任何输入，按自己的节律在某根轴上正负交替施力（一个周期净冲量为零，
@@ -782,6 +814,20 @@ class JamToggle extends ModuleAbility:
 ## 只有在"尚未满足恢复条件"时按才有效——已经稳住的车按手刹不该原地甩尾。
 ## 这个能力挂在轮式底盘模块上，悬浮/坦克底盘没有它就按不出手刹。
 class Handbrake extends ModuleAbility:
+	## 参数表（§29.27 S3）：漂移迟滞阈值是手刹能力的参数，ModuleDef 字段为透明代理。
+	func param_meta() -> Dictionary:
+		return {
+			"drift_trigger": {"label": "漂移触发速度", "min": 0.0},
+			"drift_restable": {"label": "漂移恢复速度", "min": 0.0},
+			"drift_angle_trigger": {"label": "漂移触发夹角", "unit": "°", "min": 0.0, "max": 180.0},
+			"drift_angle_restable": {"label": "漂移恢复夹角", "unit": "°", "min": 0.0, "max": 180.0},
+		}
+
+	var drift_trigger := 0.0
+	var drift_restable := 0.0
+	var drift_angle_trigger := 25.0
+	var drift_angle_restable := 12.0
+
 	## 29.14 唯一型：一块模块挂两个手刹和挂一个完全一样。
 	func stacking() -> StringName:
 		return &"unique"
