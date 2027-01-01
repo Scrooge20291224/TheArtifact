@@ -44,6 +44,10 @@ const ZOOM_MAX := 10.0
 ## 的一个端口（2026-12-30 用户定案）。车体全长 60~80，10 约等于端口
 ## 视觉上"贴在一起"的尺度；想放宽/收紧改这一个数。
 const PORT_MERGE_DIST := 10.0
+## 功能圆清单内部滚动窗口高度（约 6~7 个按钮）：清单再长也只占这一块，
+## 下面的圆参数面板 / 锻造成型 / 模块清单不被推走（2027-01-01 用户定案）。
+const PICK_LIST_H := 220.0
+const PICK_ROW_H := 24.0
 
 var _center := Vector2.ZERO
 var _zoom := ZOOM_DEFAULT
@@ -88,6 +92,8 @@ var _name_edit: LineEdit
 var _count_label: Label
 ## 功能圆自动参数面板（§29.27 S4：由能力 param_schema 生成，不手写控件）
 var _param_panel: VBoxContainer
+## 功能圆清单的内部滚动容器（高度锁 PICK_LIST_H，与下方参数面板隔离）
+var _pick_scroll: ScrollContainer
 var _hint: Label
 var _result: Label
 
@@ -202,24 +208,41 @@ func _build_ui() -> void:
 	_core_check.tooltip_text = "勾上 = 这件是核心件（is_core）：装配间可以从它起步建新载具。核心建议带底盘功能，装上才有移动能力"
 	col.add_child(_core_check)
 
+	# 功能圆清单：固定高度的内部滚动窗（~6-7 行），48 个按钮都在这个小窗里滚，
+	# 下面的圆参数面板 / 锻造成型 / 模块清单不受影响（2027-01-01 用户定案）。
+	var pick_title := Label.new()
+	pick_title.text = "功能圆清单（区内滚动 · 点一下出一个圆）"
+	col.add_child(pick_title)
+	var pick_box := PanelContainer.new()
+	pick_box.custom_minimum_size = Vector2(0.0, PICK_LIST_H)
+	col.add_child(pick_box)
+	_pick_scroll = ScrollContainer.new()
+	_pick_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_pick_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	pick_box.add_child(_pick_scroll)
+	var pick_col := VBoxContainer.new()
+	pick_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pick_col.add_theme_constant_override("separation", 2)
+	_pick_scroll.add_child(pick_col)
 	# 功能：一个功能一个圆，半径固定（§24.3）。叛击士武器直接列在清单里
 	# （2026-12-30 用户定案）：点哪件放哪件的圆，不再单独挂「武器能力」下拉框。
 	var func_title := Label.new()
 	func_title.text = "功能（点一下出一个圆）"
-	col.add_child(func_title)
+	pick_col.add_child(func_title)
 	for t in ForgeRules.FUNCTION_ORDER:
 		var b := Button.new()
 		var r := ForgeRules.radius_of(t)
 		b.text = "%s · 半径 %.0f" % [ForgeRules.label_of(t), r]
+		b.custom_minimum_size = Vector2(0.0, PICK_ROW_H)
 		b.tooltip_text = "整圆要落在形状里，且不能与别的圆相交"
 		b.pressed.connect(_add_function.bind(t))
-		col.add_child(b)
+		pick_col.add_child(b)
 	# 武器清单：每件自带整组武器数据（弹种/射速/射程与主表 modules.json 同源，
 	# 主表改了锻造件跟着走）。化学迫击炮塔放炮塔圆，其余放直射炮圆。
 	var weapon_title := Label.new()
 	weapon_title.text = "武器（自带整组数据）"
 	weapon_title.modulate = Color(0.85, 0.8, 0.6)
-	col.add_child(weapon_title)
+	pick_col.add_child(weapon_title)
 	for pid in ForgeRules.WEAPON_PRESETS:
 		var wtype: StringName = &"turret" if pid == "core:chem_turret" else &"weapon"
 		var disp := ModuleDefs.label(StringName(pid))
@@ -227,38 +250,47 @@ func _build_ui() -> void:
 			disp = pid.get_slice(":", 1)
 		var wb := Button.new()
 		wb.text = "%s · 半径 %.0f" % [disp, ForgeRules.radius_of(wtype)]
+		wb.custom_minimum_size = Vector2(0.0, PICK_ROW_H)
 		wb.tooltip_text = "锻造成品自带这件武器的整组数据（与主表同源）"
 		wb.pressed.connect(_add_function.bind(wtype, pid))
-		col.add_child(wb)
+		pick_col.add_child(wb)
 	# 导弹清单（2026-12-31）：一个圆一枚弹，解除挂载即齐射。
 	# 必须接 lock 线（面板把 lock 接雷达 target）才打得出去。
 	var missile_title := Label.new()
-	missile_title.text = "导弹（一个圆一枚，解除挂载即发射）"
+	missile_title.text = "导弹（一个圆一枚）"
 	missile_title.modulate = Color(1.0, 0.62, 0.35)
-	col.add_child(missile_title)
+	pick_col.add_child(missile_title)
 	for pid in ForgeRules.MISSILE_PRESETS:
 		var disp2 := ModuleDefs.label(StringName(pid))
 		if disp2 == pid:
 			disp2 = pid.get_slice(":", 1)
 		var mb := Button.new()
 		mb.text = "%s · 半径 %.0f" % [disp2, ForgeRules.radius_of(&"missile")]
+		mb.custom_minimum_size = Vector2(0.0, PICK_ROW_H)
 		mb.tooltip_text = "锻造成品自带挂载导弹；装配后要在面板把 lock 接到雷达 target，解除挂载（G）才发射"
 		mb.pressed.connect(_add_function.bind(&"missile", pid))
-		col.add_child(mb)
+		pick_col.add_child(mb)
 	# 能力全量圆（§29.27 S4）：清单由 ModuleDefs.ABILITY_TYPES 生成，
 	# 与上面七个旧功能组重复的七类不重复列按钮（旧组圆同样可配参数）。
 	var ab_title := Label.new()
-	ab_title.text = "全部能力（按注册表生成 · 点圆后可改参数）"
+	ab_title.text = "全部能力（注册表 · 点圆可改参）"
 	ab_title.modulate = Color(0.65, 0.85, 1.0)
-	col.add_child(ab_title)
+	pick_col.add_child(ab_title)
 	for t in ModuleDefs.ability_types():
 		if ForgeRules.is_legacy_group(t):
 			continue
 		var ab := Button.new()
 		ab.text = "%s · 半径 %.0f" % [ForgeRules.label_of(t), ForgeRules.radius_of(t)]
+		ab.custom_minimum_size = Vector2(0.0, PICK_ROW_H)
 		ab.tooltip_text = "放一个 %s 能力圆；选中后下方面板按参数表自动生成配置项" % String(t)
 		ab.pressed.connect(_add_function.bind(t, "", "ability"))
-		col.add_child(ab)
+		pick_col.add_child(ab)
+	# 清单内长名字截断显示（完整名在 tooltip），避免撑宽整个侧栏
+	for c in pick_col.get_children():
+		if c is Button:
+			c.clip_text = true
+		elif c is Label:
+			c.clip_text = true
 
 	_count_label = Label.new()
 	_count_label.modulate = Color(0.75, 0.8, 0.85)

@@ -164,6 +164,29 @@ func _ready() -> void:
 	var ui = ForgeScript.new()
 	add_child(ui)
 	ui._build_ui()
+	# 功能圆清单内部滚动窗（约 6-7 行）：与下方参数面板隔离，不撑长侧栏
+	var pick_col = ui._pick_scroll.get_child(0)
+	var pick_btns := 0
+	for c in pick_col.get_children():
+		if c is Button:
+			pick_btns += 1
+	var expected_btns := ForgeRules.FUNCTION_ORDER.size() + ForgeRules.WEAPON_PRESETS.size() \
+			+ ForgeRules.MISSILE_PRESETS.size()
+	for t in ModuleDefs.ability_types():
+		if not ForgeRules.is_legacy_group(t):
+			expected_btns += 1
+	_ok(ui._pick_scroll != null
+		and absf(ui._pick_scroll.get_parent().custom_minimum_size.y - 220.0) < 0.01
+		and pick_btns == expected_btns,
+		"%d 个圆按钮收进固定 220px 内部滚动窗（约 6-7 行）" % expected_btns)
+	var in_pick := false
+	var cur: Node = ui._param_panel
+	while cur != null:
+		if cur == ui._pick_scroll:
+			in_pick = true
+			break
+		cur = cur.get_parent()
+	_ok(not in_pick, "圆参数面板在滚动窗之外（清单滚动不影响下方配置）")
 	# 逐类型跑面板构造（覆盖 float/int/bool/enum/Vector2/Array/Dict 全部控件分支）
 	var panel_err := ""
 	for t in ModuleDefs.ABILITY_TYPES:
