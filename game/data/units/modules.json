@@ -2964,11 +2964,11 @@
     "fallback_grip": 0.0,
     "hp": 16.0,
     "armor": 4.0,
-    "bank_size": 1,
-    "wireless_range": 620.0,
     "abilities": [
      {
-      "type": "wireless"
+      "type": "wireless",
+      "bank_size": 1,
+      "wireless_range": 620.0
      }
     ]
    }
@@ -3029,11 +3029,11 @@
     "fallback_grip": 0.0,
     "hp": 20.0,
     "armor": 6.0,
-    "jam_power": 0.35,
-    "active_signal": 192200.0,
     "abilities": [
      {
-      "type": "jam_toggle"
+      "type": "jam_toggle",
+      "jam_power": 0.35,
+      "active_signal": 192200.0
      }
     ]
    }
@@ -3094,11 +3094,11 @@
     "fallback_grip": 0.0,
     "hp": 12.0,
     "armor": 6.0,
-    "bank_size": 1,
-    "wireless_range": 620.0,
     "abilities": [
      {
-      "type": "wireless"
+      "type": "wireless",
+      "bank_size": 1,
+      "wireless_range": 620.0
      },
      {
       "type": "hacker",
@@ -3313,10 +3313,10 @@
     "grip": 60.0,
     "hp": 20.0,
     "armor": 6.0,
-    "active_signal": 48050.0,
     "abilities": [
      {
-      "type": "radar"
+      "type": "radar",
+      "active_signal": 48050.0
      }
     ]
    }
@@ -3482,7 +3482,12 @@
     "mass": 1.6,
     "armor": 18.0,
     "hp": 40.0,
-    "fuel_seconds": 90.0
+    "abilities": [
+     {
+      "type": "fuel",
+      "fuel_seconds": 90.0
+     }
+    ]
    }
   },
   {

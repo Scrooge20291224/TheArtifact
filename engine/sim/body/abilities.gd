@@ -681,6 +681,12 @@ class Hover extends ModuleAbility:
 ## 关 = §25.18 停摆口径：不出力、不干扰、不烧油，仍导电仍可被夺——
 ## 与信号面板的 ⏻ 是**同一把闸**（set_module_halted），不是新状态位。
 class JamToggle extends ModuleAbility:
+	## 常开噪声源功率（§28.4）：> 0 即干扰机，按本值持续吃载具燃料、断油即停。
+	## 模块顶层 jam_power 字段迁到本能力（§29.26），构建期折叠回 def。
+	var jam_power := 0.0
+	## 向外发射强度：干扰机是全场最强发射源（开机即信标，被动侦听用）。
+	var active_signal := 0.0
+
 	func listens_key(_module = null) -> int:
 		return KEY_J
 
@@ -1511,6 +1517,9 @@ class Goto extends ModuleAbility:
 ## 瞄准点也不可用（无鼠标、无人接管）时 = 输出"质心 + 车头 × 150"，同样每帧重算。
 ## 它自己不动、不转，只改"往哪儿看"，所以不会和物理层抢角速度。
 class Radar extends ModuleAbility:
+	## 向外发射的主动信号强度（> 0 = 雷达开机即暴露；被动侦听路径的信号源）。
+	## 模块顶层 active_signal 字段迁到本能力（§29.26），构建期折叠回 def。
+	var active_signal := 0.0
 	var aim_port: StringName = &"aim"
 	var target_port: StringName = &"target"
 	## "锁定即开火"的输出口：锁着给 1、解锁给 0。武器 trigger 接上它就是自动炮台
@@ -1982,8 +1991,25 @@ class BulletPaint extends ModuleAbility:
 ## 传输由解析层做，不需要"发到 tx、再从 rx 取回"这层中转，也就不需要这里的槽状态。
 ## [冻结] 电子战·无线链路：tx/rx 槽位 + 链路半径，是远程入侵与远程供电的拓扑前提。
 ## 2026-12-12 起内容层不再提供入口（见 game.gd 顶部《冻结机制总表》），代码保留备用。
+## 油箱（§29.26）：燃料存量是**能力**，不再是模块顶层字段——29.14 预告的
+## sum 叠加策略第一个消费者。一块模块可带多条 Fuel（累加秒数）；模块只提供
+## 几何/材质/耐久，存量归能力。打掉模块 = 折算掉这份能力，断油语义不变。
+class Fuel extends ModuleAbility:
+	## 满出力可持续秒数（不是焦耳）。同一模块多条 Fuel 按 sum 叠加。
+	var fuel_seconds := 0.0
+
+	func stacking() -> StringName:
+		return &"sum"
+
+
+## 无线链路（§29.26）：模块不再用顶层 bank_size/wireless_range 描述"是不是无线件"
+## ——这两个数就是本能力的参数（槽数 / 链路半径）。构建期折叠回模块字段，
+## 旧读取点（def.bank_size 等）零改动。
 class Wireless extends ModuleAbility:
-	pass
+	## tx/rx 槽数：可用槽 = min(本端, 对端)。0 = 没写（沿用模块旧字段）。
+	var bank_size := 0
+	## 链路半径（像素）：两端取小，0 = 没写（沿用模块默认 620）。
+	var wireless_range := 0.0
 
 
 ## 电子传感（态势感知）：一块"眼睛"。**只提供数据，不驱动任何物理**。

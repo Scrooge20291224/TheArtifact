@@ -6676,3 +6676,32 @@ ModuleAbility 基类上的三份声明，ModuleDefs 构建时自动聚合。
   turn←hull.steer 没口可落、鼠标驾驶断链；修正后全绿，落点断言偶发抖动复跑
   过）。fulton_resolve/fulton_partial/level_state/deploy_place 与 ew_l* 视图
   探针（headless 挂起，基线复现 exit 124）为基线既有，与本次无关。
+
+### 29.26 功能参数归能力 + 模块-功能边界诊断（2027-01-01，用户「模块能不能只留功能」之问）
+
+**诊断：模块删不掉，硬阻碍五件事。** 顺着「模块全部删除只留功能」往下推：
+能力自 29.14/29.15 起已自带参数、叠加策略、接线声明；真正拦路的不是功能侧
+而是模块承载的五类硬职责——① 几何（多边形：碰撞、投影→阻力、命中分区、遮挡）；
+② 耐久（面积×材质推 hp/装甲/残骸，逐块掉甲与分区伤害）；③ 结构拓扑（is_core、
+mount 端口、连接图→断连崩解/逻辑树）；④ 独立运动与挂点（炮塔底座是转动坐标系、
+炮管朝向）；⑤ 物理量（thrusters 的 offset/direction 空间向量、mass/grip）。
+删掉模块 = 删掉「车是拼装出来的形状」这个玩法本体。**可消的阻碍是第六类：
+功能参数寄生在模块 sim 顶层**——这一步把它清零。
+
+- **能力化**：`Fuel`（新，stacking=sum——29.14 预告的 sum 首个消费者）、
+  `Wireless`（bank_size/wireless_range）、`JamToggle`（jam_power/active_signal）、
+  `Radar`（active_signal）。数据层唯一事实来源 = 能力字典；modules.json 五条
+  （wl1_link/hacker/jammer/r1_radar/m4_fuel）顶层键删除，主表 82 条模块顶层
+  不再出现这五个键。
+- **折叠（派生快照）**：`ModuleDef.fold_ability_params()` 在构建期把能力聚合值
+  折回同名模块字段（sum：fuel_seconds/bank_size/jam_power；max：active_signal；
+  last：wireless_range）——运行时读取点与既有测试（def.bank_size 等）零改动。
+  无能力携带该字段时不动原值（顶层旧写法兼容）；get_module 的 overrides 在折叠
+  之后应用（demo_defs.wireless(2,800) 仍能压过能力值）。
+- **锻造链**：forge_rules 燃料圆从写 sim["fuel_seconds"] 改为 abilities 追加
+  {"type":"fuel","fuel_seconds":18×圆数}；demo_defs.fuel_tank 同样走 Fuel。
+- **测试**：ability_params_unit 23 断言（能力字段/叠加策略/数据清洁度/五条折叠/
+  两条 Fuel sum=30/旧写法兼容/overrides 优先级/锻造燃料圆 2×18=36/demo fuel）。
+  回归全绿：接线 21 · 电子战 41+28+10+13+9+17 · 舰队 144+58+42+67 · 母舰 23 ·
+  装配间 106 · 库存 24 · 冒烟 62 · 序章 45 · 模块开关 31 · 键位 52 · 锻造
+  7+12+49 · 资源校验 76 · 信号 75 · 事件 24 · 光束 15 · 联机 131。

@@ -273,6 +273,42 @@ const SHAPE_DRAG_COEF := 0.0011
 ## 完全淹没（820 速时基底减速度 25 vs v² 项 630），只在低速段接管收尾。
 const SHAPE_DRAG_FLOOR := 0.5
 
+# ---------------------------------------------------------------- §29.26 功能参数归能力
+#
+# 存量与暴露参数（燃料秒数 / 无线槽数+半径 / 干扰功率+暴露 / 雷达暴露）的
+# 唯一事实来源是**能力实例的字段**（Fuel / Wireless / JamToggle / Radar），
+# 数据层不再写模块顶层键。但运行时读取点与大量测试仍读 def.fuel_seconds 等
+# ——构建期在这里把能力参数折叠回同名模块字段（派生快照），读取点零改动。
+# 没有任何能力携带该字段时不动原值（旧数据顶层写法与测试直写的兼容余量）。
+const ABILITY_FOLD_SUM := ["fuel_seconds", "bank_size", "jam_power"]
+const ABILITY_FOLD_MAX := ["active_signal"]
+const ABILITY_FOLD_LAST := ["wireless_range"]
+
+func fold_ability_params() -> void:
+	var sums := {}
+	var maxs := {}
+	var lasts := {}
+	for ab in abilities:
+		for k in ABILITY_FOLD_SUM:
+			if k in ab and float(ab.get(k)) > 0.0:
+				sums[k] = float(sums.get(k, 0.0)) + float(ab.get(k))
+		for k in ABILITY_FOLD_MAX:
+			if k in ab and float(ab.get(k)) > 0.0:
+				maxs[k] = maxf(float(maxs.get(k, 0.0)), float(ab.get(k)))
+		for k in ABILITY_FOLD_LAST:
+			if k in ab and float(ab.get(k)) > 0.0:
+				lasts[k] = float(ab.get(k))
+	for k in sums:
+		set(k, _fold_cast(get(k), sums[k]))
+	for k in maxs:
+		set(k, _fold_cast(get(k), maxs[k]))
+	for k in lasts:
+		set(k, _fold_cast(get(k), lasts[k]))
+
+static func _fold_cast(current, v):
+	return int(v) if current is int else float(v)
+
+
 ## 多边形面积（鞋带公式，取绝对值）。
 func polygon_area() -> float:
 	var pts := polygon

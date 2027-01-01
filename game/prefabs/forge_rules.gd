@@ -407,8 +407,9 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 		# 出厂接线同源 r1_radar（§29.15 后由 Radar 能力声明自动聚合）：
 		# inputs aim（默认鼠标）/ muzzle（默认无）；outputs target / locked。
 	if int(count.get(&"fuel", 0)) > 0:
-		# 油箱不是能力，是这块模块自己的存量（满出力可持续秒数）
-		sim["fuel_seconds"] = 18.0 * float(count[&"fuel"])
+		# 油箱是能力（§29.26）：每个燃料圆一条 Fuel（18s/圆），同模块多条按
+		# sum 叠加；构建期折叠回 def.fuel_seconds（满出力可持续秒数）。
+		abilities.append({"type": "fuel", "fuel_seconds": 18.0 * float(count[&"fuel"])})
 	if int(count.get(&"thruster", 0)) > 0:
 		# 每个推进器功能 = 一对左右喷口，走 `fwd` 线性通道：成对同开、不受差速干扰，
 		# 这是最"不用调"的一种（玩家只画了形状，没给舷别和角度）。

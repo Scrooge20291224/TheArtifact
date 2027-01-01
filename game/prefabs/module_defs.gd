@@ -192,6 +192,10 @@ static func _build(e: Dictionary, id: String) -> ModuleDef:
 	# 接线自动聚合（§29.15）：直调 _build 的路径（测试/局部解析）也要聚合；
 	# get_module 在 overrides 之后会再跑一次（幂等，同 id 去重）。
 	_auto_wire(d)
+	# 功能参数归能力（§29.26）：Fuel/Wireless/JamToggle/Radar 的存量与暴露参数
+	# 折叠回模块同名字段（派生快照）。放在 overrides 之前——get_module 的
+	# overrides 是"这一次实例的覆盖"，仍能压过能力值（demo_defs.wireless 靠它）。
+	d.fold_ability_params()
 	return d
 
 
@@ -481,6 +485,8 @@ static func _new_ability(t: StringName, quiet := false):
 			return Abilities.BulletPaint.new()
 		&"wireless":
 			return Abilities.Wireless.new()
+		&"fuel":
+			return Abilities.Fuel.new()
 		&"sensor":
 			return Abilities.Sensor.new()
 		&"pose_report":
