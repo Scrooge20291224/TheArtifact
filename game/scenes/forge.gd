@@ -226,9 +226,6 @@ func _build_ui() -> void:
 	_pick_scroll.add_child(pick_col)
 	# 功能：一个功能一个圆，半径固定（§24.3）。叛击士武器直接列在清单里
 	# （2026-12-30 用户定案）：点哪件放哪件的圆，不再单独挂「武器能力」下拉框。
-	var func_title := Label.new()
-	func_title.text = "功能（点一下出一个圆）"
-	pick_col.add_child(func_title)
 	for t in ForgeRules.FUNCTION_ORDER:
 		var b := Button.new()
 		var r := ForgeRules.radius_of(t)
@@ -239,10 +236,6 @@ func _build_ui() -> void:
 		pick_col.add_child(b)
 	# 武器清单：每件自带整组武器数据（弹种/射速/射程与主表 modules.json 同源，
 	# 主表改了锻造件跟着走）。化学迫击炮塔放炮塔圆，其余放直射炮圆。
-	var weapon_title := Label.new()
-	weapon_title.text = "武器（自带整组数据）"
-	weapon_title.modulate = Color(0.85, 0.8, 0.6)
-	pick_col.add_child(weapon_title)
 	for pid in ForgeRules.WEAPON_PRESETS:
 		var wtype: StringName = &"turret" if pid == "core:chem_turret" else &"weapon"
 		var disp := ModuleDefs.label(StringName(pid))
@@ -256,10 +249,6 @@ func _build_ui() -> void:
 		pick_col.add_child(wb)
 	# 导弹清单（2026-12-31）：一个圆一枚弹，解除挂载即齐射。
 	# 必须接 lock 线（面板把 lock 接雷达 target）才打得出去。
-	var missile_title := Label.new()
-	missile_title.text = "导弹（一个圆一枚）"
-	missile_title.modulate = Color(1.0, 0.62, 0.35)
-	pick_col.add_child(missile_title)
 	for pid in ForgeRules.MISSILE_PRESETS:
 		var disp2 := ModuleDefs.label(StringName(pid))
 		if disp2 == pid:
@@ -272,10 +261,6 @@ func _build_ui() -> void:
 		pick_col.add_child(mb)
 	# 能力全量圆（§29.27 S4）：清单由 ModuleDefs.ABILITY_TYPES 生成，
 	# 与上面七个旧功能组重复的七类不重复列按钮（旧组圆同样可配参数）。
-	var ab_title := Label.new()
-	ab_title.text = "全部能力（注册表 · 点圆可改参）"
-	ab_title.modulate = Color(0.65, 0.85, 1.0)
-	pick_col.add_child(ab_title)
 	for t in ModuleDefs.ability_types():
 		if ForgeRules.is_legacy_group(t):
 			continue
