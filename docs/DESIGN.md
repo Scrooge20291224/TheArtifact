@@ -6640,3 +6640,39 @@ ricochet/pierce 基础层、弹道行为（bullet_xxx 能力自带）、接线�
 - **测试**：beam_unit 13→15 断言（zeus 穿墙键落位 / 14mm 缺省口径 /
   弹道中立墙：墙吃半份预算残血 + 墙后目标吃满穿透剂量被一枪打空）。
   回归全绿：冒烟 62 · 穿透 15 · 序章 45 · 墙弹 11 · 弹地形 5。
+
+
+### 29.25 能力注册表元数据：叠加策略 + 接线声明（2027-01-01，实施 29.14/29.15）
+
+**唯一事实来源搬进能力类**：旧世界接线的三处手写（modules.json 手写 wiring、
+锻造间 build_entry 手工拼装、`_new_ability`/`_ability_type` 两张平行表）收敛为
+ModuleAbility 基类上的三份声明，ModuleDefs 构建时自动聚合。
+
+- **29.14 叠加策略**：`stacking()`——per_instance（缺省，武器/推进器：力在
+  物理层自然求和）/ sum（油箱/算力，能力化时用）/ unique（手刹、黑客）；
+  unique 在 `_add_abilities` 构建时去重（判同型用脚本引用，第二实例丢弃并
+  push_warning）；块级口径——同一块模块两个手刹才多余，两块模块各挂一个照常
+  并存。`ModuleDefs.ability_stacking(type)` 访问器给锻造台配置面板用。
+- **29.15 接线声明**：`input_wiring()` / `output_wiring()`——每条
+  {id, semantic, shape, default} 与 SignalPort 同一词汇。聚合源三处：
+  ① 推进器通道（fwd/tvc/tank→drive，turn→turn，strafe→strafe）；
+  ② 能力声明（Weapon trigger+追踪弹条件 lock、muzzle 口；Fulton 覆写无
+  muzzle；Laser trigger；Radar aim/muzzle 进 target/locked 出；Missile lock；
+  MouseAim aim 进 cw/ccw 出）；③ 面板口（带能力/推进器的模块自动补
+  damaged/destroyed，按语义去重）。手写 wiring（JSON inputs/outputs）仍被
+  接受：同 id 显式声明优先，自动侧只补缺——数据作者意图不被覆盖。
+- **TurretAI.manual_aim 开关**（关键防回归）：TurretAI 是「信号瞄准优先」
+  ——给 AI 炮塔自动补 aim 口会把雷达自扫改成鼠标接管。开关缺省 false 零声明
+  （行为不变）；只有锻造间通用炮塔落 true（鼠标指哪打哪保留）。
+- **数据**：modules.json 32 块手写 wiring 退役（-671 行）；锻造产物不再写
+  wiring 块；_migrate_legacy_radar 留作旧锻件兜底（幂等，与自动聚合不冲突）。
+- **迁移安全网**：ability_wiring_unit 21 断言——奇偶校验遍历主表全部模块，
+  手写端口必须 ⊆ 自动聚合端口（全绿后才删数据）；声明抽查/唯一型去重/
+  锻造链聚合。refactor_smoke E6/E10/E16 锚从 entry wiring 迁到构建产物端口。
+- **回归**：冒烟 62 · 接线 21 · 锻造三套 7+49+12 · 模块开关 31 · 序章 45 ·
+  观瞄 53 · 电子战 41+28+10+13+9+17+75+9 · 舰队 144+58+42+67 · 母舰 23 ·
+  装配间 106 · 库存 76 · 武器链（光束/穿透/拦截/导弹/油漆/富尔顿）全绿 ·
+  **联机 131/0**（第一版聚合漏了 tank 差速通道的转向轴——出厂接线
+  turn←hull.steer 没口可落、鼠标驾驶断链；修正后全绿，落点断言偶发抖动复跑
+  过）。fulton_resolve/fulton_partial/level_state/deploy_place 与 ew_l* 视图
+  探针（headless 挂起，基线复现 exit 124）为基线既有，与本次无关。

@@ -401,10 +401,15 @@ func _t_forge() -> void:
 	_ok(mabs.size() == 1 and String(mabs[0].get("type", "")) == "missile"
 		and String(mabs[0].get("launched_def", "")) == "core:m1_missile_fly",
 		"E5 导弹圆复制预设（launched_def 按模块 id 引用）")
-	var mins: Array = mentry.get("wiring", {}).get("inputs", [])
-	_ok(mins.size() == 1 and String(mins[0].get("id", "")) == "lock",
-		"E6 导弹架带 lock 输入（没接线按 G 会拒绝）")
+	# E6 锚随 §29.15 迁移（2027-01-01）：锻造产物不再写 wiring——lock 口由
+	# Missile 能力声明在构建时自动聚合，锚到构建产物的端口上。
 	var md = ModuleDefs._build(ModuleDefs.flatten(mentry), "smoke:missile")
+	var mlock := false
+	if md != null:
+		for p in md.input_ports:
+			if String(p.id) == "lock":
+				mlock = true
+	_ok(mlock, "E6 导弹架聚合出 lock 输入（没接线按 G 会拒绝）")
 	var mc = ModuleAbility.first_of(md, AbilitiesScript.Missile) if md != null else null
 	_ok(mc != null and mc.launched_def != null
 		and String(mc.launched_def.id) == "core:m1_missile_fly",
@@ -416,16 +421,18 @@ func _t_forge() -> void:
 	_ok(ModuleDefs.register_runtime(&"smoke:missile", mentry) == "",
 		"E9 严格校验放行锻造导弹件（联机进件口径）")
 
-	# 锻造雷达带出厂接线（2026-12-31 用户实测踩坑修复的锚）：雷达圆必须带
-	# target 输出口（aim_point 语义），否则导弹的 lock 没源可接、雷达成摆设。
+	# 锻造雷达（2026-12-31 用户实测踩坑修复的锚，§29.15 后锚到构建产物）：
+	# 雷达圆构建后必须自带 target 输出口（aim_point 语义，Radar 能力声明聚合），
+	# 否则导弹的 lock 没源可接、雷达成摆设。
 	var rentry := ForgeRules.build_entry("冒烟雷达", rect, &"weapon",
 		[{"id": "front", "angle": 0}],
 		[{"type": &"radar", "at": Vector2.ZERO}])
-	var routs: Array = rentry.get("wiring", {}).get("outputs", [])
+	var rd = ModuleDefs._build(ModuleDefs.flatten(rentry), "smoke:radar")
 	var has_target := false
-	for o in routs:
-		if String(o.get("id", "")) == "target" and String(o.get("semantic", "")) == "aim_point":
-			has_target = true
+	if rd != null:
+		for o in rd.output_ports:
+			if String(o.id) == "target" and String(o.semantic) == "aim_point":
+				has_target = true
 	_ok(has_target, "E10 锻造雷达自带 target 输出口（导弹 lock 可接）")
 
 	# 旧锻造雷达修补锚（2026-12-31）：接线修复前锻出来的雷达件缺 target/locked，
@@ -479,14 +486,15 @@ func _t_forge() -> void:
 	_ok((withport.get("mount", {}).get("ports", []) as Array).size() == 1
 		and String(withport["mount"]["ports"][0].get("id", "")) == "front",
 		"E15 显式端口不被兜底覆盖")
-	# E16 导弹炮预设复制带 lock 输入（2026-12-31 连发测试工具的数据前提）：
-	# 武器圆选导弹炮预设 → abilities + wiring 输入整组同源复制。
-	var wins: Array = noport.get("wiring", {}).get("inputs", [])
+	# E16 导弹炮预设聚合出 lock 输入（2026-12-31 连发测试工具的数据前提）：
+	# 武器圆选导弹炮预设 → lock 口由 Weapon 声明自动聚合（弹种带 bullet_homing）。
+	var gnode = ModuleDefs._build(ModuleDefs.flatten(noport), "smoke:missile_gun")
 	var has_lock := false
-	for inp in wins:
-		if String(inp.get("id", "")) == "lock":
-			has_lock = true
-	_ok(has_lock, "E16 导弹炮预设复制带 lock 输入（雷达 target 可接）")
+	if gnode != null:
+		for inp in gnode.input_ports:
+			if String(inp.id) == "lock":
+				has_lock = true
+	_ok(has_lock, "E16 导弹炮预设聚合出 lock 输入（雷达 target 可接）")
 	# E17 功能圆落盘带 preset（「重新编辑」还原预设的数据前提；2026-12-31）
 	var fns: Array = noport.get("forge", {}).get("functions", [])
 	_ok(fns.size() == 1 and String(fns[0].get("preset", "")) == "core:m2_missile_gun",

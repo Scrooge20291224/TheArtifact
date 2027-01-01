@@ -110,6 +110,9 @@ static func get_module(id: StringName, overrides: Dictionary = {}, faction: int 
 		_apply_field(d, String(k), overrides[k])
 	if faction >= 0:
 		_apply_faction(d, faction)
+	# 接线自动聚合（§29.15，2027-01-01）：能力声明 + 推进器通道 + 面板口，
+	# 放在 overrides 之后——覆盖参数可能换弹种/加能力，声明随最终状态走。
+	_auto_wire(d)
 	# 端口位置依赖**最终**多边形（overrides 可能换壳），所以放在最后解；
 	# 镜像则必须在解之后，因为它自己会改多边形与端口角度。
 	var perr := d.solve_ports()
@@ -186,6 +189,9 @@ static func _build(e: Dictionary, id: String) -> ModuleDef:
 		if key == "id" or key == "base":
 			continue
 		_apply_field(d, key, e[k])
+	# 接线自动聚合（§29.15）：直调 _build 的路径（测试/局部解析）也要聚合；
+	# get_module 在 overrides 之后会再跑一次（幂等，同 id 去重）。
+	_auto_wire(d)
 	return d
 
 
@@ -245,6 +251,19 @@ static func _add_abilities(d: ModuleDef, v) -> void:
 		var ab = _new_ability(StringName(String(raw.get("type", ""))))
 		if ab == null:
 			continue
+		# 唯一型去重（§29.14）：同一块模块上第二个同类型 unique 能力是多余的，
+		# 丢弃并提示。块级（per-module）不是车级——两块模块各挂一个手刹照常并存。
+		# 判同型用脚本引用而不是 _ability_type 名字表（后者只登记了少数常用型）。
+		if ab.stacking() == &"unique":
+			var dup := false
+			for had in d.abilities:
+				if had.get_script() == ab.get_script():
+					dup = true
+					break
+			if dup:
+				push_warning("[module] %s 的 unique 能力重复，多余实例已丢弃"
+					% String(d.id))
+				continue
 		_apply_ability_params(ab, raw)
 		d.abilities.append(ab)
 
@@ -264,6 +283,77 @@ static func _add_ports(d: ModuleDef, v, is_input: bool) -> void:
 			d.add_input_port(pid, sem, shape, StringName(String(raw.get("default", ""))))
 		else:
 			d.add_output_port(pid, sem, shape)
+
+
+# ---------------------------------------------------------------- 接线自动聚合（§29.15，2027-01-01）
+#
+# 模块级手写 inputs/outputs 数组退役：端口从**能力类声明 + 推进器通道 + 面板口**
+# 三处聚合。手写 wiring（JSON inputs/outputs）仍被接受——同 id 的口显式声明
+# 优先，这里只补缺；端口 id 冲突时自动侧让位，数据作者的意图不被覆盖。
+
+## 构建收尾：把能力声明与推进器通道聚合进 ModuleDef 的信号口。
+static func _auto_wire(d: ModuleDef) -> void:
+	var want_in: Array = []
+	var want_out: Array = []
+	# ① 推进器通道 → 油门/转向/平移输入（id 沿用数据层习惯名 drive/turn）。
+	# 推进器不是能力类，它的通道就是它消费的输入语义——声明住在通道常量上。
+	# 注意 tank（差速坦克）通道**同时**消费油门与转向：左右舷喷口按转向轴
+	# 差速出力（_apply_thrust 的 TANK 分支），漏掉 turn 出厂接线就没地方落。
+	var ch := {}
+	for t in d.thrusters:
+		ch[t.channel] = true
+	if ch.has(ModuleDef.CH_TANK) or ch.has(ModuleDef.CH_FORWARD) \
+			or ch.has(ModuleDef.CH_TVC) or ch.has(ModuleDef.CH_TVC_REV):
+		want_in.append({"id": "drive", "semantic": "throttle"})
+	if ch.has(ModuleDef.CH_TANK) or ch.has(ModuleDef.CH_TURN):
+		want_in.append({"id": "turn", "semantic": "steer"})
+	if ch.has(ModuleDef.CH_STRAFE):
+		want_in.append({"id": "strafe", "semantic": "strafe"})
+	# ② 能力类声明（§29.15：消费什么、产出什么，能力自己最清楚）。
+	for ab in d.abilities:
+		want_in.append_array(ab.input_wiring())
+		want_out.append_array(ab.output_wiring())
+	for w in want_in:
+		var pid := StringName(String(w.get("id", "")))
+		if pid.is_empty() or _has_port(d.input_ports, pid):
+			continue
+		d.add_input_port(pid, StringName(String(w.get("semantic", ""))),
+			StringName(String(w.get("shape", "level"))),
+			StringName(String(w.get("default", ""))))
+	for w in want_out:
+		var pid2 := StringName(String(w.get("id", "")))
+		if pid2.is_empty() or _has_port(d.output_ports, pid2):
+			continue
+		d.add_output_port(pid2, StringName(String(w.get("semantic", ""))),
+			StringName(String(w.get("shape", "pulse"))))
+	# ③ 面板口：带功能件（能力/推进器）的模块都会受损/被毁，damaged/destroyed
+	# 自动补齐——按**语义**去重，手写了别的 id 的同语义口就不再补。
+	if not d.abilities.is_empty() or not d.thrusters.is_empty():
+		if not _has_semantic(d.output_ports, &"damaged"):
+			d.add_output_port(&"damaged", &"damaged")
+		if not _has_semantic(d.output_ports, &"destroyed"):
+			d.add_output_port(&"destroyed", &"destroyed")
+
+
+static func _has_port(ports: Array, pid: StringName) -> bool:
+	for p in ports:
+		if p.id == pid:
+			return true
+	return false
+
+
+static func _has_semantic(ports: Array, sem: StringName) -> bool:
+	for p in ports:
+		if p.semantic == sem:
+			return true
+	return false
+
+
+## 能力叠加策略访问器（§29.14）：锻造台配置面板与校验用它查某类型的合并策略。
+## 类型落不到类 = 缺省独立并存。
+static func ability_stacking(t: StringName) -> StringName:
+	var ab = _new_ability(t, true)
+	return ab.stacking() if ab != null else &"per_instance"
 
 
 ## 结构对接端口（DESIGN §23）：`{"ports": [{"id": "front", "angle": 0}, …], "origin": [x, y]}`。

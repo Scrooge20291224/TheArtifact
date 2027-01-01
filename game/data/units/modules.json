@@ -186,24 +186,6 @@
       "leash_px": 560.0
      }
     ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "trigger",
-      "semantic": "fire"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
-     }
-    ]
    }
   },
   {
@@ -668,28 +650,6 @@
       "type": "crush",
       "power": 10.0,
       "interval": 0.15
-     }
-    ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "drive",
-      "semantic": "throttle"
-     },
-     {
-      "id": "turn",
-      "semantic": "steer"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
      }
     ]
    }
@@ -1160,29 +1120,6 @@
       "beam_color": [1.0, 0.78, 0.35, 0.8]
      }
     ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "trigger",
-      "semantic": "fire"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "muzzle",
-      "semantic": "muzzle_speed",
-      "shape": "point"
-     },
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
-     }
-    ]
    }
   },
   {
@@ -1264,29 +1201,6 @@
       ]
      }
     ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "trigger",
-      "semantic": "fire"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "muzzle",
-      "semantic": "muzzle_speed",
-      "shape": "point"
-     },
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
-     }
-    ]
    }
   },
   {
@@ -1346,29 +1260,6 @@
        26,
        0
       ]
-     }
-    ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "trigger",
-      "semantic": "fire"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "muzzle",
-      "semantic": "muzzle_speed",
-      "shape": "point"
-     },
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
      }
     ]
    }
@@ -1552,29 +1443,6 @@
       ]
      }
     ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "trigger",
-      "semantic": "fire"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "muzzle",
-      "semantic": "muzzle_speed",
-      "shape": "point"
-     },
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
-     }
-    ]
    }
   },
   {
@@ -1622,29 +1490,6 @@
        26,
        0
       ]
-     }
-    ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "trigger",
-      "semantic": "fire"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "muzzle",
-      "semantic": "muzzle_speed",
-      "shape": "point"
-     },
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
      }
     ]
    }
@@ -1697,29 +1542,6 @@
       "elev_max_deg": 85.0
      }
     ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "trigger",
-      "semantic": "fire"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "muzzle",
-      "semantic": "muzzle_speed",
-      "shape": "point"
-     },
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
-     }
-    ]
    }
   },
   {
@@ -1768,24 +1590,6 @@
        29,
        0
       ]
-     }
-    ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "trigger",
-      "semantic": "fire"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
      }
     ]
    }
@@ -1837,24 +1641,6 @@
       ]
      }
     ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "trigger",
-      "semantic": "fire"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
-     }
-    ]
    }
   },
   {
@@ -1902,24 +1688,6 @@
        28,
        0
       ]
-     }
-    ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "trigger",
-      "semantic": "fire"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
      }
     ]
    }
@@ -1971,24 +1739,6 @@
       "blocked_by_walls": true
      }
     ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "trigger",
-      "semantic": "fire"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
-     }
-    ]
    }
   },
   {
@@ -2038,24 +1788,6 @@
       "blocked_by_walls": false
      }
     ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "trigger",
-      "semantic": "fire"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
-     }
-    ]
    }
   },
   {
@@ -2103,29 +1835,6 @@
        32,
        0
       ]
-     }
-    ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "trigger",
-      "semantic": "fire"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "muzzle",
-      "semantic": "muzzle_speed",
-      "shape": "point"
-     },
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
      }
     ]
    }
@@ -2270,43 +1979,6 @@
       "type": "mouse_aim",
       "full_deg": 3.5,
       "deadzone_deg": 0.6
-     }
-    ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "drive",
-      "semantic": "throttle"
-     },
-     {
-      "id": "turn",
-      "semantic": "steer"
-     },
-     {
-      "id": "aim",
-      "semantic": "aim_point",
-      "shape": "point"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
-     },
-     {
-      "id": "cw",
-      "semantic": "steer",
-      "shape": "level"
-     },
-     {
-      "id": "ccw",
-      "semantic": "steer",
-      "shape": "level"
      }
     ]
    }
@@ -2675,29 +2347,6 @@
        40,
        0
       ]
-     }
-    ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "trigger",
-      "semantic": "fire"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "muzzle",
-      "semantic": "muzzle_speed",
-      "shape": "point"
-     },
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
      }
     ]
    }
@@ -3188,29 +2837,6 @@
       "elev_max_deg": 85.0
      }
     ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "trigger",
-      "semantic": "fire"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "muzzle",
-      "semantic": "muzzle_speed",
-      "shape": "point"
-     },
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
-     }
-    ]
    }
   },
   {
@@ -3278,18 +2904,6 @@
       "turn_kp": 18.0,
       "turn_kd": 4.0,
       "max_alpha": 900.0
-     }
-    ]
-   },
-   "wiring": {
-    "outputs": [
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
      }
     ]
    }
@@ -3662,27 +3276,6 @@
       "deadzone_deg": 1.0
      }
     ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "aim",
-      "semantic": "aim_point",
-      "shape": "point"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "cw",
-      "semantic": "steer",
-      "shape": "level"
-     },
-     {
-      "id": "ccw",
-      "semantic": "steer",
-      "shape": "level"
-     }
-    ]
    }
   },
   {
@@ -3724,33 +3317,6 @@
     "abilities": [
      {
       "type": "radar"
-     }
-    ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "aim",
-      "semantic": "aim_point",
-      "shape": "point"
-     },
-     {
-      "id": "muzzle",
-      "semantic": "muzzle_speed",
-      "shape": "point",
-      "default": "none"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "target",
-      "semantic": "aim_point",
-      "shape": "point"
-     },
-     {
-      "id": "locked",
-      "semantic": "fire",
-      "shape": "level"
      }
     ]
    }
@@ -3878,28 +3444,6 @@
       "max_force": 416.0,
       "side": "right",
       "reverse": true
-     }
-    ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "drive",
-      "semantic": "throttle"
-     },
-     {
-      "id": "turn",
-      "semantic": "steer"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
      }
     ]
    }
@@ -4081,29 +3625,6 @@
        26,
        0
       ]
-     }
-    ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "trigger",
-      "semantic": "fire"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "muzzle",
-      "semantic": "muzzle_speed",
-      "shape": "point"
-     },
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
      }
     ]
    }
@@ -4356,29 +3877,6 @@
       ]
      }
     ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "trigger",
-      "semantic": "fire"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "muzzle",
-      "semantic": "muzzle_speed",
-      "shape": "point"
-     },
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
-     }
-    ]
    }
   },
   {
@@ -4438,29 +3936,6 @@
        26,
        0
       ]
-     }
-    ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "trigger",
-      "semantic": "fire"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "muzzle",
-      "semantic": "muzzle_speed",
-      "shape": "point"
-     },
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
      }
     ]
    }
@@ -4540,29 +4015,6 @@
       "beam_pierce_walls": true
      }
     ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "trigger",
-      "semantic": "fire"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "muzzle",
-      "semantic": "muzzle_speed",
-      "shape": "point"
-     },
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
-     }
-    ]
    }
   },
   {
@@ -4624,29 +4076,6 @@
       ]
      }
     ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "trigger",
-      "semantic": "fire"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "muzzle",
-      "semantic": "muzzle_speed",
-      "shape": "point"
-     },
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
-     }
-    ]
    }
   },
   {
@@ -4706,24 +4135,6 @@
        0
       ],
       "blocked_by_walls": true
-     }
-    ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "trigger",
-      "semantic": "fire"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
      }
     ]
    }
@@ -4795,29 +4206,6 @@
       ]
      }
     ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "trigger",
-      "semantic": "fire"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "muzzle",
-      "semantic": "muzzle_speed",
-      "shape": "point"
-     },
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
-     }
-    ]
    }
   },
   {
@@ -4885,29 +4273,6 @@
        32,
        0
       ]
-     }
-    ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "trigger",
-      "semantic": "fire"
-     }
-    ],
-    "outputs": [
-     {
-      "id": "muzzle",
-      "semantic": "muzzle_speed",
-      "shape": "point"
-     },
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
      }
     ]
    }
@@ -5005,18 +4370,6 @@
       "scan_interval": 0.35
      }
     ]
-   },
-   "wiring": {
-    "outputs": [
-     {
-      "id": "damaged",
-      "semantic": "damaged"
-     },
-     {
-      "id": "destroyed",
-      "semantic": "destroyed"
-     }
-    ]
    }
   },
   {
@@ -5059,16 +4412,6 @@
       "launched_def": "core:m1_missile_fly",
       "launch_speed": 500.0,
       "ignition_delay": 0.8
-     }
-    ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "lock",
-      "semantic": "aim_point",
-      "shape": "point",
-      "default": "none"
      }
     ]
    }
@@ -5181,20 +4524,6 @@
        26,
        0
       ]
-     }
-    ]
-   },
-   "wiring": {
-    "inputs": [
-     {
-      "id": "trigger",
-      "semantic": "fire"
-     },
-     {
-      "id": "lock",
-      "semantic": "aim_point",
-      "shape": "point",
-      "default": "none"
      }
     ]
    }

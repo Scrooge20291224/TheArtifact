@@ -61,6 +61,10 @@ class Hacker extends ModuleAbility:
 	## 反制强度：叠在守方基础回拽之上（0.6 基础 + 0.8 = 满血时净推进为负，硬推必输）
 	var power := 0.8
 
+	## 29.14 唯一型：强制无限配对是它的特性，同一块模块挂两个黑客不会有第二个特性。
+	func stacking() -> StringName:
+		return &"unique"
+
 	func _init() -> void:
 		# 它不是"吃你输入"的装置：焊进别人车里也照常为它的主人防守，
 		# 所以必须放行，否则一被强制对接，敌人反而失去了反制能力。
@@ -102,6 +106,10 @@ class Fulton extends Weapon:
 	var leash_px := 560.0
 	## 结算种子。留 0 = 每次现场抽；测试把它预置成定值即可复现同一份结果。
 	var seed_key: StringName = &"fulton_seed"
+
+	## 29.15：回收钩没有炮口速度可报——muzzle 输出口不声明（与主表口径一致）。
+	func output_wiring() -> Array:
+		return []
 
 	func _init() -> void:
 		# 它是"打一发就吊"的装置，不吃驾驶输入；焊进别人车里也照常为它的主人工作
@@ -694,6 +702,10 @@ class JamToggle extends ModuleAbility:
 ## 只有在"尚未满足恢复条件"时按才有效——已经稳住的车按手刹不该原地甩尾。
 ## 这个能力挂在轮式底盘模块上，悬浮/坦克底盘没有它就按不出手刹。
 class Handbrake extends ModuleAbility:
+	## 29.14 唯一型：一块模块挂两个手刹和挂一个完全一样。
+	func stacking() -> StringName:
+		return &"unique"
+
 	func tick(body, _module, _delta: float) -> void:
 		var f = body.input_frame
 		var held: bool = f != null and f.handbrake
@@ -813,6 +825,22 @@ class Weapon extends ModuleAbility:
 	## 1 = 标准口径（装甲 80 的板挡 0.4 剂量）；Zeus 给 6——装甲 80 只挡
 	## 0.067，穿几块板/几栋墙剂量几乎不衰，"伤害极高"落在遮挡模型上。
 	var beam_pierce := 1.0
+
+	## 29.15 接线声明：扳机口必带；打**追踪弹**的炮再带 lock 口（发射链
+	## `lock_target` 读它取锁定目标——判据与 spawn_bullet 同源：弹种带
+	## bullet_homing 能力）。输出口 = muzzle（火控读出膛速度的 point 口）。
+	func input_wiring() -> Array:
+		var out: Array = [{"id": "trigger", "semantic": "fire"}]
+		if bullet_def != null:
+			for ab in bullet_def.abilities:
+				if ab.has_method("bullet_key") and ab.bullet_key() == &"bullet_homing":
+					out.append({"id": "lock", "semantic": "aim_point",
+						"shape": "point", "default": "none"})
+					break
+		return out
+
+	func output_wiring() -> Array:
+		return [{"id": "muzzle", "semantic": "muzzle_speed", "shape": "point"}]
 
 	func _init(p_def: ModuleDef = null, p_cooldown := 0.14, p_speed := 950.0) -> void:
 		bullet_def = p_def
@@ -1146,6 +1174,10 @@ class Laser extends ModuleAbility:
 	## 开关：墙体能不能挡住激光。开=终点截断到墙的最近边，关=穿过墙
 	var blocked_by_walls := true
 
+	## 29.15 接线声明：只有扳机口（激光没有炮口速度可报，不出 muzzle）。
+	func input_wiring() -> Array:
+		return [{"id": "trigger", "semantic": "fire"}]
+
 	func tick(body, module, _delta: float) -> void:
 		# 扳机同样按这块模块自己的写入者读
 		var firing: bool = body.controlled and body.get_parent() != null \
@@ -1336,6 +1368,16 @@ class MouseAim extends ModuleAbility:
 	## 无鼠标环境（headless 探针 / AI 瞄准）可注入目标点；Inf 表示用真实鼠标
 	var aim_override := Vector2.INF
 
+	## 29.15 接线声明：aim 进（默认鼠标），cw / ccw 出（一正一反合一根转向轴）。
+	func input_wiring() -> Array:
+		return [{"id": "aim", "semantic": "aim_point", "shape": "point"}]
+
+	func output_wiring() -> Array:
+		return [
+			{"id": "cw", "semantic": "steer", "shape": "level"},
+			{"id": "ccw", "semantic": "steer", "shape": "level"},
+		]
+
 	func output_value(body, module, port_id: StringName) -> float:
 		if port_id != pos_port and port_id != neg_port:
 			return 0.0
@@ -1496,6 +1538,21 @@ class Radar extends ModuleAbility:
 	var max_lead_accel := 1500.0
 	## 迭代次数：加了提前量之后距离会变，距离又决定飞行时间，迭代两次足够收敛
 	var lead_iterations := 2
+
+	## 29.15 接线声明：aim（默认鼠标）/ muzzle（默认无）进，target / locked 出
+	## ——与 core:r1_radar 的手写 wiring 逐字段一致（数据同源的源头搬进能力类）。
+	func input_wiring() -> Array:
+		return [
+			{"id": "aim", "semantic": "aim_point", "shape": "point"},
+			{"id": "muzzle", "semantic": "muzzle_speed", "shape": "point",
+				"default": "none"},
+		]
+
+	func output_wiring() -> Array:
+		return [
+			{"id": "target", "semantic": "aim_point", "shape": "point"},
+			{"id": "locked", "semantic": "fire", "shape": "level"},
+		]
 
 	## 锁定与运动学快照都在**模块私有状态**里：def 共享，两台同 def 雷达
 	## 各锁各的，互不抢目标（与 UavDrive 同一条约定）。
@@ -1771,6 +1828,12 @@ class Missile extends ModuleAbility:
 	var accel := 1600.0
 	var max_speed := 900.0
 	## 转向速率（rad/s）。给太快会绕着目标打转
+
+	## 29.15 接线声明：lock 口（默认无来源）——不接线就打直飞弹，接了雷达
+	## 出膛就拐向锁定目标。挂载态的锁定目标走 `lock_target(&"lock")` 读取。
+	func input_wiring() -> Array:
+		return [{"id": "lock", "semantic": "aim_point", "shape": "point",
+			"default": "none"}]
 	var turn_rate := 6.0
 	## 引信装定（§29.4）：离体时复制进弹体——追踪（bullet_homing）与解保
 	## （bullet_detonate）都可装定，缺省全部立即。
@@ -2370,6 +2433,11 @@ class TurretAI extends ModuleAbility:
 	## 返回 Inf，自然落到下面的雷达 / 外部 target 分支。
 	## 触发源与瞄准源分开，正是"玩家 = 鼠标、AI = 敌人"这件事的落点。
 	var aim_port: StringName = &"aim"
+	## 29.15 手动瞄准开关（2027-01-01）：**只有玩家手锻的通用炮塔**落 true——
+	## 声明 aim/trigger 两个输入口，鼠标接管瞄准、fire 轴扣扳机。AI 炮塔
+	## （化学炮塔这类）维持缺省 false：不声明口，`point_value` 查无此口回
+	## INF，照旧走雷达自扫——自动聚合不能反过来改变既有 AI 的瞄准模式。
+	var manual_aim := false
 	## 2026-12-31"一门炮一种弹"：bullet_def_air 退役。近防塔不需要玩家按 X
 	## ——拦截弹瞄向来袭弹的**预测高度**（当前 altitude + v_altitude × 飞行
 	## 时间），补下降速率的提前量；弹种恒用主弹（bullet_def），对空/对地只
@@ -2402,6 +2470,15 @@ class TurretAI extends ModuleAbility:
 			return is_instance_valid(module.get_state(&"turret_proj", null))
 		var l = module.get_state(&"turret_lock", null)
 		return l != null and is_instance_valid(l)
+
+	## 29.15 接线声明：manual_aim 开关打开才声明 aim/trigger（AI 炮塔零声明）。
+	func input_wiring() -> Array:
+		if not manual_aim:
+			return []
+		return [
+			{"id": "aim", "semantic": "aim_point", "shape": "point"},
+			{"id": "trigger", "semantic": "fire"},
+		]
 
 	## 近防目标点：解"相遇点"，不是"当前点 + 一倍提前量"。
 	## 对撞速度 = 弹速 + 目标朝我飞的分量，所以只按弹速算会系统性偏后——

@@ -97,6 +97,35 @@ var self_driven := false
 func bullet_key() -> StringName:
 	return &""
 
+
+# ---------------------------------------------------------------- 注册表元数据（§29.14/§29.15，2027-01-01）
+#
+# 三份"能力类自己声明"的元数据：叠加策略、消费的输入口、产出的输出口。
+# 旧世界它们住在 modules.json 的手写 wiring 与锻造间 build_entry 的手工拼装里
+# ——同一件事三处写，迟早互相漂移；现在唯一事实来源在能力类上，
+# ModuleDefs._auto_wire 在构建时聚合（手写 wiring 同 id 显式声明仍优先）。
+
+## 同类型多实例怎么合并（29.14）：&"per_instance" 每实例独立并存（武器/推进器
+## ——力在物理层自然求和）；&"sum" N 实例效果相加（油箱/算力这类，能力化时用）；
+## &"unique" 有一个和有一万个一样（手刹、黑客的强制无限配对）——构建与锻造
+## 台据此判"多余无效"。缺省独立并存：现役能力绝大多数是这一类。
+func stacking() -> StringName:
+	return &"per_instance"
+
+
+## 这类能力**消费**的输入口（29.15）：构建时聚合进 ModuleDef.input_ports。
+## 每条 {id, semantic, shape, default}，与 SignalPort 构造参数同一套词汇；
+## shape/default 缺省 level / 空（按语义推导 player.<semantic>）。
+## 声明以"能用"为准（override 路由、面板行）：level 口缺省路径本就不需要口，
+## 声明它是为了信号面板能重接、接管能落到这个槽上。
+func input_wiring() -> Array:
+	return []
+
+
+## 这类能力**产出**的输出口（29.15）：构建时聚合进 ModuleDef.output_ports。
+func output_wiring() -> Array:
+	return []
+
 ## 每帧调用（已按模块活跃状态过滤）。
 func tick(_body, _module, _delta: float) -> void:
 	pass

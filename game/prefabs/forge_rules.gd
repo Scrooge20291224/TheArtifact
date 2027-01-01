@@ -308,8 +308,10 @@ static func _fn_preset(functions: Array, t: StringName) -> String:
 	return ""
 
 
-## 复制预设模块的 abilities + wiring 输入（数据同源于主表，锻造件不自带数值副本）。
-## 返回 {} = 预设为空/不存在/没有能力——调用方回落到通用硬编码数值。
+## 复制预设模块的 abilities（数据同源于主表，锻造件不自带数值副本）。
+## §29.15（2027-01-01）接线声明归能力类后，**inputs 不再复制**——构建时
+## 从能力声明自动聚合，手写 wiring 层退役。返回 {} = 预设为空/不存在/没有
+## 能力——调用方回落到通用硬编码数值。
 static func _preset_copy(preset: String) -> Dictionary:
 	if preset.is_empty():
 		return {}
@@ -319,11 +321,7 @@ static func _preset_copy(preset: String) -> Dictionary:
 	var abilities = raw.get("abilities", [])
 	if not (abilities is Array) or (abilities as Array).is_empty():
 		return {}
-	var inputs = raw.get("inputs", [])
-	return {
-		"abilities": (abilities as Array).duplicate(true),
-		"inputs": ((inputs as Array).duplicate(true) if inputs is Array else []),
-	}
+	return {"abilities": (abilities as Array).duplicate(true)}
 
 
 ## 造一条可存盘的模块定义（与 `modules.json` 的条目同 schema）。
@@ -342,29 +340,25 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 			count[t] = int(count.get(t, 0)) + 1
 	var sim: Dictionary = {}
 	var draw: Dictionary = {}
-	var wiring: Dictionary = {}
 	var abilities: Array = []
 	var thrusters: Array = []
-	var inputs: Array = []
-	# 雷达圆带出的标准输出口（target/locked），落 wiring.outputs 时并进去
-	var radar_outputs: Array = []
 
 	if int(count.get(&"turret", 0)) > 0:
 		# 炮塔分支：选了武器能力预设 → 整组复制预设数据（原汁原味）；
-		# 没选 → 落回通用硬编码数值。
+		# 没选 → 落回通用硬编码数值。接线全部自动聚合（§29.15）。
 		var pc := _preset_copy(_fn_preset(functions, &"turret"))
 		if not pc.is_empty():
 			abilities += pc["abilities"]
-			for inp in pc["inputs"]:
-				inputs.append(inp)
 		else:
 			# 炮塔自带中控 AI：不接线也能自己打，这是"一个功能一个圆"最省事的那种。
 			# **`use_radar` 必须是 true**：写 false 时 `TurretAI.tick()` 只在"外部塞了 target"
 			# 时才动（那是 AI 车的 `vision_ai` 干的活），玩家车上没人塞 target，表现就是
 			# "炮塔不转也不开火"（2026-12-13 修）。自己扫雷达 = 有敌人靠近就转过去打。
-			# `scan_radius` 跟 `range_max` 对齐：看得见的距离就是打得着的距离，不会"看着不打"。
+			# **`manual_aim` 开着**（§29.15）：TurretAI 据此声明 aim/trigger 两个输入口
+			# ——玩家车上鼠标指哪打哪；AI 炮塔不落这个开关，照旧雷达自扫。
 			abilities.append({
 				"type": "turret_ai",
+				"manual_aim": true,
 				"turret_mount": true,
 				"turret_rate_deg": 360.0,
 				"use_radar": true,
@@ -377,23 +371,15 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 				"aim_tolerance_deg": 3.0,
 				"spread_deg": 1.2,
 			})
-			# 两条线分开：**瞄**走 `aim_point`（默认来源 = 玩家 hub 的鼠标世界坐标，
-			# 所以玩家车上是"鼠标指哪打哪"；AI 车拿不到鼠标，自动落到雷达），
-			# **打**走 `fire`（和直射炮同一条扳机语义）。不接线时两条都按默认来源走，
-			# 所以玩家装上去就能用；以后要改成雷达接管，只改接线，不改这条数据。
-			inputs.append({"id": "aim", "semantic": "aim_point"})
-			inputs.append({"id": "trigger", "semantic": "fire"})
 		draw["barrel_len"] = 22.0
 		draw["barrel_width"] = 7.0
 	if int(count.get(&"weapon", 0)) > 0:
-		# 直射炮分支：同炮塔——预设优先，通用数值兜底。
+		# 直射炮分支：同炮塔——预设优先，通用数值兜底。扳机口由 Weapon
+		# 能力声明自动聚合（§29.15），这里只落能力参数。
 		var pcw := _preset_copy(_fn_preset(functions, &"weapon"))
 		if not pcw.is_empty():
 			abilities += pcw["abilities"]
-			for inp in pcw["inputs"]:
-				inputs.append(inp)
 		else:
-			# 直射炮：扳机口按语义默认接 `player.fire`，所以装上去就能开火
 			abilities.append({
 				"type": "weapon",
 				"bullet": "core:bullet",
@@ -401,53 +387,32 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 				"cooldown": 0.22,
 				"spread_deg": 1.0,
 			})
-			inputs.append({"id": "trigger", "semantic": "fire"})
 		if not draw.has("barrel_len"):
 			draw["barrel_len"] = 26.0
 			draw["barrel_width"] = 6.0
 	if int(count.get(&"missile", 0)) > 0:
 		# 导弹分支（2026-12-31）：一个导弹圆 = 一枚导弹。整组复制预设的
-		# abilities + lock 输入（数据同源主表 core:m1_missile）；没选预设时
-		# 兜底落默认弹（core:m1_missile_fly）。多个圆 = 多条 Missile 能力 =
-		# 解除挂载时齐射多发（发射路径按能力逐发出弹，见 arena_view）。
+		# abilities（数据同源主表 core:m1_missile）；没选预设时兜底落默认弹
+		# （core:m1_missile_fly）。lock 口由 Missile 能力声明自动聚合。
+		# 多个圆 = 多条 Missile 能力 = 解除挂载时齐射多发。
 		for _i in int(count[&"missile"]):
 			var pcm := _preset_copy(_fn_preset(functions, &"missile"))
 			if not pcm.is_empty():
 				abilities += pcm["abilities"]
-				if _i == 0:
-					for inp in pcm["inputs"]:
-						inputs.append(inp)
 			else:
 				abilities.append({"type": "missile", "launched_def": "core:m1_missile_fly"})
-				if _i == 0:
-					inputs.append({"id": "lock", "semantic": "aim_point",
-						"shape": "point", "default": "none"})
 		# 导弹挂在车上不改变整车弹道判据：它自己不是武器，不出炮管
 	if int(count.get(&"radar", 0)) > 0:
 		abilities.append({"type": "radar"})
-		# 出厂接线同源 r1_radar（2026-12-31 用户实测踩坑）：光有雷达能力没有
-		# target 输出口，导弹的 lock 在信号面板里就没源可接——雷达成了摆设。
-		# inputs aim（默认鼠标）/ muzzle（默认无）；outputs target / locked
-		# 与主表 core:r1_radar 的 wiring 逐字段一致（数据同源，主表改了跟着走）。
-		inputs.append_array([
-			{"id": "aim", "semantic": "aim_point", "shape": "point"},
-			{"id": "muzzle", "semantic": "muzzle_speed", "shape": "point",
-				"default": "none"},
-		])
-		var rw := ModuleDefsScript.raw_entry("core:r1_radar")
-		radar_outputs = ((rw.get("wiring", {}).get("outputs", []).duplicate(true))
-			if not rw.is_empty() else [])
-		if radar_outputs.is_empty():
-			radar_outputs = [
-				{"id": "target", "semantic": "aim_point", "shape": "point"},
-				{"id": "locked", "semantic": "fire", "shape": "level"},
-			]
+		# 出厂接线同源 r1_radar（§29.15 后由 Radar 能力声明自动聚合）：
+		# inputs aim（默认鼠标）/ muzzle（默认无）；outputs target / locked。
 	if int(count.get(&"fuel", 0)) > 0:
 		# 油箱不是能力，是这块模块自己的存量（满出力可持续秒数）
 		sim["fuel_seconds"] = 18.0 * float(count[&"fuel"])
 	if int(count.get(&"thruster", 0)) > 0:
 		# 每个推进器功能 = 一对左右喷口，走 `fwd` 线性通道：成对同开、不受差速干扰，
-		# 这是最"不用调"的一种（玩家只画了形状，没给舷别和角度）
+		# 这是最"不用调"的一种（玩家只画了形状，没给舷别和角度）。
+		# drive 输入由推进器通道声明自动聚合（§29.15）。
 		for _i in int(count[&"thruster"]):
 			thrusters.append({"offset": [0.0, -6.0], "direction": [1.0, 0.0],
 				"max_force": 320.0, "side": "left", "channel": "fwd"})
@@ -470,16 +435,6 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 			{"hp": 0.5, "scale": 0.6},
 			{"hp": 0.25, "scale": 0.35},
 		]
-		inputs.append({"id": "drive", "semantic": "throttle"})
-	if not inputs.is_empty():
-		wiring["inputs"] = inputs
-	if not wiring.is_empty() or not abilities.is_empty():
-		var outs: Array = [
-			{"id": "damaged", "semantic": "damaged"},
-			{"id": "destroyed", "semantic": "destroyed"},
-		]
-		outs.append_array(radar_outputs)
-		wiring["outputs"] = outs
 
 	# 安装端口兜底（2026-12-31 用户实测踩坑「导弹炮连接口都没有，我怎么装」）：
 	# 装配间托盘跳过无端口的件（弹药/雷达口径），玩家漏放端口 = 锻出来的件
@@ -500,8 +455,8 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 	entry["draw"]["color"] = _color_json(ArtifactMaterialsScript.color(material))
 	if not sim.is_empty():
 		entry["sim"] = sim
-	if not wiring.is_empty():
-		entry["wiring"] = wiring
+	# 接线不落盘（§29.15，2027-01-01）：inputs/outputs 由能力声明与推进器通道
+	# 在构建时自动聚合——锻造产物与内置件走同一条聚合路径，不再有手写 wiring 层。
 	# 功能圆的位置只作记录（§24.3：运行时一律按模块中心 + 正向工作）；
 	# 预设 id 一起落盘（2026-12-31「重新编辑」）：没有它，改一件预设件再锻
 	# 就会退化成通用数值。
