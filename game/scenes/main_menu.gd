@@ -66,11 +66,11 @@ var _delete_vehicle_dialog: ConfirmationDialog
 var _entries: Array = []
 
 ## —— 摩擦调试窗（debug，正式版连同本节一起撤）——
-## 五档底盘 μ 各一条**对数**滑条：值域 0.01–3.0（数值范围小、细调够用），
-## 滑条本体拉长（320px）保证精度。写 ModuleDef.mu_override，
+## 五档底盘 μ 各一条**对数**滑条：值域 0.01–100.0（四个数量级、细调与
+## 极端实验都够），滑条本体拉长（320px）保证精度。写 ModuleDef.mu_override，
 ## 装配体摩擦权威每帧刷新——进对局、改值即刻生效。
 const MU_LO := 0.01
-const MU_HI := 3.0
+const MU_HI := 100.0
 ## 五档：flag → 中文名（空串 = 无接地结构，弹体/纯喷气散件那一档）。
 const MU_FLAGS: Array = [
 	[&"walker", "步行"],
@@ -259,7 +259,7 @@ func _build_ui() -> void:
 	mu_dbg.text = "摩擦调试"
 	mu_dbg.custom_minimum_size = Vector2(110, 40)
 	mu_dbg.add_theme_font_size_override("font_size", 17)
-	mu_dbg.tooltip_text = "调五档底盘摩擦系数（对数滑条 0.01–3.0），进对局即时生效"
+	mu_dbg.tooltip_text = "调五档底盘摩擦系数（对数滑条 0.01–100.0），进对局即时生效"
 	mu_dbg.pressed.connect(_on_mu_debug)
 	row.add_child(mu_dbg)
 
@@ -536,7 +536,7 @@ func _build_mu_window() -> void:
 	_mu_win.add_child(vb)
 
 	var tip := Label.new()
-	tip.text = "五档底盘摩擦系数 μ（对数滑条，0.01–3.0）\n改完直接进对局即可生效，已在场上的车也实时跟着变"
+	tip.text = "五档底盘摩擦系数 μ（对数滑条，0.01–100.0）\n改完直接进对局即可生效，已在场上的车也实时跟着变"
 	tip.add_theme_font_size_override("font_size", 13)
 	tip.add_theme_color_override("font_color", C_DIM)
 	vb.add_child(tip)
