@@ -371,6 +371,11 @@ static func chassis_name(c: StringName) -> String:
 ## 弹体尖细（摩擦面小）+ 质量极低（正压力小）→ 摩擦力天然趋近零，
 ## 与真子弹一致——不再需要 grip_scale=0 之类的数据特例。
 static func chassis_mu(c: StringName) -> float:
+	# §29.30 debug：主菜单摩擦滑条的运行时覆盖（键 = 底盘 flag，含 CHASSIS_NONE）。
+	# 滑条写这里、正式版撤掉滑条与本届即回到常数表；装配体摩擦权威每帧刷新，
+	# 改值对局内即时生效。
+	if mu_override.has(c):
+		return float(mu_override[c])
 	match c:
 		CHASSIS_WALKER:
 			return 1.4
@@ -381,6 +386,10 @@ static func chassis_mu(c: StringName) -> float:
 		CHASSIS_HOVER:
 			return 0.15
 	return 0.02
+
+
+## 五档摩擦系数的调试覆盖表（主菜单滑条写入；空表 = 全用常数表）。
+static var mu_override: Dictionary = {}
 
 
 ## 等效正压力系数（N per unit mass）：F = μ · mass · FRICTION_G。

@@ -19,6 +19,8 @@ const BuildFile = preload("res://game/prefabs/build_file.gd")
 const JoinStore = preload("res://engine/net/session/join_store.gd")
 ## 只为了调它的 static `reset_campaign()`（重置战役进度）。
 const StrategyMapScript = preload("res://game/scenes/strategy_map.gd")
+## 摩擦调试窗（§29.30）：写 ModuleDef.mu_override，装配体每帧刷新即时生效。
+const ModuleDefScript = preload("res://engine/sim/body/module_def.gd")
 
 const MENU_SCENE := "res://game/scenes/main_menu.tscn"
 const ARENA_SCENE := "res://game/scenes/arena_view.tscn"
@@ -62,6 +64,25 @@ var _reset_dialog: ConfirmationDialog
 var _delete_vehicle_dialog: ConfirmationDialog
 ## 清单条目：{id, label, external, path}。external = 用户点名的本地 JSON。
 var _entries: Array = []
+
+## —— 摩擦调试窗（debug，正式版连同本节一起撤）——
+## 五档底盘 μ 各一条**对数**滑条：值域 0.01–3.0（数值范围小、细调够用），
+## 滑条本体拉长（320px）保证精度。写 ModuleDef.mu_override，
+## 装配体摩擦权威每帧刷新——进对局、改值即刻生效。
+const MU_LO := 0.01
+const MU_HI := 3.0
+## 五档：flag → 中文名（空串 = 无接地结构，弹体/纯喷气散件那一档）。
+const MU_FLAGS: Array = [
+	[&"walker", "步行"],
+	[&"track", "履带"],
+	[&"wheel", "轮式"],
+	[&"hover", "悬浮"],
+	[&"", "弹体/无底盘"],
+]
+var _mu_win: Window
+## flag → HSlider（位置空间 0–1，对数映射）与值 Label。
+var _mu_sliders: Dictionary = {}
+var _mu_labels: Dictionary = {}
 
 
 func _ready() -> void:
@@ -232,6 +253,15 @@ func _build_ui() -> void:
 	reset.add_theme_font_size_override("font_size", 17)
 	reset.pressed.connect(_on_reset_campaign)
 	row.add_child(reset)
+
+	# 摩擦调试（debug，正式版撤）：开一个五档 μ 对数滑条的小窗。
+	var mu_dbg := Button.new()
+	mu_dbg.text = "摩擦调试"
+	mu_dbg.custom_minimum_size = Vector2(110, 40)
+	mu_dbg.add_theme_font_size_override("font_size", 17)
+	mu_dbg.tooltip_text = "调五档底盘摩擦系数（对数滑条 0.01–3.0），进对局即时生效"
+	mu_dbg.pressed.connect(_on_mu_debug)
+	row.add_child(mu_dbg)
 
 	var quit := Button.new()
 	quit.text = "退出"
@@ -459,3 +489,118 @@ func _do_reset_campaign() -> void:
 func _on_level_file(path: String) -> void:
 	var id := path.get_file().get_basename()
 	_start_level(id, true, path)
+
+
+# ---------------------------------------------------------------- 摩擦调试窗
+
+## 滑条位置（0–1）→ μ：对数映射，两端 MU_LO / MU_HI。
+func _mu_from_pos(p: float) -> float:
+	return MU_LO * pow(MU_HI / MU_LO, clampf(p, 0.0, 1.0))
+
+
+## μ → 滑条位置：对数映射的逆。
+func _pos_from_mu(mu: float) -> float:
+	return clampf(log(mu / MU_LO) / log(MU_HI / MU_LO), 0.0, 1.0)
+
+
+func _mu_text(flag: StringName) -> String:
+	return "%.3f" % ModuleDefScript.chassis_mu(flag)
+
+
+func _on_mu_debug() -> void:
+	if _mu_win == null:
+		_build_mu_window()
+	for e in MU_FLAGS:
+		var flag: StringName = e[0]
+		var s: HSlider = _mu_sliders[flag]
+		# 窗口每次打开都摆回当前生效值（可能被上次会话改过）
+		s.set_value_no_signal(_pos_from_mu(ModuleDefScript.chassis_mu(flag)))
+		(_mu_labels[flag] as Label).text = _mu_text(flag)
+	_mu_win.popup_centered(Vector2i(520, 320))
+
+
+func _build_mu_window() -> void:
+	_mu_win = Window.new()
+	_mu_win.title = "摩擦调试（底盘 μ，正式版撤）"
+	_mu_win.min_size = Vector2i(520, 320)
+	_mu_win.close_requested.connect(func() -> void: _mu_win.hide())
+	add_child(_mu_win)
+
+	var vb := VBoxContainer.new()
+	vb.set_anchors_preset(Control.PRESET_FULL_RECT)
+	vb.offset_left = 14
+	vb.offset_right = -14
+	vb.offset_top = 14
+	vb.offset_bottom = -14
+	vb.add_theme_constant_override("separation", 10)
+	_mu_win.add_child(vb)
+
+	var tip := Label.new()
+	tip.text = "五档底盘摩擦系数 μ（对数滑条，0.01–3.0）\n改完直接进对局即可生效，已在场上的车也实时跟着变"
+	tip.add_theme_font_size_override("font_size", 13)
+	tip.add_theme_color_override("font_color", C_DIM)
+	vb.add_child(tip)
+
+	for e in MU_FLAGS:
+		var flag: StringName = e[0]
+		var name_l := Label.new()
+		name_l.text = String(e[1])
+		name_l.custom_minimum_size = Vector2(96, 0)
+		name_l.add_theme_font_size_override("font_size", 15)
+		name_l.add_theme_color_override("font_color", C_TEXT)
+
+		var s := HSlider.new()
+		s.min_value = 0.0
+		s.max_value = 1.0
+		s.step = 0.001
+		# 长滑条：细调精度是这次的主诉求
+		s.custom_minimum_size = Vector2(320, 24)
+		s.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		s.value_changed.connect(_on_mu_slide.bind(flag))
+		_mu_sliders[flag] = s
+
+		var val := Label.new()
+		val.custom_minimum_size = Vector2(78, 0)
+		val.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		val.add_theme_font_size_override("font_size", 15)
+		val.add_theme_color_override("font_color", C_ACCENT)
+		_mu_labels[flag] = val
+
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 12)
+		h.add_child(name_l)
+		h.add_child(s)
+		h.add_child(val)
+		vb.add_child(h)
+
+	var hb := HBoxContainer.new()
+	hb.alignment = BoxContainer.ALIGNMENT_END
+	hb.add_theme_constant_override("separation", 12)
+	vb.add_child(hb)
+
+	var reset := Button.new()
+	reset.text = "恢复默认"
+	reset.custom_minimum_size = Vector2(110, 34)
+	reset.pressed.connect(_on_mu_reset)
+	hb.add_child(reset)
+
+	var close := Button.new()
+	close.text = "关闭"
+	close.custom_minimum_size = Vector2(80, 34)
+	close.pressed.connect(func() -> void: _mu_win.hide())
+	hb.add_child(close)
+
+
+func _on_mu_slide(pos: float, flag: StringName) -> void:
+	var mu := _mu_from_pos(pos)
+	ModuleDefScript.mu_override[flag] = mu
+	(_mu_labels[flag] as Label).text = "%.3f" % mu
+
+
+func _on_mu_reset() -> void:
+	ModuleDefScript.mu_override.clear()
+	for e in MU_FLAGS:
+		var flag: StringName = e[0]
+		(_mu_sliders[flag] as HSlider).set_value_no_signal(
+			_pos_from_mu(ModuleDefScript.chassis_mu(flag)))
+		(_mu_labels[flag] as Label).text = _mu_text(flag)
