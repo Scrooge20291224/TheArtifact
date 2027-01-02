@@ -53,10 +53,11 @@ func _ready() -> void:
 	_ok(grenade.grenade == true,
 		"榴弹：曲射弹种（真空性由 is_lob 在弹体上强制，见下；6s 为兜底引信非寿命语义）")
 
-	# 1) §29.30 用户定案验收：弹体质量极低（正压力小）→ 摩擦力极小，
-	#    和实际的子弹一样——0.5s 内速度几乎不衰减。
-	#    闭式期望：恒减速 a = μ·FRICTION_G（μ 取第五档空串系数，各向同性）。
-	var a_exp: float = ModuleDef.chassis_mu(ModuleDef.CHASSIS_NONE) * ModuleDef.FRICTION_G
+	# 1) §29.30 用户定案验收：弹体尖细（摩擦面小）+ 质量低（正压力小）
+	#    → 摩擦力极小，和实际的子弹一样——0.5s 内速度几乎不衰减。
+	#    闭式期望：恒减速 a = μ·FRICTION_G·face（μ 取第五档空串系数）。
+	var a_exp: float = ModuleDef.chassis_mu(ModuleDef.CHASSIS_NONE) \
+		* ModuleDef.FRICTION_G * shell.shape_ratio(Vector2.RIGHT)
 	sim.combat.spawn_bullet(Vector2(-500.0, 0.0), Vector2.RIGHT, 1000.0,
 		shell, TypesScript.Faction.PLAYER)
 	var b = sim.assemblies.back()
@@ -199,10 +200,11 @@ func _ready() -> void:
 	_ok(kd[1] <= 1.0 and absf(kd[0].x - 100.0) < 40.0,
 		"析构点落在剖面终点地表（x=%.0f alt=%.1f，理论 x=100）" % [kd[0].x, kd[1]])
 
-	# 9) 摩擦各向同性（2027-01-02 用户实测定案）：方向性摩擦面退役后，
-	#    同一装配体沿长轴滑与横着滑的摩擦权威一致——地面接触摩擦不随
-	#    滑动方向变（Buckmaster 横条车体"水平滑、垂直阻"的根源即旧形状项）。
-	#    弹体的低摩擦由质量项承载，不再有形状参与。
+	# 9) 装配体级等效摩擦面（§29.30）：聚合口径是**整装配体**投影宽 ÷ √总面积，
+	#    不是逐模块取最大——同样的 6 块首上装甲（core:glacis，
+	#    多边形 [(-6,-13),(4,-8),(4,8),(-6,13)]，面积 210），沿滑动方向码成长条
+	#    （y 向投影 26）摩擦面小，摊成宽排（y 向投影 156）摩擦面大——横移失稳
+	#    后阻力暴增、自己刹住是涌现行为。
 	var glacis = ModuleDefsScript.get_module(&"core:glacis")
 	_ok(glacis != null, "首上装甲 core:glacis 取得到")
 	if glacis != null:
@@ -213,12 +215,32 @@ func _ready() -> void:
 			stack_specs.append({"def": glacis, "xform": Transform2D(0.0, Vector2(0.0, float(i) * 26.0))})
 		var row_body = sim.combat.bake.spawn_component(row_specs)
 		var stack_body = sim.combat.bake.spawn_component(stack_specs)
-		var exp_mu: float = ModuleDef.chassis_mu(ModuleDef.CHASSIS_NONE) * ModuleDef.FRICTION_G
-		# 摩擦权威 = μ·G·mass，与形状/摆放/方向全无关：长条与宽排同料同质量，
-		# 权威必须一致；且等于闭式期望（mass 由 glacis 单块质量 ×6 聚合）。
-		_ok(absf(row_body.friction_authority - stack_body.friction_authority) < 0.001
-			and absf(row_body.friction_authority - exp_mu * row_body.mass) < 0.001,
-			"摩擦各向同性：长条/宽排权威一致且 = μ·G·mass（%.1f）" % row_body.friction_authority)
+		var face_row: float = row_body.slide_face(Vector2.RIGHT)
+		var face_stack: float = stack_body.slide_face(Vector2.RIGHT)
+		# 闭式期望：长条 y 投影 26、宽排 y 投影 156，总面积 6×210=1260
+		var exp_row: float = 26.0 / sqrt(1260.0)
+		var exp_stack: float = 156.0 / sqrt(1260.0)
+		_ok(face_stack > face_row * 4.0,
+			"同料 6 块装甲：宽排摩擦面显著高于长条（%.2f vs %.2f）" % [face_stack, face_row])
+		_ok(absf(face_row - exp_row) < exp_row * 0.02,
+			"长条摩擦面符合整装闭式期望（实测 %.3f vs 期望 %.3f）" % [face_row, exp_row])
+		_ok(absf(face_stack - exp_stack) < exp_stack * 0.02,
+			"宽排摩擦面符合整装闭式期望（实测 %.3f vs 期望 %.3f）" % [face_stack, exp_stack])
+		# 9b) 车体系锚定（2027-01-02 用户指认：同等投影宽度下屏幕横移比竖移快
+		#     ——旧实现投影轴没随车转，摩擦面锚死在屏幕轴上）。车体转 90° 后
+		#     沿车长滑（屏幕纵向）的面必须与转前沿车长滑（屏幕横向）一致，
+		#     横着滑（屏幕横向）则取宽面——面跟车走，不看屏幕罗盘。
+		row_body.global_rotation = PI * 0.5
+		var face_fwd_rot: float = row_body.slide_face(Vector2.UP)
+		var face_side_rot: float = row_body.slide_face(Vector2.RIGHT)
+		row_body.global_rotation = 0.0
+		# 转后沿车长滑的面 = 转前的窄面（26/√1260）；转后横着滑的面 = 长条
+		# 自身长轴投影（x 向 60/√1260，比窄面宽 2.3 倍——面跟车走）。
+		var exp_side_rot: float = 60.0 / sqrt(1260.0)
+		_ok(absf(face_fwd_rot - face_row) < exp_row * 0.02,
+			"车体系锚定：转 90° 后沿车长滑的面与转前一致（%.3f vs %.3f）" % [face_fwd_rot, face_row])
+		_ok(absf(face_side_rot - exp_side_rot) < exp_side_rot * 0.02,
+			"车体系锚定：转 90° 后横着滑取宽面（%.3f vs 期望 %.3f）" % [face_side_rot, exp_side_rot])
 
 	print("[projectile_life] 通过 %d · 失败 %d" % [_pass, _fail])
 	ContentResolverScript.set_level_file("")

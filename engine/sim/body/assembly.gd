@@ -119,6 +119,8 @@ var _raw_frame: InputFrame = null
 ## INF = 没注入，实际取 get_global_mouse_position()；探针/无鼠标环境靠它注入。
 var mouse_world := Vector2.INF
 var friction_authority := 0.0
+## 等效摩擦面缓存（§29.30）：速度≈0 时方向不稳，沿用上一帧的取值
+var _face_cache := 1.0
 var angular_authority := 0.0
 ## 底盘类型：多模块时取**最差**的一档（轮式 0 最差）——过不去的短板由整车承担。
 ## 由 bake 时汇总模块定义得到，运行时只读。
@@ -690,8 +692,8 @@ func _apply_ability_friction() -> void:
 		if not e["module"].is_active():
 			continue
 		scale *= e["ability"].grip_multiplier(self, e["module"])
-	# 摩擦权威 = μ₀·N 基准（底盘系数 × 等效正压力）。各向同性：地面接触
-	# 摩擦不随滑动方向变（2027-01-02 用户实测定案），方向性摩擦面已退役。
+	# 摩擦权威 = μ₀·N 基准（底盘系数 × 等效正压力），方向性摩擦面
+	# （投影宽/√面积）在 _apply_friction 里按当前速度方向另乘。
 	friction_authority = ModuleDef.chassis_mu(chassis) * ModuleDef.FRICTION_G \
 		* maxf(mass, MASS_EPS) * scale
 	# 角摩擦同样由摩擦权威提供：转矩 = 力 × 回转半径
@@ -2934,8 +2936,41 @@ func _rebuild_drift() -> void:
 
 ## 抛射体参数汇总：**is_ballistic 由发射路径打标**（§29.12，2026-12-31 用户定音
 ## ——被 spawn 出来的才是弹体，不在 bake 时从 d.ballistic 聚合），本函数只负责：
-## （§29.30 补丁 2027-01-02：方向性摩擦面退役——地面接触摩擦各向同性，
-## 弹体的低摩擦由质量项独立承载，见 _apply_friction 注。）
+## —— §29.30 统一移动阻力（2027-01-02 用户定案）——
+## 等效摩擦面：以 dir 为滑动方向，**整装配体**在垂直轴上的投影宽 ÷ √总面积。
+## 车朝前滑摩擦面窄、横着滑摩擦面宽——被撞横移后阻力暴增、自己刹住是涌现
+## 行为；弹体尖细（投影窄）天然摩擦面小，与真子弹一致。
+## 聚合口径（§29.9 既有定案延续）：所有活模块的多边形经 local_xform 摆进
+## 装配体坐标系整体投影，不是逐模块取最大。
+## —— §29.30 补丁（2027-01-02 用户指认「同等投影宽度下屏幕横移比竖移快」）——
+## 投影轴必须**随车转**：世界滑动方向先经 global_transform 逆变换进装配体
+## 当前局部系再投影。旧实现直接拿世界轴投影局部多边形，摩擦面锚死在屏幕轴
+## 上——车开向哪都按建造朝向取面，直行/横移的快慢只看屏幕罗盘，这才是
+## Buckmaster「水平滑、垂直阻」的真正根源（机制没错，坐标系错了）。
+func slide_face(dir: Vector2) -> float:
+	if modules.is_empty():
+		return 1.0
+	var nd := dir.normalized() if dir.length_squared() > 0.0001 else Vector2.RIGHT
+	# 垂直轴从世界系搬进装配体当前局部系：basis_xform_inv 逆转刚体旋转。
+	var n := global_transform.basis_xform_inv(nd.rotated(PI * 0.5))
+	var lo := INF
+	var hi := -INF
+	var area := 0.0
+	var any := false
+	for m in modules:
+		if m.state == Types.State.DESTROYED:
+			continue
+		any = true
+		area += absf(m.def.polygon_area())
+		var xf: Transform2D = m.local_xform
+		for p in m.def.polygon:
+			var d: float = (xf * (p as Vector2)).dot(n)
+			lo = minf(lo, d)
+			hi = maxf(hi, d)
+	if not any or area <= 0.0:
+		return 1.0
+	var width := hi - lo
+	return 1.0 if width <= 0.0 else width / sqrt(area)
 
 
 ## ① 从弹种定义聚合碎片的物理性质（寿命/EMP/涂装/曲射）——
@@ -2984,7 +3019,7 @@ func _rebuild_projectile() -> void:
 	if not live:
 		is_ballistic = false
 	# §29.30 统一移动阻力：弹体的减速也走 _apply_friction（库仑口径，
-	# μ = 第五档底盘系数），linear_damp 恒 0 不再另立空气阻力。
+	# μ = 第五档底盘系数 × 尖细摩擦面），linear_damp 恒 0 不再另立空气阻力。
 	if is_ballistic:
 		# 连续碰撞：拦截弹 1500 对炮弹 820，闭合速度 2300 px/s；
 		# 60Hz 物理帧走 38px，比两个形状半径之和还大，不开 CCD 会互相穿过去。
@@ -3650,7 +3685,7 @@ func step_physics(delta: float) -> void:
 		return
 	var _pt := Time.get_ticks_usec()
 	# §29.30 统一移动阻力：形状阻力（linear_damp）退役，弹与车的减速统一
-	# 走 _apply_friction 的库仑口径（各向同性，见 _apply_friction）。
+	# 走 _apply_friction 的库仑口径——摩擦面按滑动方向每帧取（见 _apply_friction）。
 	_tick_birth_exceptions()
 	# 干扰条回落：只有真被打过的模块才走这段，正常模块零开销
 	for m in modules:
@@ -4068,13 +4103,12 @@ func _apply_thrust(raw: InputFrame) -> void:
 
 ## §29.30 统一移动阻力（2027-01-02 用户定案）——**全装配体唯一的移动阻力**。
 ## 库仑滑动摩擦：F = μ · N，N = mass × FRICTION_G（正压力 ∝ 重量），
-## μ = 底盘系数。**各向同性**（2027-01-02 用户实测定案）：地面接触摩擦
-## 不随滑动方向变——旧的方向性摩擦面（垂直投影宽/√面积）是空气阻力
-## 语义，用到地面摩擦上就是"长车前滑后阻"（Buckmaster 横条车体水平滑、
-## 垂直阻的实测根源）；弹体的低摩擦由质量项独立承载（0.008 对车的 ~5，
-## 差 600 倍），不需要形状帮忙。
-## 五档底盘系数见 ModuleDef.chassis_mu：机甲 > 履带 > 轮式 > 悬浮 >
-## 空串（无接地结构 = 弹体，比悬浮还小）。弹体不再有任何特例路径。
+## μ = 底盘系数 × 等效摩擦面（投影宽/√面积，按当前速度方向每帧取，
+## **投影轴随车转**——车体系锚定，见 slide_face 注；朝前滑面窄、横移面宽，
+## Buckmaster「水平滑、垂直阻」的真正根源是旧实现投影轴没随车转、面锚死在
+## 屏幕轴上，机制本身没错）。五档底盘系数见 ModuleDef.chassis_mu：
+## 机甲 > 履带 > 轮式 > 悬浮 > 空串（无接地结构 = 弹体，比悬浮还小）。
+## 弹体不再有任何特例路径：尖细形状 + 极低质量让摩擦力天然趋近零。
 ## terrain / 漂移 / 矮障碍 / 坡度 / 下坡 / 支撑面下限是**环境修正乘数**，
 ## 不是第二套阻力。粘性阻力项（mass·K·v）已并入库仑——一个机制，一个实现点。
 func _apply_friction(delta: float, terrain: float, steer: float) -> void:
@@ -4109,7 +4143,12 @@ func _apply_friction(delta: float, terrain: float, steer: float) -> void:
 	var surf := 1.0
 	if _support_grip > 0.0 and friction_authority > 0.0:
 		surf = maxf(1.0, _support_grip / friction_authority)
-	var mu := friction_authority * terrain * scale * surf
+	# 等效摩擦面按**当前滑动方向**取：车头朝前滑面窄、横移面宽。
+	# 投影轴在 slide_face 里随车转（车体系锚定），直行无论朝哪个罗盘方向
+	# 面都一样窄。速度≈0 时方向不稳，沿用上一帧的缓存值。
+	if speed > 1.0:
+		_face_cache = slide_face(v / speed)
+	var mu := friction_authority * _face_cache * terrain * scale * surf
 	# 甲板受到的切向力 = -(车受到的切向合力)：蹬地给 -F，摩擦反作用给 -f_car。
 	# 稳态时两者相加归零（车匀速、整体无净外力，甲板不该继续加速），
 	# 加速段与"被外力推动"的情况下不为零，甲板就跟着走。

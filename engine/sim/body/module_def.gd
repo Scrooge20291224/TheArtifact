@@ -282,14 +282,16 @@ func frontal_width(dir: Vector2) -> float:
 	return maxf(hi - lo, 0.001)
 
 
-## 该模块作为弹种飞行时的**等效线性阻尼**（1/s）：§29.30 统一阻力下弹体
-## 走恒减速库仑口径 a = μ·FRICTION_G（μ 取第五档空串系数；各向同性、与
-## 形状无关——形状项 2027-01-02 退役），这里线性化为 damp = a/velocity
-## 供闭式解沿用（damp·v = a）。`def` 为 null 视为无阻力。
+## 该模块作为弹种飞行（朝 +X，局部正向）时的**等效线性阻尼**（1/s）：
+## §29.30 统一阻力下弹体走恒减速库仑口径（a = μ·FRICTION_G·形状比，与速度
+## 无关），这里把它线性化为 damp = a/velocity 供闭式解沿用（damp·v = a）。
+## 形状比取 def 局部系朝 +X 的投影——弹沿自身正向飞，自洽无旋转二义。
+## `def` 为 null 视为无阻力。
 static func air_drag_of(def: ModuleDef, speed: float) -> float:
 	if def == null:
 		return 0.0
-	return chassis_mu(CHASSIS_NONE) * FRICTION_G / maxf(speed, 1.0)
+	return chassis_mu(CHASSIS_NONE) * FRICTION_G * def.shape_ratio(Vector2.RIGHT) \
+		/ maxf(speed, 1.0)
 ## 榴弹：抛射体带一个连续高度 altitude，每帧按 gravity 积分。
 ## 高度只参与"越墙 / 进空中层 / 落地引爆"的判定，不进 2D 刚体物理。
 var grenade: bool: get = _get_grenade, set = _set_grenade

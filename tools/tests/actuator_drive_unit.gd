@@ -7,6 +7,8 @@ extends Node2D
 ##   2) 步行+悬浮混装（同一模块两条 Thruster）：匀加速与脉冲在物理层自然
 ##      叠加——谷值叠加不归零，同时间跑得更远；
 ##   3) 底盘 flag 派生：混装配具取通行最差档（walker），与谁推力大无关。
+##   4) 摩擦面车体系锚定（§29.30 更正）：投影轴随车转，同等投影宽度
+##      （沿车长滑）无论罗盘方向摩擦面一致；横着滑取长轴宽面。
 ##
 ## 用法：godot --headless --path . res://tools/tests/actuator_drive_unit.tscn
 
@@ -190,6 +192,32 @@ func _ready() -> void:
 			"用户存盘件 Buckmaster底盘 构建后补齐 strafe/turn（旧件免重锻）")
 	else:
 		print("[act] SKIP  用户目录无 forged:Buckmaster底盘（非本机环境）")
+
+	# ---- 6) 摩擦面车体系锚定（§29.30 更正补丁 2027-01-02 用户指认）----
+	# 旧实现拿世界系滑动方向投影局部系多边形，摩擦面锚死在屏幕轴上——
+	# 同等投影宽度下屏幕横移比竖移快（Buckmaster「水平滑、垂直阻」真根源）。
+	# 修复后投影轴随车转：同等投影宽度（沿车长滑）无论罗盘方向面值一致。
+	var strip := ModuleDef.new()
+	strip.id = &"test:face_strip"
+	strip.polygon = ModuleDef.make_rect(60.0, 26.0)  # 长条：x 轴 60 / y 轴 26
+	strip.mass = 1.0
+	strip.hp = 40.0
+	strip.is_core = true
+	var strip_body = sim.bake.spawn_component([{"def": strip}])
+	var face_area: float = sqrt(60.0 * 26.0)
+	var face_narrow: float = 26.0 / face_area
+	var face_wide: float = 60.0 / face_area
+	var f0: float = strip_body.slide_face(Vector2.RIGHT)
+	_ok(absf(f0 - face_narrow) < face_narrow * 0.02,
+		"长条沿车长滑（屏幕横向）取窄面（%.3f vs 闭式 %.3f）" % [f0, face_narrow])
+	strip_body.global_rotation = PI * 0.5  # 车体横过来：长轴指向屏幕纵向
+	var f_fwd: float = strip_body.slide_face(Vector2.UP)    # 沿车长滑（屏幕纵向）
+	var f_side: float = strip_body.slide_face(Vector2.RIGHT)  # 横着滑（屏幕横向）
+	strip_body.global_rotation = 0.0
+	_ok(absf(f_fwd - face_narrow) < face_narrow * 0.02,
+		"转 90° 后沿车长滑仍取窄面——同等投影宽度摩擦一致（%.3f）" % f_fwd)
+	_ok(absf(f_side - face_wide) < face_wide * 0.02,
+		"转 90° 后横着滑取长轴宽面（%.3f vs 闭式 %.3f）——面跟车走不看屏幕" % [f_side, face_wide])
 
 	print("[act] ==== %d 通过 / %d 失败 ====" % [_pass, _fail])
 	get_tree().quit(1 if _fail > 0 else 0)
