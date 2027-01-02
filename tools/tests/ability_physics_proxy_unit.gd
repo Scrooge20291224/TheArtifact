@@ -12,8 +12,8 @@ extends Node2D
 ##   3) 主表真实模块（hull_track / hull_hover）的数值与规格来自能力对象；
 ##   4) 漂移参数落到 Handbrake 能力；推进器规格落到 Thruster 能力；
 ##   5) 锻造间面板契约：ability_param_schema(chassis / thruster / handbrake) 含全部参数；
-##   6) 执行器判决：混装取最差档；脉冲只作用于本执行器自己的 specs；
-##      悬浮内建减摩擦；旧数据（chassis/gait）flatten 一站迁移。
+##   6) 执行器判决：混装取最差档；脉冲包络作用于本执行器所有出力轴
+##      （正车/侧移/转向力偶，specs.has 把守作用域）；旧数据迁移。
 ##
 ## 用法：godot --headless --path . res://tools/tests/ability_physics_proxy_unit.tscn
 
@@ -158,6 +158,15 @@ func _ready() -> void:
 	_ok(absf(h.thrust_multiplier(null, null, hspec) - 1.0) < 0.001
 		and absf(w.thrust_multiplier(null, null, hspec) - 1.0) < 0.001,
 		"悬浮匀加速不受脉冲；步行也不脉冲别人的喷口（谷值叠加不归零的前提）")
+	# 2027-01-02 用户定案：脉冲包络作用于本执行器**所有出力轴**——转向力偶
+	# 与侧移规格同样吃峰值/谷值，不再留"转向通道保持平滑"的特例
+	# （差速式转向走 fwd 通道本就随步态脉冲，通道编码不应改变行为）。
+	var tspec := ModuleDefScript.ThrusterSpec.new(Vector2.ZERO, Vector2.RIGHT, 100.0)
+	tspec.channel = ModuleDefScript.CH_TURN
+	tspec.side = Types.Side.LEFT
+	w.specs.append(tspec)
+	_ok(absf(w.thrust_multiplier(null, null, tspec) - 2.4) < 0.001,
+		"步行执行器脉冲覆盖转向力偶（相位 0 → 峰值 2.4，所有轴同包络）")
 	# §29.30：悬浮执行器的减摩擦特例退役——摩擦由底盘系数表统一决定，
 	# 五档排序 = 用户定案：机甲 > 履带 > 轮式 > 悬浮 > 弹体（空串，最小）。
 	_ok(ModuleDefScript.chassis_mu(&"walker") > ModuleDefScript.chassis_mu(&"track")

@@ -47,8 +47,11 @@ class Thruster extends ModuleAbility:
 	var peak := 2.4
 	## 回落谷值倍数（相位接近 1 时的推力）
 	var trough := 0.35
-	## 只脉冲这些通道；转向用的差速通道保持平滑
-	const PULSED_CHANNELS: Array = [ModuleDef.CH_FORWARD, ModuleDef.CH_STRAFE]
+	## 脉冲包络作用于**本执行器自己的所有出力轴**（2027-01-02 用户定案）：
+	## 蹬地是整台作动器的出力形态——正车、侧移、转向力偶一视同仁，
+	## 不再留"转向通道保持平滑"的特例（差速式转向走 fwd 通道本就随步态
+	## 脉冲，通道编码不同不该改变行为）。作用域仍由 specs.has(spec) 把守：
+	## 同车悬浮执行器保持匀加速，谷值叠加不归零。
 	## 轮式执行器内建的漂移档（§29.28）：速度超限+侧滑角超限自动进漂移。
 	## 数值取自轮式载具的实测手感（demo 轮式车手刹参数）。
 	const WHEEL_DRIFT_TRIGGER := 380.0
@@ -62,20 +65,19 @@ class Thruster extends ModuleAbility:
 	func tick(body, module, delta: float) -> void:
 		if act_type != &"walker" or body == null or not body.controlled:
 			return
-		# 步态相位只看**这块模块自己的**平移轴
+		# 步态相位只看**这块模块自己的**平移/转向轴
 		var ax: Dictionary = body.module_axes(module)
-		# 只有真的在平移时才推进相位：停住时相位不动，等于"记住蹬到哪一步了"
-		if absf(ax["throttle"]) > 0.05 or absf(ax["strafe"]) > 0.05:
+		# 只有真的在出力时才推进相位：停住时相位不动，等于"记住蹬到哪一步了"
+		if absf(ax["throttle"]) > 0.05 or absf(ax["strafe"]) > 0.05 \
+				or absf(ax["steer"]) > 0.05:
 			var phase: float = fposmod(
 				float(module.get_state(&"gait_phase", 0.0)) + delta / maxf(period, 0.01), 1.0)
 			module.set_state(&"gait_phase", phase)
 
 	func thrust_multiplier(_body, module, spec) -> float:
-		# 脉冲只作用于**本执行器自己的**平移通道：同车悬浮执行器保持匀加速，
-		# 与步行的锯齿波在物理层自然叠加——谷值叠加不归零（用户定案）。
+		# 脉冲只作用于**本执行器自己的**规格（所有轴）：同车悬浮执行器保持
+		# 匀加速，与步行的锯齿波在物理层自然叠加——谷值叠加不归零（用户定案）。
 		if act_type != &"walker" or not specs.has(spec):
-			return 1.0
-		if not PULSED_CHANNELS.has(spec.channel):
 			return 1.0
 		# 相位在模块私有状态里：def 共享，两条腿不该被共享实例绑成同步蹬地
 		var phase: float = float(module.get_state(&"gait_phase", 0.0)) if module != null else 0.0
