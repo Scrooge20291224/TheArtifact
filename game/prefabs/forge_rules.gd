@@ -634,19 +634,31 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 		# 出厂接线同源 r1_radar（§29.15 后由 Radar 能力声明自动聚合）：
 		# inputs aim（默认鼠标）/ muzzle（默认无）；outputs target / locked。
 	if int(count.get(&"fuel", 0)) > 0:
-		# 油箱是能力（§29.26）：每个燃料圆一条 Fuel（18s/圆），同模块多条按
-		# sum 叠加；构建期折叠回 def.fuel_seconds（满出力可持续秒数）。
-		var fuel_ab := {"type": "fuel", "fuel_seconds": 18.0 * float(count[&"fuel"])}
-		fuel_ab.merge(sanitize_params(&"fuel", _fn_params(functions, &"fuel")))
-		abilities.append(fuel_ab)
+		# 油箱是 accumulative 型能力（用户定案）：**每个燃料圆单独一条 Fuel**，
+		# 参数按圆取——第 5 个圆设续航 100 只有它自己是 100，其余圆用默认 18；
+		# 载具 fuel_cap 在运行时遍历（once 型）时由各条 Fuel 自行累加自己的一份
+		# （param_value 的 sum 策略）。不能再折叠成一条（18×N）后被首个圆的
+		# 参数整体覆盖：那正是"放好几个 100 秒油箱、总时长不变"的根因——
+		# _fn_params 只认第一个圆，N 个圆永远共享一个值。
+		for f in functions:
+			if not (f is Dictionary) or StringName(String(f.get("type", ""))) != &"fuel":
+				continue
+			var fab := {"type": "fuel", "fuel_seconds": 18.0}
+			var p = f.get("params", {})
+			if p is Dictionary and not (p as Dictionary).is_empty():
+				fab.merge(sanitize_params(&"fuel", p))
+			abilities.append(fab)
 	if int(count.get(&"thruster", 0)) > 0:
-		# 每个执行器圆 = 一条 Thruster 能力（§29.28）：一对左右喷口走 `fwd`
-		# 线性通道，成对同开、不受差速干扰；类型与步行脉冲参数跟圆走。
-		# 同一模块放多个执行器圆 = 多个执行器（履带+悬浮混装从这里来），
-		# 各自绑定同一输入组发力，力在物理层自然求和。
-		# drive 输入由推进器通道声明自动聚合（§29.15）。
-		var tp := sanitize_params(&"thruster", _fn_params(functions, &"thruster"))
-		for _i in int(count[&"thruster"]):
+		# 每个执行器圆 = 一条 Thruster 能力（§29.28），**参数按圆取**（逐能力圆
+		# 定案）：类型/步行脉冲/规格都跟随各自的圆，不再全体共享首个圆的参数
+		# （_fn_params 只认第一个圆的同一类坑）。同一模块放多个执行器圆 =
+		# 多个执行器（履带+悬浮混装从这里来），各自绑定同一输入组发力，
+		# 力在物理层自然求和。drive 输入由推进器通道声明自动聚合（§29.15）。
+		for f in functions:
+			if not (f is Dictionary) or StringName(String(f.get("type", ""))) != &"thruster":
+				continue
+			var p = f.get("params", {})
+			var tp := sanitize_params(&"thruster", p if p is Dictionary else {})
 			var act := {"type": "thruster"}
 			if tp.has("specs") and tp["specs"] is Array and not (tp["specs"] as Array).is_empty():
 				act["specs"] = tp["specs"]
