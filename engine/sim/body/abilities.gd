@@ -407,10 +407,10 @@ class Fulton extends Weapon:
 		var left := 0.0
 		var cap := 0.0
 		for m in mods:
-			if ModuleAbility.param_value(m.def, "fuel_seconds") <= 0.0:
+			if ModuleAbility.param_value(m.def, "fuel_liters") <= 0.0:
 				continue
 			left += maxf(m.fuel, 0.0)
-			cap += ModuleAbility.param_value(m.def, "fuel_seconds")
+			cap += ModuleAbility.param_value(m.def, "fuel_liters")
 		return clampf(left / cap, 0.0, 1.0) if cap > 0.0 else 1.0
 
 	## 威胁度原值 = Σ(射速 × 射程)。射程取"弹速 × 弹体寿命"，
@@ -2338,20 +2338,24 @@ class PerformanceScaling extends ModuleAbility:
 ## [冻结] 电子战·无线链路：tx/rx 槽位 + 链路半径，是远程入侵与远程供电的拓扑前提。
 ## 2026-12-12 起内容层不再提供入口（见 game.gd 顶部《冻结机制总表》），代码保留备用。
 ## 油箱（§29.26）：燃料存量是**能力**，不再是模块顶层字段——29.14 预告的
-## sum 叠加策略第一个消费者。一块模块可带多条 Fuel（累加秒数）；模块只提供
+## sum 叠加策略第一个消费者。一块模块可带多条 Fuel（容量累加）；模块只提供
 ## 几何/材质/耐久，存量归能力。打掉模块 = 折算掉这份能力，断油语义不变。
 class Fuel extends ModuleAbility:
 	## 参数表（§29.27）：功能参数白名单——只有表内声明过的成员才是可配置参数；
 	## 端口名/状态键/内部缓存不在表内，JSON 与锻造面板都不能改它们。
 	func param_meta() -> Dictionary:
 		return {
-			"fuel_seconds": {"label": "续航", "unit": "s", "min": 0.0, "max": 600.0},
+			"fuel_liters": {"label": "燃料容量", "unit": "L", "min": 0.0, "max": 600.0},
 		}
 
-	## 满出力可持续秒数（不是焦耳）。多圆并存不拦截（stacking 默认 multi）；
-	## 相加是本能力自己的参数读法——param_value 对 fuel_seconds 走 PARAM_POLICY
-	## 的 sum，每条 Fuel 在遍历时把自己那份加进去（用户定案）。
-	var fuel_seconds := 0.0
+	## 燃料容量（升）。2027-01-02 用户定案：油箱参数只标**容量**，不标续航——
+	## 不知道油耗就不可能提前知道续航多久；续航 = 容量 ÷ 实际油耗，是运行时
+	## 导出量（油耗随出力超线性变化，见 _burn_fuel）。旧参数 fuel_seconds
+	## （续航秒数）退役，数值 1:1 迁移为升（满推 1 秒烧 0.7 升，平衡不变）。
+	## 多圆并存不拦截（stacking 默认 multi）；相加是本能力自己的参数读法——
+	## param_value 对 fuel_liters 走 PARAM_POLICY 的 sum，每条 Fuel 在遍历时
+	## 把自己那份加进去（用户定案）。
+	var fuel_liters := 0.0
 
 
 ## 无线链路（§29.26/§29.27 S2）：槽数、半径、发射功率、抗干扰都是本能力的参数，

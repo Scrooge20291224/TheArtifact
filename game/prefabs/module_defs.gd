@@ -667,6 +667,10 @@ static func _apply_ability_params(a, p: Dictionary) -> void:
 		var key := String(k)
 		if key == "type":
 			continue
+		# 旧键迁移（2027-01-02 用户定案）：燃料参数从「续航秒数」改为「容量（升）」，
+		# 数值 1:1 迁移（满推 1 秒烧 0.7 升，平衡不变）——旧 forged 文件免重锻。
+		if key == "fuel_seconds":
+			key = "fuel_liters"
 		if key in ["bullet_aa", "bullet_direct", "bullet_air"]:
 			continue
 		var v = p[k]
@@ -813,6 +817,7 @@ static func flatten(e: Dictionary) -> Dictionary:
 			continue
 		out[key] = e[k]
 	_migrate_legacy_actuator(out)
+	_migrate_legacy_fuel(out)
 	return out
 
 
@@ -868,6 +873,19 @@ static func _migrate_legacy_actuator(e: Dictionary) -> void:
 		e["abilities"] = keep
 	elif not (acts_v is Array) and not acts.is_empty():
 		e["abilities"] = acts
+
+
+## 旧数据迁移（2027-01-02 容量定案）：燃料参数「续航秒数」→「容量（升）」，
+## 能力字典里的键改名、数值 1:1 迁移（满推 1 秒烧 0.7 升，平衡不变）——
+## 旧 forged 文件免重锻。顶层 fuel_seconds 旧写法本就退役，这里不接。
+static func _migrate_legacy_fuel(e: Dictionary) -> void:
+	var acts = e.get("abilities", null)
+	if not (acts is Array):
+		return
+	for a in acts:
+		if a is Dictionary and a.has("fuel_seconds"):
+			a["fuel_liters"] = a["fuel_seconds"]
+			a.erase("fuel_seconds")
 
 
 static func _ensure() -> void:

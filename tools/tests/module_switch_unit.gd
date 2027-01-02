@@ -265,7 +265,7 @@ func _jammer() -> ModuleDef:
 	return d
 
 
-## 油箱（DESIGN §17）：fuel_seconds 记容量。
+## 油箱（DESIGN §17）：fuel_liters 记容量（升）。
 func _tank() -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"test:sw_tank"
@@ -273,7 +273,7 @@ func _tank() -> ModuleDef:
 	d.mass = 0.5
 	d.hp = 20.0
 	var fuel := Abilities.Fuel.new()
-	fuel.fuel_seconds = 90.0
+	fuel.fuel_liters = 90.0
 	d.abilities.append(fuel)
 	return d
 

@@ -1166,7 +1166,7 @@ static func demo_cannon() -> ModuleDef:
 ## 容量写"满推续航秒数"：油箱不是推进器，不该知道载具装了几台引擎，
 ## 用秒作口径后，换更大功率的推进器不需要重算任何能量换算。
 ## 它是普通模块：有血、有甲、可被打爆——打掉油箱就是让整车断油，这是设计想要的战术目标。
-static func fuel_tank(seconds := 90.0) -> ModuleDef:
+static func fuel_tank(liters := 90.0) -> ModuleDef:
 	var d := ModuleDef.new()
 	d.id = &"core:m4_fuel"
 	d.material = ModuleDef.MAT_ENGINE
@@ -1176,7 +1176,7 @@ static func fuel_tank(seconds := 90.0) -> ModuleDef:
 	d.hp = 40.0
 	d.color = Color(0.92, 0.74, 0.28)
 	var fuel = Abilities.Fuel.new()
-	fuel.fuel_seconds = seconds
+	fuel.fuel_liters = liters
 	d.abilities.append(fuel)
 	return d
 

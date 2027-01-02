@@ -3885,7 +3885,7 @@ func _thrust_scale(spec: ModuleDef.ThrusterSpec) -> float:
 func fuel_tanks() -> Array:
 	var out: Array = []
 	for m in modules:
-		if ModuleAbility.param_value(m.def, "fuel_seconds") > 0.0 and m.is_active():
+		if ModuleAbility.param_value(m.def, "fuel_liters") > 0.0 and m.is_active():
 			out.append(m)
 	return out
 
@@ -3896,28 +3896,28 @@ func fuel_tanks() -> Array:
 func all_fuel_tanks() -> Array:
 	var out: Array = []
 	for m in modules:
-		if ModuleAbility.param_value(m.def, "fuel_seconds") > 0.0:
+		if ModuleAbility.param_value(m.def, "fuel_liters") > 0.0:
 			out.append(m)
 	return out
 
 
 func has_fuel_tank() -> bool:
 	for m in modules:
-		if ModuleAbility.param_value(m.def, "fuel_seconds") > 0.0:
+		if ModuleAbility.param_value(m.def, "fuel_liters") > 0.0:
 			return true
 	return false
 
 
-## 额定总容量（秒，满推口径）。被打爆的油箱仍计入分母，
+## 额定总容量（升）。被打爆的油箱仍计入分母，
 ## 所以 HUD 的百分比会跟着掉——玩家能直接看到"我少了一个油箱"。
 func fuel_capacity() -> float:
 	var s := 0.0
 	for m in all_fuel_tanks():
-		s += ModuleAbility.param_value(m.def, "fuel_seconds")
+		s += ModuleAbility.param_value(m.def, "fuel_liters")
 	return s
 
 
-## 剩余（秒）
+## 剩余（升）
 func fuel_left() -> float:
 	var s := 0.0
 	for m in fuel_tanks():
@@ -3935,7 +3935,7 @@ func fuel_ratio() -> float:
 ## 加满（补给点 / 测试用）。只补活着的油箱。
 func refuel() -> void:
 	for m in fuel_tanks():
-		m.fuel = ModuleAbility.param_value(m.def, "fuel_seconds")
+		m.fuel = ModuleAbility.param_value(m.def, "fuel_liters")
 
 
 ## 出力许可。**没有油箱 = 不启用燃料限制**：老场景与所有没装油箱的载具照旧，
@@ -3960,7 +3960,9 @@ func jam_load() -> float:
 
 
 ## 油耗：按**实际出力比例**扣，且超线性（0.25x + 0.45x²）。
-## 满推 1 秒烧 0.7 秒油；两成出力只烧 0.068 秒/秒，续航约 10 倍。
+## 满推 1 秒烧 0.7 升；两成出力只烧 0.068 升/秒，续航约 10 倍。
+## 油箱参数是**容量（升）**（2027-01-02 用户定案：不知道油耗就没法提前标
+## 续航），续航是运行时导出量——HUD 的"满推剩余秒数"由余量 ÷ 满推油耗算出。
 ## 多油箱按各自余量等比例抽：不按容量摊，否则空箱先被抽干、满箱一直满着，
 ## 总量看着正常，各箱状态其实早就分离了。
 func _burn_fuel(delta: float) -> void:

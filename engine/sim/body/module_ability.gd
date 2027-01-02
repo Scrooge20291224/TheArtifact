@@ -175,7 +175,7 @@ func param_defaults() -> Dictionary:
 # 同一模块多条能力时的合并策略集中这一张表（与 stacking() 同一思路），
 # 免得每个读取点各写一遍循环、各定一遍口径。
 const PARAM_POLICY := {
-	"fuel_seconds": [&"sum", 0.0],
+	"fuel_liters": [&"sum", 0.0],
 	"bank_size": [&"sum", 0.0],
 	"wireless_range": [&"max", 620.0],
 	"jam_power": [&"sum", 0.0],

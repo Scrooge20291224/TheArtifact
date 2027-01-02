@@ -157,8 +157,10 @@ func _ready() -> void:
 	var stack_entry: Dictionary = ForgeRules.build_entry("叠加件", _poly(), &"steel", _ports(), [
 		{"type": &"handbrake", "kind": "ability", "at": Vector2(-10, 0)},
 		{"type": &"handbrake", "kind": "ability", "at": Vector2(10, 0)},
+		# 第一条用旧键 fuel_seconds：2027-01-02 容量定案后 sanitize_params
+		# 构建期 1:1 迁移到 fuel_liters，旧锻造模板免重配。
 		{"type": &"fuel", "kind": "ability", "at": Vector2(0, -10), "params": {"fuel_seconds": 12.0}},
-		{"type": &"fuel", "kind": "ability", "at": Vector2(0, 10), "params": {"fuel_seconds": 8.0}},
+		{"type": &"fuel", "kind": "ability", "at": Vector2(0, 10), "params": {"fuel_liters": 8.0}},
 	])
 	var dstack = ModuleDefs._build(ModuleDefs.flatten(stack_entry), "test:s4_stack")
 	if dstack != null:
@@ -168,12 +170,12 @@ func _ready() -> void:
 			if ab.get_script() == ModuleDefs._new_ability(&"handbrake", true).get_script():
 				hb_n += 1
 			elif ab.get_script() == ModuleDefs._new_ability(&"fuel", true).get_script():
-				fuel_sum += ab.fuel_seconds
+				fuel_sum += ab.fuel_liters
 		_ok(hb_n == 1, "unique 能力重复圆构建时去重（handbrake 只留 1 个）")
-		_ok(absf(fuel_sum - 20.0) < 0.0001, "sum 能力两条圆参数相加（12 + 8 = 20）")
+		_ok(absf(fuel_sum - 20.0) < 0.0001, "sum 能力两条圆参数相加（12 + 8 = 20 L）")
 		var probe = ModuleDefs._new_ability(&"fuel", true)
-		_ok(absf(probe.param_value(dstack, "fuel_seconds") - 20.0) < 0.0001,
-			"param_value 读到 sum 后总续航 20s")
+		_ok(absf(probe.param_value(dstack, "fuel_liters") - 20.0) < 0.0001,
+			"param_value 读到 sum 后总容量 20 L")
 
 	# ---- 6) 自动面板：37 类逐个生成控件无报错 ----
 	var ForgeScript = load("res://game/scenes/forge.gd")

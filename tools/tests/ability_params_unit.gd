@@ -21,7 +21,7 @@ const ForgeRulesScript = preload("res://game/prefabs/forge_rules.gd")
 const DemoDefsScript = preload("res://game/prefabs/demo_defs.gd")
 
 const PARAM_KEYS := [
-	"fuel_seconds", "bank_size", "wireless_range",
+	"fuel_liters", "bank_size", "wireless_range",
 	"jam_power", "active_signal", "tx_power", "jam_resist",
 ]
 
@@ -77,8 +77,8 @@ func _ready() -> void:
 		"r1_radar：暴露写在 radar 能力字典里（48050）")
 	var fu_ab: Dictionary = (raws["core:m4_fuel"].get("abilities", []) as Array)[0]
 	_ok(String(fu_ab.get("type", "")) == "fuel"
-		and absf(float(fu_ab.get("fuel_seconds", 0.0)) - 90.0) < 0.01,
-		"m4_fuel：容量写在 fuel 能力字典里（90s）")
+		and absf(float(fu_ab.get("fuel_liters", 0.0)) - 90.0) < 0.01,
+		"m4_fuel：容量写在 fuel 能力字典里（90 L）")
 
 	var dirty: Array = []
 	for id in ModuleDefsScript.ids():
@@ -119,11 +119,13 @@ func _ready() -> void:
 	_ok(rad != null and absf(ModuleAbility.param_value(rad, "active_signal") - 48050.0) < 1.0,
 		"param_value r1_radar：active_signal=48050")
 	var m4 = ModuleDefsScript.get_module(&"core:m4_fuel")
-	_ok(m4 != null and absf(ModuleAbility.param_value(m4, "fuel_seconds") - 90.0) < 0.01
+	_ok(m4 != null and absf(ModuleAbility.param_value(m4, "fuel_liters") - 90.0) < 0.01
 		and ModuleAbility.first_of(m4, AbilitiesScript.Fuel) != null,
-		"param_value m4_fuel：fuel_seconds=90 且有 Fuel 能力")
+		"param_value m4_fuel：fuel_liters=90 且有 Fuel 能力")
 
 	# ---- 5) 多实例同模块：sum 叠加 + 顶层旧写法不再生效 + 构造覆盖 ----
+	# 第一条故意用旧键 fuel_seconds：2027-01-02 容量定案后旧键构建期 1:1 迁移
+	# （续航秒数 → 升），旧 forged 文件免重锻。
 	var e1 := {
 		"id": "test:two_fuel",
 		"label": "双油箱",
@@ -131,16 +133,16 @@ func _ready() -> void:
 		"polygon": [[-10, -10], [10, -10], [10, 10], [-10, 10]],
 		"abilities": [
 			{"type": "fuel", "fuel_seconds": 10.0},
-			{"type": "fuel", "fuel_seconds": 20.0},
+			{"type": "fuel", "fuel_liters": 20.0},
 		],
 	}
 	var err1 := ModuleDefsScript.register_runtime(&"test:two_fuel", e1)
 	var df = null
 	if err1.is_empty():
 		df = ModuleDefsScript.get_module(&"test:two_fuel")
-	_ok(df != null and absf(ModuleAbility.param_value(df, "fuel_seconds") - 30.0) < 0.01
+	_ok(df != null and absf(ModuleAbility.param_value(df, "fuel_liters") - 30.0) < 0.01
 		and df.abilities.size() == 2,
-		"sum 叠加：同一模块两条 Fuel（10+20）→ param_value=30（%s）"
+		"sum 叠加：旧键迁移 10 + 新键 20 → param_value=30（%s）"
 		% ("注册成功" if err1.is_empty() else err1))
 
 	var e2 := {
@@ -148,12 +150,12 @@ func _ready() -> void:
 		"label": "旧写法油箱",
 		"material": "engine",
 		"polygon": [[-10, -10], [10, -10], [10, 10], [-10, 10]],
-		"fuel_seconds": 55.0,
+		"fuel_liters": 55.0,
 	}
 	var err2 := ModuleDefsScript.register_runtime(&"test:legacy_fuel", e2)
 	var dl = ModuleDefsScript.get_module(&"test:legacy_fuel") if err2.is_empty() else null
-	_ok(dl != null and absf(ModuleAbility.param_value(dl, "fuel_seconds")) < 0.001,
-		"顶层旧写法退役：无 Fuel 能力时顶层 fuel_seconds 不再成为功能参数（%s）"
+	_ok(dl != null and absf(ModuleAbility.param_value(dl, "fuel_liters")) < 0.001,
+		"顶层旧写法退役：无 Fuel 能力时顶层 fuel_liters 不再成为功能参数（%s）"
 		% ("注册成功" if err2.is_empty() else err2))
 
 	var dw = DemoDefsScript.wireless(2, 800.0)
@@ -168,22 +170,22 @@ func _ready() -> void:
 		[{"type": &"fuel", "at": Vector2(-6, 0)}, {"type": &"fuel", "at": Vector2(6, 0)}])
 	var sim_ab: Array = entry.get("sim", {}).get("abilities", [])
 	var found := false
-	var secs := 0.0
+	var liters := 0.0
 	for a in sim_ab:
 		if a is Dictionary and String(a.get("type", "")) == "fuel":
 			found = true
-			secs = float(a.get("fuel_seconds", 0.0))
-	_ok(found and absf(secs - 36.0) < 0.01,
-		"锻造燃料圆：产物写 Fuel 能力（2 圆 × 18s = 36s；%.1f）" % secs)
+			liters = float(a.get("fuel_liters", 0.0))
+	_ok(found and absf(liters - 36.0) < 0.01,
+		"锻造燃料圆：产物写 Fuel 能力（2 圆 × 18 L = 36 L；%.1f）" % liters)
 	var dd = ModuleDefsScript._build(ModuleDefsScript.flatten(entry), "forged:双燃料圆")
-	_ok(dd != null and absf(ModuleAbility.param_value(dd, "fuel_seconds") - 36.0) < 0.01,
+	_ok(dd != null and absf(ModuleAbility.param_value(dd, "fuel_liters") - 36.0) < 0.01,
 		"锻造件解析后 param_value=36（能力聚合生效）")
-	_ok(not entry.has("fuel_seconds") and not (entry.get("sim", {}) as Dictionary).has("fuel_seconds"),
-		"锻造产物不再写顶层 fuel_seconds 键")
+	_ok(not entry.has("fuel_liters") and not (entry.get("sim", {}) as Dictionary).has("fuel_liters"),
+		"锻造产物不写顶层 fuel_liters 键（容量只在能力字典里）")
 
 	# ---- 7) 辅助构造也走能力 ----
 	var ft := DemoDefsScript.fuel_tank(37.0)
-	_ok(ft != null and absf(ModuleAbility.param_value(ft, "fuel_seconds") - 37.0) < 0.01
+	_ok(ft != null and absf(ModuleAbility.param_value(ft, "fuel_liters") - 37.0) < 0.01
 		and ModuleAbility.first_of(ft, AbilitiesScript.Fuel) != null,
 		"demo_defs.fuel_tank(37)：Fuel 能力 + param_value=37")
 

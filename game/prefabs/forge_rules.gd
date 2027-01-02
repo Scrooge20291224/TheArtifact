@@ -207,6 +207,10 @@ static func sanitize_params(t: StringName, params: Dictionary) -> Dictionary:
 		var key := String(k)
 		if key == "type":
 			continue
+		# 旧键迁移（2027-01-02）：燃料参数「续航秒数」→「容量（升）」，1:1 换算，
+		# 旧锻造模板/存盘圆的 fuel_seconds 不丢值。
+		if key == "fuel_seconds":
+			key = "fuel_liters"
 		if key in TRANSLATE_KEYS:
 			out[key] = params[k]
 			continue
@@ -643,7 +647,7 @@ static func build_entry(name: String, poly: PackedVector2Array, material: String
 		for f in functions:
 			if not (f is Dictionary) or StringName(String(f.get("type", ""))) != &"fuel":
 				continue
-			var fab := {"type": "fuel", "fuel_seconds": 18.0}
+			var fab := {"type": "fuel", "fuel_liters": 18.0}
 			var p = f.get("params", {})
 			if p is Dictionary and not (p as Dictionary).is_empty():
 				fab.merge(sanitize_params(&"fuel", p))

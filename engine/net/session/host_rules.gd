@@ -59,7 +59,7 @@ const PARAM_LIMITS := {
 	"dps": [0.0, 2000.0],
 	"length": [10.0, 2000.0],
 	"width": [1.0, 100.0],
-	"fuel_seconds": [0.0, 120.0],
+	"fuel_liters": [0.0, 120.0],
 }
 
 

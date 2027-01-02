@@ -153,8 +153,9 @@ func _ready() -> void:
 		and int(cd.get("type", -1)) == TYPE_FLOAT,
 		"schema 行含 default/min/label/type（锻造面板自动生成 UI 的契约）")
 	var tsc: Dictionary = ModuleDefsScript.ability_param_schema(&"fuel")
-	_ok(tsc.has("fuel_seconds") and absf(float(tsc["fuel_seconds"].get("default", 0.0))) < 0.0001,
-		"fuel 参数表含 fuel_seconds（默认 0，由数据/圆数给值）")
+	_ok(tsc.has("fuel_liters") and absf(float(tsc["fuel_liters"].get("default", 0.0))) < 0.0001
+		and String(tsc["fuel_liters"].get("unit", "")) == "L",
+		"fuel 参数表含 fuel_liters（默认 0、单位 L——容量定案，续航是导出量）")
 
 	print("[ability_param_table] 通过 %d · 失败 %d" % [_pass, _fail])
 	get_tree().quit(1 if _fail > 0 else 0)
