@@ -2346,11 +2346,10 @@ class Fuel extends ModuleAbility:
 			"fuel_seconds": {"label": "续航", "unit": "s", "min": 0.0, "max": 600.0},
 		}
 
-	## 满出力可持续秒数（不是焦耳）。同一模块多条 Fuel 按 sum 叠加。
+	## 满出力可持续秒数（不是焦耳）。多圆并存不拦截（stacking 默认 multi）；
+	## 相加是本能力自己的参数读法——param_value 对 fuel_seconds 走 PARAM_POLICY
+	## 的 sum，每条 Fuel 在遍历时把自己那份加进去（用户定案）。
 	var fuel_seconds := 0.0
-
-	func stacking() -> StringName:
-		return &"sum"
 
 
 ## 无线链路（§29.26/§29.27 S2）：槽数、半径、发射功率、抗干扰都是本能力的参数，

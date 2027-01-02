@@ -43,11 +43,12 @@ func _ready() -> void:
 
 	# ---- 1) 能力类字段与叠加策略 ----
 	var fuel := AbilitiesScript.Fuel.new()
-	_ok(fuel.stacking() == &"sum", "Fuel 叠加策略 = sum（29.14 预告的 sum 首个消费者）")
-	_ok(ModuleDefsScript.ability_stacking(&"fuel") == &"sum",
-		"注册表访问器：ability_stacking(fuel) == sum")
-	_ok(ModuleDefsScript.ability_stacking(&"wireless") == &"per_instance",
-		"Wireless 维持 per_instance（现有行为不变）")
+	_ok(fuel.stacking() == &"multi",
+		"Fuel stacking = multi（2027-01-02 定案：并存不拦截，相加是 param_value 的读法）")
+	_ok(ModuleDefsScript.ability_stacking(&"fuel") == &"multi",
+		"注册表访问器：ability_stacking(fuel) == multi")
+	_ok(ModuleDefsScript.ability_stacking(&"wireless") == &"multi",
+		"Wireless 维持 multi（现有行为不变）")
 	var w := AbilitiesScript.Wireless.new()
 	_ok("bank_size" in w and "wireless_range" in w and "tx_power" in w and "jam_resist" in w,
 		"Wireless 能力自带槽数/半径/发射功率/抗干扰字段")

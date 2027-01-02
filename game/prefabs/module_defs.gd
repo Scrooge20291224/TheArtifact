@@ -451,7 +451,7 @@ static func _has_semantic(ports: Array, sem: StringName) -> bool:
 ## 类型落不到类 = 缺省独立并存。
 static func ability_stacking(t: StringName) -> StringName:
 	var ab = _new_ability(t, true)
-	return ab.stacking() if ab != null else &"per_instance"
+	return ab.stacking() if ab != null else &"multi"
 
 
 ## 结构对接端口（DESIGN §23）：`{"ports": [{"id": "front", "angle": 0}, …], "origin": [x, y]}`。

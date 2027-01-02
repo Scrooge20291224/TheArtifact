@@ -723,7 +723,8 @@ func _rebuild_param_panel() -> void:
 	_param_panel.add_child(reset)
 
 
-## 叠加策略提示：唯一型多余圆当场提示，累加型显个数，独立型显并存。
+## 叠加策略提示（二元）：唯一型多余圆当场提示；并存型只报个数——
+## 效果怎么合是各能力自己触发函数的事，不在这里分"累加/独立"。
 func _stacking_note(types: Array) -> String:
 	var notes: Array = []
 	for at in types:
@@ -735,8 +736,7 @@ func _stacking_note(types: Array) -> String:
 				String(f.get("kind", "")))
 			if fts.has(at):
 				n += 1
-		var policy := "独立型" if stack == &"per_instance" \
-				else "累加型" if stack == &"sum" else "唯一型"
+		var policy := "唯一型" if stack == &"unique" else "并存型"
 		var msg := "%s %s ×%d" % [policy, ForgeRules.label_of(at), n]
 		if stack == &"unique" and n > 1:
 			msg += "（多余，构建时只留 1 个）"

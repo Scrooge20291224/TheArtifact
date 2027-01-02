@@ -5,7 +5,7 @@ extends Node2D
 ## 链路：能力类自己声明叠加策略（stacking）与消费/产出的接线（input_wiring /
 ## output_wiring）；ModuleDefs._auto_wire 在构建时聚合——手写 wiring 层退役。
 ## 本探针验收：
-##   1) 注册表：叠加策略访问器（unique/per_instance）；
+##   1) 注册表：叠加策略访问器（unique 拦截 / multi 并存，二元）；
 ##   2) 声明：武器 trigger/muzzle（追踪弹加 lock）、雷达 target/locked、
 ##      导弹 lock、鼠标瞄准 aim/cw/ccw、富尔顿无 muzzle、AI 炮塔零声明；
 ##   3) 奇偶校验（迁移安全网）：主表每一条模块，手写 wiring 里声明的端口
@@ -55,12 +55,12 @@ func _ready() -> void:
 		"手刹 = unique")
 	_ok(ModuleDefsScript.ability_stacking(&"hacker") == &"unique",
 		"黑客 = unique")
-	_ok(ModuleDefsScript.ability_stacking(&"weapon") == &"per_instance",
-		"武器 = per_instance")
-	_ok(ModuleDefsScript.ability_stacking(&"radar") == &"per_instance",
-		"雷达 = per_instance")
-	_ok(ModuleDefsScript.ability_stacking(&"不存在的能力") == &"per_instance",
-		"未知类型缺省 per_instance")
+	_ok(ModuleDefsScript.ability_stacking(&"weapon") == &"multi",
+		"武器 = multi（并存，独立出力是 Weapon 自己触发函数的事）")
+	_ok(ModuleDefsScript.ability_stacking(&"radar") == &"multi",
+		"雷达 = multi")
+	_ok(ModuleDefsScript.ability_stacking(&"不存在的能力") == &"multi",
+		"未知类型缺省 multi")
 
 	# ---- 2) 声明抽查 ----
 	var w = AbilitiesScript.Weapon.new()
